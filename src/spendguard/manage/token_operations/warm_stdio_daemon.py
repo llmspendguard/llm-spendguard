@@ -69,6 +69,7 @@ _WARM_FORCE_KILL_SIGNAL = getattr(signal, "SIGKILL", None)
 # not mistaken for the dead owner still being alive.
 WARM_OWNER_PID_ENV = "SPENDGUARD_WARM_OWNER_PID"
 WARM_OWNER_BOOT_ENV = "SPENDGUARD_WARM_OWNER_BOOT"       # owner psutil create_time(), repr() of a float
+WARM_OWNER_PSUTIL_VERSION_ENV = "SPENDGUARD_WARM_OWNER_PSUTIL_VERSION"
 WARM_OWNER_LANE_ENV = "SPENDGUARD_WARM_LANE"             # the lane label of the server (codex / kimi / …)
 WARM_OWNER_BOOT_EPSILON_S = 0.05                         # create_time() float-formatting tolerance
 WARM_OWNER_IDENTITY_ALIVE = "alive"
@@ -84,12 +85,13 @@ def _warm_owner_marker_env(lane):
     marker = {WARM_OWNER_LANE_ENV: str(lane), WARM_OWNER_PID_ENV: str(os.getpid())}
     try:
         marker[WARM_OWNER_BOOT_ENV] = repr(psutil.Process(os.getpid()).create_time())
+        marker[WARM_OWNER_PSUTIL_VERSION_ENV] = psutil.__version__
     except Exception:
         pass
     return marker
 
 
-def _warm_owner_identity_state(owner_pid, owner_boot_repr):
+def _warm_owner_identity_state(owner_pid, owner_boot_repr, owner_psutil_version=None):
     """Classify a recorded owner identity without ever conflating an unverifiable owner with a dead one."""
     try:
         owner = psutil.Process(owner_pid)
@@ -97,7 +99,7 @@ def _warm_owner_identity_state(owner_pid, owner_boot_repr):
         return WARM_OWNER_IDENTITY_DEAD                 # the owner pid is gone → provably dead
     except Exception:
         return WARM_OWNER_IDENTITY_UNKNOWN              # cannot query the pid → never reap
-    if owner_boot_repr is None:
+    if owner_boot_repr is None or owner_psutil_version != psutil.__version__:
         return WARM_OWNER_IDENTITY_UNKNOWN              # pid exists, no identity to confirm recycling
     try:
         recorded_boot = float(owner_boot_repr)
@@ -106,13 +108,15 @@ def _warm_owner_identity_state(owner_pid, owner_boot_repr):
     try:
         recycled = abs(owner.create_time() - recorded_boot) >= WARM_OWNER_BOOT_EPSILON_S
         return WARM_OWNER_IDENTITY_DEAD if recycled else WARM_OWNER_IDENTITY_ALIVE
+    except psutil.NoSuchProcess:
+        return WARM_OWNER_IDENTITY_DEAD
     except Exception:
         return WARM_OWNER_IDENTITY_UNKNOWN
 
 
-def _warm_owner_provably_dead(owner_pid, owner_boot_repr):
+def _warm_owner_provably_dead(owner_pid, owner_boot_repr, owner_psutil_version=None):
     """True ONLY when the recorded recycle-proof owner identity is proven gone; unknown is never dead."""
-    return _warm_owner_identity_state(owner_pid, owner_boot_repr) == WARM_OWNER_IDENTITY_DEAD
+    return _warm_owner_identity_state(owner_pid, owner_boot_repr, owner_psutil_version) == WARM_OWNER_IDENTITY_DEAD
 
 
 def _warm_reap_process_group(pid):
@@ -176,7 +180,8 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
         except (TypeError, ValueError):
             report["unreadable"].append(f"{proc.pid}: unparseable owner pid {owner_pid_raw!r}")
             continue                                     # owner id corrupt → owner unknown → never reap
-        owner_state = _warm_owner_identity_state(owner_pid, environ.get(WARM_OWNER_BOOT_ENV))
+        owner_state = _warm_owner_identity_state(owner_pid, environ.get(WARM_OWNER_BOOT_ENV),
+                                                 environ.get(WARM_OWNER_PSUTIL_VERSION_ENV))
         marked_server = {"pid": proc.pid, "lane": environ.get(WARM_OWNER_LANE_ENV), "owner_pid": owner_pid,
                          "owner_state": owner_state, "orphan": owner_state == WARM_OWNER_IDENTITY_DEAD}
         report["marked"].append(marked_server)

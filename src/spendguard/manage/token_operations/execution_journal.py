@@ -266,7 +266,8 @@ def begin_durable_execution(metadata=None):
     (directory / EXECUTION_LOCK_FILENAME).touch(exist_ok=False)
     owner = psutil.Process((metadata or {}).get("owner_pid"))
     state = {"execution_id": execution_id, "state": "running", "owner_pid": owner.pid,
-             "owner_birth": owner.create_time(), "metadata": metadata or {}, "exit_code": None}
+             "owner_birth": owner.create_time(), "owner_psutil_version": psutil.__version__,
+             "metadata": metadata or {}, "exit_code": None}
     with _locked_durable_execution(execution_id):
         for filename in EXECUTION_PAYLOAD_FILENAMES.values():
             (directory / filename).touch()
@@ -437,11 +438,18 @@ def terminalize_durable_execution(execution_id, state, *, root=None, expected_pr
 
 def _durable_execution_owner_alive(record):
     import psutil
+    from .warm_stdio_daemon import WARM_OWNER_BOOT_EPSILON_S
+    if not record.get("owner_pid"):
+        return False
     try:
         process = psutil.Process(record["owner_pid"])
-        return process.create_time() == record["owner_birth"] and process.status() != psutil.STATUS_ZOMBIE
+        if record.get("owner_psutil_version") != psutil.__version__:
+            return True
+        return abs(process.create_time() - record["owner_birth"]) < WARM_OWNER_BOOT_EPSILON_S
     except psutil.NoSuchProcess:
         return False
+    except Exception:
+        return True  # A pid that cannot be verified must not be declared dead.
 
 
 @_protect_durable_execution_io
@@ -455,6 +463,7 @@ def bind_durable_execution_child(execution_id, pid):
         record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
         record["child_pid"] = pid
         record["child_birth"] = birth
+        record["child_psutil_version"] = psutil.__version__
         _write_durable_execution_state(directory, record)
 
 
@@ -471,6 +480,7 @@ def adopt_durable_execution_owner(execution_id, pid=None):
         record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
         record["owner_pid"] = owner.pid
         record["owner_birth"] = owner_birth
+        record["owner_psutil_version"] = psutil.__version__
         record["worker_pid"] = owner.pid
         record["worker_birth"] = owner_birth
         _write_durable_execution_state(directory, record)
@@ -481,7 +491,8 @@ def _durable_execution_has_live_process(record):
         return True
     if record.get("child_pid"):
         return _durable_execution_owner_alive({"owner_pid": record["child_pid"],
-                                                "owner_birth": record["child_birth"]})
+                                                "owner_birth": record.get("child_birth"),
+                                                "owner_psutil_version": record.get("child_psutil_version")})
     return False
 
 

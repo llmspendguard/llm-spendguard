@@ -81,7 +81,8 @@ def _remove_codex_worker_home(worker_home):
 def _reap_orphaned_codex_worker_homes(worker_home_root, now=None):
     """Remove stale, marked worker homes only when their pid+create-time owner is provably dead."""
     from .warm_stdio_daemon import (
-        WARM_OWNER_BOOT_ENV, WARM_OWNER_IDENTITY_DEAD, WARM_OWNER_PID_ENV, _warm_owner_identity_state,
+        WARM_OWNER_BOOT_ENV, WARM_OWNER_IDENTITY_DEAD, WARM_OWNER_PID_ENV, WARM_OWNER_PSUTIL_VERSION_ENV,
+        _warm_owner_identity_state,
     )
     root = Path(worker_home_root)
     report = {"scanned": [], "reaped": [], "preserved": [], "errors": []}
@@ -99,7 +100,8 @@ def _reap_orphaned_codex_worker_homes(worker_home_root, now=None):
         try:
             marker = json.loads(marker_path.read_text())
             owner_pid = int(marker[WARM_OWNER_PID_ENV])
-            owner_state = _warm_owner_identity_state(owner_pid, marker.get(WARM_OWNER_BOOT_ENV))
+            owner_state = _warm_owner_identity_state(owner_pid, marker.get(WARM_OWNER_BOOT_ENV),
+                                                     marker.get(WARM_OWNER_PSUTIL_VERSION_ENV))
             stale = current_time - marker_path.stat().st_mtime >= stale_age_s
             if owner_state != WARM_OWNER_IDENTITY_DEAD or not stale:
                 report["preserved"].append(str(worker_home))

@@ -253,7 +253,7 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
 
 def recover_delegate_job_execution(job_id):
     """Recover complete captured transport evidence and reconcile a dead executor."""
-    from .execution_journal import recover_durable_execution
+    from .execution_journal import _durable_execution_owner_alive, recover_durable_execution
     row = _delegate_job_row(job_id)
     if row is None:
         return {"error": "not-found", "job_id": job_id}
@@ -262,13 +262,7 @@ def recover_delegate_job_execution(job_id):
     terminal_state = reverse_states.get(recovered.get("state"))
     owner_alive = True
     if recovered.get("owner_pid"):
-        import psutil
-        try:
-            owner = psutil.Process(recovered["owner_pid"])
-            owner_alive = (owner.create_time() == recovered.get("owner_birth")
-                           and owner.status() != psutil.STATUS_ZOMBIE)
-        except psutil.NoSuchProcess:
-            owner_alive = False
+        owner_alive = _durable_execution_owner_alive(recovered)
     if (row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
             and terminal_state
             and (not owner_alive or terminal_state in (DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE))):
@@ -630,7 +624,8 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                 try:
                     execution = recover_durable_execution(row["execution_id"])
                     identity_state = _warm_owner_identity_state(
-                        execution.get("owner_pid"), execution.get("owner_birth"))
+                        execution.get("owner_pid"), execution.get("owner_birth"),
+                        execution.get("owner_psutil_version"))
                 except Exception as error:
                     report["errors"].append(f"{row['job_id']}: liveness unavailable: {error}")
                     continue
