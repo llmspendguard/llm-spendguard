@@ -4,6 +4,28 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.42] — 2026-12-02
+
+A patch release. Two correctness fixes in the money-ledger writer and in owner-liveness classification, plus the
+measured complexity baseline that records them.
+
+### ledger — bound the no-request-scope writer-lock admission, name the holder on contention (#365)
+- The money-ledger writer-lock admission path taken when a write carries **no request scope** could wait on the
+  cross-process write lease **without a deadline**; it is now bounded by the same wall-clock budget as every other
+  admission, so a wedged holder can no longer hang an un-scoped writer indefinitely.
+- A `LedgerQueryDeadline` raised under lease contention now **names the current lease holder** (via a PEP 678
+  `add_note`, read from the on-disk `*.writer.lock.holder` sidecar), at **both** raise sites — the writer thread's
+  lease poll and the caller-side `remaining_writer_deadline()` race — so a contention timeout is diagnosable instead
+  of surfacing an empty-noted deadline. The annotation is dedup-guarded (added at most once).
+
+### manage/token_operations — fix psutil create_time version-skew owner-liveness misclassification (#364)
+- Judging whether a recorded owner PID is still the same live process compared psutil `create_time`, which can
+  **skew in representation across psutil/platform versions** and misclassify a live owner as dead (or vice-versa).
+  The check is now routed through a shared, version-aware `owner_liveness` classifier applied across the
+  token_operations / platform sites that previously each resolved it independently.
+- Records the measured architectural-complexity baseline for the new `owner_liveness` module and the one-branch
+  `codex_daemon` MI delta (CC unchanged), under a reviewed justification.
+
 ## [0.16.41] — 2026-11-18
 
 A patch release. Makes per-vendor metered concurrency adaptive — discovered online instead of a flat cap — so a
