@@ -21,7 +21,6 @@ import atexit
 import os
 import hashlib
 import json
-import math
 import pathlib
 import plistlib
 import sqlite3
@@ -251,7 +250,7 @@ def _fleet_db(read_only=False):
     c.execute(f"""CREATE TABLE IF NOT EXISTS consumers(
         pid INTEGER PRIMARY KEY, version TEXT, served_sha TEXT, served_short TEXT, dirty INTEGER,
         cmdline TEXT, launchd_label TEXT, registered_ts TEXT, venv_root TEXT, python_executable TEXT,
-        pid_create_time TEXT, {CONSUMER_ROLE_COLUMN} TEXT,
+        pid_create_time TEXT, pid_psutil_version TEXT, {CONSUMER_ROLE_COLUMN} TEXT,
         {CONSUMER_SUPERVISION_MODE_COLUMN} TEXT, {CONSUMER_SUPERVISION_REF_COLUMN} TEXT)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {_INTERPRETER_REGISTRATION_TABLE}(
         python_executable TEXT PRIMARY KEY, venv_root TEXT NOT NULL, code_version TEXT,
@@ -259,7 +258,7 @@ def _fleet_db(read_only=False):
     # Existing registries predate install-refresh metadata. Keep migration additive so every consumer can continue
     # registering while a newer spendguard gradually rolls through the fleet.
     columns = {row[1] for row in c.execute("PRAGMA table_info(consumers)").fetchall()}
-    for name in ("venv_root", "python_executable", "pid_create_time", "registered_ts"):
+    for name in ("venv_root", "python_executable", "pid_create_time", "pid_psutil_version", "registered_ts"):
         if name not in columns:
             c.execute("ALTER TABLE consumers ADD COLUMN %s TEXT" % name)
     if CONSUMER_ROLE_COLUMN not in columns:
@@ -379,38 +378,18 @@ def _cmdline(pid=None):
         return ""
 
 
-def _classify_fleet_pid_identity(pid, recorded_create_time):
-    """Classify a registered (pid, create_time) without ever treating uncertainty as death."""
+def _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version=None):
+    """Classify a registered identity without treating uncertainty as death."""
+    from spendguard.manage.token_operations.owner_liveness import (
+        OWNER_LIVENESS_ALIVE, OWNER_LIVENESS_DEAD, classify_recorded_owner_liveness,
+    )
     try:
-        psutil = globals()["psutil"]
+        process_provider = globals()["psutil"]
     except KeyError:
-        try:
-            import psutil
-        except ImportError:
-            return _FLEET_PID_UNVERIFIABLE
-    from ..warm_stdio_daemon import WARM_OWNER_BOOT_EPSILON_S
-
-    try:
-        process = psutil.Process(pid)
-    except psutil.NoSuchProcess:
-        return _FLEET_PID_GONE
-    except Exception:
-        return _FLEET_PID_UNVERIFIABLE
-    if recorded_create_time is None:
-        return _FLEET_PID_UNVERIFIABLE
-    try:
-        recorded = float(recorded_create_time)
-    except (TypeError, ValueError):
-        return _FLEET_PID_UNVERIFIABLE
-    try:
-        observed = float(process.create_time())
-        if not math.isfinite(recorded) or not math.isfinite(observed):
-            return _FLEET_PID_UNVERIFIABLE
-        if abs(observed - recorded) >= WARM_OWNER_BOOT_EPSILON_S:
-            return _FLEET_PID_GONE
-    except Exception:
-        return _FLEET_PID_UNVERIFIABLE
-    return _FLEET_PID_VERIFIED_LIVE
+        import psutil as process_provider
+    verdict = classify_recorded_owner_liveness(pid, recorded_create_time, recorded_psutil_version, process_provider)
+    return {OWNER_LIVENESS_ALIVE: _FLEET_PID_VERIFIED_LIVE,
+            OWNER_LIVENESS_DEAD: _FLEET_PID_GONE}.get(verdict, _FLEET_PID_UNVERIFIABLE)
 
 
 def _resolve_current_process_supervision(supervision_mode, supervision_ref):
@@ -508,20 +487,22 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
                     import psutil
 
                 pid_create_time = repr(psutil.Process(current_pid).create_time())
+                pid_psutil_version = psutil.__version__
             except Exception:
                 pid_create_time = None
+                pid_psutil_version = None
             with closing(_fleet_db()) as c:
                 with c:
                     c.execute("INSERT OR REPLACE INTO consumers "
                               "(pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts,"
-                              f"venv_root,python_executable,pid_create_time,{CONSUMER_ROLE_COLUMN},"
+                              f"venv_root,python_executable,pid_create_time,pid_psutil_version,{CONSUMER_ROLE_COLUMN},"
                               f"{CONSUMER_SUPERVISION_MODE_COLUMN},{CONSUMER_SUPERVISION_REF_COLUMN},"
                               f"{CONSUMER_GATE_ENFORCING_COLUMN}) "
-                              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (current_pid, getattr(_version, "__version__", None), s.get("sha"), s.get("short"),
                                1 if s.get("dirty") else 0, _cmdline(), discovered_launchd_label or label, now,
                                sys.prefix, sys.executable,
-                               pid_create_time, resolved_role, supervision_mode, supervision_ref,
+                               pid_create_time, pid_psutil_version, resolved_role, supervision_mode, supervision_ref,
                                int(consumer_gate_enforcing)))
             if _consumer_deregister_hook_pid != current_pid:
                 atexit.register(_deregister_consumer_at_exit, current_pid, pid_create_time)
@@ -576,17 +557,18 @@ def running_consumers(prune=True):
             consumer_columns = {column[1] for column in c.execute("PRAGMA table_info(consumers)")}
             enforcement_expression = (CONSUMER_GATE_ENFORCING_COLUMN
                                       if CONSUMER_GATE_ENFORCING_COLUMN in consumer_columns else "NULL")
+            version_expression = "pid_psutil_version" if "pid_psutil_version" in consumer_columns else "NULL"
             rows = c.execute(
                 "SELECT pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts,"
-                f"pid_create_time,{CONSUMER_ROLE_COLUMN},{CONSUMER_SUPERVISION_MODE_COLUMN},"
+                f"pid_create_time,{version_expression},{CONSUMER_ROLE_COLUMN},{CONSUMER_SUPERVISION_MODE_COLUMN},"
                 f"{CONSUMER_SUPERVISION_REF_COLUMN},python_executable,{enforcement_expression} FROM consumers"
             ).fetchall()
             for inventory_row in rows:
                 inventory_surface = f"consumer row:{inventory_row!r}"
-                (pid, ver, sha, short, dirty, cmd, label, reg, recorded_create_time, role,
+                (pid, ver, sha, short, dirty, cmd, label, reg, recorded_create_time, recorded_psutil_version, role,
                  supervision_mode, supervision_ref, python_executable, recorded_enforcement) = inventory_row
                 inventory_surface = f"consumer pid:{pid}"
-                identity_state = _classify_fleet_pid_identity(pid, recorded_create_time)
+                identity_state = _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version)
                 if identity_state == _FLEET_PID_GONE:
                     label_loaded = (launchd_consumer_label_loaded(supervision_ref)
                                     if supervision_mode == SUPERVISION_LAUNCHD else False)
@@ -604,7 +586,7 @@ def running_consumers(prune=True):
                     "supervised" if declared_supervised else "unsupervised")
                 out.append({"pid": pid, "version": ver, "served_sha": sha, "served_short": short,
                             "dirty": bool(dirty), "cmdline": cmd, "launchd_label": label, "registered_ts": reg,
-                            "pid_create_time": recorded_create_time, "identity_verified": identity_verified,
+                            "pid_create_time": recorded_create_time, "pid_psutil_version": recorded_psutil_version, "identity_verified": identity_verified,
                             "liveness": identity_state,
                             "role": role or CONSUMER_ROLE_DAEMON, "stale": stale,
                             "supervision_mode": supervision_mode, "supervision_ref": supervision_ref,

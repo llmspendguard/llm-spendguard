@@ -194,7 +194,7 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
         pid = status.get("pid")
         if not pid or (consumer.get("pid") is not None and pid != consumer["pid"]):
             raise ValueError("live MCP responder PID does not match enumerated daemon")
-        identity = fleet._classify_fleet_pid_identity(pid, consumer.get("pid_create_time"))
+        identity = fleet._classify_fleet_pid_identity(pid, consumer.get("pid_create_time"), consumer.get("pid_psutil_version"))
         if identity != fleet._FLEET_PID_VERIFIED_LIVE:
             raise ValueError("daemon process identity cannot be proven")
         expected_version = target.get("version")

@@ -441,7 +441,7 @@ def test_distribution_sibling_cache_namespaces_preserve_live_owners():
             assert not stale.exists()
             assert current.is_dir()
             assert live.is_dir()
-            classify.assert_called_once_with(stale_owner_pid, DISTRIBUTION_SNAPSHOT_STALE_OWNER_CREATE_TIME)
+            classify.assert_called_once_with(stale_owner_pid, DISTRIBUTION_SNAPSHOT_STALE_OWNER_CREATE_TIME, None)
 
 
 def test_guard_1_unchanged_snapshot_skips_bulk_copy_and_policy_touch_rebuilds():

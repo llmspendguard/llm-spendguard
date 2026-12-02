@@ -253,7 +253,7 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
 
 def recover_delegate_job_execution(job_id):
     """Recover complete captured transport evidence and reconcile a dead executor."""
-    from .execution_journal import recover_durable_execution
+    from .execution_journal import _durable_execution_owner_alive, recover_durable_execution
     row = _delegate_job_row(job_id)
     if row is None:
         return {"error": "not-found", "job_id": job_id}
@@ -262,13 +262,7 @@ def recover_delegate_job_execution(job_id):
     terminal_state = reverse_states.get(recovered.get("state"))
     owner_alive = True
     if recovered.get("owner_pid"):
-        import psutil
-        try:
-            owner = psutil.Process(recovered["owner_pid"])
-            owner_alive = (owner.create_time() == recovered.get("owner_birth")
-                           and owner.status() != psutil.STATUS_ZOMBIE)
-        except psutil.NoSuchProcess:
-            owner_alive = False
+        owner_alive = _durable_execution_owner_alive(recovered)
     if (row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
             and terminal_state
             and (not owner_alive or terminal_state in (DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE))):
@@ -422,15 +416,22 @@ def cancel_delegate_job(job_id, force=False):
     if execution["state"] != DELEGATE_JOB_RUNNING_STATE:
         return read_delegate_job_result(job_id)
     worker_pid, worker_birth = execution.get("worker_pid"), execution.get("worker_birth")
+    worker_psutil_version = execution.get("worker_psutil_version")
     worker_process_group = None
     worker_group_proven_empty = False
     if worker_pid is not None:
         try:
+            from .owner_liveness import OWNER_LIVENESS_ALIVE, classify_recorded_owner_liveness
             worker = psutil.Process(worker_pid)
-            if worker.create_time() != worker_birth:
+            # Signal only an identity-CONFIRMED worker: a recycled pid (same-version create_time
+            # drift) or an unverifiable identity (psutil-version skew, so create_time is not
+            # comparable) must never be signalled — refusing a cancel is recoverable; killing the
+            # wrong process is not.
+            if classify_recorded_owner_liveness(
+                    worker_pid, worker_birth, worker_psutil_version, psutil) != OWNER_LIVENESS_ALIVE:
                 config.warn_once(
                     f"[spendguard] delegate cancel: refusing to signal worker {worker_pid} because its process "
-                    "identity did not match the governed worker")
+                    "identity could not be confirmed as the governed worker")
                 return {**status, "error": "delegate termination unconfirmed"}
             if worker.status() != psutil.STATUS_ZOMBIE:
                 observed_process_group = os.getpgid(worker_pid)
@@ -630,7 +631,8 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                 try:
                     execution = recover_durable_execution(row["execution_id"])
                     identity_state = _warm_owner_identity_state(
-                        execution.get("owner_pid"), execution.get("owner_birth"))
+                        execution.get("owner_pid"), execution.get("owner_birth"),
+                        execution.get("owner_psutil_version"))
                 except Exception as error:
                     report["errors"].append(f"{row['job_id']}: liveness unavailable: {error}")
                     continue

@@ -18,6 +18,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-test-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+import psutil
+
 from spendguard import warm_stdio_daemon as wd
 
 
@@ -61,6 +63,7 @@ def _marker(lane, owner_pid, boot):
     env = {wd.WARM_OWNER_LANE_ENV: lane, wd.WARM_OWNER_PID_ENV: str(owner_pid)}
     if boot is not None:
         env[wd.WARM_OWNER_BOOT_ENV] = repr(boot)
+        env[wd.WARM_OWNER_PSUTIL_VERSION_ENV] = psutil.__version__
     return env
 
 
@@ -113,6 +116,7 @@ def _install(procs, living_owners):
         return owner
 
     fake_psutil = type("_FakePsutil", (), {
+        "__version__": psutil.__version__,
         "NoSuchProcess": _FakeNoSuchProcess, "AccessDenied": _FakeAccessDenied,
         "ZombieProcess": _FakeZombieProcess,
         "process_iter": staticmethod(fake_process_iter), "Process": staticmethod(fake_process)})
@@ -173,7 +177,7 @@ def test_owner_death_is_recycle_proof_and_never_conflates_unknown_with_dead():
     try:
         # Provably dead ONLY in the two provable cases: a gone pid, or a pid recycled by a different process.
         assert wd._warm_owner_provably_dead(8001, repr(500.0)) is True             # gone pid → reap
-        assert wd._warm_owner_provably_dead(RECYCLED_PID, repr(OLD_BOOT)) is True   # pid reused (create_time differs)
+        assert wd._warm_owner_provably_dead(RECYCLED_PID, repr(OLD_BOOT), psutil.__version__) is True   # pid reused (create_time differs)
         # Not provably dead ⇒ never reaped: alive+matching, or any UNKNOWN (missing / malformed identity).
         assert wd._warm_owner_provably_dead(LIVE_OWNER_PID, repr(LIVE_OWNER_BOOT)) is False  # alive, matching identity
         assert wd._warm_owner_provably_dead(LIVE_OWNER_PID, None) is False          # pid exists, no recorded identity

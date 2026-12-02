@@ -69,6 +69,7 @@ DISTRIBUTION_PROBE_BASE_LOCK = threading.Lock()
 DISTRIBUTION_PROBE_HOME_HASH_LENGTH = 16
 DISTRIBUTION_PROBE_OWNER_PID_KEY = "owner_pid"
 DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY = "owner_create_time"
+DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY = "owner_psutil_version"
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys
 preloaded = 'spendguard' in sys.modules
 import spendguard
@@ -395,7 +396,8 @@ def sweep_distribution_probe_owner_candidates(candidates, marker):
             continue
         if owner_pid == os.getpid():
             continue
-        identity = fleet._classify_fleet_pid_identity(owner_pid, owner_create_time)
+        identity = fleet._classify_fleet_pid_identity(
+            owner_pid, owner_create_time, owner.get(DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY))
         if identity == fleet._FLEET_PID_GONE:
             shutil.rmtree(candidate, ignore_errors=True)
 
@@ -405,7 +407,8 @@ def write_distribution_probe_owner_marker(marker_path):
     owner_pid = os.getpid()
     owner_create_time = repr(fleet.psutil.Process(owner_pid).create_time())
     marker = {DISTRIBUTION_PROBE_OWNER_PID_KEY: owner_pid,
-              DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY: owner_create_time}
+              DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY: owner_create_time,
+              DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY: fleet.psutil.__version__}
     if config.update_json(marker_path, lambda _previous: marker) is None:
         raise OSError("could not persist distribution probe owner marker")
 
@@ -743,7 +746,7 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
         probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
         on_version = (candidate.get("served_sha") == target["sha"] and candidate.get("version") == target["version"]
                       and distribution_interpreter_on_target(probe, target))
-        identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time")) if candidate else None
+        identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
         healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
                        and candidate.get("gate_enforcing") is True

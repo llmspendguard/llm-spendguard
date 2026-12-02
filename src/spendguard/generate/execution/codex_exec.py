@@ -101,7 +101,13 @@ def _codex_stdio_reap_policy(env, cwd=None):
 
 
 def _captured_codex_stdio_is_reapable(proc, birth, policy):
-    """Mechanical identity, exact configured transport signature, sockets and parent guard."""
+    """Mechanical identity, exact configured transport signature, sockets and parent guard.
+
+    The create_time recycle guard needs no psutil-version stamp: `birth` was read by THIS same
+    process earlier in the same sweep, so the stamping and comparing psutil are identical and the
+    cross-version create_time skew that owner_liveness.classify_recorded_owner_liveness guards
+    against cannot arise here.
+    """
     import psutil
     signatures, ports = policy
     argv = proc.cmdline()

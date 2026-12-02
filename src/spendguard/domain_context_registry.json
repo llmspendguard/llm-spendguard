@@ -496,6 +496,7 @@
         "manage.token_operations.delegate_worker",
         "manage.token_operations.delegate_worktrees",
         "manage.token_operations.process_group_reaper",
+        "manage.token_operations.owner_liveness",
         "manage.token_operations.warm_stdio_daemon",
         "manage.token_operations.codex_daemon",
         "manage.token_operations.codex_daemon_broker",
