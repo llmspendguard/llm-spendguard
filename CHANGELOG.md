@@ -26,6 +26,14 @@ measured complexity baseline that records them.
 - Records the measured architectural-complexity baseline for the new `owner_liveness` module and the one-branch
   `codex_daemon` MI delta (CC unchanged), under a reviewed justification.
 
+### tests — make the raw-door storm COMBO test deterministic (eliminate a timing flake)
+- `test_storm_route_both_doors.py` asserted the storm coalescer bounds the realtime share and diverts the overflow to
+  batch, but the test's `FakeProvider` realtime wall drains instantly, so on a fast runner small sub-budget cohorts
+  could each ride realtime and nothing overflowed — the COMBO check (`0 < realtime < N and batch > 0`) flaked. The
+  test now holds its planner until the full concurrent fan is queued before the first cohort drains — mirroring a
+  saturated rate wall — so the split is a stable `realtime=40 batch=60` every run. The guarantee under test is
+  unchanged; only the harness timing was made deterministic.
+
 ## [0.16.41] — 2026-11-18
 
 A patch release. Makes per-vendor metered concurrency adaptive — discovered online instead of a flat cap — so a
