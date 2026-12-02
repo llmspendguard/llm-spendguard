@@ -400,6 +400,10 @@ def effective_ledger_admission_deadline(deadline_at=None):
     """Bound admission by ledger operation time while inheriting cancellation.
 
     This reads context only and takes no locks, so admission keeps its lock order.
+    The no-scope, no-deadline result stays ``None`` on purpose: ``open_ledger_connection``
+    reads ``deadline_at is None`` as the signal to join connection reclamation
+    (``gc.collect``) before refusing a full ceiling, rather than bypass it. Bounding a
+    truly unbounded acquire belongs at the acquiring call site, not here.
     """
     scope = current_ledger_request_scope()
     if scope is not None:

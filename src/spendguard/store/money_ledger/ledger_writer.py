@@ -127,16 +127,25 @@ def require_ledger_writer_request_live():
 
 @contextlib.contextmanager
 def deadline_ledger_writer_lock(lock, *, deadline_at=None):
-    """Apply the request's absolute budget to every writer-side Python lock."""
+    """Apply the request's absolute budget to every writer-side Python lock.
+
+    With no request scope (the fire-and-forget spend path) the admission funnel
+    returns no deadline, so the acquire falls back to the ledger durability budget.
+    This keeps a writer lock held across a dispatch from wedging the caller
+    indefinitely, without disturbing the connection reclamation path that reads a
+    ``None`` admission deadline as its own signal.
+    """
     from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
     from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope, resolve_effective_ledger_admission_deadline as effective_ledger_admission_deadline
     scope = current_ledger_request_scope()
     require_ledger_writer_request_live()
     deadline_at = effective_ledger_admission_deadline(deadline_at)
-    acquired = (lock.acquire() if deadline_at is None else
-                lock.acquire(timeout=max(0, deadline_at - time.monotonic())))
+    if deadline_at is None:
+        deadline_at = time.monotonic() + config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S
+    acquired = lock.acquire(timeout=max(0, deadline_at - time.monotonic()))
     if not acquired:
-        raise LedgerQueryDeadline(scope.deadline_s if scope is not None else deadline_at)
+        raise LedgerQueryDeadline(scope.deadline_s if scope is not None
+                                  else config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S)
     try:
         require_ledger_writer_request_live()
         yield
