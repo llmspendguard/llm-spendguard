@@ -95,11 +95,11 @@ def test_ephemeral_stale_consumer_is_observable_without_restart_advice():
         if ROLE_COLUMN_NAME not in columns:
             connection.execute(f"ALTER TABLE consumers ADD COLUMN {ROLE_COLUMN_NAME} {ROLE_COLUMN_TYPE}")
         connection.executemany(
-            "INSERT INTO consumers(pid,served_sha,cmdline,pid_create_time,role) VALUES(?,?,?,?,?)",
+            "INSERT INTO consumers(pid,served_sha,cmdline,pid_create_time,pid_psutil_version,role) VALUES(?,?,?,?,?,?)",
             (
-                (EPHEMERAL_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME),
+                (EPHEMERAL_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME), fleet.psutil.__version__,
                  fleet.CONSUMER_ROLE_EPHEMERAL),
-                (DAEMON_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME), fleet.CONSUMER_ROLE_DAEMON),
+                (DAEMON_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME), fleet.psutil.__version__, fleet.CONSUMER_ROLE_DAEMON),
             ),
         )
 
@@ -121,8 +121,8 @@ def test_default_role_remains_warned_for_unsupervised_stale_consumer():
     config.HOME = registry_home
     with fleet._fleet_db() as connection:
         connection.execute(
-            "INSERT OR REPLACE INTO consumers(pid,served_sha,cmdline,pid_create_time) VALUES(?,?,?,?)",
-            (DEFAULT_ROLE_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME)),
+            "INSERT OR REPLACE INTO consumers(pid,served_sha,cmdline,pid_create_time,pid_psutil_version) VALUES(?,?,?,?,?)",
+            (DEFAULT_ROLE_PID, STALE_SHA, FIXTURE_COMMAND, repr(RECORDED_CREATE_TIME), fleet.psutil.__version__),
         )
     with patch.object(fleet.psutil, "Process", lambda _pid: _RoleFixtureProcess()), \
             patch.object(release, "green_pointer", lambda: {"sha": GREEN_SHA, "short": GREEN_SHA}):
@@ -177,6 +177,8 @@ def test_consumer_role_migration_is_idempotent_and_preserves_legacy_rows():
         assert role_columns == [ROLE_COLUMN_NAME]
         assert preserved == 1
         assert migrated[LEGACY_PID][ROLE_COLUMN_NAME] == fleet.CONSUMER_ROLE_DAEMON
+        assert migrated[LEGACY_PID]["pid_psutil_version"] is None
+        assert migrated[LEGACY_PID]["liveness"] == fleet._FLEET_PID_UNVERIFIABLE
 
 
 def test_consumer_registration_installs_one_exit_hook_per_process():

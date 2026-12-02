@@ -437,19 +437,12 @@ def terminalize_durable_execution(execution_id, state, *, root=None, expected_pr
 
 
 def _durable_execution_owner_alive(record):
-    import psutil
-    from .warm_stdio_daemon import WARM_OWNER_BOOT_EPSILON_S
+    from .owner_liveness import OWNER_LIVENESS_DEAD, classify_recorded_owner_liveness
     if not record.get("owner_pid"):
         return False
-    try:
-        process = psutil.Process(record["owner_pid"])
-        if record.get("owner_psutil_version") != psutil.__version__:
-            return True
-        return abs(process.create_time() - record["owner_birth"]) < WARM_OWNER_BOOT_EPSILON_S
-    except psutil.NoSuchProcess:
-        return False
-    except Exception:
-        return True  # A pid that cannot be verified must not be declared dead.
+    return classify_recorded_owner_liveness(
+        record["owner_pid"], record.get("owner_birth"), record.get("owner_psutil_version")
+    ) != OWNER_LIVENESS_DEAD
 
 
 @_protect_durable_execution_io
@@ -483,6 +476,7 @@ def adopt_durable_execution_owner(execution_id, pid=None):
         record["owner_psutil_version"] = psutil.__version__
         record["worker_pid"] = owner.pid
         record["worker_birth"] = owner_birth
+        record["worker_psutil_version"] = psutil.__version__
         _write_durable_execution_state(directory, record)
 
 

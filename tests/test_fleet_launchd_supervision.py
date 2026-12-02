@@ -37,9 +37,9 @@ def _insert_consumer(*, mode=None, ref=None, role=fleet.CONSUMER_ROLE_DAEMON,
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         connection.execute(
             "INSERT OR REPLACE INTO consumers"
-            "(pid,served_sha,served_short,cmdline,pid_create_time,role,supervision_mode,supervision_ref) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (pid, served_sha, served_sha, "fixture", create_time, role, mode, ref),
+            "(pid,served_sha,served_short,cmdline,pid_create_time,pid_psutil_version,role,supervision_mode,supervision_ref) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, served_sha, served_sha, "fixture", create_time, fleet.psutil.__version__, role, mode, ref),
         )
 
 

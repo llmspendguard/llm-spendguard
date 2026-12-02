@@ -34,9 +34,33 @@ def test_owner_liveness_detects_same_version_recycle_and_missing_pid(monkeypatch
     assert not execution_journal._durable_execution_owner_alive({"owner_pid": pid, "owner_birth": stamped})
 
 
+
+def test_fleet_shared_owner_liveness_under_version_skew(monkeypatch):
+    from spendguard.manage.token_operations.owner_liveness import (
+        OWNER_LIVENESS_UNKNOWN, classify_recorded_owner_liveness,
+    )
+    from spendguard.platform import fleet
+
+    pid = os.getpid()
+    birth = psutil.Process(pid).create_time()
+    stamped = birth + 9.0
+    for version in (None, "different-version"):
+        assert classify_recorded_owner_liveness(pid, stamped, version) == OWNER_LIVENESS_UNKNOWN
+        assert fleet._classify_fleet_pid_identity(pid, stamped, version) == fleet._FLEET_PID_UNVERIFIABLE
+    assert fleet._classify_fleet_pid_identity(pid, stamped, psutil.__version__) == fleet._FLEET_PID_GONE
+
+    def missing_process(_pid):
+        raise psutil.NoSuchProcess(_pid)
+
+    monkeypatch.setattr(psutil, "Process", missing_process)
+    assert fleet._classify_fleet_pid_identity(pid, stamped, None) == fleet._FLEET_PID_GONE
+
 if __name__ == "__main__":
     for stamped_version in (None, "different-version"):
         with pytest.MonkeyPatch.context() as patch:
             test_owner_liveness_preserves_live_pid_under_psutil_skew(patch, stamped_version)
     with pytest.MonkeyPatch.context() as patch:
         test_owner_liveness_detects_same_version_recycle_and_missing_pid(patch)
+
+    with pytest.MonkeyPatch.context() as patch:
+        test_fleet_shared_owner_liveness_under_version_skew(patch)

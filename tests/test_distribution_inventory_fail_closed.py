@@ -120,7 +120,7 @@ def test_distribution_check_empty_registry_is_read_only():
 
 
 def test_distribution_failed_consumer_row_is_named_gap():
-    def classify_inventory_fixture_pid(pid, _created):
+    def classify_inventory_fixture_pid(pid, _created, _version):
         if pid == INVENTORY_HEALTHY_PID:
             return fleet._FLEET_PID_VERIFIED_LIVE
         raise RuntimeError("stale API row unreadable")

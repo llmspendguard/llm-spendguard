@@ -71,7 +71,6 @@ WARM_OWNER_PID_ENV = "SPENDGUARD_WARM_OWNER_PID"
 WARM_OWNER_BOOT_ENV = "SPENDGUARD_WARM_OWNER_BOOT"       # owner psutil create_time(), repr() of a float
 WARM_OWNER_PSUTIL_VERSION_ENV = "SPENDGUARD_WARM_OWNER_PSUTIL_VERSION"
 WARM_OWNER_LANE_ENV = "SPENDGUARD_WARM_LANE"             # the lane label of the server (codex / kimi / …)
-WARM_OWNER_BOOT_EPSILON_S = 0.05                         # create_time() float-formatting tolerance
 WARM_OWNER_IDENTITY_ALIVE = "alive"
 WARM_OWNER_IDENTITY_DEAD = "dead"
 WARM_OWNER_IDENTITY_UNKNOWN = "unknown"
@@ -93,25 +92,11 @@ def _warm_owner_marker_env(lane):
 
 def _warm_owner_identity_state(owner_pid, owner_boot_repr, owner_psutil_version=None):
     """Classify a recorded owner identity without ever conflating an unverifiable owner with a dead one."""
-    try:
-        owner = psutil.Process(owner_pid)
-    except psutil.NoSuchProcess:
-        return WARM_OWNER_IDENTITY_DEAD                 # the owner pid is gone → provably dead
-    except Exception:
-        return WARM_OWNER_IDENTITY_UNKNOWN              # cannot query the pid → never reap
-    if owner_boot_repr is None or owner_psutil_version != psutil.__version__:
-        return WARM_OWNER_IDENTITY_UNKNOWN              # pid exists, no identity to confirm recycling
-    try:
-        recorded_boot = float(owner_boot_repr)
-    except (TypeError, ValueError):
-        return WARM_OWNER_IDENTITY_UNKNOWN              # malformed identity → never reap
-    try:
-        recycled = abs(owner.create_time() - recorded_boot) >= WARM_OWNER_BOOT_EPSILON_S
-        return WARM_OWNER_IDENTITY_DEAD if recycled else WARM_OWNER_IDENTITY_ALIVE
-    except psutil.NoSuchProcess:
-        return WARM_OWNER_IDENTITY_DEAD
-    except Exception:
-        return WARM_OWNER_IDENTITY_UNKNOWN
+    from .owner_liveness import (OWNER_LIVENESS_ALIVE, OWNER_LIVENESS_DEAD,
+                                 classify_recorded_owner_liveness)
+    verdict = classify_recorded_owner_liveness(owner_pid, owner_boot_repr, owner_psutil_version, psutil)
+    return {OWNER_LIVENESS_ALIVE: WARM_OWNER_IDENTITY_ALIVE,
+            OWNER_LIVENESS_DEAD: WARM_OWNER_IDENTITY_DEAD}.get(verdict, WARM_OWNER_IDENTITY_UNKNOWN)
 
 
 def _warm_owner_provably_dead(owner_pid, owner_boot_repr, owner_psutil_version=None):

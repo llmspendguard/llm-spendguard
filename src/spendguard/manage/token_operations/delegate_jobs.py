@@ -416,15 +416,22 @@ def cancel_delegate_job(job_id, force=False):
     if execution["state"] != DELEGATE_JOB_RUNNING_STATE:
         return read_delegate_job_result(job_id)
     worker_pid, worker_birth = execution.get("worker_pid"), execution.get("worker_birth")
+    worker_psutil_version = execution.get("worker_psutil_version")
     worker_process_group = None
     worker_group_proven_empty = False
     if worker_pid is not None:
         try:
+            from .owner_liveness import OWNER_LIVENESS_ALIVE, classify_recorded_owner_liveness
             worker = psutil.Process(worker_pid)
-            if worker.create_time() != worker_birth:
+            # Signal only an identity-CONFIRMED worker: a recycled pid (same-version create_time
+            # drift) or an unverifiable identity (psutil-version skew, so create_time is not
+            # comparable) must never be signalled — refusing a cancel is recoverable; killing the
+            # wrong process is not.
+            if classify_recorded_owner_liveness(
+                    worker_pid, worker_birth, worker_psutil_version, psutil) != OWNER_LIVENESS_ALIVE:
                 config.warn_once(
                     f"[spendguard] delegate cancel: refusing to signal worker {worker_pid} because its process "
-                    "identity did not match the governed worker")
+                    "identity could not be confirmed as the governed worker")
                 return {**status, "error": "delegate termination unconfirmed"}
             if worker.status() != psutil.STATUS_ZOMBIE:
                 observed_process_group = os.getpgid(worker_pid)

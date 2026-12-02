@@ -6733,11 +6733,11 @@
     ],
     [
       "spendguard.platform.fleet",
-      "spendguard.manage.token_operations.token_operations_accessors"
+      "spendguard.manage.token_operations.owner_liveness"
     ],
     [
       "spendguard.platform.fleet",
-      "spendguard.manage.token_operations.warm_stdio_daemon"
+      "spendguard.manage.token_operations.token_operations_accessors"
     ],
     [
       "spendguard.platform.fleet",
@@ -7447,5 +7447,6 @@
   "reviewed_grok_subscription_lane_flat_path_alias": "2026-11-17: The grok $0 subscription lane requires its flat-path executor alias spendguard.grok_exec -> spendguard.generate.execution.grok_exec, exactly like every sibling exec module (kimi_exec, antigravity_exec, codex_exec, subscription_exec). The executor loader and tests import exec modules via the flat path, so the shim is load-bearing, not debt to pay down. Measured legacy-shim count rises 219 -> 220 by this one declared alias.",
   "reviewed_mcp_http_launchd_boundary_edges": "The CLI invokes the platform installer for its user-facing install and migration commands; the installer reads the package location to preserve editable installs, uses the established receipt executable resolver for its daemon command, and uses the existing token operations launchd GUI-domain template to target the same user domain. These are minimal dependencies on existing owners, consistent with previously recorded CLI-to-platform, platform-to-package, platform-to-analyze, and platform-to-manage edges.",
   "reviewed_setup_gate_resolver_prerequisites_boundary": "Hook generation imports the gate and its established ordered prerequisites, ledger read, cursor, budget and bulkgate, so the admission resolver is wired when CLI startup deferred initialization. These dependencies target the existing owners and preserve fail-closed enforcement.",
-  "reviewed_zcode_lane_executor_sibling_boundary_edges": "zcode_exec is a new grok-class agentic CLI executor built mirroring grok_exec. Like every sibling executor (antigravity, codex, grok, kimi, subscription), it imports store.configuration.config (lane_exec_env and the cli_resolver re-export) and manage.token_operations.execution_journal (durable-run journaling). These two cross-context non-surface edges are the established, already-recorded sibling pattern -- a new sibling joining it, not new architectural debt. The six *_exec -> store.configuration.cli_resolution edges introduced by the _bin merge were eliminated by rerouting the shared cli_resolver import through the config re-export (config.py re-exports cli_resolver, the adjudicated config.resolve_cli home), so only zcode's two sibling edges are recorded here. Measured under the 3.11 gated venv via the architecture-context-boundaries gate."
+  "reviewed_zcode_lane_executor_sibling_boundary_edges": "zcode_exec is a new grok-class agentic CLI executor built mirroring grok_exec. Like every sibling executor (antigravity, codex, grok, kimi, subscription), it imports store.configuration.config (lane_exec_env and the cli_resolver re-export) and manage.token_operations.execution_journal (durable-run journaling). These two cross-context non-surface edges are the established, already-recorded sibling pattern -- a new sibling joining it, not new architectural debt. The six *_exec -> store.configuration.cli_resolution edges introduced by the _bin merge were eliminated by rerouting the shared cli_resolver import through the config re-export (config.py re-exports cli_resolver, the adjudicated config.resolve_cli home), so only zcode's two sibling edges are recorded here. Measured under the 3.11 gated venv via the architecture-context-boundaries gate.",
+  "reviewed_owner_liveness_fleet_boundary_edge": "fleet.py imports classify_recorded_owner_liveness from manage/token_operations/owner_liveness to resolve psutil create_time skew when judging recorded owner liveness; this platform->token_operations liveness-classifier edge is deliberate and shared."
 }
