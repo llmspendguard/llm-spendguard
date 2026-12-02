@@ -14,6 +14,7 @@ and the writer lock fails fast under contention instead of waiting forever.
 """
 import datetime
 import fcntl
+import os
 import pathlib
 import sqlite3
 import tempfile
@@ -111,6 +112,9 @@ class NoScopeLedgerWriteLeaseIntegrationGuard(unittest.TestCase):
         retry_evidence = self.lease_spool.read_bytes()
         ledger_writer.run_ledger_write(lambda: None, self.lease_path)
         lock_path = pathlib.Path(str(self.lease_path) + ledger_writer.LEDGER_WRITER_LOCK_SUFFIX)
+        # The real acquire path stamped this process as the holder for a future waiter to read.
+        self.assertIn(f"pid {os.getpid()}",
+                      ledger_writer.read_ledger_writer_lock_holder(lock_path) or "")
         with lock_path.open("a") as cross_process_lease_blocker:
             fcntl.flock(cross_process_lease_blocker.fileno(), fcntl.LOCK_EX)  # hold the OS lease
             try:
@@ -125,6 +129,35 @@ class NoScopeLedgerWriteLeaseIntegrationGuard(unittest.TestCase):
                 fcntl.flock(cross_process_lease_blocker.fileno(), fcntl.LOCK_UN)
         # Fast-fail left the evidence intact for a later retry; nothing was dropped.
         self.assertEqual(self.lease_spool.read_bytes(), retry_evidence)
+
+    def test_no_scope_write_lease_contention_error_names_the_holder(self):
+        # A persistent cross-process holder (simulated: hold the flock AND stamp as a real lease does)
+        # must be NAMED in the timeout, so a wedged fleet/pytest run can see who held the ledger.
+        self.assertIsNone(ledger_read.current_ledger_request_scope())
+        ledger_deadletter.append_spend_deadletter_event(self.lease_spool, {"event": self.lease_event})
+        ledger_writer.run_ledger_write(lambda: None, self.lease_path)
+        lock_path = pathlib.Path(str(self.lease_path) + ledger_writer.LEDGER_WRITER_LOCK_SUFFIX)
+        holder_label = f"pid {os.getpid()} holding for the contention-naming guard"
+        with lock_path.open("a") as cross_process_lease_blocker:
+            fcntl.flock(cross_process_lease_blocker.fileno(), fcntl.LOCK_EX)
+            ledger_writer._ledger_writer_lock_holder_path(lock_path).write_text(holder_label)
+            try:
+                with patch.object(config, "LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S",
+                                  NO_SCOPE_LEASE_CONTENTION_BUDGET_S):
+                    with self.assertRaises(ledger_read.LedgerQueryDeadline) as caught_deadline:
+                        ledger_deadletter.drain_spend_deadletter_events((self.lease_spool,))
+            finally:
+                fcntl.flock(cross_process_lease_blocker.fileno(), fcntl.LOCK_UN)
+        contention_notes = getattr(caught_deadline.exception, "__notes__", [])
+        self.assertTrue(any(holder_label in note for note in contention_notes),
+                        f"contention deadline did not name the lock holder; notes={contention_notes}")
+
+    def test_writer_lock_holder_stamp_roundtrips(self):
+        stamp_lock_path = self.lease_path.with_suffix(".roundtrip.lock")
+        self.assertIsNone(ledger_writer.read_ledger_writer_lock_holder(stamp_lock_path))
+        ledger_writer.stamp_ledger_writer_lock_holder(stamp_lock_path)
+        self.assertIn(f"pid {os.getpid()}",
+                      ledger_writer.read_ledger_writer_lock_holder(stamp_lock_path) or "")
 
 
 if __name__ == "__main__":

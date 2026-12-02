@@ -30,7 +30,41 @@ LEDGER_WRITER_QUEUE_CAPACITY = 256
 LEDGER_WRITER_IDLE_SECONDS = 60.0
 LEDGER_WRITER_THREAD_NAME = "spendguard-ledger-writer"
 LEDGER_WRITER_LOCK_SUFFIX = ".writer.lock"
+LEDGER_WRITER_LOCK_HOLDER_SUFFIX = ".writer.lock.holder"
 LEDGER_WRITER_DEADLINE_POLL_DIVISOR = 64
+
+
+def _ledger_writer_lock_holder_path(lock_path):
+    """The diagnostic sidecar naming the process that currently holds the writer lease.
+
+    Kept separate from the flock'd lock file so stamping the holder never changes the
+    lock fd's write semantics. Best-effort only: a reader never blocks the lease on it.
+    """
+    return pathlib.Path(str(lock_path) + LEDGER_WRITER_LOCK_HOLDER_SUFFIX)
+
+
+def stamp_ledger_writer_lock_holder(lock_path):
+    """Record this process as the writer-lease holder, for a blocked waiter to read.
+
+    Diagnostic only: any failure is swallowed so lock bookkeeping never breaks a write.
+    """
+    try:
+        _ledger_writer_lock_holder_path(lock_path).write_text(
+            f"pid {os.getpid()} ({LEDGER_WRITER_THREAD_NAME})")
+    except OSError:
+        pass
+
+
+def read_ledger_writer_lock_holder(lock_path):
+    """Read the current writer-lease holder stamp, or None when it cannot be read.
+
+    Diagnostic only: a missing, empty, or unreadable stamp yields None rather than raise.
+    """
+    try:
+        holder = _ledger_writer_lock_holder_path(lock_path).read_text().strip()
+    except OSError:
+        return None
+    return holder or None
 _ledger_writer_registry = {}
 _ledger_writer_registry_lock = threading.RLock()
 _ledger_writer_local = threading.local()
@@ -328,16 +362,25 @@ class _LedgerWriteOwner:
                 lock_path.parent.mkdir(parents=True, exist_ok=True)
                 self.write_lock_handle = lock_path.open("a")
                 try:
+                    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
                     from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
                     scope = current_ledger_request_scope()
-                    while True:
-                        require_ledger_writer_request_live()
-                        try:
-                            fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            time.sleep(max(0, scope.deadline_at - time.monotonic())
-                                       / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
+                    try:
+                        while True:
+                            require_ledger_writer_request_live()
+                            try:
+                                fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                time.sleep(max(0, scope.deadline_at - time.monotonic())
+                                           / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
+                    except LedgerQueryDeadline as contended_admission:
+                        holder = read_ledger_writer_lock_holder(lock_path)
+                        if holder is not None:
+                            contended_admission.add_note(
+                                f"ledger writer lock {lock_path} still held by {holder}")
+                        raise
+                    stamp_ledger_writer_lock_holder(lock_path)
                 except BaseException:
                     self.write_lock_handle.close()
                     self.write_lock_handle = None
