@@ -155,7 +155,7 @@ def test_b2b_source_egg_metadata_keeps_install_kind():
             expected_kind = manifest.MANIFEST_EDITABLE_KIND if is_checkout else manifest.MANIFEST_WHEEL_KIND
             assert in_process["install_kind"] == expected_kind, (source_directory, in_process)
             if is_checkout:
-                assert in_process["editable_origin"] == str(project)
+                assert in_process["editable_origin"] == str(project.resolve())
 
 
 def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():
