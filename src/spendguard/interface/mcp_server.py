@@ -95,8 +95,7 @@ def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
     from spendguard.store.spend_search.ledger_read_contracts import LEDGER_EVENTS_TABLE
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
-    from spendguard.store.spend_search import ledger_read as consumer_ledger_read
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_intent_day_model_billed_split as read_intent_day_model_billed_split, resolve_read_intent_day_token_costs as read_intent_day_token_costs, resolve_read_intent_routing_calls as read_intent_routing_calls, resolve_read_intent_staged_run_evidence as read_intent_staged_run_evidence, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
     from ..ledger import USD_COLS
     operation = args.get("operation", LEDGER_READ_OPERATIONS[0])
     path = args.get("path")
@@ -110,7 +109,7 @@ def capability_ledger_read_operation(args: dict):
         if operation == "intent-staged-run-evidence":
             if not args.get("intent") or args.get("cap") is None:
                 raise ValueError("intent-staged-run-evidence requires intent and cap")
-            result = consumer_ledger_read.read_intent_staged_run_evidence(
+            result = read_intent_staged_run_evidence(
                 args["intent"], args["cap"], path=path)
             return {**result, "batch_rows": [dict(row) for row in result["batch_rows"]]}
         if not args.get("intent_prefix"):
@@ -118,14 +117,14 @@ def capability_ledger_read_operation(args: dict):
         if operation == "intent-day-token-costs":
             if not args.get("since_day"):
                 raise ValueError("intent-day-token-costs requires since_day")
-            rows = consumer_ledger_read.read_intent_day_token_costs(
+            rows = read_intent_day_token_costs(
                 args["intent_prefix"], args["since_day"], path=path)
         else:
             if not args.get("since"):
                 raise ValueError(f"{operation} requires since")
-            reader = (consumer_ledger_read.read_intent_routing_calls
+            reader = (read_intent_routing_calls
                       if operation == "intent-routing-calls"
-                      else consumer_ledger_read.read_intent_day_model_billed_split)
+                      else read_intent_day_model_billed_split)
             rows = reader(args["intent_prefix"], args["since"], path=path)
         return {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]}
     if operation == "conversation-spend-since":
