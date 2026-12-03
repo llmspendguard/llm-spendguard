@@ -15,7 +15,11 @@
             "aggregate",
             "recorded-call-total",
             "conversation-spend-since",
-            "metrics"
+            "metrics",
+            "intent-day-token-costs",
+            "intent-routing-calls",
+            "intent-day-model-billed-split",
+            "intent-staged-run-evidence"
           ]
         },
         "table": {
@@ -48,6 +52,21 @@
         },
         "path": {
           "type": "string"
+        },
+        "since_day": {
+          "type": "string"
+        },
+        "intent_prefix": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "cap": {
+          "type": "integer"
+        },
+        "allow_unsettled": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
