@@ -4,6 +4,36 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.43] — 2026-12-03
+
+A feature release. Adds the public consumer **ledger-read accessors** a wheel-pinned consumer (honestreview) needs
+so it can stop opening `spend.db` directly, exposed at CLI/API/MCP parity under the C009 capability SSOT, plus the
+reviewed architectural baselines that record them.
+
+### store/spend_search — consumer read-boundary accessors A1–A5 (#368)
+- Five public, schema-tolerant ledger reads that each run on an independent `mode=ro` WAL snapshot (so a caller never
+  manages a connection nor races the writer): `read_intent_day_token_costs` (A1, per-`(day,intent)` token+cost
+  rollup), `read_intent_routing_calls` (A2, one row per call with routing/disposition columns),
+  `read_intent_day_model_billed_split` (A3, per-`(intent,day,model)` billed-vs-free split),
+  `read_intent_staged_run_evidence` (A4, batch-jobs + realtime evidence for one intent) and
+  `read_recorded_call_total` (A5, whole-ledger `SUM(calls.cost)` with `allow_unsettled`). Every read surfaces a
+  `cost_status` (`priced` / `unknown`) rather than coercing an absent cost to a false `0`, and tolerates an older
+  ledger missing the `cost` column.
+- A4/A5 raise typed errors (`LedgerSettlementIncomplete`, `LedgerReadError`) instead of returning a silently wrong
+  number.
+
+### interface — CLI/API/MCP parity for the new reads under the C009 SSOT (#368)
+- The accessors are declared once in the capability registry and generated onto all three surfaces: the Python API,
+  the `ledger_read` CLI, and the multiplexed `spendguard_ledger_read(operation=…)` MCP tool. The generated capability
+  reference doc is regenerated to match.
+- The MCP dispatcher consumes the four new reads through the existing late-binding `resolve_*` bridge (same path as
+  its eight sibling reads), so no new cross-context import edge is introduced.
+
+### architecture — record the reviewed complexity + boundary baselines for the above (#368)
+- Records the measured architectural-complexity baseline for the MCP `ledger_read` operation dispatcher under a
+  reviewed justification, and keeps the context-boundary baseline unchanged (the bridge refactor removes the edge
+  rather than recording it).
+
 ## [0.16.42] — 2026-12-02
 
 A patch release. Two correctness fixes in the money-ledger writer and in owner-liveness classification, plus the
