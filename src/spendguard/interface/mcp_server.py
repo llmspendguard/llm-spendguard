@@ -42,7 +42,9 @@ from http import HTTPStatus
 
 PROTOCOL_VERSION = "2024-11-05"     # echoed back to the client if it names one; this is the safe default
 LEDGER_READ_OPERATIONS = ("events", "event", "calls", "count", "aggregate",
-                          "recorded-call-total", "conversation-spend-since", "metrics")
+                          "recorded-call-total", "conversation-spend-since", "metrics",
+                          "intent-day-token-costs", "intent-routing-calls",
+                          "intent-day-model-billed-split", "intent-staged-run-evidence")
 MCP_PEER_DISCONNECT_PEEK_BYTES = 1
 MCP_PEER_OBSERVER_THREAD_NAME = "spendguard-mcp-ledger-abandonment"
 JSON_RPC_ID_MEMBER = "id"
@@ -93,14 +95,38 @@ def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
     from spendguard.store.spend_search.ledger_read_contracts import LEDGER_EVENTS_TABLE
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_intent_day_model_billed_split as read_intent_day_model_billed_split, resolve_read_intent_day_token_costs as read_intent_day_token_costs, resolve_read_intent_routing_calls as read_intent_routing_calls, resolve_read_intent_staged_run_evidence as read_intent_staged_run_evidence, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
     from ..ledger import USD_COLS
     operation = args.get("operation", LEDGER_READ_OPERATIONS[0])
     path = args.get("path")
     if operation not in LEDGER_READ_OPERATIONS:
         raise ValueError(f"expected operation in {LEDGER_READ_OPERATIONS}")
     if operation == "recorded-call-total":
-        return {"recorded_call_total": read_recorded_call_total(path=path)}
+        return {"recorded_call_total": read_recorded_call_total(
+            path=path, allow_unsettled=args.get("allow_unsettled", False))}
+    if operation in ("intent-day-token-costs", "intent-routing-calls",
+                     "intent-day-model-billed-split", "intent-staged-run-evidence"):
+        if operation == "intent-staged-run-evidence":
+            if not args.get("intent") or args.get("cap") is None:
+                raise ValueError("intent-staged-run-evidence requires intent and cap")
+            result = read_intent_staged_run_evidence(
+                args["intent"], args["cap"], path=path)
+            return {**result, "batch_rows": [dict(row) for row in result["batch_rows"]]}
+        if not args.get("intent_prefix"):
+            raise ValueError(f"{operation} requires intent_prefix")
+        if operation == "intent-day-token-costs":
+            if not args.get("since_day"):
+                raise ValueError("intent-day-token-costs requires since_day")
+            rows = read_intent_day_token_costs(
+                args["intent_prefix"], args["since_day"], path=path)
+        else:
+            if not args.get("since"):
+                raise ValueError(f"{operation} requires since")
+            reader = (read_intent_routing_calls
+                      if operation == "intent-routing-calls"
+                      else read_intent_day_model_billed_split)
+            rows = reader(args["intent_prefix"], args["since"], path=path)
+        return {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]}
     if operation == "conversation-spend-since":
         if path is not None:
             raise ValueError("conversation-spend-since uses configured ledger; set SPENDGUARD_HOME instead of path")

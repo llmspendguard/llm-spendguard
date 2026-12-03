@@ -872,17 +872,20 @@ def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerRea
     return result
 
 
-def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S):
+def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S,
+                             allow_unsettled=False):
     """Return raw SUM(calls.cost), never countable billed spend or an unknown zero.
 
     Missing/unreadable/locked/corrupt ledgers and missing schema raise
     LedgerReadError. Consumers may explicitly catch that and choose zero or None.
+    By default unsettled calls raise LedgerSettlementIncomplete; allow_unsettled
+    returns the raw sum while leaving that settlement state to the consumer.
     """
     try:
         with _ledger_read_connection(path, time_budget=time_budget) as recorded_connection:
             available = {column[1] for column in recorded_connection.execute("PRAGMA table_info(calls)")}
             incomplete_totals = _read_incomplete_settlement_totals(recorded_connection)
-            if incomplete_totals["n"]:
+            if incomplete_totals["n"] and not allow_unsettled:
                 raise LedgerSettlementIncomplete(
                     incomplete_totals["n"], incomplete_totals["input_cost_floor"])
             recorded_cost_column = _prefer_nano_else_legacy_column(
@@ -894,6 +897,105 @@ def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_
     except config.LedgerConnectionLimitError as exc:
         raise LedgerReadOpenError(f"Recorded-call total connection admission refused: {exc}") from exc
     return float(recorded_total)
+
+
+INTENT_STAGED_RUN_ROW_LIMIT = 20
+INTENT_STAGED_REALTIME_KIND = "realtime"
+INTENT_ROUTING_CALL_COLUMNS = (
+    "intent", "executor", "cost", "in_tok", "out_tok", "latency", "finish", "kind",
+    "disposition", "fell_from", "redirect_reason", "requested_model", "served_model",
+    "prompt_hash", "resolved_lane",
+)
+
+
+def _consumer_calls_columns(connection):
+    """Probe the actual snapshot schema before projecting optional call measures."""
+    return {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+
+
+def _consumer_call_measure_sum(column, available, *, predicate=None):
+    if column not in available:
+        return "NULL"
+    expression = f"SUM(COALESCE({column},0))"
+    return expression if predicate is None else f"SUM(CASE WHEN {predicate} THEN {column} END)"
+
+
+def _consumer_read_rows(connection, sql, parameters):
+    cursor = connection.execute(sql, parameters)
+    columns = tuple(description[0] for description in cursor.description)
+    return tuple(LedgerReadRow(columns, tuple(row)) for row in cursor)
+
+
+def read_intent_day_token_costs(intent_prefix, since_day, path=None):
+    """Read daily intent call tokens and cost, retaining unknown measures as NULL."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        measures = {name: _consumer_call_measure_sum(column, available)
+                    for name, column in (("in_tok", "in_tok"), ("out_tok", "out_tok"),
+                                         ("cost", "cost"))}
+        measures["cost"] = "SUM(cost)" if "cost" in available else "NULL"
+        priced = "COUNT(cost)=COUNT(*)" if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT substr(ts,1,10) AS day, intent, COUNT(*) AS n,
+                   {measures['in_tok']} AS in_tok, {measures['out_tok']} AS out_tok,
+                   {measures['cost']} AS cost, {priced} AS priced, {status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ?
+            GROUP BY substr(ts,1,10), intent ORDER BY day, intent
+        """, (since_day, intent_prefix))
+
+
+def read_intent_routing_calls(intent_prefix, since, path=None):
+    """Read routing evidence for every matching call with NULL for absent columns."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        projections = ", ".join(f'{column if column in available else "NULL"} AS {column}'
+                                for column in INTENT_ROUTING_CALL_COLUMNS)
+        cost_status = "CASE WHEN cost IS NULL THEN 'unknown' ELSE 'priced' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT {projections}, {cost_status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ? ORDER BY ts, rowid
+        """, (since, intent_prefix))
+
+
+def read_intent_day_model_billed_split(intent_prefix, since, path=None):
+    """Read billed calls and zero-cost token delivery by intent, day and model."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        cost = "SUM(cost)" if "cost" in available else "NULL"
+        billed = "SUM(CASE WHEN cost>0 THEN 1 ELSE 0 END)" if "cost" in available else "NULL"
+        free_in = _consumer_call_measure_sum("in_tok", available,
+                                             predicate="cost=0") if "cost" in available else "NULL"
+        free_out = _consumer_call_measure_sum("out_tok", available,
+                                              predicate="cost=0") if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT intent, substr(ts,1,10) AS day, model, COUNT(*) AS n,
+                   {cost} AS cost, {billed} AS billed_count,
+                   {free_in} AS free_in_tok, {free_out} AS free_out_tok,
+                   {status} AS cost_status
+            FROM calls WHERE intent LIKE ? AND ts>=?
+            GROUP BY intent, substr(ts,1,10), model ORDER BY intent, day, model
+        """, (intent_prefix, since))
+
+
+def read_intent_staged_run_evidence(intent, cap, path=None):
+    """Read bounded staged batches and realtime calls for one literal intent."""
+    with _ledger_read_connection(path) as connection:
+        connection.execute("BEGIN")
+        batch_rows = _consumer_read_rows(connection, """
+            SELECT n_rows, submitted_ts FROM batch_jobs
+            WHERE intent=? AND n_rows>0 AND n_rows<=?
+            ORDER BY submitted_ts DESC LIMIT ?
+        """, (intent, cap, INTENT_STAGED_RUN_ROW_LIMIT))
+        realtime_count, realtime_last_ts = connection.execute("""
+            SELECT COUNT(*), MAX(ts) FROM calls WHERE intent=? AND kind=?
+        """, (intent, INTENT_STAGED_REALTIME_KIND)).fetchone()
+    return {"batch_rows": batch_rows, "realtime_count": realtime_count,
+            "realtime_last_ts": realtime_last_ts}
 
 
 def read_spend_since(since, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
@@ -1566,6 +1668,10 @@ _ledger_read_accessors.set_read_conversation_spend_since_resolver(lambda *a, **k
 _ledger_read_accessors.set_read_delegate_overage_evidence_resolver(lambda *a, **k: read_delegate_overage_evidence(*a, **k))
 _ledger_read_accessors.set_read_filtered_ledger_count_resolver(lambda *a, **k: read_filtered_ledger_count(*a, **k))
 _ledger_read_accessors.set_read_incomplete_call_settlements_resolver(lambda *a, **k: read_incomplete_call_settlements(*a, **k))
+_ledger_read_accessors.set_read_intent_day_model_billed_split_resolver(lambda *a, **k: read_intent_day_model_billed_split(*a, **k))
+_ledger_read_accessors.set_read_intent_day_token_costs_resolver(lambda *a, **k: read_intent_day_token_costs(*a, **k))
+_ledger_read_accessors.set_read_intent_routing_calls_resolver(lambda *a, **k: read_intent_routing_calls(*a, **k))
+_ledger_read_accessors.set_read_intent_staged_run_evidence_resolver(lambda *a, **k: read_intent_staged_run_evidence(*a, **k))
 _ledger_read_accessors.set_read_invoice_overage_months_resolver(lambda *a, **k: read_invoice_overage_months(*a, **k))
 _ledger_read_accessors.set_read_known_call_intents_resolver(lambda *a, **k: read_known_call_intents(*a, **k))
 _ledger_read_accessors.set_read_lane_cumulative_tokens_resolver(lambda *a, **k: read_lane_cumulative_tokens(*a, **k))
