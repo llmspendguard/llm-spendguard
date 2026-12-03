@@ -694,8 +694,16 @@ def run_architectural_fitness_gate(*, context, invariant):
                     configuration_path.write_text(configuration)
                     environment = os.environ.copy()
                     environment["PYTHONPATH"] = str(root / settings["source_root"]).rsplit(os.sep, 1)[0]
+                    linter_command = (
+                        "import os, sys; "
+                        "sys.path.insert(0, os.environ['PYTHONPATH']); "
+                        f"root_package = {settings['package']!r}; "
+                        "[sys.modules.pop(module_name) for module_name in tuple(sys.modules) "
+                        "if module_name == root_package or module_name.startswith(root_package + '.')]; "
+                        "from importlinter.cli import lint_imports_command; lint_imports_command()"
+                    )
                     completed = subprocess.run(
-                        [sys.executable, "-c", "from importlinter.cli import lint_imports_command; lint_imports_command()",
+                        [sys.executable, "-c", linter_command,
                          "--config", str(configuration_path), "--no-cache", "--no-logo"],
                         cwd=root, env=environment, text=True, capture_output=True, check=False,
                     )
