@@ -33,7 +33,7 @@ def record_readiness_environment(repo_root, output_directory, clean_install_repo
     surface_scripts = [script for item in readiness_items if item.id in READINESS_SURFACE_ITEMS
                        for script in item.arguments["scripts"]]
     check_commands = {
-        "ruff": [sys.executable, "-m", "ruff", "check", "src", "tests"],
+        "ruff": [sys.executable, "-m", "ruff", "check", "--no-cache", "src", "tests"],
         "offline-audit": [sys.executable, "-m", "spendguard", "audit", "--ci"],
     }
     script_checks = {

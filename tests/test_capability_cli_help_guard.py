@@ -9,7 +9,7 @@ from io import StringIO
 from spendguard import cli
 from spendguard._version import __version__ as CLI_VERSION_CONTRACT_VALUE
 from spendguard.capability_cli_help_generation import build_capability_cli_help_root
-from spendguard.capability_registry import CLI_COMMAND_BINDINGS, CLI_COMMAND_GRAMMARS
+from spendguard.capability_registry import CLI_ARGUMENT_PROJECTIONS, CLI_COMMAND_BINDINGS, CLI_COMMAND_GRAMMARS, MCP_CONTRACTS
 
 CAPABILITY_LEGACY_CLI_CONTRACT_PATH = Path(__file__).parent / 'fixtures' / 'capability_legacy_cli_contract.json'
 CAPABILITY_LEGACY_CLI_HANDLER_MODULE = (
@@ -59,6 +59,23 @@ def assert_capability_cli_help_is_complete(dispatch=cli._dispatch):
             except SystemExit as error:
                 assert error.code in (None, 0), (name, error.code)
         help_text = output.getvalue()
+        for projection in CLI_ARGUMENT_PROJECTIONS.values():
+            if name in projection.commands and projection.dynamic_attributes.get('help') != 'argparse.SUPPRESS':
+                for spelling in projection.names:
+                    if spelling.startswith('-') and spelling not in help_text:
+                        failures.append(f'{name}: missing {spelling}')
+                for choice in projection.literal_attributes.get('choices', ()):
+                    if str(choice) not in help_text:
+                        failures.append(f'{name}: missing choice {choice}')
+        if name == 'ledger-read':
+            schema = next(item.schema for item in MCP_CONTRACTS if item.name == 'spendguard_ledger_read')
+            for parameter, declaration in schema['properties'].items():
+                spelling = parameter if parameter == 'operation' else '--' + parameter.replace('_', '-')
+                if spelling not in help_text:
+                    failures.append(f'{name}: missing {spelling}')
+                for choice in declaration.get('enum', ()):
+                    if str(choice) not in help_text:
+                        failures.append(f'{name}: missing choice {choice}')
         if contract.get('takes_no_flags'):
             if 'Takes no flags.' not in help_text:
                 failures.append(f'{name}: missing explicit no-flags declaration')
@@ -70,8 +87,14 @@ def assert_capability_cli_help_is_complete(dispatch=cli._dispatch):
             for action in parser._actions:
                 if isinstance(action, argparse._SubParsersAction):
                     parsers.extend(action.choices.values())
-                elif not isinstance(action, argparse._HelpAction):
+                elif not isinstance(action, argparse._HelpAction) and action.help != argparse.SUPPRESS:
                     flags.update(action.option_strings)
+                    for spelling in action.option_strings:
+                        if spelling not in help_text:
+                            failures.append(f'{name}: missing {spelling}')
+                    for choice in action.choices or ():
+                        if str(choice) not in help_text:
+                            failures.append(f'{name}: missing choice {choice}')
         if not flags and 'Takes no flags.' in help_text:
             continue
         if not flags or not any(flag in help_text for flag in flags):

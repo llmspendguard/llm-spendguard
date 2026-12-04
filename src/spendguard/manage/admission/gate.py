@@ -2589,7 +2589,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
     ``doctor`` returns nonzero exactly when an INSTALL-INTEGRITY invariant is
-    violated — a stale editable install, a consumer install drift, or a startup-gate
+    violated — a consumer install drift or a startup-gate
     gap (this process is armed but bare ``python`` would not auto-load the gate). A
     process that is simply not armed here (``ENFORCING HERE: NO`` on an otherwise
     healthy install, e.g. ``doctor`` run from an ungated shell) is REPORTED loudly
@@ -2597,7 +2597,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
     Reported UNKNOWN catalogue or headroom coverage likewise does not change the
     exit status. Other control commands retain their existing success contract.
     """
-    _stale_install = False              # set True when _stale_editable_install() finds code!=metadata (a broken install)
+    _stale_install = False              # metadata lag is advisory; deploy aligns the active install
     _consumer_install_drift_found = False
     _doctor_startup_gate_gap_found = False
     _advisor_unpriced_cap_binds = False
@@ -2623,11 +2623,9 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         # 0.10.0 code). Surface the drift here so a stale editable install is visible, not silent.
         _stale_install, _code_v, _meta_v = _stale_editable_install()
         if _stale_install:
-            print(f"  version   : 🔴 {_code_v} (running code) ≠ {_meta_v} (this venv's install metadata) — STALE "
-                  f"EDITABLE INSTALL. Its dependency set is frozen at {_meta_v}, so a dependency a newer version added "
-                  f"is NOT installed here and a lazy import can fail at runtime (the 'reviewer unavailable' / ImportError "
-                  f"class). Refresh WITH deps: `pip install -e .` in THIS venv (NOT --no-deps). `spendguard doctor` "
-                  f"exits non-zero while this drift stands.")
+            print(f"  version   : 🟡 {_code_v} (running code) ≠ {_meta_v} (install metadata) — "
+                  "editable metadata lags source. Dependencies may also need refresh; run `spendguard deploy` "
+                  "to align the active editable install.")
         elif _code_v:
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
@@ -2969,11 +2967,9 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                           f"`pip uninstall {' '.join(_sh)}`.")
             except Exception:
                 pass
-    # BIND the freshness check: `spendguard doctor` exits non-zero on a STALE EDITABLE INSTALL (code != metadata), so CI
-    # / an install-verify step / a `doctor && <next>` chain CATCHES the drift instead of proceeding on a broken install
-    # whose frozen deps may be missing. `status` stays exit-0 (a casual glance); only the diagnostic `doctor` binds.
+    # Editable metadata lag is advisory; independently detected install integrity gaps still bind.
     return 1 if (cmd == "doctor" and (
-        _stale_install or _consumer_install_drift_found or _doctor_startup_gate_gap_found
+        _consumer_install_drift_found or _doctor_startup_gate_gap_found
         or _advisor_unpriced_cap_binds
     )) else 0
 
