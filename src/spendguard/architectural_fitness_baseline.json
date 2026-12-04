@@ -1313,7 +1313,7 @@
           },
           "src/spendguard/interface/mcp_descriptor_controls.py": {
             "max_cc": 14,
-            "mi": 42.31198012498086
+            "mi": 42.15007987505529
           },
           "src/spendguard/platform/distribution_daemon_consumers.py": {
             "max_cc": 8,
@@ -1414,7 +1414,8 @@
       "3.11"
     ],
     "reviewed_storm_realtime_wait_helper_extraction": "2026-12-04: Reviewed the complete body of manage/token_operations/storm_realtime_wait.py (await_realtime_attempt): the per-item realtime coordinator wait extracted from storm_coalescer._run_realtime_paced so the scheduling-latency starvation fix did not regress storm_coalescer MI (now 29.97 vs 29.91). One function, one loop; new file, measured not invented.",
-    "reviewed_distribution_convergence_integration_v6": "Bracket daemon descriptor sampling; extract descriptor controls, transient ledger accounting, and daemon consumer handling; add user-site convergence. Small residual MI changes reflect ledger rollup, configuration and import snapshot additions."
+    "reviewed_distribution_convergence_integration_v6": "Bracket daemon descriptor sampling; extract descriptor controls, transient ledger accounting, and daemon consumer handling; add user-site convergence. Small residual MI changes reflect ledger rollup, configuration and import snapshot additions.",
+    "reviewed_distribution_convergence_v7_resolved_ledger_paths": "v7 resolves the configured ledger path before deriving its -wal/-shm siblings in mcp_descriptor_controls.py so descriptor sampling compares real paths on both sides (symlinked tmp/ledger dirs counted 0 fds before). Adds one resolve call; max_cc unchanged at 14; MI 42.31 -> 42.15 (-0.16). Necessary correctness code, reviewed by the orchestrator 2026-12-04."
   },
   "dead_allowlist": [
     {
