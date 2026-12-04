@@ -792,8 +792,8 @@ def _consumer_install_state(python_executable, repo_root, source_version,
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "install probe failed").strip())
     details = json.loads(result.stdout)
-    module_path = pathlib.Path(details["module_path"])
-    source_root = repo_root / "src"
+    module_path = pathlib.Path(details["module_path"]).resolve()
+    source_root = (repo_root / "src").resolve()
     if not details.get("distribution_present", True):
         details["state"] = (
             "pathinjected_managed" if module_path.is_relative_to(source_root)

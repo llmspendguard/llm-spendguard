@@ -59,6 +59,8 @@ def run_doctor_residency_refusal_containment():
             with patch.object(ledger_read, "read_cc_residency_totals", side_effect=refusal), \
                     patch.object(setup, "_startup_gate_active", return_value=True), \
                     patch.object(platform_accessors, "resolve_consumer_install_drift", return_value=[]), \
+                    patch.object(platform_accessors, "resolve_enforcing_interpreter_registration_status",
+                                 return_value={"registered": True, "error": None}), \
                     patch.object(platform_accessors, "resolve_reconcile_registered_host_installations",
                                  return_value={"escapes": [], "gaps": [], "complete": True, "discovered": []}), \
                     patch("spendguard.delegate_router.delegation_doctor_line",

@@ -133,6 +133,12 @@ try:
     managed_pathinjected_state = fleet._consumer_install_state(
         pathlib.Path(sys.executable), pathlib.Path(fleet.__file__).resolve().parents[3],
         absent_distribution_details["code_version"])
+    with tempfile.TemporaryDirectory() as alias_parent:
+        checkout_alias = pathlib.Path(alias_parent) / "checkout-alias"
+        checkout_alias.symlink_to(pathlib.Path(fleet.__file__).resolve().parents[3], target_is_directory=True)
+        alias_pathinjected_state = fleet._consumer_install_state(
+            pathlib.Path(sys.executable), checkout_alias, absent_distribution_details["code_version"])
+    ck("managed source injection recognizes an aliased checkout", alias_pathinjected_state["state"] == "pathinjected_managed")
     fleet.subprocess.run = original_subprocess_run
     ck("an absent distribution imported from the managed source has its own state",
        managed_pathinjected_state["state"] == "pathinjected_managed")
