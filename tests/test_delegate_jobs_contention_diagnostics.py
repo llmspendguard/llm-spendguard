@@ -113,5 +113,35 @@ def test_delegate_writer_contention_waits_until_lock_release(tmp_path):
             blocker.close()
 
 
+def test_delegate_default_busy_timeout_allows_concurrent_writer(tmp_path):
+    database_path = tmp_path / delegate_jobs.DELEGATE_JOBS_DATABASE_FILENAME
+    with patch.object(delegate_jobs, "delegate_jobs_database_path", return_value=database_path), \
+            patch.object(delegate_jobs.config, "_cfg_get", side_effect=lambda section, key, default=None: default):
+        with delegate_jobs._open_delegate_jobs_connection() as setup:
+            setup.execute(f"CREATE TABLE {CONTENTION_TEST_TABLE_NAME}(value TEXT)")
+        blocker = sqlite3.connect(database_path, check_same_thread=False)
+        blocker.execute("BEGIN IMMEDIATE")
+        release = threading.Timer(CONTENTION_TEST_RELEASE_S, blocker.rollback)
+        release.start()
+        try:
+            with delegate_jobs._open_delegate_jobs_connection() as writer:
+                assert writer.execute("PRAGMA busy_timeout").fetchone()[0] == delegate_jobs.DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS
+                writer.execute(f"INSERT INTO {CONTENTION_TEST_TABLE_NAME} VALUES(?)", ("probe",))
+        finally:
+            release.join()
+            blocker.close()
+
+
+def test_delegate_reaper_delete_timeout_does_not_widen_writer_budget(tmp_path):
+    database_path = tmp_path / delegate_jobs.DELEGATE_JOBS_DATABASE_FILENAME
+    settings = {"enabled": True, "delete_timeout_s": CONTENTION_TEST_RELEASE_S * 2}
+    with patch.object(delegate_jobs, "delegate_jobs_database_path", return_value=database_path), \
+            patch.object(delegate_jobs.config, "codex_session_reap_settings", return_value=settings), \
+            patch.object(delegate_jobs.config, "_cfg_get", side_effect=_delegate_contention_test_settings):
+        with delegate_jobs._open_delegate_jobs_connection() as writer:
+            assert writer.execute("PRAGMA busy_timeout").fetchone()[0] == CONTENTION_TEST_TIMEOUT_MS
+
+
 if __name__ == "__main__":
-    sys.exit(run_pytest_style(globals()))
+    with patch.object(delegate_jobs.config, "codex_session_reap_settings", return_value={"enabled": False}):
+        sys.exit(run_pytest_style(globals()))

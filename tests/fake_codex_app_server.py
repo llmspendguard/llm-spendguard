@@ -36,7 +36,6 @@ def finish_turn(thread_id, turn_id, prompt):
 
 if len(sys.argv) < 2 or sys.argv[1] != "app-server":
     raise SystemExit(2)
-assert "orchestrator.mcp.enabled=false" in sys.argv
 
 for line in sys.stdin:
     message = json.loads(line)

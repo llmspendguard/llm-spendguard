@@ -219,6 +219,7 @@ def test_retention_window_is_config_driven():
 
 def test_both_job_channels_project_reclaim_deadline():
     row = {"job_id": RETENTION_TEST_JOB_ID, "execution_id": RETENTION_TEST_EXECUTION_ID,
+           "codex_thread_id": None,
            "state": delegate_jobs.DELEGATE_JOB_DONE_STATE, "result_payload": json.dumps({"status": "executed"}),
            "dirty_before": "[]", "terminal_reason": None, "error": None}
     details = {"worktree": {"reclaim_not_before": RETENTION_TEST_DEADLINE_FIELD}}

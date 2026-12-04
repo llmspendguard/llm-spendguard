@@ -49,6 +49,10 @@ CODEX_MCP_EXIT_WAIT_S = 1.0
 CODEX_ORPHAN_PARENT_PID = 1
 CODEX_CONFIG_FILENAME = "config.toml"
 CODEX_DEFAULT_HOME = "~/.codex"
+CODEX_DELEGATE_MCP_ALLOWLIST_KEY = "codex_delegate_mcp_allowlist"
+CODEX_MCP_SERVER_DISABLED_OVERRIDE = 'mcp_servers.{server}={{{transport}={value},enabled=false}}'
+CODEX_PLUGIN_CACHE_PARTS = ("plugins", "cache")
+CODEX_PLUGIN_MCP_FILENAME = ".mcp.json"
 CODEX_MCP_DEFAULT_URL_PORTS = {"http": 80, "https": 443}
 from .execution_accessors import CODEX_APP_SERVER_RATE_LIMITS_METHOD, CODEX_POOL_WORKER_PREFIX
 CODEX_EXEC_WORK_DIRECTORY_PREFIX = "spendguard-codex-"
@@ -176,9 +180,13 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         paths = execution_journal.durable_execution_payload_paths(dispatch_id) if dispatch_id else None
         stdout_target = evidence_streams.enter_context(paths["stdout"].open("ab")) if paths else subprocess.PIPE
         stderr_target = evidence_streams.enter_context(paths["stderr"].open("ab")) if paths else subprocess.PIPE
+        spawn_started = time.monotonic()
         child = evidence_streams.enter_context(subprocess.Popen(cmd, stdout=stdout_target, stderr=stderr_target, text=True,
                           env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd))
+        spawn_ms = (time.monotonic() - spawn_started) * 1000
         if dispatch_id:
+            from ...manage.token_operations.delegate_phase_evidence import write_delegate_process_phase_evidence
+            write_delegate_process_phase_evidence(paths["stdout"], {"spawn_ms": spawn_ms, "startup_scope": "cold job"})
             execution_journal.bind_durable_execution_child(dispatch_id, child.pid)
         def _capture_cold_codex_descendants(root):
             try:
@@ -212,6 +220,8 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         try:
             stdout, stderr = child.communicate(timeout=timeout)
             if paths:
+                write_delegate_process_phase_evidence(paths["stdout"], {"spawn_ms": spawn_ms,
+                    "completion_ms": (time.monotonic() - spawn_started) * 1000, "startup_scope": "cold job"})
                 for evidence in (stdout_target, stderr_target):
                     evidence.flush()
                     os.fsync(evidence.fileno())
@@ -256,8 +266,12 @@ _ABSENT_CONFIRM_TRIES = 3       # a momentarily-ABSENT auth.json (non-atomic ref
 
 def _codex_delegate_read_only_tool_approval_arguments():
     """Build per-invocation auto-approval overrides solely from the delegated MCP SSOT."""
+    from ... import config
+    allowed = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
     arguments = []
     for server, tools in CODEX_DELEGATE_REQUIRED_MCP_READ_ONLY_TOOLS.items():
+        if server not in allowed:
+            continue
         for tool in tools:
             override = CODEX_MCP_TOOL_APPROVAL_OVERRIDE_TEMPLATE.format(
                 server=server, tool=tool, mode=CODEX_DELEGATE_READ_ONLY_APPROVAL_MODE)
@@ -442,17 +456,56 @@ def _plugin_disable_flags():
 
 
 def _mcp_disable_flags():
-    """Disable MCP orchestration for a headless, one-shot `codex exec` — the OTHER half of the cold-start load the
-    plugin disable above addresses. Read-only comprehension does not need the user's configured mcp_servers,
-    while workspace-write agentic runs retain them for tools such as symgrep. MCP-enabled codex sessions
-    CONNECT to shared URL services and SPAWN configured STDIO command servers. The app-server does not reap
-    those command children when the session ends — measured 2026-10-11:
-    at --workers 4 × ~53s/call a long delegation run abandoned ~12 full 7-server sets/min (~1.5 GB/min, hundreds of
-    orphaned procs). Codex 0.160.1 gates configured servers on ONE global key; the global gate is used, NOT per-entry
-    `mcp_servers."x".enabled=false` overrides — a config layer can replace a per-entry's required transport fields and
-    make the app-server exit before the initialize handshake (the warm-daemon path proved this). The warm daemon
-    (codex_daemon) also applies this; cold read-only runs use it to avoid the same leak."""
-    return ["-c", "orchestrator.mcp.enabled=false"]
+    """Disable discovered stdio servers, retaining HTTP servers and explicitly allowed names."""
+    from ... import config
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib
+    allowlist = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
+    if not isinstance(allowlist, list) or any(not isinstance(name, str) for name in allowlist):
+        raise ValueError(f"advisor.{CODEX_DELEGATE_MCP_ALLOWLIST_KEY} must be a list of server names")
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser(CODEX_DEFAULT_HOME)
+    try:
+        with open(os.path.join(home, CODEX_CONFIG_FILENAME), "rb") as stream:
+            codex_config = tomllib.load(stream)
+    except FileNotFoundError:
+        return []
+    servers = codex_config.get("mcp_servers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("Codex mcp_servers must be a table")
+    servers = dict(servers)
+    plugins = codex_config.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise ValueError("Codex plugins must be a table")
+    for plugin_id, plugin in plugins.items():
+        if not isinstance(plugin, dict) or not plugin.get("enabled"):
+            continue
+        plugin_name, separator, marketplace = plugin_id.rpartition("@")
+        if not separator or not plugin_name or not marketplace or any(
+                part in (".", "..") or "/" in part or "\\" in part for part in (plugin_name, marketplace)):
+            raise ValueError(f"Invalid Codex plugin identifier: {plugin_id!r}")
+        plugin_root = Path(home).joinpath(*CODEX_PLUGIN_CACHE_PARTS, marketplace, plugin_name)
+        if not plugin_root.is_dir():
+            continue
+        for manifest in sorted(plugin_root.glob(f"*/{CODEX_PLUGIN_MCP_FILENAME}")):
+            with manifest.open(encoding="utf-8") as stream:
+                plugin_servers = json.load(stream).get("mcpServers", {})
+            if not isinstance(plugin_servers, dict):
+                raise ValueError(f"Codex plugin MCP servers must be a table: {manifest}")
+            for name, server in plugin_servers.items():
+                servers.setdefault(name, server)
+    flags = []
+    for name, server in servers.items():
+        if not isinstance(server, dict):
+            raise ValueError(f"Codex MCP server {name!r} must be a table")
+        if name not in allowlist and "command" in server:
+            if "." in name:
+                raise ValueError(f"Codex cannot safely override MCP server name containing a dot: {name!r}")
+            transport = "command"
+            flags.extend(("-c", CODEX_MCP_SERVER_DISABLED_OVERRIDE.format(
+                server=name, transport=transport, value=json.dumps(server[transport]))))
+    return flags
 
 
 def _daemon_enabled():
@@ -524,6 +577,8 @@ def codex_daemon_worker_home(index):
     if configured_root is None:
         configured_root = config._cfg_get("advisor", "codex_daemon_pool_home_root", None)
     root = Path(configured_root).expanduser() if configured_root else config.HOME / CODEX_POOL_DIRECTORY
+    if not root.is_absolute():
+        root = config.HOME / root
     worker_home = (root / f"{CODEX_POOL_WORKER_PREFIX}{index}").resolve()
     worker_home.mkdir(parents=True, exist_ok=True, mode=CODEX_POOL_PRIVATE_DIRECTORY_MODE)
     worker_home.chmod(CODEX_POOL_PRIVATE_DIRECTORY_MODE)
@@ -803,8 +858,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
     _eff = _codex_effort(reasoning)   # the effort ACTUALLY applied on this lane (Codex's own scale: 'minimal'→'none').
     #                                   Reported on the result so the ledger records what RAN, not the requested tier —
     #                                   letting a caller VERIFY the lane matched its metered fallback's applied reasoning.
-    # Agentic delegation needs the user's configured MCP envelope. The warm app-server deliberately disables MCP,
-    # so this one path uses documented headless approval review and leaves configured servers enabled.
+    # Workspace delegates use the CLI's reviewed approval mode.
     if sandbox == "workspace-write" and delegate_context:
         return _run_agentic_codex_exec(prompt, system=system, model=model, timeout=timeout,
                                        reasoning=reasoning, cwd=cwd)
@@ -842,7 +896,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
 
 
 def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, cwd=None):
-    """Run the delegated workspace task through cold ``codex exec`` with MCP and reviewed approvals enabled."""
+    """Run a workspace task through cold ``codex exec`` with reviewed approvals."""
     executable = _bin()
     if not executable:
         return {"error": "codex CLI unavailable for delegated workspace execution"}
@@ -875,6 +929,7 @@ def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, 
             "--cd", os.fspath(cwd), "--skip-git-repo-check",
         ]
         command.extend(_codex_delegate_read_only_tool_approval_arguments())
+        command.extend(_mcp_disable_flags())
         if model:
             command.extend(["--model", model])
         effort = _codex_effort(reasoning)
@@ -904,7 +959,7 @@ def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, 
         return {"text": answer, "in_tok": input_tokens, "out_tok": output_tokens,
                 "execution_started": True, "thread": thread_id, "transport": "codex-exec-mcp",
                 "approval_mode": CODEX_AGENTIC_APPROVAL_FLAG,
-                "required_mcp_servers": list(CODEX_DELEGATE_REQUIRED_MCP_SERVERS),
+                "required_mcp_servers": list(config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])),
                 "latency": round(time.time() - started_at, 2), "effort": effort, "error": None}
 
 

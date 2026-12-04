@@ -158,6 +158,9 @@ with tempfile.TemporaryDirectory(prefix="sg-codex-owner-plist-") as plist_root:
         first_mtime = first_path.stat().st_mtime_ns
         second_path = codex_broker_owner.install_codex_broker_owner_launchd()
     plist_document = plistlib.loads(first_bytes)
+    record_script_check(failures, "broker plist propagates configured spendguard home",
+                        plist_document.get("EnvironmentVariables", {}).get("SPENDGUARD_HOME")
+                        == str(codex_broker_owner.config.HOME))
     record_script_check(failures, "broker plist sets named fd ceiling",
                         plist_document["SoftResourceLimits"]["NumberOfFiles"]
                         == codex_broker_owner.CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT)

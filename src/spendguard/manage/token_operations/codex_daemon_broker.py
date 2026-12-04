@@ -249,7 +249,8 @@ class _CodexDaemonBroker:
                 request = _receive_frame(connection, time.monotonic() + read_timeout)
                 connection.settimeout(read_timeout)
                 method = request.get("method")
-                if request.get("version") != _PROTOCOL_VERSION or method not in ("run_warm", "read_rate_limits"):
+                if request.get("version") != _PROTOCOL_VERSION or method not in (
+                        "run_warm", "read_rate_limits", "pool_lifecycle_status"):
                     _send_frame(connection, {"version": _PROTOCOL_VERSION, "protocol_error": True})
                     return
                 kwargs = request.get("kwargs")
@@ -271,8 +272,12 @@ class _CodexDaemonBroker:
                 with _broker_request_ledger_lifetime(connection, deadline_s=ledger_lifetime_s), \
                         execution_journal.durable_execution_scope(
                             execution.get("id"), root=execution.get("root")):
-                    result = (self._local.run_warm(**kwargs) if method == "run_warm"
-                              else self._local.read_rate_limits(**kwargs))
+                    if method == "run_warm":
+                        result = self._local.run_warm(**kwargs)
+                    elif method == "read_rate_limits":
+                        result = self._local.read_rate_limits(**kwargs)
+                    else:
+                        result = self._local.pool_lifecycle_status()
                 connection.settimeout(read_timeout)
                 _send_frame(connection, {"version": _PROTOCOL_VERSION, "result": result})
             except execution_journal.DurableExecutionPersistenceError as exc:
@@ -384,6 +389,13 @@ class _CodexDaemonBroker:
             return {"rate_limits": None, "error": str(result.error)}
         return result if result is not None else {
             "rate_limits": None, "error": "codex warm-pool broker unavailable"}
+
+    def broker_pool_lifecycle_status(self):
+        """Read the current owner's bounded worker lifecycle evidence."""
+        if self._owner_pid == os.getpid():
+            return self._local.pool_lifecycle_status()
+        result = self._call_owner({}, method="pool_lifecycle_status")
+        return result if isinstance(result, dict) else {"error": "codex warm-pool broker unavailable"}
 
     def broker_ensure_running(self):
         if self._become_owner_if_available():

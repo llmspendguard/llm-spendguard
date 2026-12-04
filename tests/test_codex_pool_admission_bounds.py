@@ -14,6 +14,7 @@ from spendguard.dispatch import DispatchTimeout, _Bucket
 ADMISSION_TEST_WAIT_S = 5.0
 ADMISSION_TEST_READ_S = 0.05
 ADMISSION_TEST_TURN_S = 0.05
+ADMISSION_TEST_IDLE_S = ADMISSION_TEST_TURN_S / 2
 ADMISSION_TEST_WAITER_COUNT = 2
 ADMISSION_TEST_POOL_SIZE = 1
 ADMISSION_TEST_QUEUE_KEY = "offline-codex-admission"
@@ -207,15 +208,20 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             workers.append(worker)
             return worker
 
-        with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value={}):
+        read_admission_settings = config.codex_daemon_admission_settings
+
+        def short_idle_admission_settings():
+            return {**read_admission_settings(), "lease_idle_s": ADMISSION_TEST_IDLE_S}
+        with patch.dict(os.environ, {}, clear=True), patch.object(config_store, "_cfg", return_value={}), \
+                patch.object(config, "codex_daemon_admission_settings", side_effect=short_idle_admission_settings):
             pool = codex_daemon._CodexDaemonPool(admission_watchdog_factory, size=ADMISSION_TEST_POOL_SIZE)
             try:
                 result = pool.run_warm(ADMISSION_TEST_PROMPT, timeout=ADMISSION_TEST_TURN_S)
-                self.assertIn("backstop expired", result["error"])
+                self.assertIn("no-progress deadline expired", result["error"])
                 self.assertTrue(recovered.wait(ADMISSION_TEST_WAIT_S))
                 self.assertTrue(workers[0].shutdown.called)
                 self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT), ADMISSION_TEST_REPLY)
-                self.assertIs(workers[-1].run_warm.call_args.kwargs["recycle_on_timeout"], True)
+                self.assertIs(workers[-1].run_warm.call_args.kwargs["recycle_on_timeout"], False)
                 with patch.dict(os.environ, {"SPENDGUARD_CODEX_DAEMON_RECYCLE_ON_TIMEOUT": "false"}):
                     self.assertEqual(pool.run_warm(ADMISSION_TEST_PROMPT), ADMISSION_TEST_REPLY)
                     self.assertIs(workers[-1].run_warm.call_args.kwargs["recycle_on_timeout"], False)

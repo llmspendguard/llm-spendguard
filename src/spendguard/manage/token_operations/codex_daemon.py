@@ -16,6 +16,7 @@ warm server a POOL of independent prompts rather than one growing conversation.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import atexit
 import contextvars
+from collections import Counter, deque
 import errno
 import json
 import os
@@ -38,6 +39,7 @@ RATE_LIMITS_READ_TIMEOUT_S = float(config._cfg_get("advisor", "codex_headroom_re
 _POOL_SLOT_KEY = "codex-daemon-workers"
 _CODEX_AUTH_HTTP_STATUSES = (401, 403)
 _CODEX_AUTH_ERROR_CODES = ("unauthorized", "authenticationError", "authentication_error")
+_POOL_LIFECYCLE_LOG_CAPACITY = 256
 
 
 def codex_turn_sandbox_policy(sandbox):
@@ -149,11 +151,7 @@ def _reap_codex_orphans():
 
 
 def _mcp_disable_flags():
-    """Disable MCP orchestration for this headless app-server process — the ONE definition lives in codex_exec (so the
-    cold read-only `codex exec` path and this warm daemon share the setting to avoid orphaned MCP servers).
-    MCP-tool use in delegation is available only on the cold workspace-write path; exec's --approve-for-me
-    does not apply to this app-server. Codex 0.160.1 gates configured servers on ``orchestrator.mcp.enabled``
-    key; the global gate is used, not per-entry overrides (those can break the initialize handshake)."""
+    """Share the cold launch's discovered stdio server overrides with the warm app-server."""
     return _execution_accessors.resolve__mcp_disable_flags()
 
 
@@ -284,20 +282,11 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
 
     def run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
                  timeout=None, recycle_on_timeout=None):
-        """One delegation on the WARM server, CONCURRENCY-SAFE — many callers in flight, each waiting on its OWN
-        response by id, holding no lock. A single call that TIMES OUT fails only ITSELF (the caller falls back to
-        the metered API); only a genuinely dead pipe restarts the server, so one slow turn never sinks the others.
+        """Run a delegation over a shared app-server and settle all acquired leases.
 
-        This is the operative default-on Codex lane path: measured at ~5s warm. The >75s measurement applies only to
-        a cold one-shot ``codex exec`` process, not to a request served here. See README.md's routing cheat-sheet.
-
-        `timeout` (seconds) overrides the per-call deadline when given — a long AGENTIC repo turn needs far more than
-        a meta prompt's default; a caller that passed no timeout keeps the fixed CALL_TIMEOUT_S. `recycle_on_timeout`
-        is for a SINGLE-TENANT caller (an agentic delegation, not the concurrent meta-fan): on a timeout the turn is
-        abandoned but the app-server keeps running it, so the server can no longer be trusted idle — HARD-kill and
-        recycle it (shutdown → respawn next call) so the next delegation gets a fresh server and fails fast instead of
-        stalling behind a wedged turn. The advisor/env default enables recycling for exclusive pool leases;
-        callers sharing a raw daemon can explicitly opt out."""
+        A caller deadline ends its request. An in-flight turn is interrupted and
+        remains attached until completion; the pool watchdog handles a wedged worker.
+        """
         if recycle_on_timeout is None:
             recycle_on_timeout = config.codex_daemon_admission_settings()["recycle_on_timeout"]
         prompt = (prompt or "")
@@ -305,6 +294,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
             return {"text": None, "thread": thread, "error": f"unsupported codex sandbox {sandbox!r}"}
         self._cancel_idle_shutdown()
         evidence_execution_id = self._enter_warm_evidence_scope()
+        held_session_leases = set()
         try:
             for attempt in (1, 2):
                 if evidence_execution_id and sandbox == "workspace-write":
@@ -314,6 +304,14 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 if p is None:
                     return {"text": None, "thread": None, "error": "codex app-server would not start"}
                 if evidence_execution_id:
+                    from .delegate_phase_evidence import write_delegate_process_phase_evidence
+                    from .execution_journal import durable_execution_payload_paths
+                    spawn_ms = getattr(p, "_spendguard_spawn_ms", None)
+                    handshake_ms = getattr(p, "_spendguard_handshake_ms", None)
+                    write_delegate_process_phase_evidence(
+                        durable_execution_payload_paths(evidence_execution_id)["stdout"],
+                        {"spawn_ms": spawn_ms, "handshake_ms": handshake_ms,
+                         "startup_scope": "shared warm worker lifetime"})
                     self._reference_warm_stderr_archive(p, (evidence_execution_id,))
                     if sandbox == "workspace-write":
                         self._bind_warm_execution_process(evidence_execution_id, p.pid)
@@ -333,6 +331,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 if thread:
                     register_codex_session_lease = _execution_accessors.resolve_hold_execution_codex_session
                     register_codex_session_lease(thread, p.pid)
+                    held_session_leases.add((thread, p.pid))
                     thread_method = "thread/resume"
                     thread_params = {"threadId": thread}
                 else:
@@ -362,11 +361,6 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         return {"text": None, "thread": thread, "error": "codex app-server call failed after restart"}
                     continue
                 if msg is None:                                   # THIS call timed out; the pipe may still be alive
-                    if recycle_on_timeout:                        # single-tenant agentic delegate: a wedged turn means
-                        self.shutdown()                           # the server can't be trusted idle → HARD-kill + respawn
-                    else:
-                        config.warn_once("[spendguard] codex warm daemon: a warm call exceeded %ds — failing that ONE "
-                                         "call to the metered API (the server stays up for the others)" % eff_timeout)
                     return {"text": None, "thread": thread, "error": f"codex warm call timeout ({eff_timeout:.0f}s)",
                             "timed_out": True}
                 if msg.get("error"):
@@ -376,6 +370,7 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 register_codex_session_lease = _execution_accessors.resolve_hold_execution_codex_session
                 record_delegate_codex_thread = _execution_accessors.resolve_capture_execution_codex_thread
                 register_codex_session_lease(new_thread, p.pid)
+                held_session_leases.add((new_thread, p.pid))
                 record_delegate_codex_thread(new_thread, evidence_execution_id)
 
                 turn_params = {"threadId": new_thread, "input": [{"type": "text", "text": prompt}],
@@ -403,6 +398,20 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     if turn_msg and not turn_msg.get("__dead__") and not turn_msg.get("error"):
                         turn_waiter["turn_event"].wait(remaining_timeout())
                     completed_turn = turn_waiter["turn"]
+                    caller_timed_out = turn_msg is None or (not turn_msg.get("error") and completed_turn is None)
+                    if caller_timed_out and not turn_waiter["dead"]:
+                        if turn_msg is None:
+                            turn_waiter["event"].wait()
+                            turn_msg = turn_waiter["msg"]
+                        if turn_waiter.get("turn_id") and not turn_waiter["turn"]:
+                            try:
+                                self._write_rpc(p, {"jsonrpc": "2.0", "id": self._next_id(),
+                                                    "method": "turn/interrupt", "params": {
+                                                        "threadId": new_thread,
+                                                        "turnId": turn_waiter["turn_id"]}})
+                                turn_waiter["turn_event"].wait()
+                            except (BrokenPipeError, OSError):
+                                turn_waiter["dead"] = True
                 finally:
                     self._drop_waiter(turn_rid)
                     self._drop_turn_waiter(turn_waiter)
@@ -413,17 +422,11 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                                 "error": "codex app-server turn failed after restart"}
                     continue
                 if turn_msg is not None and turn_msg.get("error"):
-                    settle_codex_session_lease = _execution_accessors.resolve_settle_execution_codex_session
-                    settle_codex_session_lease(new_thread, p.pid)
                     return _codex_pool_error_result(turn_msg["error"], new_thread)
-                if turn_msg is None or completed_turn is None:
-                    if recycle_on_timeout:                        # the turn wedged (pipe alive, no completion) → recycle
-                        self.shutdown()                           # so the NEXT delegation gets a fresh server, not a stall
+                if caller_timed_out:
                     return {"text": None, "thread": new_thread,
                             "error": f"codex warm call timeout ({eff_timeout:.0f}s)", "timed_out": True}
                 status = completed_turn.get("status")
-                settle_codex_session_lease = _execution_accessors.resolve_settle_execution_codex_session
-                settle_codex_session_lease(new_thread, p.pid)
                 if status != "completed":
                     error = completed_turn.get("error") or f"codex turn {status or 'failed'}"
                     return _codex_pool_error_result(error, new_thread, tool_error=True)
@@ -433,9 +436,13 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                         "error": None if text else "empty codex reply"}
         finally:
             try:
-                self._leave_warm_evidence_scope(evidence_execution_id)
+                for leased_thread, leased_pid in held_session_leases:
+                    _execution_accessors.resolve_settle_execution_codex_session(leased_thread, leased_pid)
             finally:
-                self._schedule_idle_shutdown()
+                try:
+                    self._leave_warm_evidence_scope(evidence_execution_id)
+                finally:
+                    self._schedule_idle_shutdown()
 
 
 # ── ONE host-broker facade per process.  Its owner proxies into the existing private-stdio daemon; clients attach
@@ -471,6 +478,39 @@ class _CodexDaemonPool:
         self._pool_recoveries = set()
         self._pool_degraded = {}
         self._pool_restart_requested = threading.Event()
+        self._pool_lifecycle_events = deque(maxlen=_POOL_LIFECYCLE_LOG_CAPACITY)
+        self._pool_lifecycle_counts = Counter()
+        self._pool_retirement_reasons = Counter()
+        self._pool_leases = {}
+        self._pool_worker_started = {}
+        self._pool_last_errors = {}
+
+    def _pool_record_lifecycle(self, event, reason, worker):
+        with self._pool_lock:
+            self._pool_lifecycle_events.append({"timestamp": time.time(), "event": event,
+                                                "reason": reason, "worker": id(worker)})
+            self._pool_lifecycle_counts[event] += 1
+            if event == "retire":
+                self._pool_retirement_reasons[reason] += 1
+            if event == "spawn":
+                self._pool_worker_started[id(worker)] = time.time()
+
+    def pool_lifecycle_status(self):
+        """Return bounded lifecycle evidence and lifetime event counts."""
+        with self._pool_lock:
+            now = time.time()
+            workers = []
+            for index, worker in enumerate(self._workers):
+                worker_id = id(worker)
+                started = self._pool_worker_started.get(worker_id)
+                lease = self._pool_leases.get(worker_id)
+                workers.append({"worker": worker_id, "slot": index,
+                                "state": "leased" if lease else ("idle" if worker in self._idle_workers else "recovering"),
+                                "lease_holder": lease, "age_s": now - started if started is not None else None,
+                                "last_error": self._pool_last_errors.get(worker_id) or self._pool_degraded.get(index)})
+            return {"workers": workers, "counts": dict(self._pool_lifecycle_counts),
+                    "events": list(self._pool_lifecycle_events),
+                    "retirements_by_reason": dict(self._pool_retirement_reasons)}
 
     def _configure_pool_worker(self, index, worker, isolate_homes):
         worker._keep_warm = True
@@ -497,7 +537,10 @@ class _CodexDaemonPool:
 
         def warm_pool_child(index, worker):
             try:
+                already_running = worker.running()
                 results[index] = worker.ensure_running()
+                if results[index] is not None and not already_running:
+                    self._pool_record_lifecycle("spawn", "initial warmup", worker)
             except Exception as exc:
                 config.warn_once(f"[spendguard] codex pool startup: {exc}")
 
@@ -521,9 +564,11 @@ class _CodexDaemonPool:
             # servers too), so the leak can never accumulate between restarts — the active reaper the user asked for.
             _reap_codex_orphans()
             from .warm_stdio_daemon import _warm_owner_identity_state, WARM_OWNER_IDENTITY_DEAD
-            _execution_accessors.resolve_reap_execution_codex_sessions(
+            reap_report = _execution_accessors.resolve_reap_execution_codex_sessions(
                 executable=_execution_accessors.resolve__bin(), owner_identity_state=_warm_owner_identity_state,
                 dead_identity=WARM_OWNER_IDENTITY_DEAD)
+            for error in reap_report.get("errors", []):
+                self._pool_record_lifecycle("reaper_error", str(error), self)
             # Idle health work leases through the same bucket. Agentic leases have an independent
             # deadline in pool_run_warm, so even an invocation that never returns is reclaimed.
             from .dispatch import DispatchTimeout
@@ -552,6 +597,7 @@ class _CodexDaemonPool:
 
     def _pool_checkin_worker(self, worker):
         with self._pool_lock:
+            self._pool_leases.pop(id(worker), None)
             self._idle_workers.append(worker)
             self._pool_lock.notify_all()
         self._slots.release()
@@ -583,6 +629,7 @@ class _CodexDaemonPool:
                     if not reaped:
                         if retire:
                             worker._retired_from_pool = True
+                            self._pool_record_lifecycle("retire", "lease no progress", worker)
                         worker.shutdown()
                         reaped = True
                     if retire:
@@ -591,10 +638,14 @@ class _CodexDaemonPool:
                         self._remove_pool_worker_home(worker)
                         self._configure_pool_worker(slot_index, replacement, settings["isolate_homes"])
                         with self._pool_lock:
+                            lease = self._pool_leases.pop(id(worker), None)
+                            if lease is not None:
+                                self._pool_leases[id(replacement)] = lease
                             self._workers[slot_index] = replacement
                         worker = replacement
                         retire = False
                     if worker.ensure_running() is not None:
+                        self._pool_record_lifecycle("spawn", "worker recovery", worker)
                         with self._pool_lock:
                             self._pool_degraded.pop(slot_index, None)
                         break
@@ -643,7 +694,7 @@ class _CodexDaemonPool:
         attempted_workers = set()
         for _ in range(self._size):
             result = None
-            recycle = retry_auth = retire = False
+            recycle = retry_auth = retire = transferred = False
             try:
                 self._slots.acquire(max(0, deadline - time.monotonic()))
             except DispatchTimeout as exc:
@@ -658,12 +709,14 @@ class _CodexDaemonPool:
                 worker = next(candidate for candidate in self._idle_workers
                               if id(candidate) not in attempted_workers)
                 self._idle_workers.remove(worker)
+                self._pool_leases[id(worker)] = {"pid": os.getpid(), "thread": threading.get_ident(),
+                                                  "started_at": time.time()}
                 attempted_workers.add(id(worker))
             try:
                 if self._size > 1 and time.monotonic() >= deadline:
                     return {"text": None, "thread": kwargs.get("thread"), "error": "codex pool checkout timeout"}
-                call_kwargs = kwargs if self._size == 1 else {
-                    **kwargs, "timeout": max(0, deadline - time.monotonic())}
+                call_kwargs = kwargs if not kwargs.get("recycle_on_timeout") and self._size == 1 else {
+                    **kwargs, "recycle_on_timeout": False, "timeout": max(0, deadline - time.monotonic())}
                 if kwargs.get("recycle_on_timeout"):
                     completed = threading.Event()
                     outcome = {}
@@ -690,9 +743,12 @@ class _CodexDaemonPool:
                             remaining_s = deadline - time.monotonic()
                             if remaining_s <= 0:
                                 lease_reads.cancel_ledger_request()
-                                retire = True
+                                transferred = True
+                                threading.Thread(target=self._pool_finish_expired_lease,
+                                                 args=(worker, completed, admission_settings["lease_idle_s"]),
+                                                 daemon=True).start()
                                 result = {"text": None, "thread": kwargs.get("thread"),
-                                          "error": "codex lease absolute backstop expired", "timed_out": True}
+                                          "error": "codex caller deadline expired", "timed_out": True}
                                 break
                             completed.wait(min(admission_settings["lease_idle_s"], remaining_s))
                             if completed.is_set():
@@ -703,12 +759,6 @@ class _CodexDaemonPool:
                                 result = {"text": None, "thread": kwargs.get("thread"),
                                           "error": "codex lease no-progress deadline expired", "timed_out": True}
                                 break
-                            if time.monotonic() >= deadline:
-                                lease_reads.cancel_ledger_request()
-                                retire = True
-                                result = {"text": None, "thread": kwargs.get("thread"),
-                                          "error": "codex lease absolute backstop expired", "timed_out": True}
-                                break
                         if result is not None:
                             pass
                         elif "exception" in outcome:
@@ -718,14 +768,19 @@ class _CodexDaemonPool:
                 else:
                     # Named gap: the opt-out synchronous path has no heartbeat-based lease recovery.
                     result = worker.run_warm(**call_kwargs)
-                recycle = bool(result.get("error"))
+                if result.get("error"):
+                    with self._pool_lock:
+                        self._pool_last_errors[id(worker)] = result["error"]
                 retry_auth = bool(result.get("auth_error"))
+                recycle = retire or retry_auth or (hasattr(worker, "running") and not worker.running())
             except BaseException:
                 recycle = True
                 raise
             finally:
                 # Recovery retains this lease, but never delays the response or healthy-child failover.
-                if recycle:
+                if transferred:
+                    pass
+                elif recycle:
                     try:
                         self._pool_start_recovery(worker, retire)
                     except BaseException:
@@ -738,6 +793,17 @@ class _CodexDaemonPool:
         if result is not None and ("auth_error" in result or "timed_out" in result):
             result = {key: value for key, value in result.items() if key not in ("auth_error", "timed_out")}
         return result
+
+    def _pool_finish_expired_lease(self, worker, completed, idle_s):
+        """Retain the exclusive slot until the timed-out call returns or stops progressing."""
+        while not completed.wait(idle_s):
+            if worker.seconds_since_last_activity() >= idle_s:
+                self._pool_start_recovery(worker, retire=True)
+                return
+        if hasattr(worker, "running") and not worker.running():
+            self._pool_start_recovery(worker)
+        else:
+            self._pool_checkin_worker(worker)
 
     def read_pool_rate_limits(self, timeout=None):
         """Lease one warm worker for a bounded control-surface read."""
@@ -776,6 +842,8 @@ class _CodexDaemonPool:
     def pool_shutdown(self):
         self._pool_stopping.set()
         for worker in self._workers:
+            if worker.running():
+                self._pool_record_lifecycle("retire", "pool shutdown", worker)
             worker.shutdown()
             self._remove_pool_worker_home(worker)
 
@@ -792,6 +860,7 @@ _LOCAL_DAEMON = _CodexDaemonPool(_CodexDaemon)
 _DAEMON = _CodexDaemonBroker(_LOCAL_DAEMON)
 run_warm = _DAEMON.broker_run_warm      # existing lane/callers' API (codex_exec.run_prompt → codex_daemon.run_warm)
 read_rate_limits = _DAEMON.broker_read_rate_limits
+pool_lifecycle_status = _DAEMON.broker_pool_lifecycle_status
 ensure_running = _DAEMON.broker_ensure_running
 running = _DAEMON.broker_running
 shutdown = _DAEMON.broker_shutdown
@@ -813,3 +882,8 @@ _token_operations_accessors.set_read_rate_limits_resolver(read_rate_limits)
 _token_operations_accessors.set_run_warm_resolver(run_warm)
 _token_operations_accessors.set_RATE_LIMITS_READ_TIMEOUT_S_resolver(lambda: RATE_LIMITS_READ_TIMEOUT_S)
 _token_operations_accessors.set_run_dedicated_codex_broker_owner_resolver(lambda *a, **k: run_dedicated_codex_broker_owner(*a, **k))
+
+
+def read_codex_pool_status():
+    """Read the broker owner's workers, leases and bounded lifecycle evidence."""
+    return pool_lifecycle_status()

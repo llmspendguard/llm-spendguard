@@ -158,7 +158,7 @@ def test_pool_parallel_turns_use_distinct_children_with_real_overlap():
         pool.shutdown()
 
 
-def test_pool_wedged_child_recycles_without_touching_other_children():
+def test_pool_responsive_deadline_preserves_all_children():
     entered = threading.Event()
     release_timeout = threading.Event()
     workers = []
@@ -185,7 +185,7 @@ def test_pool_wedged_child_recycles_without_touching_other_children():
             release_timeout.set()
             wedged.result(timeout=POOL_EVENT_TIMEOUT_S)
         _pool_guard_wait_recovery(pool)
-        assert workers[0].shutdown.called
+        assert not workers[0].shutdown.called
         assert all(not worker.shutdown.called for worker in workers[1:POOL_GUARD_SIZE])
         assert pool.run_warm(prompt=POOL_TEST_PROMPT) == POOL_SUCCESS_REPLY
     finally:
@@ -482,13 +482,15 @@ def _pool_chaos_exercise_wedge(wedge_mode):
             try:
                 transport._write_rpc(process, {"payload": POOL_TEST_PROMPT})
             except OSError:
-                pass
+                release.wait()
         else:
             release.wait()
         return {"text": None, "thread": None, "error": "fixture wedge released"}
 
     def pool_chaos_child_factory():
         child = _pool_guard_fake_child(pool_chaos_stuck_turn if not children else pool_chaos_healthy_turn)
+        if not children:
+            child.seconds_since_last_activity = lambda: POOL_CHAOS_TURN_BUDGET_S
         if len(children) >= POOL_GUARD_SIZE:
             child.ensure_running.side_effect = [None, object()]
         children.append(child)
@@ -497,6 +499,7 @@ def _pool_chaos_exercise_wedge(wedge_mode):
     settings = config.codex_daemon_pool_settings()
     settings["health_interval_s"] = POOL_CHAOS_RETRY_BUDGET_S
     settings["respawn_backoff_s"] = POOL_CHAOS_RETRY_BUDGET_S
+    admission = {**config.codex_daemon_admission_settings(), "lease_idle_s": POOL_CHAOS_WRITE_BUDGET_S}
     original_get = config._cfg_get
 
     def pool_chaos_config(section, key, default=None):
@@ -506,7 +509,8 @@ def _pool_chaos_exercise_wedge(wedge_mode):
 
     with tempfile.TemporaryDirectory(prefix=POOL_CHAOS_TEMP_PREFIX, dir=tempfile.gettempdir()) as temporary, patch.object(
             config, "_cfg_get", side_effect=pool_chaos_config), patch.object(
-            config, "codex_daemon_pool_settings", return_value=settings), patch(
+            config, "codex_daemon_pool_settings", return_value=settings), patch.object(
+            config, "codex_daemon_admission_settings", return_value=admission), patch(
             "spendguard.codex_daemon_broker._socket_path",
             return_value=pathlib.Path(temporary) / POOL_CHAOS_SOCKET_FILENAME):
         pool = codex_daemon._CodexDaemonPool(pool_chaos_child_factory, size=POOL_GUARD_SIZE)
@@ -575,7 +579,7 @@ if __name__ == "__main__":
             test_pool_shutdown_removes_isolated_worker_home,
             test_worker_home_reaper_preserves_live_owner_and_removes_dead_owner,
             test_pool_parallel_turns_use_distinct_children_with_real_overlap,
-            test_pool_wedged_child_recycles_without_touching_other_children,
+            test_pool_responsive_deadline_preserves_all_children,
             test_pool_auth_error_recycles_child_and_fails_over_to_healthy_child,
             test_pool_size_one_preserves_single_child_result_and_arguments_exactly,
             test_pool_shared_and_isolated_homes_preserve_environment_and_private_copies,

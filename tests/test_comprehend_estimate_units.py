@@ -17,3 +17,16 @@ def test_comprehend_estimate_uses_same_workload_units_across_models(monkeypatch)
         assert estimate["out_tok_per_task"] == 37
         assert estimate["in_tok"] == len("complete prompt")
     assert [row[1:] for row in observed] == [(len("complete prompt"), 37)] * 2
+
+
+def run_comprehend_estimate_units_cases():
+    import tempfile
+    from pytest import MonkeyPatch
+
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_comprehend_estimate_uses_same_workload_units_across_models(monkeypatch)
+    print("PASS: test_comprehend_estimate_uses_same_workload_units_across_models")
+
+
+if __name__ == "__main__":
+    run_comprehend_estimate_units_cases()
