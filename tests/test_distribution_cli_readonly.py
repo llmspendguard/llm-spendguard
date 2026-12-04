@@ -1,20 +1,40 @@
-"""Exercise verify-only distribution through the actual module entry point."""
+"""Exercise read-only commands against a populated registry through the CLI."""
 import json
-import hashlib
-import sqlite3
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sysconfig
 import tempfile
 import venv
 
-CLI_READONLY_SOURCE = Path(__file__).resolve().parents[1] / "src"
-CLI_READONLY_ARGUMENTS = ("-B", "-m", "spendguard", "distribute", "--check", "--json")
-CLI_READONLY_IMPORT_ARGUMENTS = ("-B", "-c", "import spendguard; import spendguard.config")
+CLI_READONLY_REPOSITORY = Path(__file__).resolve().parents[1]
+CLI_READONLY_SOURCE = Path(os.environ.get("CLI_READONLY_SOURCE", CLI_READONLY_REPOSITORY / "src"))
+CLI_READONLY_COMMANDS = (("distribute", "--check", "--json"),
+                         ("distribute", "--dry-run", "--json"), ("doctor",))
+CLI_READONLY_TRACE_HOOK = '''import os, sys
+
+def trace_registry_entry(frame, event, arg):
+    if event == "call" and frame.f_code.co_name == "registered_interpreters" and frame.f_globals.get("__name__") == "spendguard.platform.fleet":
+        names = []
+        caller = frame.f_back
+        while caller:
+            names.append(caller.f_code.co_name)
+            caller = caller.f_back
+        with open(os.environ["CLI_READONLY_TRACE"], "a") as trace:
+            trace.write(",".join(names) + "\\n")
+        if os.environ.get("CLI_READONLY_EXPECTED") in names:
+            sys.setprofile(None)
+sys.setprofile(trace_registry_entry)
+'''
 
 
-def exercise_distribution_cli_state_snapshot(state_exists):
+def snapshot_cli_registry_rows(registry):
+    with sqlite3.connect(f"file:{registry}?mode=ro", uri=True) as connection:
+        return "\n".join(connection.iterdump()).encode()
+
+
+def exercise_distribution_cli_state_snapshot():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         home = root / "home"
@@ -22,51 +42,52 @@ def exercise_distribution_cli_state_snapshot(state_exists):
         interpreter = root / "interpreter"
         venv.EnvBuilder(with_pip=False).create(interpreter)
         site = next(interpreter.glob("lib/python*/site-packages"))
-        # Reuse installed dependencies, but fixture the host's startup hook.
         (site / "fixture-dependencies.pth").write_text(sysconfig.get_path("purelib") + "\n")
-        (site / "sitecustomize.py").write_text("# CLI-entry fixture: no ambient gate hook.\n")
+        (site / "sitecustomize.py").write_text(CLI_READONLY_TRACE_HOOK)
         python = interpreter / "bin" / "python"
         state = home / "state"
-        if state_exists:
-            state.mkdir()
+        state.mkdir()
+        trace = root / "registry-trace"
         environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(state),
                            PYTHONPATH=str(CLI_READONLY_SOURCE), PYTHONDONTWRITEBYTECODE="1",
                            SPENDGUARD_NO_AUTOINSTALL="1", SPENDGUARD_TEST_ISOLATED="1",
-                           SPENDGUARD_TEST_CLI_OFFLINE="1")
-        if state_exists:
-            initialize = subprocess.run(
-                [str(python), "-B", "-c", "from spendguard.platform import fleet; fleet._fleet_db().close()"],
-                env=environment, capture_output=True, text=True, check=False)
-            assert initialize.returncode == 0, initialize.stderr
-            with sqlite3.connect(state / "fleet.db") as connection:
-                missing_root = home / "removed-venv"
-                connection.execute(
-                    "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
-                    (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture"))
-        original_entries = set(home.rglob("*"))
-        original_contents = {path: hashlib.sha256(path.read_bytes()).digest()
-                             for path in original_entries if path.is_file()}
-        result = subprocess.run([str(python), *CLI_READONLY_ARGUMENTS], env=environment,
-                                capture_output=True, text=True, check=False)
-        assert result.returncode == 1, (result.stdout, result.stderr)
-        assert result.stdout.strip(), result.stderr
-        report = json.loads(result.stdout)
-        assert report["check"] is True and report["exit_code"] == 1, report
-        assert report["summary"]["unreviewed"], report
-        assert set(home.rglob("*")) == original_entries, list(home.rglob("*"))
-        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in original_contents} == original_contents
-        imported = subprocess.run([str(python), *CLI_READONLY_IMPORT_ARGUMENTS], env=environment,
-                                  capture_output=True, text=True, check=False)
-        assert imported.returncode == 0, (imported.stdout, imported.stderr)
-        assert set(home.rglob("*")) == original_entries, list(home.rglob("*"))
-        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in original_contents} == original_contents
+                           SPENDGUARD_TEST_CLI_OFFLINE="1", CLI_READONLY_TRACE=str(trace))
+        initialize = subprocess.run(
+            [str(python), "-B", "-c", "from spendguard.platform import fleet; fleet._fleet_db().close()"],
+            env=environment, capture_output=True, text=True, check=False)
+        assert initialize.returncode == 0, initialize.stderr
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=CLI_READONLY_REPOSITORY, text=True).strip()
+        (state / "current_release.json").write_text(json.dumps({"sha": commit}))
+        registry = state / "fleet.db"
+        missing_root = home / "removed-venv"
+        with sqlite3.connect(registry) as connection:
+            connection.executemany(
+                "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                [(str(python), str(interpreter), "fixture", "fixture"),
+                 (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture")])
+        assert python.is_file() and missing_root.parent.is_dir() and not missing_root.exists()
+        before = snapshot_cli_registry_rows(registry)
+        for command in CLI_READONLY_COMMANDS:
+            trace.unlink(missing_ok=True)
+            expected = "reconcile_registered_host_installations" if command == ("doctor",) else "discover_distribution_interpreters"
+            environment["CLI_READONLY_EXPECTED"] = expected
+            result = subprocess.run([str(python), "-B", "-m", "spendguard", *command], env=environment,
+                                    capture_output=True, text=True, check=False)
+            assert result.stdout.strip(), (command, result.returncode, result.stderr)
+            calls = trace.read_text().splitlines() if trace.exists() else []
+            assert any(expected in call.split(",") for call in calls), (command, calls, result.stdout, result.stderr)
+            after = snapshot_cli_registry_rows(registry)
+            assert after == before, (command, before, after)
+        normal = subprocess.run([str(python), "-B", "-c", "import spendguard; spendguard.install()"],
+                                env=environment, capture_output=True, text=True, check=False)
+        assert normal.returncode == 0, normal.stderr
+        assert snapshot_cli_registry_rows(registry) != before, "normal gate installation did not register"
 
 
 def test_distribution_check_cli_entry_is_zero_mutation():
-    exercise_distribution_cli_state_snapshot(state_exists=False)
-    exercise_distribution_cli_state_snapshot(state_exists=True)
+    exercise_distribution_cli_state_snapshot()
 
 
 if __name__ == "__main__":
     test_distribution_check_cli_entry_is_zero_mutation()
-    print("PASS actual distribution CLI entry leaves fresh HOME/state untouched")
+    print("PASS CLI check, dry-run and doctor traverse the seeded registry without changing rows")

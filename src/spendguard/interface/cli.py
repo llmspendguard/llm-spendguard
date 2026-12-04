@@ -414,12 +414,15 @@ def _dispatch(argv=None):
 
         print(render_capability_cli_help(cmd), end="")
         return 0
-    # Verify-only distribution must reach attestation before gate hydration: even
+    # Read-only commands must reach inspection before gate hydration: even
     # gate installation registers this process in the persistent fleet database.
     if cmd == "distribute":
         from ..distribution import distribute_command, parse_distribution_cli_arguments
-        if parse_distribution_cli_arguments(rest).check:
+        distribution_args = parse_distribution_cli_arguments(rest)
+        if distribution_args.check or distribution_args.dry_run:
             return distribute_command(rest)
+    if cmd == "doctor":
+        return cli_core_status(rest, cmd, argv)
     from .. import _load_public_api_and_install_gate
     _load_public_api_and_install_gate()
     # ensure the gate is installed for this process so the advisor's OWN LLM calls (optimize/experiment/

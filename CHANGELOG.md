@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Keep doctor and distribution dry runs from registering their own interpreter in the fleet registry.
+
 - MCP ledger descriptor health now reports connection-bound open-time provenance, including SQLite-retained shared handles, and rejects unowned DB-family handles.
 
 - Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
