@@ -1,0 +1,68 @@
+"""Lane orphan decisions require recorded ownership or declared workdir provenance."""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import psutil
+
+from spendguard.generate.execution.kimi_exec import KIMI_WORK_DIRECTORY_PREFIX
+from spendguard.manage.token_operations import lane_orphan_provenance
+from spendguard.manage.token_operations.lane_orphan_provenance import classify_lane_orphan_provenance
+from spendguard.manage.token_operations.process_group_reaper import LANE_OWNER_MARKER_ENV, run_owned_lane_subprocess
+
+TEST_ROOT = 73001
+TEST_INIT = 1
+
+
+def test_lane_marker_from_dead_owner_identifies_leak():
+    marker = json.dumps({"pid": TEST_ROOT, "create_time": 1, "psutil_version": psutil.__version__})
+    rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
+    original = lane_orphan_provenance.classify_recorded_owner_liveness
+    try:
+        lane_orphan_provenance.classify_recorded_owner_liveness = lambda *_: "dead"
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (marker, None))[0] == "LEAKED"
+    finally:
+        lane_orphan_provenance.classify_recorded_owner_liveness = original
+    assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None))[0] == "UNDETERMINED"
+    assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT},
+                                           lambda _: (None, os.path.join(tempfile.gettempdir(), f"{KIMI_WORK_DIRECTORY_PREFIX}fixture")))[0] == "LEAKED"
+
+
+def test_unattributable_lane_inspection_is_undetermined():
+    rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
+    with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None):
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: ("invalid JSON", None))[0] == "UNDETERMINED"
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None))[0] == "UNDETERMINED"
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT},
+            lambda _: (_ for _ in ()).throw(psutil.AccessDenied(TEST_ROOT)))[0] == "UNDETERMINED"
+
+
+def test_gone_lane_group_record_is_removed():
+    from spendguard import config
+    with tempfile.TemporaryDirectory() as temporary, patch.object(config, "HOME", Path(temporary)):
+        directory = Path(temporary) / lane_orphan_provenance.LANE_PROVENANCE_DIRECTORY
+        directory.mkdir()
+        record = directory / f"{TEST_ROOT}.json"
+        record.write_text(json.dumps({"pgid": TEST_ROOT, "root_pid": TEST_ROOT}))
+        lane_orphan_provenance.sweep_stale_lane_group_records({})
+        assert not record.exists()
+
+
+def test_lane_runner_sets_owner_marker():
+    result = run_owned_lane_subprocess([sys.executable, "-c",
+                                        "import os,sys; print(os.environ[sys.argv[1]])", LANE_OWNER_MARKER_ENV],
+                                       capture_output=True, text=True, check=True)
+    marker = json.loads(result.stdout)
+    assert marker["pid"] == os.getpid()
+    assert marker["create_time"] == psutil.Process(os.getpid()).create_time()
+
+
+if __name__ == "__main__":
+    test_lane_marker_from_dead_owner_identifies_leak()
+    test_lane_runner_sets_owner_marker()
+    test_unattributable_lane_inspection_is_undetermined()
+    test_gone_lane_group_record_is_removed()
+    print("lane provenance tests passed")

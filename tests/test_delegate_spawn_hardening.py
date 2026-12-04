@@ -28,7 +28,7 @@ check = partial(record_script_check, failed)
 
 def exercise_cold(module, stdout, poison_cwd, output_file=False):
     seen = {}
-    original_bin, original_run = module._bin, module.subprocess.run
+    original_bin, original_run = module._bin, module.run_owned_lane_subprocess
     original_daemon = getattr(module, "_daemon_enabled", None)
     original_getcwd = os.getcwd
     try:
@@ -43,13 +43,13 @@ def exercise_cold(module, stdout, poison_cwd, output_file=False):
                 pathlib.Path(cmd[cmd.index("--output-last-message") + 1]).write_text("answer")
             return types.SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
-        module.subprocess.run = fake_run
+        module.run_owned_lane_subprocess = fake_run
         with patch.dict(os.environ):
             os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
             result = module.run_prompt("offline prompt")
     finally:
         os.getcwd = original_getcwd
-        module._bin, module.subprocess.run = original_bin, original_run
+        module._bin, module.run_owned_lane_subprocess = original_bin, original_run
         if original_daemon is not None:
             module._daemon_enabled = original_daemon
     return result, seen

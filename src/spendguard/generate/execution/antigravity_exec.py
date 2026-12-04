@@ -27,13 +27,14 @@ import json
 import re
 import shutil
 import subprocess
+from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
 from ...store.configuration.config import cli_resolver
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
 MIN_TIMEOUT_S = 30            # agy's real working latency is ~5s (no big cold-start), and its plan quota OSCILLATES
-ANTIGRAVITY_WORK_DIRECTORY_PREFIX = "spendguard-antigravity-"
+from ...lane_work_directories import ANTIGRAVITY_WORK_DIRECTORY_PREFIX
 ANTIGRAVITY_AGENT_EXECUTION_MODE = "auto"
 #                              (it is the flaky lane) — so bound a lane ATTEMPT to ~30s: a working call answers well
 #                              within it, a DOWN/hung agy fails fast and degrades to the metered Gemini API in
@@ -278,7 +279,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import execution_journal
     antigravity_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     antigravity_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
-                               if antigravity_exec_durable_dispatch_id else subprocess.run)
+                               if antigravity_exec_durable_dispatch_id else run_owned_lane_subprocess)
     exe = _bin()
     if agentic and cwd is None:
         return {"error": "agentic Antigravity execution requires an explicit workspace"}

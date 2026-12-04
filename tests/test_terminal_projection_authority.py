@@ -68,7 +68,7 @@ def test_authoritative_end_repairs_interrupted_state_projection():
     with patch.object(execution_journal, "_write_durable_execution_state", side_effect=OSError(__name__)):
         try:
             execution_journal.terminalize_durable_execution(
-                interrupted_execution_id, "success", result=__name__, exit_code=0)
+                interrupted_execution_id, "success", result=__name__, exit_code=0, expected_state="lost")
         except execution_journal.DurableExecutionPersistenceError:
             pass
         else:
@@ -88,7 +88,7 @@ def test_failed_atomic_terminal_replacement_preserves_complete_ledger():
     with patch.object(execution_journal.os, "replace", side_effect=OSError(__name__)):
         try:
             execution_journal.terminalize_durable_execution(
-                replacement_execution_id, "success", result=__name__, exit_code=0)
+                replacement_execution_id, "success", result=__name__, exit_code=0, expected_state="lost")
         except execution_journal.DurableExecutionPersistenceError:
             pass
         else:

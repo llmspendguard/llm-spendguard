@@ -63,11 +63,11 @@ def test_antigravity_workdir_closes_on_success_and_exception(monkeypatch):
         stdout=json.dumps({"status": "SUCCESS", "response": "offline", "usage": {}}),
     )
     before = matching_temp_entries(ANTIGRAVITY_WORKDIR_PREFIX)
-    with patch.object(subprocess, "run", return_value=success_result):
+    with patch.object(antigravity_exec, "run_owned_lane_subprocess", return_value=success_result):
         result = antigravity_exec.run_prompt(OFFLINE_PROMPT)
     assert result["error"] is None
     assert matching_temp_entries(ANTIGRAVITY_WORKDIR_PREFIX) == before
-    with patch.object(subprocess, "run", side_effect=RuntimeError("offline failure")):
+    with patch.object(antigravity_exec, "run_owned_lane_subprocess", side_effect=RuntimeError("offline failure")):
         result = antigravity_exec.run_prompt(OFFLINE_PROMPT)
     assert "offline failure" in result["error"]
     assert matching_temp_entries(ANTIGRAVITY_WORKDIR_PREFIX) == before

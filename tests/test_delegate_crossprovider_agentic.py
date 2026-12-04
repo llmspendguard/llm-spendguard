@@ -39,7 +39,7 @@ def test_crossprovider_agentic_dispatch_edits_supplied_workspace(plan, module_na
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
     monkeypatch.setattr(module, "_bin", lambda: CROSSPROVIDER_OFFLINE_EXECUTABLE)
-    monkeypatch.setattr(module.subprocess, "run", crossprovider_offline_transport)
+    monkeypatch.setattr(module, "run_owned_lane_subprocess", crossprovider_offline_transport)
     monkeypatch.setattr(config, "lane_exec_env", lambda unused: {})
     monkeypatch.setattr(delegate_router, "_invoke_recoverable_delegate", lambda executor, **kwargs: executor())
     from spendguard import delegate_worktrees
@@ -88,7 +88,7 @@ def test_zai_http_completion_executor_never_dispatched_agentic(tmp_path, monkeyp
                                stderr="")
 
     monkeypatch.setattr(zcode_exec, "_bin", lambda: CROSSPROVIDER_OFFLINE_EXECUTABLE)
-    monkeypatch.setattr(zcode_exec.subprocess, "run", zcode_offline_transport)
+    monkeypatch.setattr(zcode_exec, "run_owned_lane_subprocess", zcode_offline_transport)
     monkeypatch.setattr(config, "lane_exec_env", lambda unused: {})
     monkeypatch.setattr(delegate_router, "_invoke_recoverable_delegate", lambda executor, **kwargs: executor())
     from spendguard import delegate_worktrees
@@ -121,7 +121,7 @@ def test_crossprovider_agentic_readiness_uses_cli_credentials(plan, module_name,
 def test_crossprovider_agentic_missing_workspace_fails_closed(plan, module_name, agent_flags, monkeypatch):
     module = importlib.import_module("spendguard." + module_name)
     monkeypatch.setattr(module, "_bin", lambda: CROSSPROVIDER_OFFLINE_EXECUTABLE)
-    monkeypatch.setattr(module.subprocess, "run", lambda *args, **kwargs: pytest.fail(
+    monkeypatch.setattr(module, "run_owned_lane_subprocess", lambda *args, **kwargs: pytest.fail(
         "agentic execution without an explicit workspace must not spawn a child"))
     assert module.run_prompt(CROSSPROVIDER_OFFLINE_TASK, agentic=True)["error"]
 

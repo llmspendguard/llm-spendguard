@@ -22,6 +22,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
 import urllib.parse
@@ -38,7 +39,7 @@ KIMI_SERVER_TOKEN_FILENAME = "server.token"
 KIMI_SERVER_INSTANCE_SUFFIX = ".json"
 KIMI_SERVER_URL_SCHEME = "http"
 KIMI_PROCESS_EXISTENCE_SIGNAL = 0
-KIMI_WORK_DIRECTORY_PREFIX = "spendguard-kimi-"
+from ...lane_work_directories import KIMI_WORK_DIRECTORY_PREFIX
 
 
 def usage():
@@ -223,7 +224,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import execution_journal
     kimi_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     kimi_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
-                               if kimi_exec_durable_dispatch_id else subprocess.run)
+                               if kimi_exec_durable_dispatch_id else run_owned_lane_subprocess)
     exe = _bin()
     if agentic and cwd is None:
         return {"error": "agentic Kimi execution requires an explicit workspace"}

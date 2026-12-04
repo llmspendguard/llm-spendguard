@@ -38,7 +38,7 @@ def fake_run(cmd, capture_output=None, text=None, timeout=None, env=None, stdin=
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
     shutil.which = lambda name: "/usr/local/bin/agy" if name == "agy" else None
-    ax.subprocess.run = fake_run
+    ax.run_owned_lane_subprocess = fake_run
     os.environ[GEMINI_KEY] = "AIza-test-not-real"
     os.environ[GOOGLE_KEY] = "gk-test-not-real"
 
@@ -57,16 +57,16 @@ with patch.dict(os.environ):
     record_script_check(fails, "usage extracted by field name", r["in_tok"] == 850 and r["out_tok"] == 40)
 
     print("-- degrade paths: every mismatch is an {error}, never an exception, never a wrong answer --")
-    ax.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(
+    ax.run_owned_lane_subprocess = lambda cmd, **kw: types.SimpleNamespace(
         returncode=0, stdout=json.dumps(dict(RESULT, status="ERROR", response="", error="quota exhausted")), stderr="")
     record_script_check(fails, "status != SUCCESS → error (carries agy's error message)", "quota exhausted" in (ax.run_prompt("x")["error"] or ""))
-    ax.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(returncode=2, stdout="", stderr="agy: auth required")
+    ax.run_owned_lane_subprocess = lambda cmd, **kw: types.SimpleNamespace(returncode=2, stdout="", stderr="agy: auth required")
     record_script_check(fails, "non-zero exit → error with stderr", "auth required" in (ax.run_prompt("x")["error"] or ""))
-    ax.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(RESULT, response="  ")), stderr="")
+    ax.run_owned_lane_subprocess = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(RESULT, response="  ")), stderr="")
     record_script_check(fails, "SUCCESS but empty response → error (no silent empty answer)", ax.run_prompt("x")["error"] == "agy produced no response text")
-    ax.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="not json\nnoise", stderr="")
+    ax.run_owned_lane_subprocess = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="not json\nnoise", stderr="")
     record_script_check(fails, "unparseable stdout → error (degrades to API)", "no parseable json" in (ax.run_prompt("x")["error"] or ""))
-    ax.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(RESULT, usage={})), stderr="")
+    ax.run_owned_lane_subprocess = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(RESULT, usage={})), stderr="")
     _r = ax.run_prompt("x")
     record_script_check(fails, "absent usage → 0 tokens, never a guess", _r["in_tok"] == 0 and _r["out_tok"] == 0 and _r["error"] is None)
 

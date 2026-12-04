@@ -44,7 +44,8 @@ import time
 import psutil
 
 from ... import config
-from .process_group_reaper import reap_process_group_bounded
+from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
+                                   reap_process_group_bounded, signal_owned_process_group)
 
 # A FIXED, non-external bootstrap directory for the server process. Each call carries its own explicit task cwd where
 # the protocol supports it; keeping the daemon SPAWN here means its startup directory can never be steered by content.
@@ -121,17 +122,19 @@ def _warm_reap_process_group(pid):
         emit_warning=config.warn_once)
 
 
-def reap_orphaned_warm_servers(lane=None, execute=True):
-    """Reclaim warm-lane servers spendguard spawned whose spawning OWNER is no longer alive (the cross-session leak).
+def reap_orphaned_warm_servers(lane=None, execute=False):
+    """Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.
 
-    Selection is STRUCTURAL: a candidate is only a process carrying spendguard's own owner-marker env (stamped at
+    Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at
     spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with
     that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never
     touched. Each orphan is a session leader, so its whole process group is signalled.
 
     lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.
     execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.
-    Returns {"scanned", "orphans", "reaped", "cross_uid_skipped", "unreadable", "errors", "marked"}. ``marked``
+    With no lane filter, ``candidates`` also reports configured MCP and attributable lane trees with owner evidence,
+    verdicts and signal outcomes. Uncertain ownership is kept. Returns {"scanned", "orphans", "reaped",
+    "cross_uid_skipped", "unreadable", "errors", "marked", "candidates"}. ``marked``
     exposes the lane and
     owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.
     `cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be
@@ -140,6 +143,32 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
     """
     report = {"scanned": 0, "orphans": [], "reaped": [], "cross_uid_skipped": 0, "unreadable": [],
               "errors": [], "marked": []}
+    report["sections"] = []
+    try:
+        _scan_warm_marker_section(report, lane, execute)
+    except (OSError, ValueError, psutil.Error) as exc:
+        report["sections"].append({"name": "warm_servers", "status": "unavailable", "error": str(exc)})
+        report["errors"].append(f"warm_servers unavailable: {exc}")
+    else:
+        report["sections"].append({"name": "warm_servers", "status": "ok"})
+    report["candidates"] = []
+    if lane is None:
+        from .mcp_orphan_inventory import scan_configured_mcp_orphans
+        try:
+            report["candidates"] = scan_configured_mcp_orphans(execute=execute, sections=report["sections"])
+            report["errors"].extend(f"{section['name']} unavailable: {section['error']}"
+                                    for section in report["sections"] if section["status"] == "unavailable")
+            for candidate in report["candidates"]:
+                if candidate.get("kill_failed"):
+                    report["errors"].append(f"MCP reap failed for {candidate['root_pid']}")
+        except (OSError, ValueError, subprocess.SubprocessError, ImportError) as exc:
+            report["errors"].append(f"MCP inventory unavailable: {type(exc).__name__}: {exc}")
+            report["sections"].append({"name": "process_inventory", "status": "unavailable", "error": str(exc)})
+    return report
+
+
+def _scan_warm_marker_section(report, lane, execute):
+    """Scan warm markers within an independent failure boundary."""
     for proc in psutil.process_iter(["pid"]):
         try:
             environ = proc.environ()
@@ -179,7 +208,6 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
             report["reaped"].append(proc.pid)
         else:
             report["errors"].append(f"reap({proc.pid}): group still alive after SIGKILL grace")
-    return report
 
 
 class _WarmStdioJsonRpcDaemon:
@@ -475,7 +503,7 @@ class _WarmStdioJsonRpcDaemon:
     def _warm_signal_owned_group(p, group_id, termination_signal):
         try:
             if group_id is not None:
-                os.killpg(group_id, termination_signal)
+                signal_owned_process_group(group_id, termination_signal)
             elif termination_signal == signal.SIGTERM:
                 p.terminate()
             else:
@@ -489,8 +517,7 @@ class _WarmStdioJsonRpcDaemon:
     @staticmethod
     def _warm_owned_group_alive(group_id):
         try:
-            os.killpg(group_id, _WARM_GROUP_PROBE_SIGNAL)
-            return True
+            return owned_process_group_alive(group_id)
         except ProcessLookupError:
             return False
         except Exception as exc:
@@ -507,7 +534,7 @@ class _WarmStdioJsonRpcDaemon:
             group_id = getattr(p, "_spendguard_process_group", None)
             if group_id is not None:
                 try:
-                    observed_group = os.getpgid(p.pid)
+                    observed_group = observed_process_group_id(p.pid)
                     if observed_group != group_id:
                         config.warn_once(f"[spendguard] warm daemon: process {p.pid} moved from owned group "
                                          f"{group_id} to {observed_group}; retaining the owned group")

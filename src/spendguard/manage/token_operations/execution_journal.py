@@ -17,6 +17,8 @@ import tempfile
 import time
 import uuid
 
+from .process_group_reaper import owned_process_group_alive, run_owned_lane_subprocess
+
 
 def capture_execution_codex_thread(thread_id, execution_id):
     """Attach transport session identity to its durable delegate execution."""
@@ -86,6 +88,8 @@ EXECUTION_EVENTS_FILENAME = "events.jsonl"
 EXECUTION_LOCK_FILENAME = "execution.lock"
 EXECUTION_PAYLOAD_FILENAMES = {"result": "result.txt", "stdout": "stdout.txt", "stderr": "stderr.txt",
                                "envelope": "envelope.json"}
+EXECUTION_CANCELLING_STATE = "cancelling"
+EXECUTION_DEAD_CLAIM_REASON = "cancellation-claimant-dead"
 EXECUTION_TERMINAL_STATES = ("success", "failure", "killed", "lost")
 EXECUTION_OBSERVER_READY_FILENAME = "observer.ready"
 EXECUTION_OBSERVER_STDERR_FILENAME = "observer.stderr"
@@ -303,7 +307,7 @@ def run_durable_delegate_subprocess(command, **kwargs):
     """Run with OS-level streaming into evidence files whenever dispatch scope is active."""
     execution_id = current_durable_execution_id()
     if execution_id is None:
-        return subprocess.run(command, **kwargs)
+        return run_owned_lane_subprocess(command, **kwargs)
     paths = durable_execution_payload_paths(execution_id)
     kwargs.pop("capture_output", None)
     kwargs.pop("stdout", None)
@@ -312,23 +316,19 @@ def run_durable_delegate_subprocess(command, **kwargs):
     timeout = kwargs.pop("timeout", None)
     durable_subprocess_input_was_supplied = "input" in kwargs
     child_input = kwargs.pop("input", None)
-    if child_input is not None:
-        kwargs["stdin"] = subprocess.PIPE
-    elif not durable_subprocess_input_was_supplied and "stdin" not in kwargs:
+    if child_input is None and not durable_subprocess_input_was_supplied and "stdin" not in kwargs:
         kwargs["stdin"] = subprocess.DEVNULL
     expired = None
     output_offset = paths["stdout"].stat().st_size
     error_offset = paths["stderr"].stat().st_size
     with paths["stdout"].open("ab") as output, paths["stderr"].open("ab") as errors:
-        with subprocess.Popen(command, stdout=output, stderr=errors, **kwargs) as child:
-            bind_durable_execution_child(execution_id, child.pid)
-            try:
-                child.communicate(input=child_input, timeout=timeout)
-            except subprocess.TimeoutExpired as error:
-                child.kill()
-                child.wait()
-                expired = error
-            completed = subprocess.CompletedProcess(command, child.returncode)
+        try:
+            completed = run_owned_lane_subprocess(
+                command, stdout=output, stderr=errors, input=child_input, timeout=timeout,
+                on_started=lambda pid: bind_durable_execution_child(execution_id, pid), **kwargs)
+        except subprocess.TimeoutExpired as error:
+            expired = error
+            completed = subprocess.CompletedProcess(command, None)
         output.flush()
         errors.flush()
         os.fsync(output.fileno())
@@ -386,16 +386,18 @@ def append_durable_execution_evidence(execution_id, *, stdout=None, stderr=None,
 
 @_protect_durable_execution_io
 def terminalize_durable_execution(execution_id, state, *, root=None, expected_process_identity=None,
-                                  terminal_recovery_result=None, **payload):
+                                  terminal_recovery_result=None, expected_state="running", terminal_reason=None, **payload):
     """The sole terminal-write seam, serialized across owner and detached observer."""
     if state not in EXECUTION_TERMINAL_STATES:
         raise ValueError(f"invalid execution terminal state: {state}")
     with _locked_durable_execution(execution_id, root) as directory:
         record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
+        if record["state"] != expected_state:
+            return {**record, "cas_conflict": {"expected": expected_state, "actual": record["state"]}}
         if expected_process_identity is not None:
             identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth"))
             if identity != expected_process_identity:
-                return record
+                return {**record, "cas_conflict": {"expected_identity": expected_process_identity, "actual_identity": identity}}
         captured_exit = payload.get("exit_code", record.get("exit_code"))
         authoritative_completion = (state != "lost" and
                                     (captured_exit is not None or payload.get("result") is not None
@@ -429,9 +431,40 @@ def terminalize_durable_execution(execution_id, state, *, root=None, expected_pr
             record["state"] = ("killed" if state in {"failure", "lost"}
                                and record.get("exit_code") is not None
                                and record["exit_code"] < 0 else state)
+            if terminal_reason is not None:
+                record["terminal_reason"] = terminal_reason
             record["terminal_authority"] = (EXECUTION_CAPTURED_AUTHORITY if authoritative_completion
                                              else EXECUTION_INFERENTIAL_AUTHORITY)
         _append_durable_execution_event(directory, record, "end")
+        _write_durable_execution_state(directory, record)
+        return record
+
+
+@_protect_durable_execution_io
+def claim_durable_execution_cancellation(execution_id, *, expected_state="running", root=None):
+    """Atomically reserve terminalization for the current process before signalling."""
+    import psutil
+    claimant = psutil.Process()
+    with _locked_durable_execution(execution_id, root) as directory:
+        record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
+        if record["state"] != expected_state:
+            return {**record, "cas_conflict": {"expected": expected_state, "actual": record["state"]}}
+        record.update(state=EXECUTION_CANCELLING_STATE, claimant_pid=claimant.pid,
+                      claimant_birth=claimant.create_time(), claimant_psutil_version=psutil.__version__,
+                      claim_time=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        _write_durable_execution_state(directory, record)
+        return record
+
+
+@_protect_durable_execution_io
+def release_durable_execution_cancellation(execution_id, claim, *, root=None):
+    """Release an unconfirmed cancellation only if this process still owns it."""
+    with _locked_durable_execution(execution_id, root) as directory:
+        record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
+        keys = ("claimant_pid", "claimant_birth", "claim_time")
+        if record["state"] != EXECUTION_CANCELLING_STATE or any(record.get(k) != claim.get(k) for k in keys):
+            return {**record, "cas_conflict": {"expected": EXECUTION_CANCELLING_STATE, "actual": record["state"]}}
+        record["state"] = "running"
         _write_durable_execution_state(directory, record)
         return record
 
@@ -487,7 +520,8 @@ def _durable_execution_has_live_process(record):
         return _durable_execution_owner_alive({"owner_pid": record["child_pid"],
                                                 "owner_birth": record.get("child_birth"),
                                                 "owner_psutil_version": record.get("child_psutil_version")})
-    return False
+    worker_pid = record.get("worker_pid")
+    return bool(worker_pid and owned_process_group_alive(worker_pid))
 
 
 @_protect_durable_execution_io
@@ -511,9 +545,15 @@ def recover_durable_execution(execution_id, *, root=None):
         identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth"))
         record = terminalize_durable_execution(execution_id, "lost", root=root,
                                                expected_process_identity=identity)
+    elif record["state"] == EXECUTION_CANCELLING_STATE and not _durable_execution_owner_alive({
+            "owner_pid": record.get("claimant_pid"), "owner_birth": record.get("claimant_birth"),
+            "owner_psutil_version": record.get("claimant_psutil_version")}):
+        record = terminalize_durable_execution(execution_id, "lost", root=root,
+                                               expected_state=EXECUTION_CANCELLING_STATE,
+                                               terminal_reason=EXECUTION_DEAD_CLAIM_REASON)
     elif record["state"] in EXECUTION_TERMINAL_STATES:
         # Repair an interrupted event-to-state projection from the authoritative end.
-        record = terminalize_durable_execution(execution_id, record["state"], root=root)
+        record = terminalize_durable_execution(execution_id, record["state"], root=root, expected_state=record["state"])
     for key, filename in EXECUTION_PAYLOAD_FILENAMES.items():
         record[key] = (directory / filename).read_text(encoding="utf-8", errors="surrogateescape")
     if not record["result"] and record["envelope"]:
@@ -570,7 +610,7 @@ def _observe_durable_execution(execution_id, root, interval):
             time.sleep(interval)
             continue
         if not _durable_execution_has_live_process(record):
-            terminalize_durable_execution(execution_id, "lost", root=root)
+            recover_durable_execution(execution_id, root=root)
             metadata = record.get("metadata", {})
             if metadata.get("job_id"):
                 from . import token_operations_accessors
