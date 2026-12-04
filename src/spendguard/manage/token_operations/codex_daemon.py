@@ -606,13 +606,8 @@ class _CodexDaemonPool:
         """Transfer exactly one existing lease to the existing asynchronous recovery path."""
         recovery = threading.Thread(target=self._pool_recover_worker, args=(worker, retire), daemon=True)
         with self._pool_lock:
-            self._pool_recoveries.add(recovery)
-        try:
             recovery.start()
-        except BaseException:
-            with self._pool_lock:
-                self._pool_recoveries.discard(recovery)
-            raise
+            self._pool_recoveries.add(recovery)
 
     def _pool_recover_worker(self, worker, retire=False):
         """Keep a failed child's lease until its own lifecycle has reaped and replaced it."""

@@ -6,6 +6,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [0.16.46] — 2026-12-04
 
+- Start Codex pool recovery threads under the pool lock before publishing them to readers.
+
 - Fix a git-subprocess herd on the governed-call hot path that starved concurrent realtime calls. The first call in each
   process registered the consumer synchronously, and that resolved the served identity with three `git` probes. The
   identity cache did not single-flight, so N concurrent first callers each ran git: a 100-thread fan spawned 300 git
