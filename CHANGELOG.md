@@ -4,6 +4,68 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.44] — 2026-12-04
+
+An operations release. Makes the Stop-hook receipt, the hook broker, the context-cost tools, the health sweep and the
+warm codex pool fast and honest. Adds an in-repo MCP/lane orphan reaper that decides leaked versus live from the
+owning side, and routes every write of host-global scheduler state through one guarded boundary (#369).
+
+### Host-global state — one guarded scheduler boundary
+- Fixes an incident: a live test run from a temporary home made the codex broker client rewrite the host-wide
+  `com.spendguard.codex-broker-owner` LaunchAgent to point at a worktree interpreter. The broker client now only
+  connects to, or kickstarts, an existing job. A missing plist is a named "not installed — run `spendguard deploy`"
+  error, and `spendguard deploy` installs it.
+- `platform/host_scheduler_boundary` is the only module that runs `launchctl`/`crontab`/`schtasks` or writes
+  LaunchAgents. A mutation needs:
+  - operator authority minted by the CLI;
+  - the canonical account home, read from the OS rather than `$HOME`;
+  - an interpreter that imports spendguard from the same source tree.
+
+  Tests redirect it through `SPENDGUARD_LAUNCHAGENTS_DIR`, and execution is refused while redirected. The broker,
+  fleet, schedule (including Windows) and mcp-http installers all go through it, and their plist and crontab bytes are
+  unchanged in the canonical case.
+- Consumer-audit auto-arm, distribution convergence and the deploy gate refresh apply the same canonical-home and
+  source-tree checks.
+- `chunked_suite` gives every child its own `HOME`, `SPENDGUARD_HOME`, `TMPDIR` and scheduler redirect, so no test
+  can reach the real `~/.claude`, `~/.codex`, `~/.spendguard` or `~/Library/LaunchAgents`.
+
+### `spendguard reap-orphans` — leaked versus live, decided from the owner side
+- The configured-MCP and lane-orphan sections run independently, each with a named status:
+  - **LIVE** when the owning parent is alive or an external process holds the stdin pipe;
+  - **LEAKED** only when that is proven;
+  - **UNDETERMINED** otherwise.
+
+  It never signals on uncertainty. `--execute` re-checks a fresh snapshot and group containment before signalling;
+  volatile RSS is excluded from that comparison.
+- A ppid-1 process becomes a lane-orphan candidate only by positive attribution: a provenance record whose pid and
+  create_time match, or the inherited `SPENDGUARD_LANE_OWNER` marker. Other ppid-1 processes, such as macOS services,
+  app helpers and terminal shells, are reported only as `unattributed_ppid1_count`. Every lane spawn (codex exec,
+  delegate router, warm stdio daemon) goes through one spawn-and-record boundary, with a guard on it.
+- On Darwin, all group signal, liveness and membership operations go through one helper (`killpg(pgid, 0)` on a
+  zombie-only group returns EPERM). Exact argv is read from the kernel.
+- Closes the race between delegate cancel and recovery: cancel claims `cancelling` under the journal lock, and terminal
+  writes are expected-state compare-and-set.
+
+### Speed and honesty
+- Stop-hook receipt: a fast renderer (p50 116 ms) backed by a periodic leak-cache producer.
+- Hook broker: derives its capacity, waits on the measured hold time, and records every shed.
+- `context_trajectory`, `compaction_candidates` and `measured_compaction_ratio` aggregate in SQL instead of hitting the
+  row-read cap. Overage attribution resumes append-only transcripts from a per-file cache: warm runs went from 44.9 s
+  to 1.4 s.
+- Health sweep: probes run in parallel within a bounded deadline, and SDK import time is reported separately as
+  `cold_start_s`. Lane timeouts are reported as timeouts, never as login failures. Live: 25.2 s wall time, lanes 6/6,
+  metered 7/7.
+- Warm codex pool: keeps workers that still respond (only a wedged transport retires one), launches codex without
+  stdio MCP servers, and holds no lock across session delete. `codex_mcp_configuration` is the one validated reader of
+  `mcp_servers`.
+- CLI help is generated from the capability registry. The doctor names metadata lag, and a mypy crash is reported as
+  UNREVIEWED, never green.
+
+### Test-suite integrity
+- A static gate checks that each test file's direct run reaches its defined cases. Turning it on exposed 4 hidden
+  failures in `test_queue_manager.py`, which are fixed. The `/var` versus `/private/var` containment comparison is now
+  canonicalised.
+
 ## [0.16.43] — 2026-12-03
 
 A feature release. Adds the public consumer **ledger-read accessors** a wheel-pinned consumer (honestreview) needs
