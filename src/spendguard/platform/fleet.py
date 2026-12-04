@@ -86,6 +86,7 @@ from .platform_accessors import (
     FLEET_RESTARTS_ENABLED_DEFAULT,
     FLEET_RESTARTS_ENABLED_ENV,
     SUPERVISION_LAUNCHD,
+    resolve_consumer_registered_here as consumer_registered_here,  # noqa: F401 (home re-export)
 )
 CONSUMER_SUPERVISION_MODE_COLUMN = "supervision_mode"
 CONSUMER_SUPERVISION_REF_COLUMN = "supervision_ref"
@@ -1060,6 +1061,7 @@ _platform_accessors.set_reconcile_registered_host_installations_resolver(
 _platform_accessors.set_record_enforcing_interpreter_registration_failure_resolver(
     lambda *args, **kwargs: record_enforcing_interpreter_registration_failure(*args, **kwargs)
 )
+_platform_accessors.set_consumer_registered_here_resolver(lambda: _registered_pid == os.getpid())
 _platform_accessors.set_register_consumer_resolver(lambda *args, **kwargs: register_consumer(*args, **kwargs))
 _platform_accessors.set_register_enforcing_interpreter_resolver(
     lambda *args, **kwargs: register_enforcing_interpreter(*args, **kwargs)

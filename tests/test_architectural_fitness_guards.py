@@ -426,6 +426,65 @@ def test_real_cycle_gate_uses_move_neutral_ratchet_with_exact_recorded_set():
     ).status == "PASS"
 
 
+def test_dynamic_import_identity_survives_line_shift(tmp_path):
+    """A reviewed call keeps its identity after unrelated preceding lines move."""
+    baseline, moved, result = measure_dynamic_identity_fixture(tmp_path, "")
+    assert set(moved) == set(baseline)
+    assert result.status == "PASS", result
+
+
+def test_dynamic_import_identity_rejects_new_target(tmp_path):
+    """A new target in a reviewed function remains unreviewed after movement."""
+    baseline, moved, result = measure_dynamic_identity_fixture(
+        tmp_path, '    importlib.import_module(other, __package__)\n',
+    )
+    assert set(baseline) < set(moved)
+    (new_identity,) = set(moved) - set(baseline)
+    (reviewed_identity,) = baseline
+    assert result.status == "FAIL", result
+    assert str(moved[new_identity]) in str(result.evidence), result
+    assert str(moved[reviewed_identity]) not in str(result.evidence), result
+
+
+def test_dynamic_import_identity_rejects_duplicate_target(tmp_path):
+    """A second identical call receives its own unreviewed identity."""
+    baseline, moved, result = measure_dynamic_identity_fixture(
+        tmp_path, '    importlib.import_module(target, __package__)\n',
+    )
+    assert set(baseline) < set(moved)
+    (new_identity,) = set(moved) - set(baseline)
+    (reviewed_identity,) = baseline
+    assert result.status == "FAIL", result
+    assert str(moved[new_identity]) in str(result.evidence), result
+    assert str(moved[reviewed_identity]) not in str(result.evidence), result
+
+
+def measure_dynamic_identity_fixture(tmp_path, addition):
+    """Collect the same fixture before and after a line shift and optional addition."""
+    settings = load_architectural_fitness_baseline(Path(__file__).resolve().parents[1])
+    package = tmp_path / settings["source_root"]
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    source = package / f"{ARCHITECTURAL_FIXTURE_DYNAMIC_OWNER}.py"
+    body = 'import importlib\ndef reviewed(target, other):\n    importlib.import_module(target, __package__)\n'
+    source.write_text(body)
+    baseline = collect_unresolved_architectural_dynamic_imports(
+        collect_architectural_source_units(tmp_path, settings), tmp_path,
+    )
+    write_architectural_fixture_registry(package)
+    settings["recorded_cyclic_edges"] = []
+    settings["recorded_dynamic_spendguard_imports"] = sorted(baseline)
+    settings["max_largest_scc_size"] = 0
+    settings["max_cyclic_edge_count"] = 0
+    (package / "architectural_fitness_baseline.json").write_text(json.dumps(settings))
+    source.write_text('\n\n' + body + addition)
+    moved = collect_unresolved_architectural_dynamic_imports(
+        collect_architectural_source_units(tmp_path, settings), tmp_path,
+    )
+    result = run_architectural_fitness_gate(context={"repo_root": tmp_path}, invariant="cycles")
+    return baseline, moved, result
+
+
 def test_layer_contract_foundation_move_is_resolved_and_stale_path_goes_red():
     """A moved foundation remains the same layer node only with its declared rename."""
     shim_map = {ARCHITECTURAL_FIXTURE_LEGACY_MODULE: ARCHITECTURAL_FIXTURE_CURRENT_MODULE}
@@ -820,6 +879,14 @@ if __name__ == "__main__":
     print("cycle magnitude: REAL PACKAGE WITHIN MEASURED CEILINGS")
     test_cyclic_edge_ratchet_is_move_neutral_and_buggy_comparison_goes_red()
     print("cyclic edge move: COLLAPSED GREEN / UNCOLLAPSED RED")
+    for dynamic_identity_guard in (
+        test_dynamic_import_identity_survives_line_shift,
+        test_dynamic_import_identity_rejects_new_target,
+        test_dynamic_import_identity_rejects_duplicate_target,
+    ):
+        with tempfile.TemporaryDirectory() as dynamic_identity_directory:
+            dynamic_identity_guard(Path(dynamic_identity_directory))
+    print("dynamic identities: MOVED GREEN / NEW TARGET RED / DUPLICATE RED")
     test_real_cycle_gate_uses_move_neutral_ratchet_with_exact_recorded_set()
     print("cycle selfcheck parity: ZERO VIOLATIONS / EXACT RECORDED SET")
     test_layer_contract_foundation_move_is_resolved_and_stale_path_goes_red()

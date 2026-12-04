@@ -280,17 +280,67 @@ def collect_architectural_import_edges(units, legacy_modules=()):
     return edges
 
 
+class ArchitecturalDynamicImportVisitor(ast.NodeVisitor):
+    """Collect identities and current locations of unresolved imports in lexical scopes."""
+
+    def __init__(self, relative_path, package, root_package):
+        self.relative_path = relative_path
+        self.package = package
+        self.root_package = root_package
+        self.scope = []
+        self.ordinals = {}
+        self.findings = {}
+
+    def visit_FunctionDef(self, node):
+        self.visit_architectural_scope(node)
+
+    def visit_AsyncFunctionDef(self, node):
+        self.visit_architectural_scope(node)
+
+    def visit_ClassDef(self, node):
+        self.visit_architectural_scope(node)
+
+    def visit_architectural_scope(self, node):
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    def visit_Call(self, node):
+        if architectural_dynamic_import_is_unresolved(
+            node, package=self.package, root_package=self.root_package,
+        ):
+            target = node.args[0] if node.args else next(
+                keyword.value for keyword in node.keywords if keyword.arg == "name"
+            )
+            scope = ".".join(self.scope) or "<module>"
+            expression = ast.dump(target, annotate_fields=True, include_attributes=False)
+            key = (scope, expression)
+            ordinal = self.ordinals.get(key, 0) + 1
+            self.ordinals[key] = ordinal
+            identity = json.dumps([self.relative_path, scope, expression, ordinal], ensure_ascii=True)
+            self.findings[identity] = f"{self.relative_path}:{node.lineno}"
+        self.generic_visit(node)
+
+
 def collect_unresolved_architectural_dynamic_imports(units, root):
-    """Return stable call sites for package dynamic imports that cannot become graph edges."""
+    """Map stable identities to current locations for unresolved package imports."""
     root = Path(root).resolve()
     root_package = min(units, key=lambda candidate: (candidate.count("."), len(candidate))).split(".")[0]
-    findings = set()
+    findings = {}
     for name, (path, tree) in units.items():
         package = name if path.stem == "__init__" else name.rpartition(".")[0]
-        for node in ast.walk(tree):
-            if architectural_dynamic_import_is_unresolved(node, package=package, root_package=root_package):
-                findings.add(f"{path.resolve().relative_to(root).as_posix()}:{node.lineno}")
+        visitor = ArchitecturalDynamicImportVisitor(path.resolve().relative_to(root).as_posix(), package, root_package)
+        visitor.visit(tree)
+        findings.update(visitor.findings)
     return findings
+
+
+def describe_unreviewed_architectural_dynamic_imports(dynamic_imports, recorded):
+    """Describe new identities using their current source locations."""
+    return [
+        f"unreviewed dynamic package import: {dynamic_imports[identity]}"
+        for identity in sorted(dynamic_imports.keys() - recorded)
+    ]
 
 
 def find_architectural_import_cycles(edges):
@@ -638,10 +688,9 @@ def run_architectural_fitness_gate(*, context, invariant):
                 violations = sorted(cyclic_ratchet["violations"])
                 dynamic_imports = collect_unresolved_architectural_dynamic_imports(units, root)
                 recorded_dynamic_imports = set(settings[ARCHITECTURAL_DYNAMIC_IMPORT_BASELINE_KEY])
-                violations.extend(
-                    f"unreviewed dynamic package import: {call_site}"
-                    for call_site in sorted(dynamic_imports - recorded_dynamic_imports)
-                )
+                violations.extend(describe_unreviewed_architectural_dynamic_imports(
+                    dynamic_imports, recorded_dynamic_imports,
+                ))
                 largest_scc_ceiling = settings[ARCHITECTURAL_LARGEST_SCC_CEILING_KEY]
                 cyclic_edge_ceiling = settings[ARCHITECTURAL_CYCLIC_EDGE_CEILING_KEY]
                 if logical_magnitude["largest_scc_size"] > largest_scc_ceiling:

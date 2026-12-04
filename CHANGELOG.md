@@ -4,6 +4,23 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.46] — 2026-12-04
+
+- Fix a git-subprocess herd on the governed-call hot path that starved concurrent realtime calls. The first call in each
+  process registered the consumer synchronously, and that resolved the served identity with three `git` probes. The
+  identity cache did not single-flight, so N concurrent first callers each ran git: a 100-thread fan spawned 300 git
+  processes. And `git status --porcelain` walked every untracked and ignored file (~35K in a large checkout: 47 s for
+  100 concurrent probes, against 0.33 s with `-uno`). Realtime storm callbacks then missed their deadlines and were
+  rerouted to batch (`test_storm_submit` served=0 in the main checkout's full suite and the deploy gate).
+
+- Keep reviewed dynamic-import identities stable across unrelated line moves while reporting current locations.
+
+- Run consumer registration in the background, single-flight served identity probes, and skip untracked files
+  when checking tracked changes; wait at exit within a bounded budget and report abandoned registrations.
+
+- Measure connection-storm test duration and adapter connection-retry deadlines with a monotonic clock, so wall-clock
+  changes do not falsify elapsed-time checks.
+
 ## [0.16.45] — 2026-12-04
 
 - Declare Python 3.11 as the measured complexity minor; other minors report unreviewed.
