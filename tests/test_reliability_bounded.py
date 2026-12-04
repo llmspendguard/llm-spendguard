@@ -55,7 +55,7 @@ record_script_check(fails, "agy declares a short MIN_TIMEOUT_S floor (fail fast 
 reliability.plan = lambda: {"lanes": [], "metered": [("openai", "gpt-probe")]}
 reliability.sweep_estimate = lambda pl=None: {"metered_cost": 0.0, "rows": [], "n_lanes": 0, "n_metered": 1}
 import spendguard.lanes as _lmod
-_lmod.probe = lambda timeout_s=None: []                       # lanes half stubbed empty
+_lmod.probe = lambda timeout_s=None, deadline=None, scheduling=None: []                       # lanes half stubbed empty
 _seen_call = {}
 
 

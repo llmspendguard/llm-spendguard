@@ -177,39 +177,97 @@ def _lane_mods():
     return {ln: _import_executor_module(lane_registry.lane_spec(ln)) for ln in lane_registry.all_lanes()}
 
 
-def probe(timeout_s=None):
-    """Definitive activation check: ONE tiny prompt per enabled lane, straight through its CLI ($0 billed —
-    plan-covered; the only spend is a few plan tokens). Each probe is bounded by `timeout_s` when given — a
-    reachability ping must NOT wait a lane's full work-timeout (agy's is 300s), so a dead lane fails FAST (in
-    timeout_s) instead of wedging the whole sweep. None → each lane's own default. Returns per-lane live results;
-    a fresh probe each call (a point-in-time reachability, not a resumable job — nothing to checkpoint)."""
+# Reserve capacity for the existing system load; a CLI can consume roughly one core
+# during cold start. Operators may override both the concurrency and lane budgets.
+_LANE_MIN_WORKERS = 1
+_LANE_DEFAULT_TIMEOUT_S = 20.0
+_LANE_COLD_TIMEOUTS_S = {"gemini": 30.0}
+
+
+def _lane_probe_scheduling_facts():
+    configured = config._cfg_get("reliability", "lane_probe_workers", None)
+    if configured is not None:
+        return {"workers": max(_LANE_MIN_WORKERS, int(configured)), "configured_workers": configured,
+                "cpu_count": None, "load_average": None, "minimum_workers": _LANE_MIN_WORKERS}
+    cpu_count = os.cpu_count() or _LANE_MIN_WORKERS
+    try:
+        load_average = os.getloadavg()[0]
+        available = cpu_count - load_average
+    except (AttributeError, OSError):
+        load_average = None
+        available = _LANE_MIN_WORKERS
+    return {"workers": max(_LANE_MIN_WORKERS, math.floor(available)), "configured_workers": None,
+            "cpu_count": cpu_count, "load_average": load_average, "minimum_workers": _LANE_MIN_WORKERS}
+
+
+def _scheduled_lane_probe(name, mod, timeout_s, deadline):
+    configured = config._cfg_get("reliability", "lane_timeouts_s", {}) or {}
+    budget = float(configured.get(name, _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)))
+    remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+    clipped = remaining is not None and remaining < budget
+    if remaining is not None and remaining <= 0:
+        return dict(lane=name, ok=False, error="overall deadline exceeded", latency_s=0.0,
+                    timed_out=True, timeout_clipped=True)
+    row = _run_lane_probe(name, mod, min(budget, remaining) if clipped else budget)
+    row["timeout_clipped"] = clipped
+    return row
+
+
+def _run_lane_probe(ln, mod, timeout_s):
     import spendguard.manage.admission.admission_accessors as _gate
+    started = time.monotonic()
+    kw = {"model": _PROBE_TIER.get(ln)}
+    if timeout_s is not None:
+        kw["timeout"] = timeout_s
+    try:
+        r = mod.run_prompt(_PROBE_PROMPT, **kw)
+    except _gate.resolve_deliberate_stop_types():
+        raise
+    except Exception as e:
+        r = {"error": f"{type(e).__name__}: {e}",
+             "timed_out": isinstance(e, (TimeoutError, subprocess.TimeoutExpired))}
+    elapsed = time.monotonic() - started
+    ok = not r.get("error") and not r.get("timed_out")
+    return dict(lane=ln, ok=ok, error=r.get("error"), text=(r.get("text") or "")[:40],
+                latency=round(elapsed, 2), latency_s=elapsed, timed_out=bool(r.get("timed_out")),
+                status_code=r.get("status_code"), exit_status=r.get("exit_status"))
+
+
+def probe(timeout_s=None, deadline=None, scheduling=None):
+    """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
+    from concurrent.futures import ThreadPoolExecutor, wait
     mods = _lane_mods()
-    res = []
-    for ln in lanes_status()["lanes"]:
-        if not ln["enabled"]:
-            res.append(dict(lane=ln["lane"], skipped="not enabled by advisor.executor"))
-            continue
-        mod = mods.get(ln["lane"])
-        if mod is None:
-            res.append(dict(lane=ln["lane"], ok=False, error="no probe runner for this lane"))
-            continue
-        kw = {"model": _PROBE_TIER.get(ln["lane"])}
-        if timeout_s:
-            kw["timeout"] = timeout_s              # bound the CLI subprocess itself — a dead lane fails in timeout_s
-        try:
-            r = mod.run_prompt(_PROBE_PROMPT, **kw)
-        except _gate.resolve_deliberate_stop_types():
-            raise                                  # a spend refusal / deadline HALTS the sweep — never a 'lane down' row
-        except Exception as e:
-            # a lane's CLI can be missing (FileNotFoundError) or hang (TimeoutExpired); one lane's probe raising
-            # must not abort the WHOLE run and lose the other lanes' already-collected results.
-            r = {"error": f"{type(e).__name__}: {str(e)[:100]}"}
-        ok = not r.get("error")
-        _record_probe(ln["lane"], ok)              # persisted: the definitive auth evidence lanes_status()/doctor read
-        res.append(dict(lane=ln["lane"], ok=ok, error=r.get("error"),
-                        text=(r.get("text") or "")[:40], latency=round(r.get("latency") or 0, 1)))
-    return res
+    rows = []
+    facts = _lane_probe_scheduling_facts()
+    if scheduling is not None:
+        scheduling.update(facts)
+    pool = ThreadPoolExecutor(max_workers=facts["workers"])
+    pending = {}
+    try:
+        for ln in lanes_status()["lanes"]:
+            name = ln["lane"]
+            if not ln["enabled"]:
+                rows.append(dict(lane=name, skipped="not enabled by advisor.executor", latency_s=0.0, timed_out=False))
+            elif name not in mods:
+                rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
+            else:
+                started = time.monotonic()
+                pending[pool.submit(_scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
+        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+        done, unfinished = wait(pending, timeout=remaining)
+        for future in done:
+            row = future.result()
+            _record_probe(row["lane"], row["ok"])
+            rows.append(row)
+        for future in unfinished:
+            name, started = pending[future]
+            elapsed = time.monotonic() - started
+            rows.append(dict(lane=name, ok=False, error="overall deadline exceeded", latency=elapsed,
+                             latency_s=elapsed, timed_out=True, timeout_clipped=True))
+            future.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return rows
 
 
 _HEADROOM_SNAPSHOT = "lane_headroom"      # persisted cross-process so the routing hot path reads it without a CLI call

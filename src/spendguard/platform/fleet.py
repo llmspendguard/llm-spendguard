@@ -457,6 +457,12 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
     __version__, so staleness is read off the real loaded code, not a start-time guess. Supervision is caller-declared;
     no command-line or process inspection is used to infer it. ``label`` remains a legacy storage alias only."""
     global _consumer_deregister_hook_pid, _registered_pid
+    if supervision_mode not in (None, SUPERVISION_LAUNCHD):
+        return
+    try:
+        served_identity = (platform_accessors.resolve_served_sha() or {}) if _registered_pid != os.getpid() else {}
+    except Exception:
+        return
     _consumer_registration_lock.acquire()
     try:
         current_pid = os.getpid()
@@ -478,7 +484,7 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
                 consumer_gate_enforcing = not gate.resolve__disabled() and gate.resolve__enforcement_armed()
             except Exception:
                 consumer_gate_enforcing = False
-            s = platform_accessors.resolve_served_sha() or {}
+            s = served_identity
             now = _fleet_iso()
             try:
                 try:

@@ -584,6 +584,23 @@ def test_forked_child_registers_own_identity_and_exit_hook():
         fleet._consumer_deregister_hook_pid = original_hook_pid
 
 
+def test_consumer_release_lookup_does_not_hold_registration_lock():
+    original_registered_pid = fleet._registered_pid
+    fleet._registered_pid = None
+    lock_states = []
+
+    def observe_release_lookup_lock():
+        lock_states.append(fleet._consumer_registration_lock.locked())
+        return {"sha": STALE_SHA, "short": STALE_SHA}
+
+    try:
+        with patch.object(fleet.platform_accessors, "resolve_served_sha", observe_release_lookup_lock):
+            fleet.register_consumer()
+        assert lock_states == [False], f"release lookup held registration lock: {lock_states}"
+    finally:
+        fleet._registered_pid = original_registered_pid
+
+
 if __name__ == "__main__":
     cases = [case for name, case in sorted(globals().items()) if name.startswith("test_") and callable(case)]
     for case in cases:

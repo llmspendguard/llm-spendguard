@@ -735,8 +735,8 @@ class _CodexDaemonPool:
                     self._pool_checkin_worker(worker)
             if not retry_auth:
                 break
-        if result is not None and ("auth_error" in result or "timed_out" in result):
-            result = {key: value for key, value in result.items() if key not in ("auth_error", "timed_out")}
+        if result is not None and "auth_error" in result:
+            result = {key: value for key, value in result.items() if key != "auth_error"}
         return result
 
     def read_pool_rate_limits(self, timeout=None):

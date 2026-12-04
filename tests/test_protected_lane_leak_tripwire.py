@@ -44,9 +44,9 @@ def create_tripwire_ledger(path: Path, rows: list[tuple]) -> None:
     connection.close()
 
 
-def tripwire_row(*, provider: str, executor, cost: float = 0.0) -> tuple:
+def tripwire_row(*, provider: str, executor, cost: float = 0.0, intent: str = "tripwire-test") -> tuple:
     values = {column: None for column in tripwire.RECENT_CALL_READ_COLUMNS}
-    values.update(id="call-id", ts=TEST_TIMESTAMP, intent="tripwire-test", provider=provider,
+    values.update(id="call-id", ts=TEST_TIMESTAMP, intent=intent, provider=provider,
                   model="test-model", kind="subscription" if executor not in (None, "", "api") else "realtime",
                   in_tok="10", out_tok="2", cost=str(cost), executor=executor)
     return tuple(values[column] for column in tripwire.RECENT_CALL_READ_COLUMNS)
@@ -100,6 +100,25 @@ def run_tripwire_contract_tests() -> list[str]:
     return failures
 
 
+
+def test_declared_probe_ceiling_contract() -> None:
+    declared_intent = "spendguard:reliability-sweep"
+    other = tripwire_row(provider=OTHER_PROVIDER, executor=OTHER_EXECUTOR)
+    declared = tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST, intent=declared_intent)
+    undeclared = tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST)
+    with tempfile.TemporaryDirectory(prefix="sg-tripwire-probes-") as directory:
+        ceiling = tripwire.RELIABILITY_SWEEP_CALL_CEILING_PER_WINDOW
+        cases = (([other] + [declared] * ceiling, tripwire.CLEAN_EXIT),
+                 ([other] + [declared] * (ceiling + 1), tripwire.LEAK_EXIT),
+                 ([other, undeclared], tripwire.LEAK_EXIT))
+        for case_number, (rows, expected) in enumerate(cases):
+            path = Path(directory) / f"probe-{case_number}.sqlite"
+            create_tripwire_ledger(path, rows)
+            code, output, stderr = invoke_tripwire(path)
+            assert code == expected, (case_number, code, output, stderr)
+            if case_number != len(cases) - 1:
+                assert "DECLARED PROBE" in output
+
 def test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes() -> None:
     cases = (
         ([tripwire_row(provider=OTHER_PROVIDER, executor=OTHER_EXECUTOR)], tripwire.CLEAN_EXIT, "CLEAN:"),
@@ -118,6 +137,8 @@ def test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes() -> No
 
 if __name__ == "__main__":
     test_failures = run_tripwire_contract_tests()
+    test_declared_probe_ceiling_contract()
+    print("[OK] declared probe ceiling contract")
     try:
         test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes()
         print("[OK] CLI exit contract")

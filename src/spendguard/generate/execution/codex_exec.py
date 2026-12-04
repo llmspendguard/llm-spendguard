@@ -775,11 +775,14 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
                     command, resolved_timeout, environment, resolved_cwd)
             except subprocess.TimeoutExpired as error:
                 return {"error": f"cold codex execution timed out after {resolved_timeout} seconds",
-                        "thread": _codex_thread_from_events(error.output) or thread}
+                        "thread": _codex_thread_from_events(error.output) or thread,
+                        "timed_out": True, "latency": time.time() - started_at}
             thread = _codex_thread_from_events(completed.stdout) or thread
             if completed.returncode != 0:
                 return {"error": completed.stderr.strip() or
-                        f"cold codex execution exited {completed.returncode}", "thread": thread}
+                        f"cold codex execution exited {completed.returncode}", "thread": thread,
+                        "exit_status": completed.returncode, "timed_out": False,
+                        "latency": time.time() - started_at}
             try:
                 with open(output_path, encoding="utf-8") as output_stream:
                     answer = output_stream.read()

@@ -304,7 +304,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if antigravity_exec_durable_dispatch_id:
                 raise
-            return {"error": f"gemini lane timeout ({timeout}s)"}
+            return {"error": f"gemini lane timeout ({timeout}s)", "timed_out": True}
         except Exception as e:
             if antigravity_exec_durable_dispatch_id:
                 raise

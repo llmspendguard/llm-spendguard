@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import traceback
+import time
 
 from ... import config
 from ...ledger_writer import (best_effort_ledger_function,
@@ -111,6 +112,10 @@ def sweep_estimate(pl=None):
     return {"metered_cost": total, "rows": rows, "n_lanes": len(pl["lanes"]), "n_metered": len(pl["metered"])}
 
 
+# Leaves a margin for serialization and transport within a typical 60-second MCP client window.
+HEALTH_OVERALL_DEADLINE_S = 45.0
+HEALTH_PROBE_WORKERS = 8
+HEALTH_WARMUP_DEADLINE_S = 20.0
 _PROBE_OUT_TOKENS = 64          # a reachability ping only needs room for "ok" — deliberately tiny so a reasoning model's probe stays fast
 
 _FAILURE_KIND_LABELS = {
@@ -126,7 +131,7 @@ def _probe_metered_one(prov, mid, timeout_s):
     serial version took up to len(metered)*timeout_s and overran the spendguard_health(run=true) MCP call window,
     while one hung provider is already bounded to timeout_s. Never raises — a probe error is recorded as down."""
     import time as _t
-    t0 = _t.time()
+    t0 = _t.monotonic()
     try:
         r = _execution_accessors.resolve_call(f"{prov}:{mid}", "Reply with one word: ok.", sig="spendguard:reliability-sweep",
                           max_tokens=_PROBE_OUT_TOKENS, timeout_s=timeout_s, _probe=True, metered_only=True)
@@ -136,8 +141,8 @@ def _probe_metered_one(prov, mid, timeout_s):
                          "max_tokens": _PROBE_OUT_TOKENS, "timeout_s": timeout_s,
                          "_probe": True, "metered_only": True}
         return prov, {"model": mid, "reachable": False, "cost": None, "executor": None,
-                      "latency": round(_t.time() - t0, 2),
-                      "reason": f"{e!r}\nrequest_shape={request_shape!r}\n{traceback.format_exc()}"}
+                      "latency": round(_t.monotonic() - t0, 2), "latency_s": _t.monotonic() - t0,
+                      "timed_out": isinstance(e, TimeoutError), "reason": f"{e!r}\nrequest_shape={request_shape!r}\n{traceback.format_exc()}"}
     # adapters' TYPED `truncated` flag means the model produced MORE than the tiny probe cap — it ANSWERED (a
     # verbose model overruns "ok") — so the endpoint is REACHABLE. Reading that structured boolean is parsing a
     # known field, not judging the reply. The RAW KEY is VERIFIED only if the metered API actually served it —
@@ -164,45 +169,120 @@ def _probe_metered_one(prov, mid, timeout_s):
             detail = "%s: %s" % (r.get("error_type"), _err) if r.get("error_type") else str(_err)
             _reason = f"{label}: {detail}{origin}"
     return prov, {"model": mid, "reachable": _key_ok, "cost": r.get("cost"),
-                  "executor": _executor, "latency": round(_t.time() - t0, 2), "reason": _reason,
+                  "executor": _executor, "latency": r.get("latency"), "latency_s": r.get("latency"),
+                  "cold_start_s": r.get("cold_start_s"),
+                  "timed_out": bool(r.get("timed_out")), "status_code": r.get("status_code"),
+                  "exit_status": r.get("exit_status"), "reason": _reason,
                   "failure_kind": _failure_kind}
 
 
-def sweep(run=False, timeout_s=20):
-    """The reachability matrix. run=False → estimate only ($0). run=True → probe every lane ($0) + every metered
-    provider (a tiny gated ping) → {resource: {reachable, executor, cost, reason, latency}}. For a LANE, `reachable`
-    is "the subscription CLI answered"; for a METERED provider it is stricter — "the RAW METERED KEY authenticated"
-    (the ping forces metered_only, so a provider whose key is stale reads NOT reachable even when its lane works, and
-    `reason` says which). That is the field metered_key_ok/health_reds/the doctor key line trust. Each probe is BOUNDED
-    by `timeout_s`, so ONE hung endpoint fails in ~timeout_s instead of its full work-timeout (the agy lane's 300s
-    was exactly that wedge). BOTH the lane probes (inside lanes.probe) and the metered pings run CONCURRENTLY, so
-    the whole sweep is bounded by the slowest single probe — N providers fit the window one does (a serial metered
-    pass overran the spendguard_health MCP call window)."""
-    pl = plan()
-    out = {"estimate": sweep_estimate(pl), "lanes": {}, "metered": {}}
+def sweep(run=False, timeout_s=20, deadline=None):
+    """Estimate or concurrently probe lanes and metered providers within one monotonic deadline."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    if deadline is None:
+        deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     if not run:
-        return out
+        pl = plan()
+        return {"estimate": sweep_estimate(pl), "lanes": {}, "metered": {}, "partial": False,
+                "warmup_s": 0.0, "lane_scheduling": {}}
     from spendguard.platform import platform_accessors as _platform_accessors
-    for r in _platform_accessors.resolve_probe(timeout_s=timeout_s):
-        if r.get("skipped"):
-            continue                                     # a lane the executor did not enable is not a reachability row
-        out["lanes"][r["lane"]] = {"reachable": bool(r.get("ok")), "cost": 0.0,
-                                   "reason": r.get("error"), "latency": r.get("latency")}
-    # METERED liveness exercises the RAW METERED KEY (metered_only=True in _probe_metered_one), and the probes run
-    # CONCURRENTLY, each bounded by timeout_s. The serial loop took up to len(metered)*timeout_s and OVERRAN the
-    # spendguard_health(run=true) MCP call window (one hung/slow provider stalled the whole sweep); concurrent, the
-    # sweep is bounded by the SLOWEST single probe, so N providers fit the same window one does — mirroring
-    # lanes.probe, which is already concurrent.
-    metered = pl["metered"]
-    if metered:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(len(metered), 8)) as _ex:
-            for prov, res in _ex.map(lambda _pm: _probe_metered_one(_pm[0], _pm[1], timeout_s), metered):
-                out["metered"][prov] = res
+    import queue
+    import threading
+    warmup_started = time.monotonic()
+    setup_result = queue.Queue(maxsize=1)
+
+    def _health_sweep_setup():
+        try:
+            pl = plan()
+            estimate = sweep_estimate(pl)
+            if pl["metered"]:
+                import importlib
+                for sdk in ("anthropic", "openai"):
+                    try:
+                        importlib.import_module(sdk)
+                    except ImportError:
+                        pass  # The adapter reports a missing optional SDK.
+                _platform_accessors.resolve_register_consumer()
+            setup_result.put((pl, estimate, None))
+        except Exception as exc:
+            setup_result.put((None, None, exc))
+
+    threading.Thread(target=_health_sweep_setup, daemon=True).start()
+    try:
+        pl, estimate, setup_error = setup_result.get(timeout=min(HEALTH_WARMUP_DEADLINE_S, max(0.0, deadline - time.monotonic())))
+    except queue.Empty:
+        return {"estimate": None, "lanes": {}, "metered": {}, "partial": True,
+                "partial_reason": "warm-up deadline exceeded", "warmup_s": time.monotonic() - warmup_started,
+                "lane_scheduling": {}}
+    if setup_error is not None:
+        raise setup_error
+    out = {"estimate": estimate, "lanes": {}, "metered": {}, "partial": False,
+           "warmup_s": time.monotonic() - warmup_started, "lane_scheduling": {}}
+    pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
+    futures = {}
+    for prov, mid in pl["metered"]:
+        futures[pool.submit(_probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
+    try:
+        done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
+        # Do not start CPU-heavy CLIs while metered requests are in flight.
+        if pl["lanes"] and not unfinished and time.monotonic() < deadline:
+            started = time.monotonic()
+            lane_future = pool.submit(_platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+                                      scheduling=out["lane_scheduling"])
+            futures[lane_future] = ("lanes", None, started)
+            lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
+            done |= lane_done
+            unfinished |= lane_unfinished
+        else:
+            for lane, _ in pl["lanes"]:
+                out["lanes"][lane] = {"reachable": False, "cost": 0.0, "reason": "overall deadline exceeded",
+                    "latency": 0.0, "latency_s": 0.0, "timed_out": True, "timeout_clipped": True}
+            out["partial"] |= bool(pl["lanes"])
+        for future in done:
+            kind, _, _ = futures[future]
+            if kind == "lanes":
+                for row in future.result():
+                    if not row.get("skipped"):
+                        out["lanes"][row["lane"]] = {"reachable": bool(row.get("ok")), "cost": 0.0,
+                            "reason": row.get("error"), "latency": row.get("latency_s"),
+                            "latency_s": row.get("latency_s"), "timed_out": row.get("timed_out", False),
+                            "status_code": row.get("status_code"), "exit_status": row.get("exit_status"),
+                            "timeout_clipped": row.get("timeout_clipped", False)}
+                        out["partial"] |= bool(row.get("timed_out"))
+            else:
+                prov, result = future.result()
+                out["metered"][prov] = result
+        for future in unfinished:
+            kind, target, began = futures[future]
+            elapsed = time.monotonic() - began
+            out["partial"] = True
+            if kind == "metered":
+                prov, mid = target
+                out["metered"][prov] = {"model": mid, "reachable": False, "cost": None,
+                    "executor": None, "reason": "overall deadline exceeded", "latency": elapsed,
+                    "latency_s": elapsed, "timed_out": True}
+            else:
+                for lane, _ in pl["lanes"]:
+                    out["lanes"][lane] = {"reachable": False, "cost": 0.0,
+                        "reason": "overall deadline exceeded", "latency": elapsed,
+                        "latency_s": elapsed, "timed_out": True}
+            future.cancel()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return out
 
 
+_REMEDIATION_CACHE_VERSION = "v2"
+_REMEDIATION_CACHE_TTL_S = 24 * 60 * 60
+_REMEDIATION_WORKERS = 8
+_AUTH_HTTP_STATUSES = frozenset((401, 403))
+_QUOTA_HTTP_STATUSES = frozenset((402, 429))
+
 _REMEDIATE_SYS = (
+    "The structured failure class is authoritative: timeout means the probe exceeded its deadline, "
+    "not that authentication failed. Never recommend login solely for a timeout. For a timeout, "
+    "check lane reachability, latency, capacity and its configured deadline; codex uses a cold probe, "
+    "claude-code checks its CLI, gemini/agy checks its CLI, and zai checks its CLI. "
     "You diagnose why a spendguard LLM LANE (a subscription CLI: codex/claude-code/gemini/zai) or a metered "
     "PROVIDER is unreachable, and tell the USER the exact fix. Given the resource and its error string, return: "
     "issue (one line — what is actually wrong), fix (one line — what the user must do), command (the exact shell "
@@ -234,16 +314,27 @@ def _remediation_db():
     return db
 
 
-def _remediation_signature(kind, resource, reason):
-    """Cache key = the EXACT (kind, resource, error) hashed — mechanical IDENTITY, never a 'same failure class'
-    judgement (deciding two different error strings mean the same thing is the LLM's call, not a regex's — and
-    guessing wrong would serve a rate-limit fix for a billing failure). Two errors share a cached remediation ONLY
-    when byte-identical; any change re-classifies (safe). The core lane failures (OAuth expired, credits depleted,
-    API not enabled) are STABLE strings, so a routine check still avoids re-paying for a persistent problem."""
-    return hashlib.sha256(f"{kind}|{resource}|{reason}".encode("utf-8", "replace")).hexdigest()[:24]
+def _remediation_failure_class(fields):
+    """Classify only explicit transport facts; interpreting the error remains the model's job."""
+    if fields.get("timed_out") is True:
+        return "timeout"
+    status = fields.get("status_code", fields.get("http_status"))
+    if status in _AUTH_HTTP_STATUSES:
+        return "auth"
+    if status in _QUOTA_HTTP_STATUSES:
+        return "quota"
+    if fields.get("exit_status") not in (None, 0) or fields.get("exit_code") not in (None, 0):
+        return "unreachable"
+    return "other"
 
 
-def _classify_remediation(kind, resource, reason, model=None):
+def _remediation_signature(kind, resource, reason, failure_class="other"):
+    """Versioned identity includes the complete error and structured failure class."""
+    value = json.dumps([_REMEDIATION_CACHE_VERSION, kind, resource, failure_class, reason], ensure_ascii=False)
+    return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def _classify_remediation(kind, resource, reason, model=None, fields=None, deadline=None):
     """The fix for ONE unreachable resource — CACHED by signature (no re-pay for a known failure class), decided
     AGENTICALLY (what an error means + how to fix it is a judgement). The WHOLE error is sent (never truncated).
     Fail-open: on any non-deliberate failure, a generic remediation (never breaks the health check); a DELIBERATE
@@ -252,21 +343,31 @@ def _classify_remediation(kind, resource, reason, model=None):
     import spendguard.manage.admission.admission_accessors as budget
     import spendguard.manage.admission.admission_accessors as gate
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-    sig = _remediation_signature(kind, resource, reason)
+    import datetime
+    failure_class = _remediation_failure_class(fields or {})
+    sig = _remediation_signature(kind, resource, reason, failure_class)
+    cutoff = (datetime.datetime.now(datetime.timezone.utc) -
+              datetime.timedelta(seconds=_REMEDIATION_CACHE_TTL_S)).isoformat(timespec="seconds")
     _remediation_db()
     with config.ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                           budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
-        row = db.execute("SELECT issue,fix,command FROM lane_remediation WHERE signature=?", (sig,)).fetchone()
+        row = db.execute("SELECT issue,fix,command FROM lane_remediation WHERE signature=? AND ts>=?", (sig, cutoff)).fetchone()
     if row:
         return {"issue": row[0], "fix": row[1], "command": row[2] or "", "cached": True}
     model = model or config.advisor_model()
-    prompt = f"resource: {kind} {resource}\nerror: {reason}\n\nGive the user the fix."   # WHOLE error, never cut
+    prompt = f"resource: {kind} {resource}\nfailure class: {failure_class}\nerror: {reason}\n\nGive the user the fix."   # WHOLE error, never cut
     try:
+        import time
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return {"issue": "Remediation deadline expired", "fix": "Run remediation again",
+                    "command": "", "cached": False, "timed_out": True}
+        timeout_options = {} if remaining is None else {"timeout_s": remaining}
         with _call_corpus_accessors.resolve_calls_context(intent="spendguard:lane-remediation"):
             # No max_tokens literal — the sig sizes the OUTPUT budget from this call-class's MEASURED p99 (the small
             # issue/fix/command JSON sits well under the floor), so there is no hand-picked cap to justify.
             r = _execution_accessors.resolve_call(model, prompt, system=_REMEDIATE_SYS,
-                              schema=_REMEDIATE_SCHEMA, sig="spendguard:lane-remediation")
+                              schema=_REMEDIATE_SCHEMA, sig="spendguard:lane-remediation", **timeout_options)
     except Exception as e:
         if gate.resolve_is_deliberate_stop(e):
             raise
@@ -293,19 +394,32 @@ def _persist_lane_remediation_verdict(sig, kind, resource, out):
         db.commit()
 
 
-def remediate(sweep_result, model=None):
-    """Per UNREACHABLE lane/provider in a sweep result, the agentic remediation (cached). [] when all healthy —
-    so a routine check is $0 when nothing is wrong, and only classifies NEW failures. This is the 'tell me which
-    lane needs a login' layer: schedule `spendguard reliability --run --remediate` and act on its ACTION lines."""
-    down = []
-    for lane, d in (sweep_result.get("lanes") or {}).items():
-        if not d.get("reachable"):
-            down.append(("lane", lane, d.get("reason")))
-    for prov, d in (sweep_result.get("metered") or {}).items():
-        if not d.get("reachable"):
-            down.append(("metered", prov, d.get("reason")))
-    return [{"kind": kind, "resource": name, "reason": reason, **_classify_remediation(kind, name, reason, model)}
-            for kind, name, reason in down]
+def remediate(sweep_result, model=None, deadline=None):
+    """Classify failed resources concurrently, returning pending actions at the monotonic deadline."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    down = [(kind, name, fields) for kind, group in (("lane", "lanes"), ("metered", "metered"))
+            for name, fields in (sweep_result.get(group) or {}).items() if not fields.get("reachable")]
+    if not down:
+        return []
+    pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
+    pending = {pool.submit(_classify_remediation, kind, name, fields.get("reason"), model, fields, deadline):
+               (kind, name, fields) for kind, name, fields in down}
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    done, unfinished = wait(pending, timeout=timeout)
+    actions = []
+    for future in done:
+        kind, name, fields = pending[future]
+        actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"), **future.result()})
+    for future in unfinished:
+        kind, name, fields = pending[future]
+        future.cancel()
+        actions.append({"kind": kind, "resource": name, "reason": fields.get("reason"),
+                        "issue": "Remediation did not finish before the health deadline",
+                        "fix": "Run remediation again", "command": "", "cached": False, "timed_out": True})
+    pool.shutdown(wait=False, cancel_futures=True)
+    return actions
 
 
 def lane_login_hint(lane):
@@ -386,8 +500,9 @@ def note_lane_down(lane, reason):
         fix, cmd = (prev[3], prev[4]) if prev else (None, None)
         try:                                             # refresh a cached remediation for THIS exact failure ($0); never
             with budget.resolve__lock():                           # clobber a known fix/command with an empty lookup — preserve it
-                rr = db.execute("SELECT fix,command FROM lane_remediation WHERE signature=?",
-                                (_remediation_signature("lane", lane, reason),)).fetchone()
+                rr = db.execute("SELECT fix,command FROM lane_remediation WHERE signature=? AND ts>=?",
+                                (_remediation_signature("lane", lane, reason),
+                                 (now - datetime.timedelta(seconds=_REMEDIATION_CACHE_TTL_S)).isoformat(timespec="seconds"))).fetchone()
             if rr and rr[0] is not None:
                 fix, cmd = rr[0], rr[1]
         except Exception:
@@ -754,7 +869,8 @@ def main(argv=None):
     if not run:
         print("\n  estimate only — re-run `spendguard reliability --run` to execute the live sweep.")
         return 0
-    res = sweep(run=True)
+    deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
+    res = sweep(run=True, deadline=deadline)
     print("\n  LANE reachability ($0 subscription):")
     for lane, d in sorted(res["lanes"].items()):
         print(f"    {lane:12} " + ("🟢 LIVE" if d["reachable"] else "🔴 " + str(d.get("reason"))[:60])
@@ -770,7 +886,7 @@ def main(argv=None):
           f"{n_ok}/{len(res['metered'])} metered raw keys verified.")
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
-        acts = remediate(res)                            # agentic + cached — $0 when all healthy, only pays for NEW failures
+        acts = remediate(res, deadline=deadline)         # agentic + cached — $0 when all healthy, only pays for NEW failures
         if not acts:
             print("\n  ✅ ALL HEALTHY — no action needed.")
         else:

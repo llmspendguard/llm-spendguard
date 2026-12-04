@@ -31,7 +31,7 @@ Each absence below carries the registry's reviewed reason.
 | C005 | Diagnose enforcing interpreter, coverage, routing and configuration | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C006 | Inspect and optionally reap orphaned warm subscription servers | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=True) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
 | C007 | Recover, archive and optionally process stale lane queue work | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
-| C008 | Verify protected executor work did not leak to other providers | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
+| C008 | Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
 | C009 | Read typed ledger records, aggregates and counts | ledger-read | spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_spend_aggregates(group_by=('provider', 'day'), since=None, until=None, path=None); spendguard.ledger_read.read_recent_calls(since=None, until=None, where=None, limit=None, path=None); spendguard.ledger_read.read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None, where=None, path=None); spendguard.ledger_read.read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S, allow_unsettled=False); spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_ledger_event(event_id, path=None); spendguard.ledger_read.read_conversation_spend_since(since, conv, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S); spendguard.ledger_read.ledger_read_metrics(); spendguard.budget.spent_since; spendguard.ledger_read.read_spend_since; spendguard.ledger_read.read_intent_day_token_costs; spendguard.ledger_read.read_intent_routing_calls; spendguard.ledger_read.read_intent_day_model_billed_split; spendguard.ledger_read.read_intent_staged_run_evidence | spendguard_ledger_read(operation, table, group_by, event_id, since, conv, deadline_s, until, path, since_day, intent_prefix, intent, cap, allow_unsettled) | [spendguard.ledger_read:read_spend_events](#core-b398bf40107dab1cea7744cd16ecc001901f0ea2385d41431cf38cbafa101fe2); [spendguard.ledger_read:read_spend_aggregates](#core-ddf77ddf36904d1ca7c1735445f192f7c2f647a660bd13f978c0364b9cff0d48); [spendguard.ledger_read:read_recent_calls](#core-2aaec9a980a22b3c742f76f114200ed3f1bc7fffa4229dbc846a0dcd9a15239b); [spendguard.ledger_read:read_filtered_ledger_count](#core-d3ffae247de77b97c78a30abd46b08799555e210d078955e0f674d8ac2dd3d0b); [spendguard.ledger_read:read_recorded_call_total](#core-ae84997608ea7521682713af895e129c5dd07123dc9f987873cbf01bf8e5401c); [spendguard.ledger_read:read_ledger_event](#core-fae328bd5129e10d684c1478adb8482ce57569324c91915aa2019a90f6fceb0f); [spendguard.ledger_read:read_conversation_spend_since](#core-f7572ae4d0cf3263a4263a25b1433bf400c30ee5648cf3950f9ae8160057701c); [spendguard.ledger_read:ledger_read_metrics](#core-a0a020bdbbce41054d34d973da5805386f95fe519d5a0e87d8361b0b2db5fe92); [spendguard.budget:spent_since](#core-29d7d8dee922197176e01c2f6ae85f9faef9b53bd9733d95b4d77e1bae448ddf); [spendguard.ledger_read:read_spend_since](#core-b079f527d01361bb8ce7f9e8d40fe51060c0c336bfaf942993a32f2402d051a7); [spendguard.ledger_read:read_intent_day_token_costs](#core-937d3980c2392951a568de16b89c0e167c3325ba3c318a4792729e9d81eedea8); [spendguard.ledger_read:read_intent_routing_calls](#core-fbfe3075d74b7ad02800e3d7014322e58228b9508c2f4654bbdd0836d50e590d); [spendguard.ledger_read:read_intent_day_model_billed_split](#core-6223537a680079d6031416749b015b6b49f8716b938f15d77bf5af807bdf8d10); [spendguard.ledger_read:read_intent_staged_run_evidence](#core-d4d9b82697dcaad26ee353ae2572ed19234dc843aec1a67d97d5de181b78542a) |
 | C010 | Backfill compression of retained database content | compress-content | spendguard.content_compression_backfill.compress_retained_content_database(database_path=None, *, batch_rows=CONTENT_BACKFILL_BATCH_ROWS) | ABSENT (DELIBERATE): Retained database compression is local storage maintenance, independent of user spending operations. | [spendguard.content_compression_backfill:compress_retained_content_database](#core-b6899eaf3192e427fae63d2b256c722cfbaa391c5bc743d47f714837417fec5b) |
 | C011 | Evaluate an agent-spawn PreToolUse payload | agent-spawn-gate | spendguard.agent_spawn_gate.evaluate_pretooluse(payload) | ABSENT (DELIBERATE): PreToolUse hook payload evaluation belongs to the assistant lifecycle protocol. | [spendguard.agent_spawn_gate:evaluate_pretooluse](#core-f77c7da4899f31a23ea0dc3cff1e702a0414db79bbc295d14a244803469d2998) |
@@ -130,8 +130,8 @@ Each absence below carries the registry's reviewed reason.
 | C104 | Synchronize served model identifiers from providers | sync-catalog | spendguard.catalog.pull_live_catalog(providers=None, timeout_s=20) | capability_sync_catalog_catalog_pull_live_catalog | [spendguard.catalog:pull_live_catalog](#core-3e64d2cfd9c646d6b699458744435a73e0de3cf1a1c4f6ba0bda82092561e82d) |
 | C105 | Synchronize and audit model capability bounds | sync-capabilities | spendguard.sync_capabilities.sync_capabilities(dry_run=False) | capability_sync_capabilities_sync_capabilities_sync_capabilities | [spendguard.sync_capabilities:sync_capabilities](#core-b1f8055a1292e26e60da46aaa6b58218eaebdf28ed41e75358a12e6fff49b9f6) |
 | C106 | Read cached or refreshed provider balances | balances | spendguard.balances.all_balances(refresh=False); spendguard.balances.refresh_balances(vendors=None) | capability_balances_balances_all_balances; capability_balances_balances_refresh_balances | [spendguard.balances:all_balances](#core-72a6b6e21315b4fe9774ac9699ce45b256f22111f798380ccb8c40cb171d95da); [spendguard.balances:refresh_balances](#core-73ce6edb6b10c3c98a01f1444af743e0732d056374df12f30baf70f22ca0e098) |
-| C107 | Probe lane/provider reachability with optional remediation | reliability | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | capability_reliability_reliability_sweep; capability_reliability_reliability_remediate | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
-| C108 | Read overall lane/provider health and diagnosis | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
+| C107 | Probe lane/provider reachability concurrently under an overall deadline with optional remediation; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | reliability | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | capability_reliability_reliability_sweep; capability_reliability_reliability_remediate | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
+| C108 | Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
 | C109 | Research and optionally write changed model prices | refresh-prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | [spendguard.refresh:refresh_verified_catalog_prices](#core-d86705726b02fe02ca859b52bd99415b61a2908135f4cace85eafa89fa457286) |
 | C110 | Check stale model-price evidence | check-prices | spendguard.pricing.freshness(today=None) | capability_check_prices_pricing_freshness | [spendguard.pricing:freshness](#core-abfa7c8e78dafcb0985002e7811f19bc59f7f0c95b51b43f467791ca3b22a3e9) |
 | C111 | Predict calibrated cost for a labeled workload | calibrate | spendguard.calibrate.predict_cost(label, n=1, model=None, transport='batch', est_in_tokens=None, est_out_max=None, as_of=None) | capability_calibrate__1_calibrate_predict_cost | [spendguard.calibrate:predict_cost](#core-472d9c47e3796a9c3c592a3bc5452700891aefeb6aa3e10c6a9f2593d6af26c4) |
@@ -358,7 +358,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C008: Verify protected executor work did not leak to other providers
+### C008: Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings
 
 Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
 
@@ -1016,13 +1016,13 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C107: Probe lane/provider reachability with optional remediation
+### C107: Probe lane/provider reachability concurrently under an overall deadline with optional remediation; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard reliability --json --notify --remediate --run.
 
 Takes no parameters.
 
-### C108: Read overall lane/provider health and diagnosis
+### C108: Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard health [--run|--no-run] [--timeout_s S] [--json].
 
@@ -3924,7 +3924,7 @@ Returns: `Any`
 
 Source: `src/spendguard/cli.py:345 (cli.lane_leak_check_cli)`
 
-Verify protected executor work did not leak to other providers Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
+Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -6752,14 +6752,13 @@ Returns: `Any`
 
 Source: `src/spendguard/reliability.py:288`
 
-Per UNREACHABLE lane/provider in a sweep result, the agentic remediation (cached). [] when all healthy —
-so a routine check is $0 when nothing is wrong, and only classifies NEW failures. This is the 'tell me which
-lane needs a login' layer: schedule `spendguard reliability --run --remediate` and act on its ACTION lines.
+Classify failed resources concurrently, returning pending actions at the monotonic deadline.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | sweep_result | Any | yes | required | Source parameter sweep_result at src/spendguard/reliability.py:288; see complete callable contract. |
 | model | Any | no | None | Source parameter model at src/spendguard/reliability.py:288; see complete callable contract. |
+| deadline | Any | no | None | Absolute monotonic deadline shared across health stages. |
 
 Returns: `Any`
 
@@ -6769,20 +6768,13 @@ Returns: `Any`
 
 Source: `src/spendguard/reliability.py:166`
 
-The reachability matrix. run=False → estimate only ($0). run=True → probe every lane ($0) + every metered
-provider (a tiny gated ping) → {resource: {reachable, executor, cost, reason, latency}}. For a LANE, `reachable`
-is "the subscription CLI answered"; for a METERED provider it is stricter — "the RAW METERED KEY authenticated"
-(the ping forces metered_only, so a provider whose key is stale reads NOT reachable even when its lane works, and
-`reason` says which). That is the field metered_key_ok/health_reds/the doctor key line trust. Each probe is BOUNDED
-by `timeout_s`, so ONE hung endpoint fails in ~timeout_s instead of its full work-timeout (the agy lane's 300s
-was exactly that wedge). BOTH the lane probes (inside lanes.probe) and the metered pings run CONCURRENTLY, so
-the whole sweep is bounded by the slowest single probe — N providers fit the window one does (a serial metered
-pass overran the spendguard_health MCP call window).
+Estimate or probe metered providers then bounded lanes within a monotonic deadline; reports warmup_s and lane timeout_clipped. Configure reliability.lane_probe_workers and reliability.lane_timeouts_s. Reports lane_scheduling derivation inputs and partial_reason when applicable.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | run | Any | no | False | Source parameter run at src/spendguard/reliability.py:166; see complete callable contract. |
 | timeout_s | Any | no | 20 | Source parameter timeout_s at src/spendguard/reliability.py:166; see complete callable contract. |
+| deadline | Any | no | None | Absolute monotonic deadline shared across health stages. |
 
 Returns: `Any`
 
