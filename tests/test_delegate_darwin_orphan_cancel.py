@@ -23,7 +23,8 @@ def assert_darwin_orphan_cancel_reaps():
         signals.append(sig)
         if sig == process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL and len(signals) > 1:
             raise PermissionError(errno.EPERM, "zombie group")
-    with mock.patch.object(delegate_jobs, "read_delegate_job", return_value=job), \
+    with mock.patch.object(process_group_reaper.sys, "platform", "darwin"), \
+         mock.patch.object(delegate_jobs, "read_delegate_job", return_value=job), \
          mock.patch.object(execution_journal, "recover_durable_execution", return_value=execution), \
          mock.patch.object(process_group_reaper.psutil, "Process", side_effect=process_group_reaper.psutil.NoSuchProcess(DARWIN_ORPHAN_TEST_PID)), \
          mock.patch.object(process_group_reaper.psutil, "process_iter", return_value=[mock.Mock(pid=DARWIN_ORPHAN_TEST_PID)]), \
@@ -55,5 +56,7 @@ def assert_darwin_vanished_group_is_not_killed():
 if __name__ == "__main__":
     assert_darwin_orphan_recovery_preserves_live_group()
     assert_darwin_vanished_group_is_not_killed()
-    assert_darwin_orphan_cancel_reaps()
+    # Exercise the Darwin simulation even when this script runs on Linux CI.
+    with mock.patch.object(process_group_reaper.sys, "platform", "linux"):
+        assert_darwin_orphan_cancel_reaps()
     print("Darwin orphan cancel guard: passed")

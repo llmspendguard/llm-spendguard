@@ -73,29 +73,55 @@ test_darwin_closed_pipe_peer_is_not_alive()
 print("OK test_mcp_stdin_peer_probe")
 
 
-def test_linux_proc_pipe_writer_and_access_failure():
-    import os
-    import tempfile
-    from pathlib import Path
+def test_linux_pipe_poll_ignores_unreadable_foreign_processes():
+    import select
+    from types import SimpleNamespace
+    from unittest.mock import Mock
     from spendguard.manage.token_operations import mcp_orphan_inventory as inventory
 
-    with tempfile.TemporaryDirectory() as temporary:
-        proc = Path(temporary)
-        for pid in (PEER_ROOT_PID, PEER_OWNER_PID):
-            (proc / str(pid) / "fd").mkdir(parents=True)
-            (proc / str(pid) / "fdinfo").mkdir()
-        identity = "pipe:[12345]"
-        (proc / str(PEER_ROOT_PID) / "fd" / "0").symlink_to(identity)
-        writer = proc / str(PEER_OWNER_PID) / "fd" / "3"
-        writer.symlink_to(identity)
-        info = proc / str(PEER_OWNER_PID) / "fdinfo" / "3"
-        info.write_text(f"flags:\t{os.O_WRONLY:o}\n")
-        with patch.object(inventory, "MCP_PROC_ROOT", proc):
-            assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is True
-            info.write_text(f"flags:\t{os.O_RDONLY:o}\n")
-            assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is False
-            info.write_text("missing flags\n")
-            assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is None
+    descriptor = PEER_OWNER_PID
+    poller = Mock()
+    poller.poll.return_value = [(descriptor, select.POLLHUP | select.POLLIN)]
+    with patch.object(inventory.os, "readlink", return_value="pipe:[12345]"), \
+            patch.object(inventory.os, "open", return_value=descriptor), \
+            patch.object(inventory.os, "fstat", return_value=SimpleNamespace(st_ino=12345)), \
+            patch.object(inventory.os, "close") as close, \
+            patch.object(inventory.select, "poll", return_value=poller):
+        assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is False
+        poller.poll.return_value = []
+        assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is True
+        poller.poll.return_value = [(descriptor, select.POLLERR)]
+        assert inventory.probe_linux_mcp_stdin_peer(PEER_ROOT_PID, {PEER_ROOT_PID})[0] is None
+        assert close.call_count == 3
 
 
-test_linux_proc_pipe_writer_and_access_failure()
+test_linux_pipe_poll_ignores_unreadable_foreign_processes()
+
+
+def test_linux_pipe_poll_preserves_buffered_bytes():
+    import os
+    import sys
+    from spendguard.manage.token_operations import mcp_orphan_inventory as inventory
+
+    if not sys.platform.startswith("linux"):
+        return
+    reader, writer = os.pipe()
+    original_stdin = os.dup(0)
+    payload = b"buffered stdin"
+    try:
+        os.dup2(reader, 0)
+        os.write(writer, payload)
+        assert inventory.probe_linux_mcp_stdin_peer(os.getpid(), {os.getpid()})[0] is True
+        os.close(writer)
+        writer = None
+        assert inventory.probe_linux_mcp_stdin_peer(os.getpid(), {os.getpid()})[0] is False
+        assert os.read(reader, len(payload)) == payload
+    finally:
+        os.dup2(original_stdin, 0)
+        os.close(original_stdin)
+        os.close(reader)
+        if writer is not None:
+            os.close(writer)
+
+
+test_linux_pipe_poll_preserves_buffered_bytes()

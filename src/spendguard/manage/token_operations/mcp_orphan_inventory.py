@@ -1,5 +1,6 @@
 """Conservative census of configured MCP process trees using owner-side process facts."""
 import os
+import select
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ MCP_REAP_POLL_S = 0.05
 MCP_INIT_PID = 1
 MCP_PROC_ROOT = Path("/proc")
 MCP_STDIN_DESCRIPTOR = "0"
+MCP_POLL_IMMEDIATE_MS = 0
 MCP_VERDICTS = ("LIVE", "LEAKED", "UNDETERMINED")
 MCP_PS_FIELDS = {"darwin": "pid=,ppid=,pgid=,rss=",
                  "linux": "pid=,ppid=,pgid=,rss="}
@@ -86,35 +88,31 @@ def parse_mcp_lsof_fields(output):
 
 
 def probe_linux_mcp_stdin_peer(root_pid, member_pids):
-    """Prove pipe writers from procfs, retaining every access failure as uncertainty."""
+    """Poll the anonymous stdin pipe without consuming its data."""
     try:
-        identity = os.readlink(MCP_PROC_ROOT / str(root_pid) / "fd" / MCP_STDIN_DESCRIPTOR)
+        endpoint = MCP_PROC_ROOT / str(root_pid) / "fd" / MCP_STDIN_DESCRIPTOR
+        identity = os.readlink(endpoint)
         if not (identity.startswith("pipe:[") and identity.endswith("]")):
             return None, "stdin is not a uniquely identified pipe"
-        holders = set()
-        for process in MCP_PROC_ROOT.iterdir():
-            if not process.name.isdecimal() or int(process.name) in member_pids:
-                continue
-            try:
-                for descriptor in (process / "fd").iterdir():
-                    try:
-                        if os.readlink(descriptor) != identity:
-                            continue
-                        info = (process / "fdinfo" / descriptor.name).read_text().splitlines()
-                        flags = next((line.split()[1] for line in info if line.startswith("flags:")), None)
-                        if flags is None:
-                            return None, f"stdin pipe access mode unavailable for pid {process.name}"
-                        if int(flags, 8) & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR):
-                            holders.add(int(process.name))
-                    except FileNotFoundError:
-                        continue
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError) as exc:
-                return None, f"proc endpoint scan unavailable for pid {process.name}: {exc}"
-        return bool(holders), f"stdin pipe external writers: {sorted(holders)}"
+        descriptor = os.open(endpoint, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if os.fstat(descriptor).st_ino != int(identity[6:-1]) or os.readlink(endpoint) != identity:
+                return None, "stdin pipe changed during probe"
+            poller = select.poll()
+            poller.register(descriptor, select.POLLIN)
+            events = poller.poll(MCP_POLL_IMMEDIATE_MS)
+            flags = 0
+            for _, event in events:
+                flags |= event
+            if flags & (select.POLLERR | select.POLLNVAL):
+                return None, f"stdin pipe poll failed: events {flags}"
+            if flags & select.POLLHUP:
+                return False, "stdin pipe has no writers (POLLHUP)"
+            return True, "stdin pipe has a writer (holder unidentified)"
+        finally:
+            os.close(descriptor)
     except (OSError, ValueError) as exc:
-        return None, f"proc stdin or endpoint scan unavailable for pid {root_pid}: {exc}"
+        return None, f"proc stdin poll unavailable for pid {root_pid}: {exc}"
 
 
 def make_mcp_stdin_peer_probe():
