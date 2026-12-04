@@ -30,8 +30,10 @@ import logging
 import traceback
 import threading
 import time
-from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
 from typing import Callable
+
+from .storm_realtime_wait import await_realtime_attempt
 
 _STORM_FAILURE_LOGGER = logging.getLogger(__name__)
 
@@ -334,34 +336,10 @@ class StormCoalescer:
                                  + (index // self._realtime_concurrency + 1) * max(callback_budgets),
                                  request_deadline)
             attempt_started[p.seq].wait(timeout=max(0.0, queue_deadline - time.monotonic()))
-            with rl_lock:
-                deadline = attempt_deadlines.get(p.seq, queue_deadline)
-            try:
-                f.result(timeout=max(0.0, deadline - time.monotonic()))
-            except FutureTimeoutError:
-                with rl_lock:
-                    # The attempt can begin between the event wait and lock acquisition.
-                    deadline = attempt_deadlines.get(p.seq, queue_deadline)
-                    if not f.done() and time.monotonic() >= deadline:
-                        coordinator_timed_out_sequences.add(p.seq)
-                        reroute.append(p)
-                        realtime_timeout_count += 1
-                    elif not f.done():
-                        # An attempt began concurrently; wait for its full budget below.
-                        pass
-                if not f.done() and p.seq not in coordinator_timed_out_sequences:
-                    try:
-                        f.result(timeout=max(0.0, deadline - time.monotonic()))
-                    except FutureTimeoutError:
-                        with rl_lock:
-                            if not f.done():
-                                coordinator_timed_out_sequences.add(p.seq)
-                                reroute.append(p)
-                                realtime_timeout_count += 1
-                    except BaseException:
-                        pass
-            except BaseException:
-                pass                                               # worker owns its outcome
+            if await_realtime_attempt(f, rl_lock, attempt_deadlines, queue_deadline, p.seq,
+                                      coordinator_timed_out_sequences):
+                reroute.append(p)
+                realtime_timeout_count += 1
         if reroute:
             with self._lock:
                 self.realtime_429_rerouted += len(reroute) - realtime_timeout_count
