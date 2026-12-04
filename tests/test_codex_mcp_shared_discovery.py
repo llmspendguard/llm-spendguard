@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from spendguard.codex_mcp_configuration import CODEX_CONFIG_FILENAME, read_codex_mcp_configuration
+from spendguard.store.configuration.codex_mcp_configuration import CODEX_CONFIG_FILENAME, read_codex_mcp_configuration
 from spendguard.generate.execution import codex_exec
 from spendguard.manage.token_operations.mcp_orphan_inventory import read_configured_mcp_commands, scan_configured_mcp_orphans
 
@@ -20,7 +20,7 @@ enabled = false
 '''
 MALFORMED = '\n[mcp_servers.broken]\ncommand = "broken"\nargs = "not a list"\n'
 ROOT = Path(__file__).resolve().parents[1]
-READER = ROOT / "src/spendguard/codex_mcp_configuration.py"
+READER = ROOT / "src/spendguard/store/configuration/codex_mcp_configuration.py"
 
 
 def test_codex_shared_mcp_discovery():

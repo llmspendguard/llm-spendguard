@@ -49,7 +49,7 @@
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
         "store.configuration.provider_key_env_registry",
-        "codex_mcp_configuration"
+        "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
         "ConfigurationReadError",
@@ -365,7 +365,7 @@
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
-        "lane_work_directories"
+        "generate.execution.lane_work_directories"
       ],
       "published_names": []
     },
@@ -509,7 +509,7 @@
         "manage.token_operations.resource_state",
         "manage.token_operations.lane_recovery",
         "manage.token_operations.comprehend",
-        "mcp_launcher_identity",
+        "manage.token_operations.mcp_launcher_identity",
         "manage.token_operations.delegate_phase_evidence",
         "manage.token_operations.lane_orphan_provenance",
         "manage.token_operations.mcp_orphan_inventory"

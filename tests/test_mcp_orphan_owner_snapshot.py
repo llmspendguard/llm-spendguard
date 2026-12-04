@@ -87,6 +87,22 @@ def test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes():
         assert signal.called is should_signal
 
 
+def test_lane_recheck_missing_process_tool_never_signals():
+    row = _owner_snapshot_row(TEST_ROOT, TEST_INIT, TEST_ROOT, TEST_ROOT)
+    snapshots = iter(({TEST_ROOT: row}, {TEST_ROOT: row}))
+    def snapshot_then_missing():
+        try:
+            return next(snapshots)
+        except StopIteration:
+            raise FileNotFoundError("process tool missing") from None
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.reap_process_group_bounded") as signal:
+        result = scan_configured_mcp_orphans(execute=True, snapshot_reader=snapshot_then_missing,
+            protected_reader=set, command_reader=dict,
+            lane_classifier=lambda *_: ("LEAKED", False, False, "owner gone"))
+    assert result[0]["verdict"] == "UNDETERMINED"
+    assert "process tool missing" in result[0]["evidence"] and not signal.called
+
+
 if __name__ == "__main__":
     test_mcp_live_owner_is_never_a_leak()
     test_mcp_reparented_tree_requires_decisive_peer_proof()
@@ -94,4 +110,5 @@ if __name__ == "__main__":
     test_mcp_inventory_never_signals_live_and_reaps_proven_leak()
     test_mcp_snapshot_preserves_kernel_argv_and_reports_unreadable()
     test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes()
+    test_lane_recheck_missing_process_tool_never_signals()
     print("OK test_mcp_orphan_owner_snapshot")

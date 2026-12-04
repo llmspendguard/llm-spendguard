@@ -34,7 +34,7 @@ from ...store.configuration.config import cli_resolver
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
 MIN_TIMEOUT_S = 30            # agy's real working latency is ~5s (no big cold-start), and its plan quota OSCILLATES
-from ...lane_work_directories import ANTIGRAVITY_WORK_DIRECTORY_PREFIX
+from .lane_work_directories import ANTIGRAVITY_WORK_DIRECTORY_PREFIX
 ANTIGRAVITY_AGENT_EXECUTION_MODE = "auto"
 #                              (it is the flaky lane) — so bound a lane ATTEMPT to ~30s: a working call answers well
 #                              within it, a DOWN/hung agy fails fast and degrades to the metered Gemini API in

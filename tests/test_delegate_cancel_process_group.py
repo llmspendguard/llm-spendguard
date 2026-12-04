@@ -214,6 +214,12 @@ def assert_zombie_group_scan_survives_disappearing_process():
     assert warnings
 
 
+def assert_empty_group_scan_is_not_zombie_proof():
+    with patch.object(process_group_reaper.sys, "platform", "linux"), \
+            patch.object(process_group_reaper.psutil, "process_iter", return_value=[]):
+        assert not process_group_reaper.process_group_has_only_zombies(os.getpid())
+
+
 if __name__ == "__main__":
     only_timeout_guard = os.environ.get(PROCESS_GROUP_TEST_ONLY_TIMEOUT_ENV) == PROCESS_GROUP_TEST_ENABLED_VALUE
     if not only_timeout_guard:
@@ -223,5 +229,20 @@ if __name__ == "__main__":
             print(PROCESS_GROUP_TEST_EPERM_SKIP_REASON)
     assert_cancel_group_timeout_warns_and_returns()
     assert_zombie_group_scan_survives_disappearing_process()
+    assert_empty_group_scan_is_not_zombie_proof()
     print("delegate cancel process-group guard: bounded timeout warning passed" if only_timeout_guard else
           "delegate cancel process-group guards: bounded timeout warning passed; real reap passed or skipped loudly")
+
+
+def assert_linux_zombie_group_is_gone_after_successful_probe():
+    with patch.object(process_group_reaper.sys, "platform", "linux"), \
+            patch.object(process_group_reaper.os, "killpg", return_value=None), \
+            patch.object(process_group_reaper, "process_group_has_only_zombies", return_value=True):
+        assert not process_group_reaper.owned_process_group_alive(os.getpid())
+        assert process_group_reaper.reap_process_group_bounded(
+            os.getpid(), PROCESS_GROUP_TEST_TERM_GRACE_S, PROCESS_GROUP_TEST_KILL_GRACE_S,
+            PROCESS_GROUP_TEST_POLL_S, PROCESS_GROUP_TEST_WARNING_CONTEXT,
+            emit_warning=discard_process_group_reap_warning)
+
+
+assert_linux_zombie_group_is_gone_after_successful_probe()

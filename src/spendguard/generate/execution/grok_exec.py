@@ -16,7 +16,7 @@ TIMEOUT_S = 300
 GROK_HOME_ENV = "GROK_HOME"
 GROK_HOME_DIRNAME = ".grok"
 GROK_MODELS_CACHE_FILENAME = "models_cache.json"
-from ...lane_work_directories import GROK_WORK_DIRECTORY_PREFIX
+from .lane_work_directories import GROK_WORK_DIRECTORY_PREFIX
 GROK_USAGE_SOURCE = "grok_cli"
 GROK_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 GROK_REASONING_FLAG = "--reasoning-effort"

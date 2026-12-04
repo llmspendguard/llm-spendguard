@@ -2,11 +2,12 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import psutil
 
-from ... import config
-from ...codex_mcp_configuration import read_codex_mcp_configuration
+from ...store.configuration import warn_once
+from ...store.configuration.codex_mcp_configuration import read_codex_mcp_configuration
 from .lane_orphan_provenance import classify_lane_orphan_provenance, sweep_stale_lane_group_records
 from .process_group_reaper import reap_process_group_bounded
 
@@ -14,6 +15,8 @@ MCP_INVENTORY_COMMAND_TIMEOUT_S = 10
 MCP_REAP_GRACE_S = 5
 MCP_REAP_POLL_S = 0.05
 MCP_INIT_PID = 1
+MCP_PROC_ROOT = Path("/proc")
+MCP_STDIN_DESCRIPTOR = "0"
 MCP_VERDICTS = ("LIVE", "LEAKED", "UNDETERMINED")
 MCP_PS_FIELDS = {"darwin": "pid=,ppid=,pgid=,rss=",
                  "linux": "pid=,ppid=,pgid=,rss="}
@@ -82,8 +85,42 @@ def parse_mcp_lsof_fields(output):
     return records
 
 
+def probe_linux_mcp_stdin_peer(root_pid, member_pids):
+    """Prove pipe writers from procfs, retaining every access failure as uncertainty."""
+    try:
+        identity = os.readlink(MCP_PROC_ROOT / str(root_pid) / "fd" / MCP_STDIN_DESCRIPTOR)
+        if not (identity.startswith("pipe:[") and identity.endswith("]")):
+            return None, "stdin is not a uniquely identified pipe"
+        holders = set()
+        for process in MCP_PROC_ROOT.iterdir():
+            if not process.name.isdecimal() or int(process.name) in member_pids:
+                continue
+            try:
+                for descriptor in (process / "fd").iterdir():
+                    try:
+                        if os.readlink(descriptor) != identity:
+                            continue
+                        info = (process / "fdinfo" / descriptor.name).read_text().splitlines()
+                        flags = next((line.split()[1] for line in info if line.startswith("flags:")), None)
+                        if flags is None:
+                            return None, f"stdin pipe access mode unavailable for pid {process.name}"
+                        if int(flags, 8) & os.O_ACCMODE in (os.O_WRONLY, os.O_RDWR):
+                            holders.add(int(process.name))
+                    except FileNotFoundError:
+                        continue
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                return None, f"proc endpoint scan unavailable for pid {process.name}: {exc}"
+        return bool(holders), f"stdin pipe external writers: {sorted(holders)}"
+    except (OSError, ValueError) as exc:
+        return None, f"proc stdin or endpoint scan unavailable for pid {root_pid}: {exc}"
+
+
 def make_mcp_stdin_peer_probe():
     """Capture one machine-wide endpoint scan for a census; failures keep trees safe."""
+    if sys.platform.startswith("linux"):
+        return probe_linux_mcp_stdin_peer
     try:
         scan = subprocess.run(["lsof", "-n", "-F", "pftdina"], check=True, capture_output=True,
                               text=True, timeout=MCP_INVENTORY_COMMAND_TIMEOUT_S)
@@ -171,13 +208,47 @@ def classify_mcp_owner_tree(root_pid, rows, peer_probe=probe_mcp_stdin_peer):
     return "UNDETERMINED", False, False, evidence
 
 
+def recheck_and_reap_mcp_candidate(candidate, row, ancestry, is_lane, snapshot_reader, protected_reader,
+                                   candidate_guard, lane_classifier, recheck_peer_probe):
+    """Recheck ownership and containment immediately before signalling a proven leak."""
+    pid = candidate["root_pid"]
+    try:
+        latest = snapshot_reader()
+        latest_protected = protected_reader()
+    except (OSError, ValueError, subprocess.SubprocessError, ImportError) as exc:
+        candidate["verdict"] = "UNDETERMINED"
+        candidate["evidence"] += f"; recheck unavailable: {type(exc).__name__}: {exc}"
+        return
+    fresh = latest.get(pid)
+    if (fresh is None or {key: value for key, value in fresh.items() if key != "rss"}
+            != {key: value for key, value in row.items() if key != "rss"}
+            or pid in latest_protected or pid in ancestry
+            or (candidate_guard is not None and not candidate_guard(pid))):
+        candidate["evidence"] += "; changed or protected before signalling"
+        return
+    latest_members = mcp_tree_members(pid, latest)
+    group_members = {p for p, value in latest.items() if value["pgid"] == row["pgid"]}
+    fresh_classification = (lane_classifier(pid, latest, latest_members) if is_lane
+                            else classify_mcp_owner_tree(pid, latest, recheck_peer_probe))
+    fresh_verdict = fresh_classification[0] if fresh_classification else "UNDETERMINED"
+    if (fresh_verdict == "LEAKED" and group_members and group_members <= latest_members
+            and not (group_members & (ancestry | latest_protected))
+            and (candidate_guard is None or all(candidate_guard(member) for member in group_members))):
+        candidate["killed"] = reap_process_group_bounded(
+            row["pgid"], MCP_REAP_GRACE_S, MCP_REAP_GRACE_S, MCP_REAP_POLL_S,
+            "MCP orphan reap", emit_warning=warn_once)
+        candidate["kill_failed"] = not candidate["killed"]
+    else:
+        candidate["evidence"] += "; recheck or group containment failed"
+
+
 def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_process_snapshot,
                                 protected_reader=read_mcp_launchd_job_pids,
                                 peer_probe=probe_mcp_stdin_peer, command_reader=read_configured_mcp_commands,
                                 candidate_guard=None, lane_classifier=classify_lane_orphan_provenance,
                                 sections=None):
     """Inventory every configured MCP tree, and safely reap only independently proven leaks."""
-    from ...mcp_launcher_identity import configured_mcp_argv_matches
+    from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
     candidates = []
     roots = []
     section_rows = {}
@@ -207,8 +278,13 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
             roots.extend((section_name, *root) for root in section_roots)
         except (OSError, ValueError, subprocess.SubprocessError, ImportError) as exc:
             if sections is None:
-                raise
-            sections.append({"name": section_name, "status": "unavailable", "error": str(exc)})
+                candidates.append({"server": section_name, "root_pid": None, "pgid": None,
+                                   "member_pids": [], "rss": 0, "owner_pid": None,
+                                   "owner_alive": None, "session_alive": None, "verdict": "UNDETERMINED",
+                                   "evidence": f"{section_name} inventory unavailable: {type(exc).__name__}: {exc}",
+                                   "killed": False})
+            else:
+                sections.append({"name": section_name, "status": "unavailable", "error": str(exc)})
         else:
             if sections is not None:
                 sections.append({"name": section_name, "status": "ok", **({"unattributed_ppid1_count": 0} if section_name == "lane_orphans" else {})})
@@ -238,28 +314,7 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
                      "owner_alive": owner_alive, "session_alive": session_alive, "verdict": verdict,
                      "evidence": evidence, "killed": False}
         if execute and verdict == "LEAKED":
-            latest = snapshot_reader()
-            fresh = latest.get(pid)
-            latest_protected = protected_reader()
-            if (fresh is None or {key: value for key, value in fresh.items() if key != "rss"}
-                    != {key: value for key, value in row.items() if key != "rss"}
-                    or pid in latest_protected or pid in ancestry
-                    or (candidate_guard is not None and not candidate_guard(pid))):
-                candidate["evidence"] += "; changed or protected before signalling"
-            else:
-                latest_members = mcp_tree_members(pid, latest)
-                group_members = {p for p, value in latest.items() if value["pgid"] == row["pgid"]}
-                fresh_classification = (lane_classifier(pid, latest, latest_members) if is_lane
-                                        else classify_mcp_owner_tree(pid, latest, recheck_peer_probe))
-                fresh_verdict = fresh_classification[0] if fresh_classification else "UNDETERMINED"
-                if (fresh_verdict == "LEAKED" and group_members and group_members <= latest_members
-                        and not (group_members & (ancestry | latest_protected))
-                        and (candidate_guard is None or all(candidate_guard(member) for member in group_members))):
-                    candidate["killed"] = reap_process_group_bounded(
-                        row["pgid"], MCP_REAP_GRACE_S, MCP_REAP_GRACE_S, MCP_REAP_POLL_S,
-                        "MCP orphan reap", emit_warning=config.warn_once)
-                    candidate["kill_failed"] = not candidate["killed"]
-                else:
-                    candidate["evidence"] += "; recheck or group containment failed"
+            recheck_and_reap_mcp_candidate(candidate, row, ancestry, is_lane, snapshot_reader, protected_reader,
+                                           candidate_guard, lane_classifier, recheck_peer_probe)
         candidates.append(candidate)
     return candidates

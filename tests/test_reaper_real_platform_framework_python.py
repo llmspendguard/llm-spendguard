@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from spendguard.mcp_launcher_identity import configured_mcp_argv_matches
+from spendguard.manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
 from spendguard.manage.token_operations.mcp_orphan_inventory import read_mcp_process_snapshot
 
 FRAMEWORK_SERVER_CODE = "import sys; sys.stdin.read()"

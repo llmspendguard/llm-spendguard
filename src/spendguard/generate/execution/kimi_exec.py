@@ -39,7 +39,7 @@ KIMI_SERVER_TOKEN_FILENAME = "server.token"
 KIMI_SERVER_INSTANCE_SUFFIX = ".json"
 KIMI_SERVER_URL_SCHEME = "http"
 KIMI_PROCESS_EXISTENCE_SIGNAL = 0
-from ...lane_work_directories import KIMI_WORK_DIRECTORY_PREFIX
+from .lane_work_directories import KIMI_WORK_DIRECTORY_PREFIX
 
 
 def usage():

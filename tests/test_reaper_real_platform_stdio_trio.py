@@ -78,7 +78,6 @@ def test_real_platform_stdio_controls():
                 return scan_configured_mcp_orphans(execute=execute, protected_reader=lambda: set(),
                                                     candidate_guard=allowed_spawned_pid)
             try:
-                subprocess.run(["lsof", "-p", str(servers[0])], capture_output=True, check=True)
                 stdio_wait_for_verdict(scan, servers[0], "LIVE")
                 stdio_wait_for_verdict(scan, servers[1], "LEAKED")
                 stdio_wait_for_verdict(scan, servers[2], "LIVE")

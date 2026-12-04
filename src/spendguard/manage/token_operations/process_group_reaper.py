@@ -18,16 +18,22 @@ LANE_GROUP_POLL_INTERVAL_S = 0.05
 
 def process_group_has_only_zombies(process_group_id):
     """Prove that no live member remains, tolerating processes disappearing during the scan."""
+    found_zombie = False
     try:
         for process in psutil.process_iter(["pid", "status"]):
             try:
-                if os.getpgid(process.pid) == process_group_id and process.info["status"] != psutil.STATUS_ZOMBIE:
-                    return False
+                if os.getpgid(process.pid) == process_group_id:
+                    if process.info["status"] != psutil.STATUS_ZOMBIE:
+                        return False
+                    found_zombie = True
             except (ProcessLookupError, psutil.NoSuchProcess):
                 continue
     except (OSError, psutil.Error):
         return False
-    return True
+    # A successful Linux killpg probe requires positive membership evidence: an
+    # empty scan can race with enumeration or refer to an unrelated group ID.
+    # Preserve Darwin's existing EPERM/disappearing-member interpretation.
+    return found_zombie or not sys.platform.startswith("linux")
 
 
 def observed_process_group_id(process_id):
@@ -48,7 +54,7 @@ def owned_process_group_alive(process_group_id):
         return False
     except PermissionError:
         return not process_group_has_only_zombies(process_group_id)
-    return True
+    return not (sys.platform.startswith("linux") and process_group_has_only_zombies(process_group_id))
 
 
 def process_group_gone_after_permission_denied(process_group_id, owned_child):
@@ -163,6 +169,8 @@ def reap_process_group_bounded(process_group_id, terminate_grace_s, force_kill_g
                     f"[spendguard] {warning_context}: checking process group {process_group_id} failed: "
                     f"{error}; a descendant may still be writing")
                 break
+            if sys.platform.startswith("linux") and process_group_has_only_zombies(process_group_id):
+                return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break

@@ -1,5 +1,6 @@
 """Failures in one inventory section cannot suppress the other."""
 from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
+from unittest.mock import patch
 
 
 def test_reaper_sections_use_independent_snapshots():
@@ -19,6 +20,16 @@ def test_reaper_sections_use_independent_snapshots():
     assert "fixture snapshot denied" in sections[0]["error"]
 
 
+def test_reaper_missing_process_tool_is_undetermined():
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.subprocess.run",
+               side_effect=FileNotFoundError("process tool missing")):
+        candidates = scan_configured_mcp_orphans(execute=True, protected_reader=set)
+    assert candidates and all(candidate["verdict"] == "UNDETERMINED" for candidate in candidates)
+    assert all("process tool missing" in candidate["evidence"] and not candidate["killed"]
+               for candidate in candidates)
+
+
 if __name__ == "__main__":
     test_reaper_sections_use_independent_snapshots()
+    test_reaper_missing_process_tool_is_undetermined()
     print("OK test_reaper_section_independence")

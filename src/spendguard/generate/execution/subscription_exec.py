@@ -27,7 +27,7 @@ import time
 from ...store.configuration.config import cli_resolver
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
-from ...lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
+from .lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
 # MINIMAL COLD START — the claude CLI reloads MCP server schemas + settings sources on EVERY `-p` spawn, which the $0
 # plan pays for. Suppressing them is a MEASURED ~58% cut of the per-call cache-WRITE (2026-10-08 A/B: 18,874 → 7,866
 # tok; total in 48,655 → 37,647) with the OAuth plan login INTACT and the reply unchanged. EXCLUDED on purpose, with

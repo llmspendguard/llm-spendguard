@@ -15,7 +15,7 @@ ZCODE_BIN_ENV = "SPENDGUARD_ZCODE_BIN"
 ZCODE_CONFIG_PATH = pathlib.Path.home() / ".zcode" / "cli" / "config.json"
 ZCODE_COMPLETION_MODE = "plan"
 ZCODE_AGENTIC_MODE = "build"
-from ...lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
+from .lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
 
 
 _bin = cli_resolver("zcode", ZCODE_BIN_ENV)

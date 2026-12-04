@@ -4,8 +4,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from spendguard import mcp_launcher_identity
-from spendguard.mcp_launcher_identity import MCP_LAUNCHER_EQUIVALENCES, configured_mcp_argv_matches
+from spendguard.manage.token_operations import mcp_launcher_identity
+from spendguard.manage.token_operations.mcp_launcher_identity import MCP_LAUNCHER_EQUIVALENCES, configured_mcp_argv_matches
 
 MCP_FIXTURE_PACKAGE = "fixture-server@latest"
 MCP_FIXTURE_ARGUMENTS = ("--workspace=fixture",)
