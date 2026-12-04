@@ -28,6 +28,12 @@ Removes a hardcoded exemption from the protected-lane leak tripwire and replaces
 - Guards cover: declared versus undeclared intents; executor leaks despite a declaration; a ceiling that scales with
   the window; printed commands applied in forward and reverse order; placeholder rejection.
 
+### Storm coalescer — realtime no longer starved by scheduling latency
+- Each realtime callback's budget now starts when its attempt begins, not when the coordinator is entered. Under
+  CPU contention every item was rerouted to batch before any realtime callback ran (`served=0`), which failed the
+  deploy gate for 0.16.44. Workers that never start stay bounded by the pacing + pool-wave queue allowance, and a
+  hung callback is still rerouted. Guard: `tests/test_storm_coalescer_scheduling_latency_starvation.py`.
+
 ## [0.16.44] — 2026-12-04
 
 An operations release. Makes the Stop-hook receipt, the hook broker, the context-cost tools, the health sweep and the

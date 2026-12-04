@@ -294,13 +294,9 @@ class StormCoalescer:
         if not all(budget > 0 and math.isfinite(budget) for budget in callback_budgets):
             raise ValueError("realtime callback budget must be finite and positive")
         pacing_budget_s = (len(pend) - 1) / self.sustainable_rate_per_s
-        coordinator_started_at = time.monotonic()
-        realtime_deadlines = {
-            p.seq: min(coordinator_started_at + pacing_budget_s
-            + (index // self._realtime_concurrency) * max(callback_budgets) + budget,
-                       getattr(p.req, "deadline_at", None) or math.inf)
-            for index, (p, budget) in enumerate(zip(pend, callback_budgets))
-        }
+        attempt_started = {p.seq: threading.Event() for p in pend}
+        attempt_deadlines = {}
+        budgets_by_sequence = {p.seq: budget for p, budget in zip(pend, callback_budgets)}
 
         def _serve_one_realtime(p):
             try:
@@ -308,7 +304,10 @@ class StormCoalescer:
                 with rl_lock:
                     if p.seq in coordinator_timed_out_sequences:
                         return
-                    if time.monotonic() >= realtime_deadlines[p.seq]:
+                    request_deadline = getattr(p.req, "deadline_at", None) or math.inf
+                    attempt_deadlines[p.seq] = min(time.monotonic() + budgets_by_sequence[p.seq], request_deadline)
+                    attempt_started[p.seq].set()
+                    if time.monotonic() >= request_deadline:
                         reroute.append(p)
                         return
                 r = self._execute_realtime(p.req)
@@ -325,18 +324,44 @@ class StormCoalescer:
                 self._set(p, r, "realtime")
 
         futs = [self._rt_pool.submit(_serve_one_realtime, p) for p in pend]
+        # Queue allowance accounts for occupied pool waves and pacing; it also bounds
+        # workers that never start. It begins once the entire cohort is submitted.
+        submitted_at = time.monotonic()
         realtime_timeout_count = 0
-        for p, f in zip(pend, futs):
+        for index, (p, f) in enumerate(zip(pend, futs)):
+            request_deadline = getattr(p.req, "deadline_at", None) or math.inf
+            queue_deadline = min(submitted_at + pacing_budget_s
+                                 + (index // self._realtime_concurrency + 1) * max(callback_budgets),
+                                 request_deadline)
+            attempt_started[p.seq].wait(timeout=max(0.0, queue_deadline - time.monotonic()))
+            with rl_lock:
+                deadline = attempt_deadlines.get(p.seq, queue_deadline)
             try:
-                f.result(timeout=max(0.0, realtime_deadlines[p.seq] - time.monotonic()))
+                f.result(timeout=max(0.0, deadline - time.monotonic()))
             except FutureTimeoutError:
                 with rl_lock:
-                    if not f.done():
+                    # The attempt can begin between the event wait and lock acquisition.
+                    deadline = attempt_deadlines.get(p.seq, queue_deadline)
+                    if not f.done() and time.monotonic() >= deadline:
                         coordinator_timed_out_sequences.add(p.seq)
                         reroute.append(p)
                         realtime_timeout_count += 1
+                    elif not f.done():
+                        # An attempt began concurrently; wait for its full budget below.
+                        pass
+                if not f.done() and p.seq not in coordinator_timed_out_sequences:
+                    try:
+                        f.result(timeout=max(0.0, deadline - time.monotonic()))
+                    except FutureTimeoutError:
+                        with rl_lock:
+                            if not f.done():
+                                coordinator_timed_out_sequences.add(p.seq)
+                                reroute.append(p)
+                                realtime_timeout_count += 1
+                    except BaseException:
+                        pass
             except BaseException:
-                pass                                               # the worker already resolved/collected its own item
+                pass                                               # worker owns its outcome
         if reroute:
             with self._lock:
                 self.realtime_429_rerouted += len(reroute) - realtime_timeout_count
