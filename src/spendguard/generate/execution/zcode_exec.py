@@ -61,7 +61,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise
-            return {"error": f"zcode lane timeout ({timeout}s)"}
+            return {"error": f"zcode lane timeout ({timeout}s)", "timed_out": True}
         except Exception as error:
             if durable_id:
                 raise

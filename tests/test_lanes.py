@@ -3,7 +3,7 @@ be TOLD what activates it (init + doctor print this; `spendguard lanes --probe` 
 rule under test: a macOS keychain item alone reads 'unknown', never 'ok' — it can belong to the desktop app
 while the CLI is logged out (the live 2026-07-16 lesson). Offline: CLIs + auth artifacts stubbed.
 """
-import os, sys, tempfile
+import os, sys, tempfile, threading
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-lanes-")
@@ -140,7 +140,16 @@ antigravity_exec.run_prompt = lambda p, system=None, model=None, timeout=None: {
 zai_exec.run_prompt = lambda p, system=None, model=None, timeout=None: {"text": "OK", "in_tok": 3, "out_tok": 1, "latency": 0.4, "error": None}
 kimi_exec.run_prompt = lambda p, system=None, model=None, timeout=None, reasoning=None, max_tokens=None: {"text": "OK", "in_tok": 4, "out_tok": 1, "latency": 0.5, "error": None}
 grok_exec.run_prompt = lambda p, system=None, model=None, timeout=None, reasoning=None, max_tokens=None: {"text": "OK", "in_tok": 4, "out_tok": 1, "latency": 0.5, "error": None}
+probe_record_threads = []
+original_record_probe = lanes._record_probe
+def _record_probe_with_thread_evidence(lane, ok):
+    probe_record_threads.append(threading.get_ident())
+    original_record_probe(lane, ok)
+lanes._record_probe = _record_probe_with_thread_evidence
 res = {r["lane"]: r for r in lanes.probe()}
+lanes._record_probe = original_record_probe
+record_script_check(fails, "probe evidence writes are serialized by the caller",
+   bool(probe_record_threads) and all(t == threading.get_ident() for t in probe_record_threads))
 record_script_check(fails, "live lane reports ok", res["claude-code"]["ok"] and res["claude-code"]["text"] == "OK")
 record_script_check(fails, "probe pins an explicit cheap tier (immune to a stale CLI default model)",
    probe_seen["claude_model"] == "haiku")

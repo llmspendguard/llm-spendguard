@@ -537,10 +537,43 @@ def capability_config_operation(_args: dict):
 
 HEALTH_DEFAULT_RUN = True
 HEALTH_DEFAULT_TIMEOUT_S = 20
+# Leave time to serialize the completed sweep before the MCP response deadline.
+HEALTH_MCP_RESPONSE_RESERVE_S = 1.0
 
 
 # name → (description, JSON-Schema for arguments, handler)
 def capability_health_operation(args: dict):
+    """Bound the complete MCP operation, including persistence and ledger reads."""
+    import threading
+    import time
+    from .. import reliability
+
+    response_deadline = time.monotonic() + reliability.HEALTH_OVERALL_DEADLINE_S
+    deadline = max(time.monotonic(), response_deadline - HEALTH_MCP_RESPONSE_RESERVE_S)
+    progress = {"lanes": {}, "metered": {}, "actions": [], "partial": True,
+                "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
+                "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
+                "note": "Health operation exceeded its overall deadline; results are partial."}
+    completed = threading.Event()
+
+    def run_health_operation():
+        try:
+            progress.update(_health_operation_until_deadline(args, deadline, progress))
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Health MCP operation failed")
+            progress.update({"partial": True, "error": repr(exc)})
+        finally:
+            completed.set()
+
+    threading.Thread(target=run_health_operation, name="spendguard-mcp-health", daemon=True).start()
+    completed.wait(max(0.0, response_deadline - time.monotonic()))
+    if not completed.is_set():
+        return {**progress, "partial": True,
+                "note": "Health operation exceeded its overall deadline; results are partial."}
+    return dict(progress)
+
+
+def _health_operation_until_deadline(args, deadline, progress):
     from .. import reliability
     run = args.get("run", HEALTH_DEFAULT_RUN)
     timeout_s = int(args.get("timeout_s") or HEALTH_DEFAULT_TIMEOUT_S)
@@ -549,15 +582,19 @@ def capability_health_operation(args: dict):
     # a LABELLED internal-error result, not a raw exception that blanks the whole tool. sweep() is isolated below; the
     # remediate/persist steps are best-effort and never take down a sweep that already succeeded.
     try:
-        res = reliability.sweep(run=run, timeout_s=timeout_s)
+        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline)
     except Exception as e:
         logging.getLogger(__name__).exception("Health-check sweep failed")
-        return {"error": f"health-check internal error: {e!r}",
+        return {"warmup_s": None, "lane_scheduling": {}, "partial": True,
+                "partial_reason": "health sweep internal error", "error": f"health-check internal error: {e!r}",
                 "diagnostic": {"exception": repr(e), "traceback": traceback.format_exc()},
                 "note": "the reachability surface hit an internal error and DEGRADED (it did not crash); fix the error "
                         "or update a skewed install, then re-run.",
                 "lanes": {}, "metered": {}, "actions": [],
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
+    progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
+                     "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
+                     "partial_reason": res.get("partial_reason")})
     lanes_up = sum(1 for d in res["lanes"].values() if d.get("reachable"))
     met_up = sum(1 for d in res["metered"].values() if d.get("reachable"))
     down = ([f"lane:{k}" for k, d in res["lanes"].items() if not d.get("reachable")]
@@ -566,7 +603,10 @@ def capability_health_operation(args: dict):
     health_diagnostic = None
     try:
         if run and down and args.get("remediate", True):
-            actions = reliability.remediate(res)          # agentic FIX per down resource (cached — $0 for a known failure)
+            actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
+        progress.update({"actions": actions or [], "summary": {"lanes_up": lanes_up,
+                         "lanes_total": len(res["lanes"]), "metered_up": met_up,
+                         "metered_total": len(res["metered"]), "down": down}})
         if run:
             reliability._persist_health(res, actions)     # a health check from ANY surface feeds the receipt alert + notifier
     except Exception as e:
@@ -585,7 +625,10 @@ def capability_health_operation(args: dict):
     except Exception as exc:
         ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
                          "age_s": None, "error": repr(exc)}
-    return {**({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
+    return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
+            "partial_reason": res.get("partial_reason"),
+            "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or []))),
+            **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "
                      "pings cost ~a few $0.0001; each probe is bounded by timeout_s so a dead endpoint fails fast. "
                      "The result is also cached so a down lane surfaces in the receipt" if run
@@ -593,6 +636,7 @@ def capability_health_operation(args: dict):
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
             "actions": [{"resource": a["resource"], "kind": a["kind"], "issue": a.get("issue"),
                          "fix": a.get("fix"), "command": a.get("command"),
+                         **({"timed_out": a["timed_out"]} if "timed_out" in a else {}),
                          **({"diagnostic": a["diagnostic"]} if "diagnostic" in a else {})} for a in (actions or [])],
             "summary": {"lanes_up": lanes_up, "lanes_total": len(res["lanes"]),
                         "metered_up": met_up, "metered_total": len(res["metered"]), "down": down}}

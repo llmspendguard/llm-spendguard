@@ -208,7 +208,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if subscription_exec_durable_dispatch_id:
                 raise
-            return {"error": f"subscription executor timeout ({timeout}s)"}
+            return {"error": f"subscription executor timeout ({timeout}s)", "timed_out": True}
         except Exception as e:
             if subscription_exec_durable_dispatch_id:
                 raise

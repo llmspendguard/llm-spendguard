@@ -1973,15 +1973,20 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                           file=_scv.stderr)
             except Exception:
                 pass                                   # even the warning path must not break the dispatch
-    t0 = time.time()
+    t0 = None
     _cache_read = _cache_write = 0        # prompt-cache usage (read / write tokens), captured per provider below
     _effort_sent = None                   # the reasoning_effort ACTUALLY sent — OpenAI-compat only (set in that branch);
     #                                       anthropic uses a thinking BUDGET, not this param, so it stays None here.
     _eff_requested = None                  # the reasoning tier the CALLER asked for (for the per-call guardrail-A surface)
     _eff_unhonored = False                 # True when that pin could not be honored (minimal→a still-reasoning floor)
     try:
+        sdk_import_started = time.monotonic()
         if spec["kind"] == "anthropic":
             import anthropic
+        else:
+            import openai
+        base["cold_start_s"] = time.monotonic() - sdk_import_started
+        if spec["kind"] == "anthropic":
             anthropic_sdk_base_client = getattr(anthropic, "_base_client", None)
             # A CLIENT-SIDE TIMEOUT IS THE ONLY THING THAT ACTUALLY CANCELS A REQUEST. A caller that merely
             # stops waiting (thread.join(timeout=...)) leaves the request running to completion, and it BILLS:
@@ -2086,6 +2091,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     return _abox["m"]
                 with c.messages.stream(**_kw) as s:
                     return s.get_final_message()
+            t0 = time.time()
             try:
                 m = _anth_msg(kw)
             except _CallDeadline:
@@ -2120,7 +2126,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # every caller checking it learned nothing. Anthropic calls it stop_reason.
             _finish = getattr(m, "stop_reason", None)
         else:
-            import openai
             OpenAI = openai.OpenAI
             openai_sdk_base_client = getattr(openai, "_base_client", None)
             # Same fast-connect / no-SDK-retry discipline as the anthropic branch: a blackholed OpenAI-compatible
@@ -2320,6 +2325,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # ONE param-name authority (models.tokens_param) — the Batch door reads the SAME function via
             # apply_call_params, so the primary send can never drift from it again (the gpt-6.1-sol 400 storm). The
             # heal ladder below still tries the other spelling if the provider rejects this one.
+            t0 = time.time()
             try:                                              # chat dialect → max_completion_tokens; ladder heals exceptions
                 r = _bounded_create(**okw)
             except Exception as e:
@@ -2550,7 +2556,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.time() - t0, "error": str(e), "error_type": type(e).__name__,
+        return {**base, "latency": time.time() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "retry_after": _retry,

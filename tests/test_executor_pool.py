@@ -20,6 +20,19 @@ os.environ["SPENDGUARD_AVOID_CLAUDE_LANE"] = "off"
 
 from _script_checks import record_script_check
 from spendguard import adapters, subscription_exec, codex_exec, resource_state, config
+import openai
+import anthropic
+
+# The API path must fail deterministically without contacting a provider.  In particular,
+# a dead proxy is not a test double: inherited proxy bypass settings and host networking
+# change its result and latency.  Keep the real recovery ladder and gate in the test.
+def reject_executor_pool_network(*_args, **_kwargs):
+    raise RuntimeError("executor-pool test metered transport unavailable")
+
+openai.OpenAI = reject_executor_pool_network
+anthropic.Anthropic = reject_executor_pool_network
+os.environ["SPENDGUARD_LANE_BACKOFF_S"] = "0"
+os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"] = "0"
 
 fails = []
 

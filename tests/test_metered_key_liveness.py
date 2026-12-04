@@ -29,7 +29,7 @@ fails = []
 # isolate sweep: one metered provider, no lanes, trivial estimate
 reliability.plan = lambda: {"estimate": {}, "lanes": [], "metered": [("openai", "gpt-x")]}
 reliability.sweep_estimate = lambda pl=None: {}
-lanes.probe = lambda timeout_s=None: []
+lanes.probe = lambda timeout_s=None, deadline=None: []
 
 _seen = {}
 
