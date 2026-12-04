@@ -2346,7 +2346,7 @@ def _register_installing_enforcing_interpreter() -> None:
                 pass
 
 
-def _install_gate_with_fleet_registration_policy(cap: "float | None" = None, *, register_interpreter=True) -> None:
+def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
     """Arm absent SDKs and idempotently patch imported ones; preserve fail-open per-entry warnings."""
     if cap is not None:
         os.environ["GATE_CAP"] = str(cap)
@@ -2383,11 +2383,6 @@ def _install_gate_with_fleet_registration_policy(cap: "float | None" = None, *, 
         print(f"[spend_gate] WARN raw-HTTP capture skipped: {e}", file=sys.stderr)
     if register_interpreter:
         _register_installing_enforcing_interpreter()
-
-
-def install(cap: "float | None" = None) -> None:
-    """Install the gate and register the enforcing interpreter."""
-    _install_gate_with_fleet_registration_policy(cap)
 
 
 def _any_patched():
@@ -2660,7 +2655,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                           "discovered host installation(s)")
             except Exception as _consumer_audit_error:
                 print(f"  consumer  : ? install audit failed: {_consumer_audit_error}")
-        _install_gate_with_fleet_registration_policy(register_interpreter=cmd != "doctor")
+        install(register_interpreter=cmd != "doctor")
         enforcing = _enforcement_armed()
         startup_gate_active = True
         if cmd == "doctor":

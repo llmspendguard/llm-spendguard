@@ -82,43 +82,158 @@ def recorded_distribution_user_artifacts(site):
     return sorted(owned)
 
 
+def snapshot_distribution_artifact_tree(paths, site):
+    """Capture paths, file hashes, and symlink targets for exact rollback verification."""
+    snapshot = {}
+    for root in paths:
+        if not root.exists() and not root.is_symlink():
+            continue
+        members = [root, *root.rglob('*')] if root.is_dir() and not root.is_symlink() else [root]
+        for member in members:
+            name = str(member.relative_to(site))
+            if member.is_symlink():
+                snapshot[name] = ['symlink', str(member.readlink())]
+            elif member.is_dir():
+                snapshot[name] = ['directory']
+            else:
+                snapshot[name] = ['file', hashlib.sha256(member.read_bytes()).hexdigest()]
+    return snapshot
+
+
+def write_distribution_restore_audit(audit, state):
+    """Publish each recovery transition atomically so interrupted restores resume."""
+    staging = audit.with_suffix('.tmp')
+    staging.write_text(json.dumps(state, indent=2))
+    staging.replace(audit)
+
+
+def snapshot_distribution_candidate_paths(site, artifacts):
+    """Identify existing fixed-format install targets not already protected by RECORD."""
+    owned = set(artifacts)
+    candidates = []
+    if not site.is_dir():
+        return candidates
+    for path in site.iterdir():
+        if path.name == 'spendguard' and path.is_dir() and not path.is_symlink():
+            candidates.extend(member for member in path.rglob('*')
+                              if (member.is_file() or member.is_symlink()) and member not in owned)
+        elif (path.name.startswith('__editable__.llm_spendguard-')
+              or path.name.startswith('__editable___llm_spendguard_')
+              or (path.name.startswith('llm_spendguard-') and path.name.endswith('.dist-info'))):
+            if path not in owned:
+                candidates.append(path)
+    return sorted(candidates)
+
+
 def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     """Move proven artifacts to a restorable, audited directory; never delete them."""
-    if not artifacts:
-        return None
     root = Path(quarantine_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     quarantine = Path(tempfile.mkdtemp(prefix='user-site-', dir=root))
     entries = []
     audit = quarantine / USER_SITE_AUDIT_FILENAME
+    hook = Path(site) / 'usercustomize.py'
+    hook_backup = quarantine / 'hook-snapshot'
+    hook_exists = hook.is_file() or hook.is_symlink()
+    if hook_exists:
+        shutil.copy2(hook, hook_backup, follow_symlinks=False)
+    candidates = snapshot_distribution_candidate_paths(Path(site), artifacts)
+    for path in candidates:
+        backup = quarantine / path.relative_to(site)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir() and not path.is_symlink():
+            shutil.copytree(path, backup, symlinks=True)
+        else:
+            shutil.copy2(path, backup, follow_symlinks=False)
+        entries.append({'original': str(path), 'relative': str(path.relative_to(site)), 'copied': True})
+    snapshot = snapshot_distribution_artifact_tree([*artifacts, *candidates, hook], Path(site))
+    site_listing = sorted(path.name for path in Path(site).iterdir()) if Path(site).exists() else []
+    state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
+             'site_listing': site_listing,
+             'snapshot': snapshot, 'snapshot_roots': [str(path) for path in [*artifacts, *candidates]], 'restored': False}
+    write_distribution_restore_audit(audit, state)
+    completed = False
     try:
         for path in artifacts:
             entry = {'original': str(path), 'relative': str(path.relative_to(site))}
             destination = quarantine / entry['relative']
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(entry['original'], destination)
             entries.append(entry)
-            audit.write_text(json.dumps({'site': str(site), 'entries': entries}, indent=2))
-    except BaseException:
-        restore_quarantined_distribution_user_artifacts(quarantine)
-        raise
+            write_distribution_restore_audit(audit, state)
+            shutil.move(entry['original'], destination)
+        completed = True
+    finally:
+        if not completed:
+            restore_quarantined_distribution_user_artifacts(quarantine, remove_replacement=False)
     return quarantine
 
 
-def restore_quarantined_distribution_user_artifacts(quarantine):
-    """Restore only artifacts actually moved, replacing partial installation output."""
-    audit = Path(quarantine) / USER_SITE_AUDIT_FILENAME
+def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replacement=True):
+    """Restore the snapshot and retire only replacement paths proven by RECORD."""
+    quarantine = Path(quarantine)
+    audit = quarantine / USER_SITE_AUDIT_FILENAME
     if not audit.exists():
         return
-    for entry in reversed(json.loads(audit.read_text())['entries']):
-        source = Path(quarantine) / entry['relative']
+    state = json.loads(audit.read_text())
+    if state.get('restored'):
+        return
+    site = Path(state['site'])
+    # Only records belonging to the replacement distribution authorize removal.
+    if not state.get('replacement_removed'):
+        if 'replacement_paths' not in state:
+            replacement = recorded_distribution_user_artifacts(site) if remove_replacement else []
+            state['replacement_paths'] = [str(path) for path in reversed(replacement)]
+            write_distribution_restore_audit(audit, state)
+        while state['replacement_paths']:
+            path = Path(state['replacement_paths'][0])
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            elif path.exists() or path.is_symlink():
+                path.unlink()
+            state['replacement_paths'].pop(0)
+            write_distribution_restore_audit(audit, state)
+        state['replacement_removed'] = True
+        write_distribution_restore_audit(audit, state)
+    for entry in reversed(state['entries']):
+        if entry.get('restored'):
+            continue
+        source = quarantine / entry['relative']
         destination = Path(entry['original'])
-        if destination.is_dir() and not destination.is_symlink():
-            shutil.rmtree(destination)
-        elif destination.exists() or destination.is_symlink():
-            destination.unlink()
+        if not source.exists() and not source.is_symlink():
+            continue
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(source, destination)
+        if (destination.exists() or destination.is_symlink()) and (
+                snapshot_distribution_artifact_tree([source], quarantine)
+                == snapshot_distribution_artifact_tree([destination], site)):
+            entry['restored'] = True
+            write_distribution_restore_audit(audit, state)
+            continue
+        staging = destination.with_name(destination.name + '.spendguard-restore')
+        if staging.is_dir() and not staging.is_symlink():
+            shutil.rmtree(staging)
+        elif staging.exists() or staging.is_symlink():
+            staging.unlink()
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, staging, symlinks=True)
+        else:
+            shutil.copy2(source, staging, follow_symlinks=False)
+        staging.replace(destination)
+        entry['restored'] = True
+        write_distribution_restore_audit(audit, state)
+    hook = site / 'usercustomize.py'
+    if state.get('hook_exists'):
+        staging = hook.with_name(hook.name + '.spendguard-restore')
+        shutil.copy2(quarantine / 'hook-snapshot', staging, follow_symlinks=False)
+        staging.replace(hook)
+    elif hook.exists() or hook.is_symlink():
+        hook.unlink()
+    roots = recorded_distribution_user_artifacts(site)
+    roots.extend(Path(path) for path in state['snapshot_roots'])
+    roots.append(hook)
+    if snapshot_distribution_artifact_tree(roots, site) != state.get('snapshot'):
+        raise RuntimeError('user-site restoration snapshot verification failed')
+    state['restored'] = True
+    write_distribution_restore_audit(audit, state)
 
 
 

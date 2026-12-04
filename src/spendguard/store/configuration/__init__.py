@@ -75,6 +75,7 @@ install_domain_context_surface(globals(), {
     "monthly_cap": "spendguard.store.configuration.config:monthly_cap",
     "open_ledger_connection": "spendguard.store.configuration.config:open_ledger_connection",
     "open_ledger_maintenance_connection": "spendguard.store.configuration.config:open_ledger_maintenance_connection",
+    "report_ledger_connection_counts": "spendguard.store.configuration.config:report_ledger_connection_counts",
     "policy_caps": "spendguard.store.configuration.config:policy_caps",
     "pooled_ledger_conn": "spendguard.store.configuration.config:pooled_ledger_conn",
     "project_of_cwd": "spendguard.store.configuration.config:project_of_cwd",

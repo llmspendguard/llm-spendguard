@@ -114,7 +114,7 @@ def test_fleet_pid_identity_controls_reporting_pruning_and_kickstarts():
     fleet.launchd_consumer_label_loaded = lambda _label: False
     release.green_pointer = lambda: {"sha": GREEN_SHA, "short": GREEN_SHA}
     try:
-        consumers = fleet.running_consumers()
+        consumers = fleet.running_consumers(prune=True)
         by_pid = {consumer["pid"]: consumer for consumer in consumers}
         assert VANISHED_PID not in by_pid
         assert RECYCLED_PID not in by_pid

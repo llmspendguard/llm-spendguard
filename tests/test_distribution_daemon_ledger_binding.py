@@ -25,7 +25,7 @@ def exercise_distribution_foreign_home_ledger_binding():
         daemon_ledger = root / "daemon" / "spend.db"
         target = {"version": LEDGER_BINDING_VERSION, "sha": LEDGER_BINDING_SHA}
         status = {"pid": LEDGER_BINDING_PID, "imported_version": LEDGER_BINDING_VERSION,
-                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger), "owned_ledger_fds": [],
+                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger), "live_managed_connections": 0, "transient_raw_ledger_connections": 0,
                   "gate_enforcing": True, "descriptor_soft_limit": LEDGER_BINDING_LIMIT,
                   "served": {"sha": LEDGER_BINDING_SHA, "dirty": False}}
         with patch.object(distribution.release, "release_status", return_value={}), patch.object(
@@ -77,8 +77,8 @@ def exercise_distribution_foreign_home_ledger_binding():
             assert_foreign_home_ledger_is_red()
             original = mcp_fd_lifecycle.attest_mcp_process_descriptors
 
-            def restore_checker_default_ledger(pid, ledger_path=None, soft_limit=None, owned_fds=None):
-                return original(pid, ledger_path=str(checker_ledger), soft_limit=soft_limit, owned_fds=owned_fds)
+            def restore_checker_default_ledger(pid, ledger_path=None, soft_limit=None, connection_counts=None):
+                return original(pid, ledger_path=str(checker_ledger), soft_limit=soft_limit, connection_counts=connection_counts)
 
             with patch.object(mcp_fd_lifecycle, "attest_mcp_process_descriptors", side_effect=restore_checker_default_ledger):
                 try:

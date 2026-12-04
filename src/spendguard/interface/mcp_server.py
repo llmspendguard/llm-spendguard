@@ -666,7 +666,6 @@ def capability_version_operation(args: dict):
     read; a stale server hands off to a fresh process on its next request (auto-respawn)."""
     import os
     import resource
-    from .mcp_fd_lifecycle import report_mcp_owned_ledger_descriptors
     from importlib import metadata
     from pathlib import Path
     from spendguard.platform._version import __version__
@@ -681,7 +680,7 @@ def capability_version_operation(args: dict):
                                        "and request tools/list again."),
             "gate_enforcing": bool(not config.disabled() and gate.resolve__enforcement_armed()),
             "ledger_path": str(Path(config.db_path()).resolve()),
-            "owned_ledger_fds": report_mcp_owned_ledger_descriptors(config.db_path()),
+            **config.report_ledger_connection_counts(),
             "descriptor_soft_limit": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
 
 

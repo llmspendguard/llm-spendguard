@@ -233,7 +233,8 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
             raise ValueError("live MCP daemon ledger path is unavailable or not absolute")
         descriptors = mcp_fd_lifecycle.attest_mcp_process_descriptors(
             pid, ledger_path=ledger_path, soft_limit=status.get("descriptor_soft_limit"),
-            owned_fds=status.get("owned_ledger_fds"))
+            connection_counts={key: status.get(key) for key in ("live_managed_connections",
+                                                                    "transient_raw_ledger_connections")})
         row["fd_ok"] = descriptors["fd_ok"]
         if not row["fd_ok"]:
             reasons.append(descriptors.get("reason") or "daemon descriptor proof failed")
@@ -279,7 +280,7 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
             served_sha = consumer.get("served_sha")
             stale = consumer.get("stale")
             if served_sha and target.get("sha"):
-                stale = served_sha != target["sha"]
+                stale = served_sha != target["sha"] or bool(consumer.get("dirty"))
             reason = ("stdio consumer serves stale code" if stale is True else
                       "stdio consumer staleness is unknown" if stale is None else None)
             rows.append({"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),

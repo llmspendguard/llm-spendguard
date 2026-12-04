@@ -203,10 +203,10 @@ with sqlite3.connect(str(config.HOME / "fleet.db")) as c:
     c.execute("INSERT OR REPLACE INTO consumers(pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts)"
               " VALUES(999999,'0.0.0','DEAD','DEAD',0,'ghost',NULL,'t')")
     c.commit()
-_ = fleet.running_consumers()                         # read prunes dead pids
+_ = fleet.running_consumers(prune=True)               # explicit maintenance prunes dead pids
 with sqlite3.connect(str(config.HOME / "fleet.db")) as c:
     ghost = c.execute("SELECT COUNT(*) FROM consumers WHERE pid=999999").fetchone()[0]
-ck("dead pid pruned from the registry on read", ghost == 0)
+ck("dead pid pruned from the registry on explicit maintenance", ghost == 0)
 
 # ── 5. restart_stale (dry run): a launchd-managed stale consumer → would kickstart; unsupervised → warn ──
 release.green_pointer = lambda: {"sha": "BBBBBBB", "short": "BBBBBBB"}   # make this process stale

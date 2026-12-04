@@ -13,12 +13,6 @@ from functools import lru_cache, partialmethod
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from spendguard.store.configuration.ledger_descriptor_ownership import (
-    snapshot_ledger_family_descriptors, bind_created_ledger_descriptors,
-    release_bound_ledger_descriptors, serialize_ledger_descriptor_setup,
-    try_acquire_ledger_descriptor_setup, release_ledger_descriptor_setup,
-)
-
 from spendguard.store.configuration.config_store import (
     DEFAULT_SPENDGUARD_HOME,
     HOME,
@@ -171,7 +165,6 @@ LEDGER_READ_BUSY_TIMEOUT_MS = 100
 LEDGER_REQUEST_DISCONNECT_POLL_S = float(os.getenv("SPENDGUARD_LEDGER_REQUEST_DISCONNECT_POLL_S", "0.05"))
 LEDGER_JOURNAL_LIMIT_BYTES = 64 * 1024 * 1024
 LEDGER_HOME_IDENTITY_CACHE_SIZE = 1
-LEDGER_DESCRIPTOR_INITIALIZATION_PRAGMA = "PRAGMA schema_version"
 
 
 class LedgerHomeIsolationError(BaseException):
@@ -391,7 +384,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
     def _dispatch_home_aligned_connection_operation(self, operation, *args, **kwargs):
         require_ledger_home_alignment(self._ledger_home_path,
                                      opened_path_identity=self._ledger_opened_path_identity)
-        if operation is sqlite3.Connection.commit and not getattr(self, "_ledger_maintenance", False):
+        if operation is sqlite3.Connection.commit:
             if (probe_ledger_connection_commit_deferred(self)
                     or getattr(self, "_ledger_writer_transaction_aborted", False)):
                 return None
@@ -440,9 +433,8 @@ class _CountedLedgerConnection(sqlite3.Connection):
             return  # inherited handles never acquire an inherited lock
         # Idle expiry owns this lock through rollback AND callback restoration.
         # Closing between those steps invalidates its still-live native handle.
-        with self._ledger_request_step_lock, serialize_ledger_descriptor_setup(None):
+        with self._ledger_request_step_lock:
             super().close()
-            release_bound_ledger_descriptors(self)
         with generation.lock:
             if not self._ledger_released:
                 self._ledger_released = True
@@ -457,28 +449,18 @@ class _CountedLedgerConnection(sqlite3.Connection):
         # holds admission; there is no accounting left to synchronize here.
         if self._ledger_released:
             return
-        # GC can run while admission is held. Never wait for the capture lock
-        # in a finalizer: a setup thread may own it while awaiting admission.
-        if not try_acquire_ledger_descriptor_setup():
-            threading.Thread(target=self.close, daemon=True).start()
-            return
         try:
-            try:
-                _close(self)
-                release_bound_ledger_descriptors(self)
-            except _error:
-                pass
+            _close(self)
+        except _error:
+            pass
         finally:
-            release_ledger_descriptor_setup()
-        with generation.lock:
-            if not self._ledger_released:
-                self._ledger_released = True
-                generation.live_count -= 1
+            with generation.lock:
+                if not self._ledger_released:
+                    self._ledger_released = True
+                    generation.live_count -= 1
 
 
-
-def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None,
-                           connect_target=None, **options):
+def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
     """Atomically admit, open and tune a connection; callers own its close."""
     deadline_at = resolve_ledger_admission_deadline(deadline_at)
     path = path or db_path()
@@ -527,32 +509,24 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
         options.setdefault("check_same_thread", False)
-        with serialize_ledger_descriptor_setup(deadline_at):
-            descriptors_before = snapshot_ledger_family_descriptors(path)
-            c = sqlite3.connect(connect_target or path, timeout=timeout,
-                                factory=_CountedLedgerConnection, **options)
-            from spendguard.content_compression import ledger_text_factory
-            c.text_factory = ledger_text_factory
-            c._ledger_home_path = path
-            c._ledger_opened_path_identity = opened_path_identity
-            c._ledger_request_step_lock = threading.RLock()
-            c._ledger_generation = generation
-            c._ledger_released = False
-            with generation.lock:
-                generation.pending_count -= 1
-                reservation_pending = False
-                generation.live_count += 1
-            try:
-                if tune:
-                    initialize_ledger_native_pragmas(c)
-                with contextlib.closing(sqlite3.Connection.execute(c, LEDGER_DESCRIPTOR_INITIALIZATION_PRAGMA)) as descriptor_cursor:
-                    descriptor_cursor.fetchone()
-                bind_created_ledger_descriptors(c, path, descriptors_before)
-            except BaseException:
-                c.close()
-                raise
+        c = sqlite3.connect(path, timeout=timeout,
+                            factory=_CountedLedgerConnection, **options)
+        from spendguard.content_compression import ledger_text_factory
+        c.text_factory = ledger_text_factory
+        c._ledger_home_path = path
+        c._ledger_opened_path_identity = opened_path_identity
+        c._ledger_request_step_lock = threading.RLock()
+        c._ledger_generation = generation
+        c._ledger_released = False
+        with generation.lock:
+            generation.pending_count -= 1
+            reservation_pending = False
+            generation.live_count += 1
         try:
-            budget_ledger_connection_memory(c, ceiling=ceiling)
+            if tune:
+                tune_ledger_connection(c, ceiling=ceiling)
+            else:
+                budget_ledger_connection_memory(c, ceiling=ceiling)
         except BaseException:
             c.close()
             raise
@@ -700,20 +674,55 @@ def managed_ledger_read_connection(path, *, timeout=LEDGER_CONNECT_TIMEOUT_S, de
             _LEDGER_READ_POOL_CONDITION.notify()
 
 
-def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0):
-    """Unpooled maintenance handle; inspection never sets persistent pragmas.
+_RAW_LEDGER_COUNT_LOCK = threading.Lock()
+_RAW_LEDGER_CONNECTIONS = 0
 
-    Normal tune_ledger_connection sets WAL and tolerates pragma failures. Offline
-    maintenance must instead control locks explicitly and fail closed.
-    """
+
+class _TransientRawLedgerConnection(sqlite3.Connection):
+    """Count raw maintenance handles without taking managed admission slots."""
+
+    def _close_transient_raw_connection(self):
+        global _RAW_LEDGER_CONNECTIONS
+        if not getattr(self, "_raw_ledger_closed", False):
+            super().close()
+            with _RAW_LEDGER_COUNT_LOCK:
+                _RAW_LEDGER_CONNECTIONS -= 1
+            self._raw_ledger_closed = True
+
+    close = partialmethod(_close_transient_raw_connection)
+
+
+def open_transient_raw_ledger_connection(target, **options):
+    """Open a counted raw SQLite connection for maintenance and rollup work."""
+    global _RAW_LEDGER_CONNECTIONS
+    with _RAW_LEDGER_COUNT_LOCK:
+        _RAW_LEDGER_CONNECTIONS += 1
+    try:
+        return sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
+    except BaseException:
+        with _RAW_LEDGER_COUNT_LOCK:
+            _RAW_LEDGER_CONNECTIONS -= 1
+        raise
+
+
+def report_ledger_connection_counts():
+    """Snapshot current connection counts for a sampled descriptor invariant."""
+    with _LEDGER_ADMISSION.lock:
+        managed = _LEDGER_ADMISSION.live_count + _LEDGER_ADMISSION.pending_count
+    with _RAW_LEDGER_COUNT_LOCK:
+        raw = _RAW_LEDGER_CONNECTIONS
+    return {"live_managed_connections": managed, "transient_raw_ledger_connections": raw}
+
+
+def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, isolation_level=None):
+    """Open raw offline maintenance without request admission or deadlines."""
     ledger = Path(path or db_path()).resolve(strict=True)
     mode = "ro" if read_only else "rw"
-    connection = open_ledger_connection(ledger, timeout=timeout, tune=False,
-                                        connect_target=f"{ledger.as_uri()}?mode={mode}",
-                                        uri=True, isolation_level=None)
-    connection._ledger_maintenance = True
+    connection = open_transient_raw_ledger_connection(f"{ledger.as_uri()}?mode={mode}", uri=True,
+                                                      timeout=timeout, isolation_level=isolation_level)
+    from spendguard.content_compression import ledger_text_factory
+    connection.text_factory = ledger_text_factory
     return connection
-
 
 
 def pooled_ledger_conn(key, ensure_schema, path=None):

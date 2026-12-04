@@ -51,6 +51,10 @@ def exercise_distribution_complete_summary_outputs():
                 "converged": 1, "total": 2, "coverage_denominator": 2, "stragglers": [],
                 "retired_dead": 0, "unreviewed": [], "declared_non_probeable": 1}
             assert declared_only["exit_code"] == 0
+        with patch.object(distribution, "attest_distribution_daemons", return_value=[{**unprobeable, "straggler_reason": "stale"}]):
+            stale_summary = distribution.distribute_fleet(check=True)["summary"]
+            assert stale_summary["declared_non_probeable"] == 0
+            assert unprobeable["surface"] in stale_summary["stragglers"]
         for missing_axis in ("on_version", "healthy", "fd_ok"):
             options = {"on_version": True, "healthy": True, "fd_ok": True}
             options[missing_axis] = False
@@ -70,6 +74,9 @@ def exercise_stdio_registry_staleness():
                 "served_sha": "obsolete-fixture-sha", "stale": True}
     with patch.object(daemon.fleet, "running_consumers", return_value=[consumer]), \
          patch.object(daemon, "prove_distribution_mcp_daemon", return_value={"straggler_reason": None}):
+        rows = daemon.attest_distribution_daemons(target, check=True, settings={})
+        assert rows[0]["straggler_reason"]
+        consumer.update(served_sha=target["sha"], dirty=True)
         rows = daemon.attest_distribution_daemons(target, check=True, settings={})
         assert rows[0]["straggler_reason"]
         consumer.update(served_sha=None, stale=None)

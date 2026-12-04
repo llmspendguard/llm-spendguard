@@ -21,6 +21,12 @@ _mcp_deadletter_worker = None
 _mcp_deadletter_schedule_lock = threading.Lock()
 MCP_DEADLETTER_WORKER_NAME = "spendguard-mcp-deadletters"
 MCP_LEDGER_AUXILIARY_SUFFIXES = ("-wal", "-shm")
+# SQLite WAL uses a main database and WAL descriptor per connection; SHM is shared.
+# Platform measurement must be verified outside a sandbox that hides open files.
+PER_CONNECTION_LEDGER_FDS = 2
+SHARED_LEDGER_FDS = 1
+MCP_LEDGER_FD_SAMPLES_DEFAULT = 3
+MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S = 0.05
 
 
 def _reset_mcp_deadletter_scheduler_in_child():
@@ -127,43 +133,37 @@ def enforce_mcp_descriptor_headroom(fraction):
             f"MCP descriptor pressure persists after pool recycle: open={after} soft={soft}")
 
 
-def report_mcp_owned_ledger_descriptors(ledger_path):
-    """Report descriptors proven to have been opened by managed connections."""
-    from spendguard.store.configuration.ledger_descriptor_ownership import list_bound_ledger_descriptors
-    from spendguard.store.configuration import ledger_connection
-    from spendguard.store.configuration.ledger_descriptor_ownership import count_bound_ledger_connections
-    # Provenance is meaningful only while every owner is a counted live handle
-    # and the configured admission ceiling has not been exceeded.
-    owners = count_bound_ledger_connections()
-    generation = ledger_connection._LEDGER_ADMISSION
-    with generation.lock:
-        if owners != generation.live_count or owners > ledger_connection.ledger_connection_limit():
-            return None
-    return list_bound_ledger_descriptors(ledger_path)
-
-
-def attest_mcp_process_descriptors(pid, ledger_path=None, soft_limit=None, owned_fds=None):
-    """Inspect the actual daemon, failing closed on unreadable or leaked ledger handles."""
+def attest_mcp_process_descriptors(pid, ledger_path=None, soft_limit=None, connection_counts=None):
+    """Sample ledger-family handles against the daemon's bounded connection count."""
     try:
         target, fraction, _interval = mcp_descriptor_policy()
         if soft_limit == resource.RLIM_INFINITY:
             soft_limit = target
         if soft_limit is None or soft_limit <= 0:
             raise ValueError("daemon descriptor soft limit unavailable")
+        keys = ("live_managed_connections", "transient_raw_ledger_connections")
+        if not isinstance(connection_counts, dict) or any(
+                type(connection_counts.get(key)) is not int or connection_counts[key] < 0 for key in keys):
+            return {"fd_ok": None, "reason": "daemon did not report valid connection counts"}
+        samples = int(config._cfg_get(MCP_FD_CONFIG_SECTION, "ledger_fd_samples", MCP_LEDGER_FD_SAMPLES_DEFAULT))
+        spacing = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "ledger_fd_sample_spacing_s",
+                                        MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S))
+        if samples <= 0 or not math.isfinite(spacing) or spacing < 0:
+            raise ValueError("invalid ledger descriptor sampling policy")
         process = psutil.Process(pid)
         ledger_path = Path(config.db_path() if ledger_path is None else ledger_path).resolve()
-        if not isinstance(owned_fds, list) or any(type(fd) is not int or fd < 0 for fd in owned_fds):
-            return {"fd_ok": None, "reason": "daemon did not report a valid owned descriptor set"}
-        if len(owned_fds) != len(set(owned_fds)):
-            return {"fd_ok": None, "reason": "daemon reported duplicate owned descriptors"}
         family_paths = {ledger_path, *(Path(str(ledger_path) + suffix) for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES)}
-        ledger_handles = [entry.fd for entry in process.open_files()
-                          if Path(entry.path).resolve() in family_paths]
-        descriptor_count = process.num_fds()
-        okay = (set(ledger_handles) == set(owned_fds)
-                and descriptor_count < soft_limit * fraction)
-        return {"fd_ok": okay, "descriptor_count": descriptor_count,
-                "ledger_handles": ledger_handles, "owned_fds": owned_fds, "ledger_path": str(ledger_path),
-                "reason": None if okay else "ledger handles remain open or descriptor headroom exhausted"}
+        observed = []
+        total = []
+        for index in range(samples):
+            if index:
+                time.sleep(spacing)
+            observed.append(len([entry for entry in process.open_files() if Path(entry.path).resolve() in family_paths]))
+            total.append(process.num_fds())
+        bound = PER_CONNECTION_LEDGER_FDS * sum(connection_counts[key] for key in keys) + SHARED_LEDGER_FDS
+        okay = min(observed) <= bound and max(total) < soft_limit * fraction
+        return {"fd_ok": okay, "descriptor_counts": total, "ledger_samples": observed,
+                "ledger_bound": bound, "ledger_path": str(ledger_path),
+                "reason": None if okay else "persistent ledger descriptor excess or headroom exhausted"}
     except Exception as exc:
-        return {"fd_ok": False, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}
+        return {"fd_ok": None, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}

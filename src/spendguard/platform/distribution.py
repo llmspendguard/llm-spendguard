@@ -963,8 +963,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 action = "none"
                 error = classification_error
                 live_probe = None
+                moved = []
                 if error:
-                    return action, error, live_probe
+                    return action, error, live_probe, moved
                 user_plan = user_site_plans.get(python)
                 lock = DISTRIBUTION_USER_SITE_LOCKS[user_plan["site"]] if user_plan else contextlib.nullcontext()
                 process_lock = (distribution_user_site.lock_distribution_user_site_processes(
@@ -972,6 +973,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     if user_plan else contextlib.nullcontext())
                 with lock, process_lock:
                     quarantine = None
+                    failure = None
                     try:
                         if user_plan:
                             # Validate and stage the selected runtime before removing the old installation.
@@ -982,6 +984,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                             quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
                                 Path(user_plan["site"]), artifacts, distribution_config_value(
                                     distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                            moved = [str(path) for path in artifacts]
                         live_probe = probe_distribution_interpreter(python, policy)
                         if user_plan and user_plan["externally_managed"]:
                             action = "user-hook-no-pip"
@@ -1000,17 +1003,22 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                          else setup.install_hook(user=True, python=python, install_pkg=False))
                         if hook_code:
                             raise RuntimeError(f"gate arm exited {hook_code}")
-                    except Exception as exc:
-                        if quarantine:
-                            try:
-                                distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
-                            except Exception as restore_exc:
-                                error = f"convergence failed: {exc}; restoration failed: {restore_exc}"
+                    except BaseException as exc:
+                        failure = exc
+                    finally:
+                        if failure is not None:
+                            if quarantine:
+                                try:
+                                    distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+                                except BaseException as restore_exc:
+                                    error = f"convergence failed: {failure}; restoration failed: {restore_exc}"
+                                else:
+                                    error = f"convergence failed: {failure}; prior installation restored"
                             else:
-                                error = f"convergence failed: {exc}; prior installation restored"
-                        else:
-                            error = f"convergence failed: {exc}"
-                return action, error, live_probe
+                                error = f"convergence failed: {failure}"
+                    if failure is not None and not isinstance(failure, Exception):
+                        raise failure
+                return action, error, live_probe, moved
 
             worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -1022,13 +1030,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     try:
                         editable_results[python] = future.result()
                     except Exception as exc:
-                        editable_results[python] = ("none", f"convergence failed: {exc}", None)
+                        editable_results[python] = ("none", f"convergence failed: {exc}", None, [])
 
         for python, item, install, dev_status, classification_error in planned:
             action = "none"
             error = classification_error
             if dev_status is True and not check and not dry_run and checkout:
-                action, error, _live_probe = editable_results[python]
+                action, error, _live_probe, _moved = editable_results[python]
             elif dry_run and not check:
                 user_plan = user_site_plans.get(python)
                 action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
@@ -1048,7 +1056,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                                  probe.get("confirmed") and probe.get("gate_enforcing") and not error,
                                                  action=action, reason=error or attestation_reason, probe=probe,
                                                  install=refreshed_install, dev_venv=dev_status is True,
-                                                 quarantine_plan=[str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])],
+                                                 quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
+                                                                  else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
                                                  arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run:
@@ -1079,7 +1088,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                    (row.get("probe") is not None and not row["probe"].get("confirmed")))]
     stragglers = [row["surface"] for row in rows if row["straggler_reason"] and row["surface"] not in unreviewed]
     # A declared transport limitation is known coverage, not a failed or unknown proof.
-    declared_non_probeable = sum(row["kind"] == "declared-non-probeable" for row in rows)
+    declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"] for row in rows)
     converged = sum(not row["straggler_reason"] and row["kind"] != "declared-non-probeable" for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,

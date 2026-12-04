@@ -86,7 +86,7 @@ def exercise_distribution_daemon_red_green():
         return {"verified": True, "loaded_sha": DAEMON_FIXTURE_SHA, "intended_sha": DAEMON_FIXTURE_SHA,
                 "reason": "verified"}
 
-    def inspect_distribution_fixture_fds(pid, ledger_path=None, soft_limit=None, owned_fds=None):
+    def inspect_distribution_fixture_fds(pid, ledger_path=None, soft_limit=None, connection_counts=None):
         assert pid == DAEMON_FIXTURE_PID
         assert ledger_path == DAEMON_FIXTURE_LEDGER_PATH
         return {"fd_ok": not state["leaked"], "reason": "fixture leaked ledger fd"}
@@ -143,15 +143,16 @@ def exercise_distribution_descriptor_external_process():
          patch.object(lifecycle.config, "db_path", return_value=DAEMON_FIXTURE_LEDGER_PATH), \
          patch.object(lifecycle, "mcp_descriptor_policy", return_value=(
              DAEMON_FIXTURE_SOFT_LIMIT, DAEMON_FIXTURE_FRACTION, 1.0)):
-        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, owned_fds=[DAEMON_FIXTURE_FD])["fd_ok"]
+        counts = {"live_managed_connections": 0, "transient_raw_ledger_connections": 0}
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts=counts)["fd_ok"]
         process.open_files = lambda: [SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD),
                                       SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD + 1)]
-        assert not lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, owned_fds=[DAEMON_FIXTURE_FD])["fd_ok"]
+        assert not lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts=counts)["fd_ok"]
         process.open_files = lambda: []
-        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, owned_fds=[])["fd_ok"]
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts=counts)["fd_ok"]
         assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT)["fd_ok"] is None
         process.open_files = lambda: [SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD)]
-        assert not lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, owned_fds=[])["fd_ok"]
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts=counts)["fd_ok"]
     print("[OK] external descriptor proof sees configured ledger leak and recovery")
 
 

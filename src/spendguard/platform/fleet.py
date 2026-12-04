@@ -278,10 +278,13 @@ def _fleet_db(read_only=False):
         {CONSUMER_SUPERVISION_MODE_COLUMN} TEXT, {CONSUMER_SUPERVISION_REF_COLUMN} TEXT)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {_INTERPRETER_REGISTRATION_TABLE}(
         python_executable TEXT PRIMARY KEY, venv_root TEXT NOT NULL, code_version TEXT,
-        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)""")
+        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, venv_device INTEGER)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {FLEET_RETIREMENT_TABLE}(
         retired_ts TEXT NOT NULL, inventory TEXT NOT NULL, identity TEXT NOT NULL,
         reason TEXT NOT NULL, evidence TEXT NOT NULL)""")
+    interpreter_columns = {row[1] for row in c.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
+    if "venv_device" not in interpreter_columns:
+        c.execute(f"ALTER TABLE {_INTERPRETER_REGISTRATION_TABLE} ADD COLUMN venv_device INTEGER")
     # Existing registries predate install-refresh metadata. Keep migration additive so every consumer can continue
     # registering while a newer spendguard gradually rolls through the fleet.
     columns = {row[1] for row in c.execute("PRAGMA table_info(consumers)").fetchall()}
@@ -322,13 +325,13 @@ def register_enforcing_interpreter():
             with connection:
                 connection.execute(
                     f"INSERT INTO {_INTERPRETER_REGISTRATION_TABLE}"
-                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen) "
-                    "VALUES(?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
+                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,venv_device) "
+                    "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
                     "venv_root=excluded.venv_root,code_version=excluded.code_version,"
                     "metadata_version=excluded.metadata_version,catalog_verified=excluded.catalog_verified,"
-                    "last_seen=excluded.last_seen",
+                    "last_seen=excluded.last_seen,venv_device=excluded.venv_device",
                     (python_executable, str(pathlib.Path(sys.prefix).resolve()), _version.__version__,
-                     metadata_version, pricing.PRICING_VERIFIED, now, now))
+                     metadata_version, pricing.PRICING_VERIFIED, now, now, pathlib.Path(sys.prefix).stat().st_dev))
         _registration_failure = None
         return True
     except Exception as exc:
@@ -355,20 +358,31 @@ def enforcing_interpreter_registration_status():
 
 
 def _fleet_interpreter_path_is_missing(entry):
-    """Prove absence only while the recorded environment's parent is reachable."""
+    """Retire only a missing environment on its recorded, still-mounted device."""
     root = pathlib.Path(entry["venv_root"])
     try:
-        root.stat()
+        root.lstat()
     except FileNotFoundError:
-        try:
-            root.parent.stat()
-        except OSError:
-            return False
-        return True
+        ancestor = root.parent
+        while True:
+            try:
+                device = ancestor.stat().st_dev
+                break
+            except FileNotFoundError:
+                if ancestor == ancestor.parent:
+                    return False
+                ancestor = ancestor.parent
+            except OSError:
+                return False
+        recorded_device = entry.get("venv_device")
+        return recorded_device is not None and device == recorded_device
+    except OSError:
+        return False
+    # A present venv, including a dangling interpreter symlink, is not proof of deletion.
     try:
-        pathlib.Path(entry["python_executable"]).stat()
-    except FileNotFoundError:
-        return True
+        pathlib.Path(entry["python_executable"]).lstat()
+    except OSError:
+        pass
     return False
 
 
@@ -380,11 +394,13 @@ def registered_interpreters(repo_root=None, retire=False):
     With no scope, preserve the complete inventory independent of live process lifetime.
     """
     with closing(_fleet_db(read_only=True)) as connection:
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
+        device_column = "venv_device" if "venv_device" in columns else "NULL"
         rows = connection.execute(
-            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen "
+            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,{device_column} "
             f"FROM {_INTERPRETER_REGISTRATION_TABLE} ORDER BY python_executable").fetchall()
     keys = ("python_executable", "venv_root", "code_version", "metadata_version", "catalog_verified",
-            "first_seen", "last_seen")
+            "first_seen", "last_seen", "venv_device")
     inventory = [dict(zip(keys, row)) for row in rows]
     active, missing = [], []
     for entry in inventory:
@@ -636,10 +652,10 @@ def fleet_retired_identity_count(inventory):
                                   (inventory,)).fetchone()[0]
 
 
-def running_consumers(prune=True):
+def running_consumers(prune=False):
     """The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
     from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
-    from the registry (default). `stale` is None when it cannot be told (no green pointer, or a consumer with no
+    from the registry only when explicitly requested. `stale` is None when it cannot be told (no green pointer, or a consumer with no
     served_sha — a pinned, non-git install — in which case `version` is the only signal). $0, never raises."""
     g = platform_accessors.resolve_green_pointer() or {}
     green_sha = g.get("sha")
@@ -750,7 +766,7 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
     except Exception:
         pass
     enabled = fleet_control_restarts_enabled()
-    for c in running_consumers():
+    for c in running_consumers(prune=apply):
         if consumer_id is not None and str(c["pid"]) != str(consumer_id):
             continue
         if not c.get("identity_verified"):

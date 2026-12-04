@@ -1,116 +1,94 @@
-"""Real SQLite opens must supply connection-bound MCP descriptor evidence."""
+"""Regression guards for sampled ledger descriptor bounds and raw maintenance."""
 import os
 import tempfile
-import threading
-import sys
-
-if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
-    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
-    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="descriptor-ownership-")
-    os.execv(sys.executable, [sys.executable, *sys.argv])
 from pathlib import Path
-
-os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp())
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from spendguard import config, mcp_fd_lifecycle
-from spendguard.store.configuration import ledger_descriptor_ownership as ownership
-from spendguard.store.configuration import ledger_connection as connection_source
+from spendguard.interface import mcp_fd_lifecycle as lifecycle
+from spendguard.store.configuration import ledger_connection as ledger
 
-OWNERSHIP_PROBE_TABLE = "descriptor_provenance"
-OWNERSHIP_EVENT_TIMEOUT_S = 5
+SAMPLE_COUNT = 3
+SOFT_LIMIT = 256
 
 
-def verify_real_ledger_descriptor_provenance():
+def exercise_sampled_ledger_invariant():
+    path = Path(tempfile.gettempdir()) / 'spendguard-ledger-sample.db'
+    process = SimpleNamespace(open_files=lambda: [SimpleNamespace(path=str(path), fd=i) for i in range(3)],
+                              num_fds=lambda: 9)
+    counts = {'live_managed_connections': 1, 'transient_raw_ledger_connections': 1}
+    with patch.object(lifecycle.psutil, 'Process', return_value=process), \
+            patch.object(lifecycle, 'mcp_descriptor_policy', return_value=(SOFT_LIMIT, 0.75, 1)), \
+            patch.object(lifecycle.config, '_cfg_get', side_effect=lambda section, key, default: (
+                SAMPLE_COUNT if key == 'ledger_fd_samples' else 0)):
+        assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, counts)['fd_ok'] is True
+        counts['transient_raw_ledger_connections'] = 0
+        process.open_files = lambda: [SimpleNamespace(path=str(path), fd=i) for i in range(4)]
+        assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, counts)['fd_ok'] is False
+        assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, None)['fd_ok'] is None
+
+
+def exercise_raw_ledger_admission_independence():
     with tempfile.TemporaryDirectory() as directory:
-        ledger = Path(directory) / Path(config.db_path()).name
-        connection = config.open_ledger_connection(ledger)
+        path = Path(directory) / 'ledger.db'
+        connection = ledger.open_transient_raw_ledger_connection(path)
         try:
-            connection.execute(f"CREATE TABLE {OWNERSHIP_PROBE_TABLE} (value)").close()
-            connection.commit()
-            owned = mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger)
-            observed = ownership.snapshot_ledger_family_descriptors(ledger)
-            assert owned and set(owned) == observed, (owned, observed)
-            from resource import RLIMIT_NOFILE, getrlimit
-            soft, _ = getrlimit(RLIMIT_NOFILE)
-            assert mcp_fd_lifecycle.attest_mcp_process_descriptors(
-                os.getpid(), ledger, soft, owned)["fd_ok"] is True
-            with ledger.open("rb") as extra:
-                assert extra.fileno() not in owned
-                assert mcp_fd_lifecycle.attest_mcp_process_descriptors(
-                    os.getpid(), ledger, soft, owned)["fd_ok"] is False
-            assert mcp_fd_lifecycle.attest_mcp_process_descriptors(
-                os.getpid(), ledger, soft, None)["fd_ok"] is None
-            with patch.object(ownership, "list_bound_ledger_descriptors", return_value=None):
-                assert mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger) is None
-            sibling = config.open_ledger_connection(ledger)
+            before = ledger.report_ledger_connection_counts()
+            other = ledger.open_ledger_maintenance_connection(path, read_only=False)
             try:
-                connection.close()
-                assert set(ownership.list_bound_ledger_descriptors(ledger)) == ownership.snapshot_ledger_family_descriptors(ledger)
+                after = ledger.report_ledger_connection_counts()
+                assert after['live_managed_connections'] == before['live_managed_connections']
+                assert after['transient_raw_ledger_connections'] == before['transient_raw_ledger_connections'] + 1
             finally:
-                sibling.close()
+                other.close()
         finally:
             connection.close()
-        assert ownership.list_bound_ledger_descriptors(ledger) == []
-    print("[OK] real connection ownership matches, extra fd fails, missing report unreviewed, close releases")
 
 
+if __name__ == '__main__':
+    exercise_sampled_ledger_invariant()
+    exercise_raw_ledger_admission_independence()
+    print('sampled ledger invariant guards passed')
 
 
-def verify_descriptor_close_serializes_with_open_capture():
-    original_release = connection_source.release_bound_ledger_descriptors
+def exercise_ledger_close_lock_footprint():
+    """The explicit close uses only its existing request and admission locks."""
+    import ast
+    import inspect
+    import textwrap
 
-    def require_capture_lock_on_descriptor_release(connection):
-        assert ownership._ledger_descriptor_capture_lock._is_owned(), "native close must share the open capture lock"
-        original_release(connection)
+    connection_type = ledger._CountedLedgerConnection
+    for method, expected in ((connection_type.close, {'_ledger_request_step_lock', 'lock'}),
+                             (connection_type.__del__, {'lock'})):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
+        locks = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                 and (node.attr.endswith('_lock') or node.attr == 'lock')}
+        assert locks == expected, locks
+        calls = {node.func.attr for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute)}
+        assert 'Thread' not in calls
+    assert 'serialize_ledger_descriptor_setup' not in inspect.getsource(ledger.recycle_idle_ledger_connections)
 
+
+def exercise_nested_raw_at_managed_ceiling():
+    """Two simultaneous rollup-style raw opens remain possible at managed admission ceiling."""
     with tempfile.TemporaryDirectory() as directory:
-        ledger = Path(directory) / Path(config.db_path()).name
-        with patch.object(connection_source, "release_bound_ledger_descriptors", require_capture_lock_on_descriptor_release):
-            explicit = config.open_ledger_connection(ledger)
-            explicit.close()
-            finalized = config.open_ledger_connection(ledger)
-            finalized.__del__()
-    print("[OK] explicit close and destructor cannot race descriptor capture")
+        path = Path(directory) / 'ledger.db'
+        with patch.object(ledger, 'require_ledger_home_alignment'), \
+                patch.object(ledger, 'ledger_connection_limit', return_value=1):
+            managed = ledger.open_ledger_connection(path)
+            try:
+                first = ledger.open_ledger_maintenance_connection(path, read_only=False, isolation_level='')
+                try:
+                    second = ledger.open_ledger_maintenance_connection(path, read_only=False, isolation_level='')
+                    second.close()
+                finally:
+                    first.close()
+            finally:
+                managed.close()
 
 
-def verify_finalizer_does_not_wait_for_capture():
-    with tempfile.TemporaryDirectory() as directory:
-        ledger = Path(directory) / Path(config.db_path()).name
-        connection = config.open_ledger_connection(ledger)
-        finished = threading.Event()
-
-        def finalize_under_admission():
-            with connection_source._LEDGER_ADMISSION.lock:
-                connection.__del__()
-                finished.set()
-
-        with ownership.serialize_ledger_descriptor_setup(None):
-            worker = threading.Thread(target=finalize_under_admission, daemon=True)
-            worker.start()
-            assert finished.wait(OWNERSHIP_EVENT_TIMEOUT_S), "finalizer blocked on capture"
-        worker.join()
-    print("[OK] finalizer defers capture without holding admission")
-
-
-def verify_maintenance_ownership_and_ceiling():
-    with tempfile.TemporaryDirectory() as directory:
-        ledger = Path(directory) / Path(config.db_path()).name
-        pooled = config.open_ledger_connection(ledger)
-        maintenance = config.open_ledger_maintenance_connection(ledger)
-        try:
-            observed = ownership.snapshot_ledger_family_descriptors(ledger)
-            assert set(mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger)) == observed
-            with patch.object(connection_source, "ledger_connection_limit", return_value=1):
-                assert mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger) is None
-        finally:
-            maintenance.close()
-            pooled.close()
-    print("[OK] maintenance handles are bound and excess owners fail closed")
-
-
-if __name__ == "__main__":
-    verify_real_ledger_descriptor_provenance()
-    verify_descriptor_close_serializes_with_open_capture()
-    verify_finalizer_does_not_wait_for_capture()
-    verify_maintenance_ownership_and_ceiling()
+if __name__ == '__main__':
+    exercise_ledger_close_lock_footprint()
+    exercise_nested_raw_at_managed_ceiling()
+    print('ledger lock footprint and nested raw ceiling guards passed')

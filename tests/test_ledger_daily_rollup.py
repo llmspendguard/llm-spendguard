@@ -342,11 +342,25 @@ def check_daily_rollup_audit_runs_off_hot_path():
         writer._conn.execute(f"UPDATE {DAILY_GUARD_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?",
                              (ledger_daily_rollup.spend_daily_rollup_digest(corrupted_rows), days[-1]))
         writer._conn.commit()
-        with patch.object(ledger_daily_rollup, "recompute_rollup_day",
+        from spendguard.store.configuration import ledger_connection
+        maintenance_open = config.open_ledger_maintenance_connection
+        ceiling_checks = []
+
+        def daily_guard_open_at_admission_ceiling(*args, **kwargs):
+            ceiling = ledger_connection._LEDGER_ADMISSION.live_count
+            with patch.object(ledger_connection, "ledger_connection_limit", return_value=ceiling):
+                connection = maintenance_open(*args, **kwargs)
+            ceiling_checks.append(ceiling)
+            return connection
+
+        with patch.object(config, "open_ledger_maintenance_connection",
+                          side_effect=daily_guard_open_at_admission_ceiling), \
+                patch.object(ledger_daily_rollup, "recompute_rollup_day",
                           side_effect=daily_guard_observe_audit_snapshot) as recompute, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning") as warning_log, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "info") as info_log:
             ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            assert ceiling_checks, "repair did not open raw maintenance at admission ceiling"
             assert observed_snapshots and all(observed_snapshots), observed_snapshots
             assert days[-1] in [call.args[1] for call in recompute.call_args_list]
             assert warning_log.called or info_log.called, "audit mismatch was not logged"

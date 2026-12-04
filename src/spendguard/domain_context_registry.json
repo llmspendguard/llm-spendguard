@@ -50,8 +50,7 @@
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
         "store.configuration.provider_key_env_registry",
-        "store.configuration.codex_mcp_configuration",
-        "store.configuration.ledger_descriptor_ownership"
+        "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
         "ConfigurationReadError",
@@ -137,6 +136,7 @@
         "reclaim_config_value",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
+        "report_ledger_connection_counts",
         "require_ledger_home_alignment",
         "reset_ledger_conn",
         "resolve_cli",

@@ -44,7 +44,8 @@ def verify_distribution_user_site_convergence():
         assert len(artifacts) == 13
         assert before == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
         quarantine = quarantine_distribution_user_artifacts(site, artifacts, root / 'quarantine')
-        assert len(json.loads((quarantine / 'audit.json').read_text())['entries']) == len(artifacts)
+        assert sum(not entry.get('copied') for entry in json.loads(
+            (quarantine / 'audit.json').read_text())['entries']) == len(artifacts)
         for name, content in unrelated.items():
             assert (site / name).read_bytes() == content
         for path in artifacts:
