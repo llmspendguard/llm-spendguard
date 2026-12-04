@@ -576,9 +576,10 @@ def capability_health_operation(args: dict):
     try:
         from .. import ledger_sync
         cached_ledger_health = ledger_sync.cached_leak_line()
-        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard reconcile`",
+        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard doctor --live`",
                           "age_s": None} if cached_ledger_health is None else
-                         {"status": "cached", "line": cached_ledger_health[0] or "nothing to compare",
+                         {"status": "stale" if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "cached",
+                          "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
                           "age_s": cached_ledger_health[1]})
     except Exception as exc:
         ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",

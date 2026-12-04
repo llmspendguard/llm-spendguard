@@ -51,6 +51,14 @@ LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL = "com.spendguard.lane-leak-tripwire"
 LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S = 60 * 60
 LANE_LEAK_TRIPWIRE_LOG_BASENAME = "lane-leak-tripwire.log"
 LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG = "--bounded-log"
+LEAK_CACHE_REFRESH_LAUNCHD_LABEL = "com.spendguard.leak-cache-refresh"
+LEAK_CACHE_REFRESH_LOG_BASENAME = "leak-cache-refresh.log"
+# Two opportunities per stale window, leaving time to recover from one failed pull.
+LEAK_CACHE_REFRESH_INTERVAL_S = config.LEAK_CACHE_STALE_AFTER_SECONDS // 2
+LEAK_CACHE_REFRESH_COMMAND = (
+    "from spendguard.analyze.reconciliation.ledger_sync import run_periodic_leak_cache_refresh; "
+    "run_periodic_leak_cache_refresh()"
+)
 FLEET_SECONDS_PER_HOUR = 60 * 60
 FLEET_LOG_MAX_BYTES = 5 * 1024 * 1024
 FLEET_LOG_KEEP = 1
@@ -117,7 +125,11 @@ def periodic_launchd_job_registry():
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
     lane_leak_log_path = config.HOME / LANE_LEAK_TRIPWIRE_LOG_BASENAME
-    return ({"Label": ORPHAN_REAP_LAUNCHD_LABEL,
+    return ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
+             "ProgramArguments": [sys.executable, "-c", LEAK_CACHE_REFRESH_COMMAND],
+             "RunAtLoad": True, "StartInterval": LEAK_CACHE_REFRESH_INTERVAL_S,
+             "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
+            {"Label": ORPHAN_REAP_LAUNCHD_LABEL,
              "ProgramArguments": [str(spendguard_binary), *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS,
                                   ORPHAN_REAP_BOUNDED_LOG_FLAG, str(orphan_log_path)],
              "RunAtLoad": True, "StartInterval": ORPHAN_REAP_LAUNCHD_INTERVAL_S,

@@ -2821,7 +2821,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 pass
             try:                                   # ungoverned spend (bypass detection) — CACHED verdict.
                 # A health check must be FAST: the live leak computation pulls ~30 days of provider billing
-                # (measured 3.5 min) and already runs in the daily report/reconcile, which persist it as a
+                # (measured 3.5 min) and runs in report/close, which persist it as a
                 # byproduct. Read that, show its AGE; no cache = honest UNKNOWN, never a silent skip.
                 # `spendguard doctor --live` forces the full pull.
                 from ... import ledger_sync
@@ -2831,13 +2831,13 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 else:
                     cached = ledger_sync.cached_leak_line()
                     if cached is None:
-                        print("  ledger    : leak status UNKNOWN — run `spendguard reconcile` (free) "
-                              "or `spendguard doctor --live`")
+                        print("  ledger    : leak status UNKNOWN — run `spendguard doctor --live`")
                     else:
                         cline, age = cached
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
-                        print(f"  ledger    : {cline or 'nothing to compare'}  (as of {age_s} ago — "
-                              f"`spendguard reconcile` refreshes)")
+                        stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
+                        print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "
+                              f"`spendguard doctor --live` refreshes)")
             except Exception:
                 print("  ledger    : leak status UNKNOWN — check could not run")
             try:                                          # COST×TOKEN cross-check: the ledger cost column is what
@@ -2880,10 +2880,15 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                         print(f"  plan axis : ⚪ {_risk['lane']} overage UNKNOWN (cached status absent/stale; "
                               "diagnostics never run a full-ledger refresh)")
                     if _risk.get("at_risk"):
-                        _why = "PAID OVERAGE" if _risk.get("paid_overage") else f"{_risk.get('remaining_pct')}% left"
+                        _pct = _risk.get("remaining_pct")
+                        _why = "PAID OVERAGE" if _risk.get("paid_overage") else (f"{_pct}% left" if _pct is not None else "remaining unknown")
                         print(f"  plan axis : 🔴 {_risk['lane']} {_why} — labelled discretionary calls reroute or REFUSE")
             except Exception:
                 print("  plan axis : ⚪ UNKNOWN — admission risk state could not be read")
+            from spendguard.analyze.spend_reporting.receipt_cli import stop_receipt_upgrade_notice
+            _receipt_upgrade = stop_receipt_upgrade_notice()
+            if _receipt_upgrade:
+                print(_receipt_upgrade)
             try:                                          # BULK-LANE SURFACE: an estate can migrate its bulk onto
                 from ... import tier_config                 # bulk_delegate, pass every check, and STILL route 100% to
                 _tc = tier_config.tier_config_report()    # the metered API if advisor.tiers is unset — inert while the
