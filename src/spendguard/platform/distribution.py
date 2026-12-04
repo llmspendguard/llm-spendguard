@@ -818,6 +818,152 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
     return rows
 
 
+def install_distribution_wheel_after_live_probe(python, item, install, policy, target):
+    probe = probe_distribution_interpreter(python, policy)
+    action = DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION
+    if not distribution_wheel_interpreter_on_target(probe, target):
+        setup.refresh_consumer_wheel_package(
+            python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
+        action = "wheel-installed"
+    prefer_installed = bool(install.get("prefer_installed"))
+    hook_code = (setup.install_hook(
+        item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
+        else setup.install_hook(user=True, python=python, install_pkg=False,
+                                prefer_installed=prefer_installed))
+    return action, hook_code
+
+
+def converge_editable_dev_venv_after_live_probe(python, item, classification_error, user_site_plans, selected_wheel, target, policy, checkout):
+    action = "none"
+    error = classification_error
+    live_probe = None
+    moved = []
+    if error:
+        return action, error, live_probe, moved
+    user_plan = user_site_plans.get(python)
+    lock = DISTRIBUTION_USER_SITE_LOCKS[user_plan["site"]] if user_plan else contextlib.nullcontext()
+    process_lock = (distribution_user_site.lock_distribution_user_site_processes(
+        user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+        if user_plan else contextlib.nullcontext())
+    with lock, process_lock:
+        quarantine = None
+        failure = None
+        try:
+            if user_plan:
+                # Validate and stage the selected runtime before removing the old installation.
+                distribution_user_site.prepare_selected_distribution_user_runtime(
+                    selected_wheel, target["version"], distribution_config_value(
+                        distribution_user_site.USER_SITE_RUNTIME_SETTING))
+                artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
+                quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
+                    Path(user_plan["site"]), artifacts, distribution_config_value(
+                        distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                moved = [str(path) for path in artifacts]
+            live_probe = probe_distribution_interpreter(python, policy)
+            if user_plan and user_plan["externally_managed"]:
+                action = "user-hook-no-pip"
+            elif not (user_plan and artifacts) and distribution_interpreter_on_target(live_probe, target):
+                action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
+            else:
+                fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
+                action = "editable-reinstalled"
+            if user_plan and user_plan["externally_managed"]:
+                hook_code = distribution_user_site.install_selected_distribution_user_hook(
+                    python, selected_wheel, target["version"], distribution_config_value(
+                        distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
+                    policy["probe_timeout_s"])
+            else:
+                hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
+                             else setup.install_hook(user=True, python=python, install_pkg=False))
+            if hook_code:
+                raise RuntimeError(f"gate arm exited {hook_code}")
+        except BaseException as exc:
+            failure = exc
+        finally:
+            if failure is not None:
+                if quarantine:
+                    try:
+                        distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+                    except BaseException as restore_exc:
+                        error = f"convergence failed: {failure}; restoration failed: {restore_exc}"
+                    else:
+                        error = f"convergence failed: {failure}; prior installation restored"
+                else:
+                    error = f"convergence failed: {failure}"
+        if failure is not None and not isinstance(failure, Exception):
+            raise failure
+    return action, error, live_probe, moved
+
+
+def discover_distribution_inventory(check, roots, audit_settings, rows):
+    manifest_cache = None
+    try:
+        if check:
+            from .manifest import manifest_path, read_surface_manifest
+            persisted_manifest = read_surface_manifest() if manifest_path().is_file() else None
+        else:
+            persisted_manifest = None
+        if persisted_manifest is not None:
+            manifest_cache = distribution_manifest_cache_status(
+                persisted_manifest, roots, audit_settings)
+        if persisted_manifest is not None and manifest_cache["authoritative"]:
+            inventory = {
+                "interpreters": [
+                    {"python": surface["canonical_path"], "venv": str(Path(surface["canonical_path"]).parent.parent),
+                     "kind": "venv", **({"install": {
+                         "install_kind": surface.get("install_kind"),
+                         "wheel_version": surface.get("wheel_version"),
+                         "prefer_installed": surface.get("prefer_installed", False),
+                         "editable_origin": surface.get("editable_origin"),
+                         "verification_error": surface.get("verification_error"),
+                     }} if distribution_manifest_install_cache_valid(surface) else {})}
+                    for surface in persisted_manifest["surfaces"] if surface["surface_kind"] == "venv"
+                ],
+                "gaps": persisted_manifest.get("gaps", []),
+            }
+        else:
+            inventory = setup.discover_distribution_interpreters(roots=roots, settings=audit_settings)
+            if persisted_manifest is not None and manifest_cache and "writer version mismatch" in manifest_cache["reason"]:
+                rows.append(distribution_surface_row(
+                    "surface-manifest", "enumeration", reason=manifest_cache["reason"]))
+    except Exception as exc:
+        rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))
+        inventory = {"interpreters": [], "gaps": []}
+    return inventory, manifest_cache
+
+
+def append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
+                                         user_site_plans, install_results, wheel_error, checkout_error,
+                                         policy, target, rows):
+    for python, item, install, dev_status, classification_error in planned:
+        action = "none"
+        error = classification_error
+        if dev_status is True and not check and not dry_run and checkout:
+            action, error, _live_probe, _moved = editable_results[python]
+        elif dry_run and not check:
+            user_plan = user_site_plans.get(python)
+            action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
+                      "would-reinstall-editable" if dev_status is True else "would-install-wheel")
+        elif not check and not dry_run and dev_status is False:
+            action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
+        probe = probe_distribution_interpreter(python, policy)
+        refreshed_install = (inspect_distribution_install(python, policy)
+            if not check and not dry_run and error is None else install)
+        if item.get("kind") == "venv":
+            on_target, attestation_reason = distribution_install_attestation(
+                refreshed_install, probe, target, dev_venv=dev_status is True)
+        else:
+            on_target = distribution_interpreter_on_target(probe, target)
+            attestation_reason = None if on_target else "identity_not_green"
+        rows.append(distribution_surface_row(python, item["kind"], on_target,
+                                             probe.get("confirmed") and probe.get("gate_enforcing") and not error,
+                                             action=action, reason=error or attestation_reason, probe=probe,
+                                             install=refreshed_install, dev_venv=dev_status is True,
+                                             quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
+                                                              else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
+                                             arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
+
+
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
     if not check and not dry_run:
@@ -838,38 +984,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         except Exception as exc:
             rows.append(distribution_surface_row("consumer-audit", "enumeration", reason=str(exc)))
             audit = {"consumers": [], "pruned_at_depth": []}
-        try:
-            if check:
-                from .manifest import manifest_path, read_surface_manifest
-                persisted_manifest = read_surface_manifest() if manifest_path().is_file() else None
-            else:
-                persisted_manifest = None
-            if persisted_manifest is not None:
-                manifest_cache = distribution_manifest_cache_status(
-                    persisted_manifest, roots, audit_settings)
-            if persisted_manifest is not None and manifest_cache["authoritative"]:
-                inventory = {
-                    "interpreters": [
-                        {"python": surface["canonical_path"], "venv": str(Path(surface["canonical_path"]).parent.parent),
-                         "kind": "venv", **({"install": {
-                             "install_kind": surface.get("install_kind"),
-                             "wheel_version": surface.get("wheel_version"),
-                             "prefer_installed": surface.get("prefer_installed", False),
-                             "editable_origin": surface.get("editable_origin"),
-                             "verification_error": surface.get("verification_error"),
-                         }} if distribution_manifest_install_cache_valid(surface) else {})}
-                        for surface in persisted_manifest["surfaces"] if surface["surface_kind"] == "venv"
-                    ],
-                    "gaps": persisted_manifest.get("gaps", []),
-                }
-            else:
-                inventory = setup.discover_distribution_interpreters(roots=roots, settings=audit_settings)
-                if persisted_manifest is not None and manifest_cache and "writer version mismatch" in manifest_cache["reason"]:
-                    rows.append(distribution_surface_row(
-                        "surface-manifest", "enumeration", reason=manifest_cache["reason"]))
-        except Exception as exc:
-            rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))
-            inventory = {"interpreters": [], "gaps": []}
+        inventory, manifest_cache = discover_distribution_inventory(check, roots, audit_settings, rows)
         interpreters = {str(Path(item["python"]).absolute()): item for item in inventory["interpreters"]}
         for consumer in audit["consumers"]:
             if consumer.get("final_verdict") == consumer_audit.CONSUMER_AUDIT_EXEMPT:
@@ -933,23 +1048,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 DISTRIBUTION_CONFIG_SECTION, DISTRIBUTION_MAX_WORKERS_SETTING,
                 DISTRIBUTION_DEFAULT_MAX_WORKERS))
             worker_count = max(1, min(configured_workers, len(wheel_candidates) or 1))
-            def install_distribution_wheel_after_live_probe(python, item, install):
-                probe = probe_distribution_interpreter(python, policy)
-                action = DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION
-                if not distribution_wheel_interpreter_on_target(probe, target):
-                    setup.refresh_consumer_wheel_package(
-                        python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
-                    action = "wheel-installed"
-                prefer_installed = bool(install.get("prefer_installed"))
-                hook_code = (setup.install_hook(
-                    item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
-                    else setup.install_hook(user=True, python=python, install_pkg=False,
-                                            prefer_installed=prefer_installed))
-                return action, hook_code
-
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
                 futures = {executor.submit(
-                    install_distribution_wheel_after_live_probe, python, item, install): (python, item)
+                    install_distribution_wheel_after_live_probe, python, item, install, policy, target): (python, item)
                     for python, item, install in wheel_candidates if not wheel_error}
                 for future in as_completed(futures):
                     python, item = futures[future]
@@ -959,71 +1060,11 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     except Exception as exc:
                         install_results[python] = ("wheel-install-failed", f"convergence failed: {exc}")
 
-            def converge_editable_dev_venv_after_live_probe(python, item, classification_error):
-                action = "none"
-                error = classification_error
-                live_probe = None
-                moved = []
-                if error:
-                    return action, error, live_probe, moved
-                user_plan = user_site_plans.get(python)
-                lock = DISTRIBUTION_USER_SITE_LOCKS[user_plan["site"]] if user_plan else contextlib.nullcontext()
-                process_lock = (distribution_user_site.lock_distribution_user_site_processes(
-                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
-                    if user_plan else contextlib.nullcontext())
-                with lock, process_lock:
-                    quarantine = None
-                    failure = None
-                    try:
-                        if user_plan:
-                            # Validate and stage the selected runtime before removing the old installation.
-                            distribution_user_site.prepare_selected_distribution_user_runtime(
-                                selected_wheel, target["version"], distribution_config_value(
-                                    distribution_user_site.USER_SITE_RUNTIME_SETTING))
-                            artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
-                            quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
-                                Path(user_plan["site"]), artifacts, distribution_config_value(
-                                    distribution_user_site.USER_SITE_QUARANTINE_SETTING))
-                            moved = [str(path) for path in artifacts]
-                        live_probe = probe_distribution_interpreter(python, policy)
-                        if user_plan and user_plan["externally_managed"]:
-                            action = "user-hook-no-pip"
-                        elif not (user_plan and artifacts) and distribution_interpreter_on_target(live_probe, target):
-                            action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
-                        else:
-                            fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
-                            action = "editable-reinstalled"
-                        if user_plan and user_plan["externally_managed"]:
-                            hook_code = distribution_user_site.install_selected_distribution_user_hook(
-                                python, selected_wheel, target["version"], distribution_config_value(
-                                    distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
-                                policy["probe_timeout_s"])
-                        else:
-                            hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
-                                         else setup.install_hook(user=True, python=python, install_pkg=False))
-                        if hook_code:
-                            raise RuntimeError(f"gate arm exited {hook_code}")
-                    except BaseException as exc:
-                        failure = exc
-                    finally:
-                        if failure is not None:
-                            if quarantine:
-                                try:
-                                    distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
-                                except BaseException as restore_exc:
-                                    error = f"convergence failed: {failure}; restoration failed: {restore_exc}"
-                                else:
-                                    error = f"convergence failed: {failure}; prior installation restored"
-                            else:
-                                error = f"convergence failed: {failure}"
-                    if failure is not None and not isinstance(failure, Exception):
-                        raise failure
-                return action, error, live_probe, moved
-
             worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
                 futures = {executor.submit(
-                    converge_editable_dev_venv_after_live_probe, python, item, classification_error): python
+                    converge_editable_dev_venv_after_live_probe, python, item, classification_error,
+                    user_site_plans, selected_wheel, target, policy, checkout): python
                     for python, item, classification_error in editable_candidates}
                 for future in as_completed(futures):
                     python = futures[future]
@@ -1032,33 +1073,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     except Exception as exc:
                         editable_results[python] = ("none", f"convergence failed: {exc}", None, [])
 
-        for python, item, install, dev_status, classification_error in planned:
-            action = "none"
-            error = classification_error
-            if dev_status is True and not check and not dry_run and checkout:
-                action, error, _live_probe, _moved = editable_results[python]
-            elif dry_run and not check:
-                user_plan = user_site_plans.get(python)
-                action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
-                          "would-reinstall-editable" if dev_status is True else "would-install-wheel")
-            elif not check and not dry_run and dev_status is False:
-                action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
-            probe = probe_distribution_interpreter(python, policy)
-            refreshed_install = (inspect_distribution_install(python, policy)
-                if not check and not dry_run and error is None else install)
-            if item.get("kind") == "venv":
-                on_target, attestation_reason = distribution_install_attestation(
-                    refreshed_install, probe, target, dev_venv=dev_status is True)
-            else:
-                on_target = distribution_interpreter_on_target(probe, target)
-                attestation_reason = None if on_target else "identity_not_green"
-            rows.append(distribution_surface_row(python, item["kind"], on_target,
-                                                 probe.get("confirmed") and probe.get("gate_enforcing") and not error,
-                                                 action=action, reason=error or attestation_reason, probe=probe,
-                                                 install=refreshed_install, dev_venv=dev_status is True,
-                                                 quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
-                                                                  else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
-                                                 arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
+        append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
+                                             user_site_plans, install_results, wheel_error, checkout_error,
+                                             policy, target, rows)
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run:
             try:

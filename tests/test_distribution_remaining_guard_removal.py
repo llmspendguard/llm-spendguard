@@ -39,11 +39,11 @@ def test_distribution_aggregation_unhealthy_guard_removal():
 def test_distribution_aggregation_denied_inventory_guard_removal():
     with distribution_inventory_fixture() as (_, _, _, settings), patch.object(
             distribution.setup, "discover_distribution_interpreters", side_effect=PermissionError(REMAINING_GUARD_FAILURE)):
-        mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
+        mutant = compile_distribution_guard_removal(distribution.discover_distribution_inventory, (
             ('rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))', 'pass'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("interpreter-discovery", settings),
-            distribution, "distribute_fleet", mutant)
+            distribution, "discover_distribution_inventory", mutant)
 
 
 def test_distribution_denied_path_guard_removal():
@@ -128,9 +128,9 @@ def test_distribution_descriptor_pressure_guard_removal():
         state["status"]["descriptor_soft_limit"] = REMAINING_GUARD_LIMIT
         state["status"]["live_managed_connections"] = 0
         state["status"]["transient_raw_ledger_connections"] = 0
-        mutant = compile_distribution_guard_removal(REMAINING_DESCRIPTOR_ATTESTOR, (
+        mutant = compile_distribution_guard_removal(mcp_fd_lifecycle.evaluate_mcp_descriptor_samples, (
             ('max(total) < soft_limit * fraction', 'True'),))
-        require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "attest_mcp_process_descriptors", mutant)
+        require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "evaluate_mcp_descriptor_samples", mutant)
 
 
 def test_distribution_descriptor_inspection_guard_removal():

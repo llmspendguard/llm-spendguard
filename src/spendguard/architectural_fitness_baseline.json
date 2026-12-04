@@ -53,7 +53,7 @@
           },
           "src/spendguard/analyze/assurance/import_behavior_snapshot.py": {
             "max_cc": 7,
-            "mi": 33.06306979055757
+            "mi": 32.981750113481226
           },
           "src/spendguard/analyze/assurance/keys_audit.py": {
             "max_cc": 9,
@@ -949,7 +949,7 @@
           },
           "src/spendguard/store/configuration/config_schema.py": {
             "max_cc": 4,
-            "mi": 68.06934376596034
+            "mi": 67.64259787217703
           },
           "src/spendguard/store/configuration/ledger_connection_accessors.py": {
             "max_cc": 3,
@@ -969,7 +969,7 @@
           },
           "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
             "max_cc": 25,
-            "mi": 26.83916174813674
+            "mi": 26.818378841704156
           },
           "src/spendguard/store/money_ledger/ledger_deadletter.py": {
             "max_cc": 28,
@@ -1229,7 +1229,7 @@
           },
           "src/spendguard/store/configuration/ledger_connection.py": {
             "max_cc": 17,
-            "mi": 16.761986240096878
+            "mi": 16.221237573153864
           },
           "src/spendguard/store/configuration/provider_keys.py": {
             "max_cc": 16,
@@ -1310,6 +1310,22 @@
           "src/spendguard/manage/token_operations/storm_realtime_wait.py": {
             "max_cc": 6,
             "mi": 80.54932382339211
+          },
+          "src/spendguard/interface/mcp_descriptor_controls.py": {
+            "max_cc": 14,
+            "mi": 42.31198012498086
+          },
+          "src/spendguard/platform/distribution_daemon_consumers.py": {
+            "max_cc": 8,
+            "mi": 51.58892285077304
+          },
+          "src/spendguard/platform/distribution_user_site.py": {
+            "max_cc": 30,
+            "mi": 9.097952772430483
+          },
+          "src/spendguard/store/configuration/ledger_transient_connection.py": {
+            "max_cc": 3,
+            "mi": 56.29682337293271
           }
         },
         "measured_extremes": {
@@ -1397,7 +1413,8 @@
     "measured_python_minors": [
       "3.11"
     ],
-    "reviewed_storm_realtime_wait_helper_extraction": "2026-12-04: Reviewed the complete body of manage/token_operations/storm_realtime_wait.py (await_realtime_attempt): the per-item realtime coordinator wait extracted from storm_coalescer._run_realtime_paced so the scheduling-latency starvation fix did not regress storm_coalescer MI (now 29.97 vs 29.91). One function, one loop; new file, measured not invented."
+    "reviewed_storm_realtime_wait_helper_extraction": "2026-12-04: Reviewed the complete body of manage/token_operations/storm_realtime_wait.py (await_realtime_attempt): the per-item realtime coordinator wait extracted from storm_coalescer._run_realtime_paced so the scheduling-latency starvation fix did not regress storm_coalescer MI (now 29.97 vs 29.91). One function, one loop; new file, measured not invented.",
+    "reviewed_distribution_convergence_integration_v6": "Bracket daemon descriptor sampling; extract descriptor controls, transient ledger accounting, and daemon consumer handling; add user-site convergence. Small residual MI changes reflect ledger rollup, configuration and import snapshot additions."
   },
   "dead_allowlist": [
     {

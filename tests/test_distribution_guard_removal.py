@@ -197,9 +197,9 @@ def exercise_distribution_daemon_restart_confirmed_guard_removal():
     with distribution_daemon_guard_fixture() as (state, rejects):
         state["restart"] = {"verified": False, "loaded_sha": None,
                             "intended_sha": GUARD_REMOVAL_SHA, "reason": "unverified"}
-        mutant = compile_distribution_guard_removal(guard_daemon.attest_distribution_daemons, (
+        mutant = compile_distribution_guard_removal(guard_daemon.request_distribution_consumer_restart, (
             ('restart_ok = verification["verified"]', 'restart_ok = True'),))
-        require_distribution_guard_mutant_killed(rejects, guard_daemon, "attest_distribution_daemons", mutant)
+        require_distribution_guard_mutant_killed(rejects, guard_daemon, "request_distribution_consumer_restart", mutant)
 
 
 def exercise_distribution_capstone_armed_attestors_converge():

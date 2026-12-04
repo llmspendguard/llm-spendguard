@@ -49,6 +49,7 @@
         "store.configuration.lane_subprocess_env",
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
+        "store.configuration.ledger_transient_connection",
         "store.configuration.provider_key_env_registry",
         "store.configuration.codex_mcp_configuration"
       ],
@@ -749,6 +750,7 @@
         "platform.release",
         "platform.distribution",
         "platform.distribution_daemon",
+        "platform.distribution_daemon_consumers",
         "platform.mcp_http_launchd",
         "platform.manifest",
         "platform.fleet",
@@ -786,6 +788,7 @@
         "interface.cli",
         "__main__",
         "interface.mcp_server",
+        "interface.mcp_descriptor_controls",
         "interface.mcp_fd_lifecycle",
         "interface.serve",
         "interface.crossllm",

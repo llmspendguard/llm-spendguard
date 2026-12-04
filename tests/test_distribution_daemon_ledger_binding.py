@@ -77,8 +77,8 @@ def exercise_distribution_foreign_home_ledger_binding():
             assert_foreign_home_ledger_is_red()
             original = mcp_fd_lifecycle.attest_mcp_process_descriptors
 
-            def restore_checker_default_ledger(pid, ledger_path=None, soft_limit=None, connection_counts=None):
-                return original(pid, ledger_path=str(checker_ledger), soft_limit=soft_limit, connection_counts=connection_counts)
+            def restore_checker_default_ledger(pid, ledger_path=None, soft_limit=None, connection_counts_reader=None):
+                return original(pid, ledger_path=str(checker_ledger), soft_limit=soft_limit, connection_counts_reader=connection_counts_reader)
 
             with patch.object(mcp_fd_lifecycle, "attest_mcp_process_descriptors", side_effect=restore_checker_default_ledger):
                 try:

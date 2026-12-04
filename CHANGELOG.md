@@ -4,11 +4,13 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Bracket MCP ledger descriptor samples with fresh daemon connection counts and measure SQLite WAL descriptor ownership.
+
 - Restore user-site snapshots after failed convergence; keep fleet status reads free of retirement writes and retain interpreters whose volume availability is unproven.
 
 - Keep doctor and distribution dry runs from registering their own interpreter in the fleet registry.
 
-- Sample MCP ledger descriptors against a bounded connection count and descriptor headroom without adding locks to connection lifecycle paths.
+- Sample MCP ledger descriptors against bracketed connection counts and descriptor headroom without adding locks to connection lifecycle paths.
 
 - Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
 - Guard manifest probes against startup-hook inventory pollution and assert the expected retirement count in summary coverage.

@@ -13,6 +13,10 @@ from functools import lru_cache, partialmethod
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from spendguard.store.configuration.ledger_transient_connection import (
+    count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
+)
+
 from spendguard.store.configuration.config_store import (
     DEFAULT_SPENDGUARD_HOME,
     HOME,
@@ -674,43 +678,11 @@ def managed_ledger_read_connection(path, *, timeout=LEDGER_CONNECT_TIMEOUT_S, de
             _LEDGER_READ_POOL_CONDITION.notify()
 
 
-_RAW_LEDGER_COUNT_LOCK = threading.Lock()
-_RAW_LEDGER_CONNECTIONS = 0
-
-
-class _TransientRawLedgerConnection(sqlite3.Connection):
-    """Count raw maintenance handles without taking managed admission slots."""
-
-    def _close_transient_raw_connection(self):
-        global _RAW_LEDGER_CONNECTIONS
-        if not getattr(self, "_raw_ledger_closed", False):
-            super().close()
-            with _RAW_LEDGER_COUNT_LOCK:
-                _RAW_LEDGER_CONNECTIONS -= 1
-            self._raw_ledger_closed = True
-
-    close = partialmethod(_close_transient_raw_connection)
-
-
-def open_transient_raw_ledger_connection(target, **options):
-    """Open a counted raw SQLite connection for maintenance and rollup work."""
-    global _RAW_LEDGER_CONNECTIONS
-    with _RAW_LEDGER_COUNT_LOCK:
-        _RAW_LEDGER_CONNECTIONS += 1
-    try:
-        return sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
-    except BaseException:
-        with _RAW_LEDGER_COUNT_LOCK:
-            _RAW_LEDGER_CONNECTIONS -= 1
-        raise
-
-
 def report_ledger_connection_counts():
     """Snapshot current connection counts for a sampled descriptor invariant."""
     with _LEDGER_ADMISSION.lock:
         managed = _LEDGER_ADMISSION.live_count + _LEDGER_ADMISSION.pending_count
-    with _RAW_LEDGER_COUNT_LOCK:
-        raw = _RAW_LEDGER_CONNECTIONS
+    raw = count_transient_raw_ledger_connections()
     return {"live_managed_connections": managed, "transient_raw_ledger_connections": raw}
 
 

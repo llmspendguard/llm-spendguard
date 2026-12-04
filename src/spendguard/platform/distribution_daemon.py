@@ -12,6 +12,9 @@ import psutil
 
 from .. import config, fleet, mcp_fd_lifecycle
 from .launchd_labels import MCP_HTTP_LAUNCHD_LABEL, MCP_STDIO_LAUNCHD_LABEL
+from .distribution_daemon_consumers import (
+    describe_distribution_stdio_consumer, request_distribution_consumer_restart,
+)
 
 DISTRIBUTION_RPC_TIMEOUT_DEFAULT_S = 10.0
 DISTRIBUTION_RPC_ID = "distribution-attestation"
@@ -193,6 +196,27 @@ def verify_distribution_mcp_handoff(consumer, pid, endpoint, settings):
             == fleet._FLEET_PID_VERIFIED_LIVE)
 
 
+def distribution_mcp_version_matches_target(target, status, initialize):
+    """Compare the live protocol, imported package, metadata and served commit."""
+    expected_version = target.get("version")
+    imported = status.get("imported_version")
+    metadata = status.get("metadata_version")
+    announced = initialize["serverInfo"]["version"].partition("+")[0]
+    return bool(expected_version and imported == metadata == announced == expected_version
+                              and status.get("served", {}).get("sha") == target.get("sha")
+                              and status.get("served", {}).get("dirty") is False)
+
+
+def read_distribution_mcp_descriptor_counts(endpoint, settings, pid, ledger_path):
+    """Bind each fresh status response to the proven process and ledger."""
+    reply = request_distribution_mcp_rpc(endpoint, "tools/call",
+        {"name": DISTRIBUTION_VERSION_TOOL, "arguments": {}}, settings["probe_timeout_s"])
+    status = reply["structuredContent"]
+    if reply.get("isError") or status.get("pid") != pid or status.get("ledger_path") != ledger_path:
+        raise ValueError("daemon descriptor status identity changed")
+    return status
+
+
 def prove_distribution_mcp_daemon(consumer, target, settings):
     """Require live protocol, version, frozen SHA, process identity and descriptor proofs."""
     row = {"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),
@@ -217,13 +241,7 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
             pid, consumer.get("pid_create_time"), consumer.get("pid_psutil_version")))
         if identity != fleet._FLEET_PID_VERIFIED_LIVE:
             raise ValueError("daemon process identity cannot be proven")
-        expected_version = target.get("version")
-        imported = status.get("imported_version")
-        metadata = status.get("metadata_version")
-        announced = initialize["serverInfo"]["version"].partition("+")[0]
-        row["on_version"] = bool(expected_version and imported == metadata == announced == expected_version
-                                  and status.get("served", {}).get("sha") == target.get("sha")
-                                  and status.get("served", {}).get("dirty") is False)
+        row["on_version"] = distribution_mcp_version_matches_target(target, status, initialize)
         if not row["on_version"]:
             reasons.append("live MCP version/metadata/SHA differs from deployed target")
         # The PID-verified live responder supplies its own resolved ledger identity.
@@ -233,8 +251,8 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
             raise ValueError("live MCP daemon ledger path is unavailable or not absolute")
         descriptors = mcp_fd_lifecycle.attest_mcp_process_descriptors(
             pid, ledger_path=ledger_path, soft_limit=status.get("descriptor_soft_limit"),
-            connection_counts={key: status.get(key) for key in ("live_managed_connections",
-                                                                    "transient_raw_ledger_connections")})
+            connection_counts_reader=lambda: read_distribution_mcp_descriptor_counts(
+                endpoint, settings, pid, ledger_path))
         row["fd_ok"] = descriptors["fd_ok"]
         if not row["fd_ok"]:
             reasons.append(descriptors.get("reason") or "daemon descriptor proof failed")
@@ -277,37 +295,10 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
         # Its declared transport must remain visible without claiming a live proof.
         if (not consumer.get("endpoint") and
                 consumer.get("supervision_ref") == MCP_STDIO_LAUNCHD_LABEL):
-            served_sha = consumer.get("served_sha")
-            stale = consumer.get("stale")
-            if served_sha and target.get("sha"):
-                stale = served_sha != target["sha"] or bool(consumer.get("dirty"))
-            reason = ("stdio consumer serves stale code" if stale is True else
-                      "stdio consumer staleness is unknown" if stale is None else None)
-            rows.append({"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),
-                         "kind": "attestation" if stale is None else "declared-non-probeable",
-                         "on_version": None, "healthy": None,
-                         "fd_ok": None, "action_taken": "none", "straggler_reason": reason,
-                         "evidence": {"transport": "stdio", "served_sha": served_sha, "stale": stale,
-                                      "reason": "client-owned transport has no independent endpoint"}})
+            rows.append(describe_distribution_stdio_consumer(consumer, target))
             continue
-        action = "none"
-        restart_evidence = None
-        restart_ok = True
-        if consumer.get("endpoint") and verification is not None:
-            restart_evidence = verification
-            restart_ok = verification["verified"]
-            action = "restart-verified" if restart_ok else "restart-verification-failed"
-        elif not check:
-            if dry_run:
-                action = "would-restart"
-            elif consumer.get("pid"):
-                result = fleet.restart_stale(apply=True, consumer_id=consumer["pid"], all_supervised=True)
-                restart_evidence = result
-                restart_ok = bool(result.get(fleet.FLEET_RESTART_REQUESTED_KEY))
-                action = "restart-requested" if restart_ok else "restart-request-failed"
-            else:
-                restart_ok = False
-                action = "restart-request-failed"
+        action, restart_evidence, restart_ok = request_distribution_consumer_restart(
+            consumer, verification, check, dry_run)
         row = prove_distribution_mcp_daemon(consumer, target, policy)
         row["action_taken"] = action
         if restart_evidence is not None:
