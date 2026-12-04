@@ -138,7 +138,7 @@ def _reap_codex_orphans():
     never break warming or the advisor."""
     try:
         from .warm_stdio_daemon import reap_orphaned_warm_servers
-        report = reap_orphaned_warm_servers(lane=_CodexDaemon._LANE_LABEL)
+        report = reap_orphaned_warm_servers(lane=_CodexDaemon._LANE_LABEL, execute=True)
         if report.get("reaped"):
             config.warn_once(f"[spendguard] reaped {len(report['reaped'])} orphaned codex app-server(s): "
                              f"{report['reaped']}")

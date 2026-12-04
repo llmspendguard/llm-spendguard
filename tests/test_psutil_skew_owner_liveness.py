@@ -59,8 +59,11 @@ if __name__ == "__main__":
     for stamped_version in (None, "different-version"):
         with pytest.MonkeyPatch.context() as patch:
             test_owner_liveness_preserves_live_pid_under_psutil_skew(patch, stamped_version)
+        print(f"PASS test_owner_liveness_preserves_live_pid_under_psutil_skew[{stamped_version}]")
     with pytest.MonkeyPatch.context() as patch:
         test_owner_liveness_detects_same_version_recycle_and_missing_pid(patch)
+    print("PASS test_owner_liveness_detects_same_version_recycle_and_missing_pid")
 
     with pytest.MonkeyPatch.context() as patch:
         test_fleet_shared_owner_liveness_under_version_skew(patch)
+    print("PASS test_fleet_shared_owner_liveness_under_version_skew")

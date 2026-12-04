@@ -85,7 +85,7 @@ def test_silent_lease_is_reclaimed_and_retired():
         result = pool.pool_run_warm(LEASE_PROMPT)
     release_turn.set()
 
-    assert result["error"] == "codex lease no-progress reclaim"
+    assert result["error"] == "codex lease no-progress deadline expired"
     assert recoveries == [(worker, True)]
 
 
@@ -107,3 +107,11 @@ def test_progressing_lease_is_reclaimed_at_absolute_backstop():
 
     assert result["error"] == "codex lease absolute backstop expired"
     assert recoveries == [(worker, True)]
+
+
+if __name__ == "__main__":
+    for case in (test_progressing_lease_completes_and_is_checked_in,
+                 test_silent_lease_is_reclaimed_and_retired,
+                 test_progressing_lease_is_reclaimed_at_absolute_backstop):
+        case()
+        print(f"PASS {case.__name__}")

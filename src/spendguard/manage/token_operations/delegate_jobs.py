@@ -25,7 +25,8 @@ import uuid
 from pathlib import Path
 
 from ... import config
-from .process_group_reaper import PROCESS_GROUP_LIVENESS_PROBE_SIGNAL, reap_process_group_bounded
+from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
+                                   reap_process_group_bounded)
 
 DELEGATE_JOBS_DATABASE_FILENAME = "delegate_jobs.db"
 DELEGATE_JOB_RUNNING_STATE = "running"
@@ -212,9 +213,14 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
             codex_thread_id = parse_execution_codex_thread(stdout.read_text(encoding="utf-8"))
     if row["execution_id"]:
         from .execution_journal import terminalize_durable_execution
+        from .execution_journal import recover_durable_execution
+        observed = recover_durable_execution(row["execution_id"])
         terminal = terminalize_durable_execution(
             row["execution_id"], DELEGATE_JOB_JOURNAL_STATES[state],
+            expected_state=observed["state"] if observed["state"] in DELEGATE_JOB_JOURNAL_STATES.values() else "running",
             terminal_recovery_result=result_payload)
+        if terminal.get("cas_conflict"):
+            return {"cas_conflict": terminal["cas_conflict"]}
         winner_state = next(job_state for job_state, journal_state in DELEGATE_JOB_JOURNAL_STATES.items()
                             if journal_state == terminal["state"])
         if winner_state != state:
@@ -238,16 +244,20 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
                                "WHERE job_id=?", (codex_thread_id, job_id))
         if existing_state != DELEGATE_JOB_RUNNING_STATE and not (
                 existing_state == DELEGATE_JOB_LOST_STATE and state != DELEGATE_JOB_LOST_STATE):
+            if existing_state != state:
+                return {"cas_conflict": {"expected": DELEGATE_JOB_RUNNING_STATE, "actual": existing_state}}
             return
         if payload is not None and len(payload.encode("utf-8")) > inline_limit:
             payload, archive_path = _archive_delegate_job_payload(job_id, payload.encode("utf-8"))
-        connection.execute(
+        updated = connection.execute(
             "UPDATE delegate_jobs SET state=?,updated_ts=?,result_payload=?,terminal_reason=?,error=?,"
             "codex_thread_id=COALESCE(?,codex_thread_id),payload_archive_path=? "
             "WHERE job_id=? AND (state=? OR (state=? AND ?!=?))",
             (state, _delegate_job_timestamp(), payload, terminal_reason, error, codex_thread_id, archive_path,
              job_id, DELEGATE_JOB_RUNNING_STATE,
              DELEGATE_JOB_LOST_STATE, state, DELEGATE_JOB_LOST_STATE))
+        if updated.rowcount != 1:
+            return {"cas_conflict": {"expected": existing_state, "actual": "changed"}}
     prune_delegate_jobs()
 
 
@@ -434,7 +444,7 @@ def cancel_delegate_job(job_id, force=False):
                     "identity could not be confirmed as the governed worker")
                 return {**status, "error": "delegate termination unconfirmed"}
             if worker.status() != psutil.STATUS_ZOMBIE:
-                observed_process_group = os.getpgid(worker_pid)
+                observed_process_group = observed_process_group_id(worker_pid)
                 if observed_process_group == worker_pid:
                     worker_process_group = observed_process_group
                 else:
@@ -446,8 +456,10 @@ def cancel_delegate_job(job_id, force=False):
                 raise psutil.NoSuchProcess(worker_pid)
         except (psutil.NoSuchProcess, ProcessLookupError):
             try:
-                os.killpg(worker_pid, PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-                worker_process_group = worker_pid
+                if owned_process_group_alive(worker_pid):
+                    worker_process_group = worker_pid
+                else:
+                    worker_group_proven_empty = True
             except ProcessLookupError:
                 worker_group_proven_empty = True
             except PermissionError as error:
@@ -461,19 +473,38 @@ def cancel_delegate_job(job_id, force=False):
             return {**status, "error": f"delegate worker identity verification failed: {error}"}
     if worker_process_group is None and not worker_group_proven_empty:
         return {**status, "error": "delegate process identity is not yet available; retry cancellation"}
-    terminal = execution_journal.terminalize_durable_execution(execution_id, DELEGATE_JOB_KILLED_STATE)
-    if terminal["state"] != DELEGATE_JOB_KILLED_STATE:
+    if worker_group_proven_empty:
         return read_delegate_job_result(job_id)
+    claim = execution_journal.claim_durable_execution_cancellation(execution_id)
+    if claim.get("cas_conflict"):
+        return {**read_delegate_job(job_id), "cas_conflict": claim["cas_conflict"]}
     grace = float(config._cfg_get("delegate", "cancel_grace_s", DELEGATE_JOB_CANCEL_GRACE_DEFAULT_S))
     poll_interval = float(config._cfg_get(
         "delegate", "cancel_group_poll_s", DELEGATE_JOB_CANCEL_GROUP_POLL_DEFAULT_S))
-    group_reaped = worker_group_proven_empty or reap_process_group_bounded(
+    group_reaped = reap_process_group_bounded(
         worker_process_group, terminate_grace_s=grace, force_kill_grace_s=grace,
         poll_interval_s=poll_interval, warning_context=DELEGATE_JOB_CANCEL_GROUP_WARNING_CONTEXT,
-        emit_warning=config.warn_once,
-        force_immediately=force)
+        emit_warning=config.warn_once, force_immediately=force, require_signal=True)
     if not group_reaped:
-        return {**status, "error": "delegate termination unconfirmed"}
+        if not owned_process_group_alive(worker_process_group):
+            terminal = execution_journal.terminalize_durable_execution(
+                execution_id, DELEGATE_JOB_LOST_STATE, expected_state=execution_journal.EXECUTION_CANCELLING_STATE,
+                terminal_reason="process-group-vanished-before-signal")
+            if terminal.get("cas_conflict"):
+                return {**read_delegate_job(job_id), "cas_conflict": terminal["cas_conflict"]}
+            finish_delegate_job(job_id, state=DELEGATE_JOB_LOST_STATE,
+                                terminal_reason=terminal.get("terminal_reason"))
+            return read_delegate_job_result(job_id)
+        released = execution_journal.release_durable_execution_cancellation(execution_id, claim)
+        return {**status, "error": "delegate termination unconfirmed",
+                **({"cas_conflict": released["cas_conflict"]} if released.get("cas_conflict") else {})}
+    terminal = execution_journal.terminalize_durable_execution(
+        execution_id, DELEGATE_JOB_KILLED_STATE, expected_state=execution_journal.EXECUTION_CANCELLING_STATE,
+        terminal_reason=DELEGATE_JOB_CANCEL_REASON)
+    if terminal.get("cas_conflict"):
+        return {**read_delegate_job(job_id), "cas_conflict": terminal["cas_conflict"]}
+    if terminal["state"] != DELEGATE_JOB_KILLED_STATE:
+        return read_delegate_job_result(job_id)
     finish_delegate_job(job_id, state=DELEGATE_JOB_KILLED_STATE, terminal_reason=DELEGATE_JOB_CANCEL_REASON)
     return read_delegate_job_result(job_id)
 
@@ -622,11 +653,14 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                         continue
                     report["reclaimed"].append(row["job_id"])
                     if execute:
-                        connection.execute(
+                        updated = connection.execute(
                             "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                             "WHERE job_id=? AND state=?",
                             (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_ORPHAN_REASON,
                              row["job_id"], DELEGATE_JOB_RUNNING_STATE))
+                        if updated.rowcount != 1:
+                            report["reclaimed"].remove(row["job_id"])
+                            report["errors"].append(f"{row['job_id']}: terminal state CAS conflict")
                     continue
                 try:
                     execution = recover_durable_execution(row["execution_id"])
@@ -635,6 +669,9 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                         execution.get("owner_psutil_version"))
                 except Exception as error:
                     report["errors"].append(f"{row['job_id']}: liveness unavailable: {error}")
+                    continue
+                if execution.get("state") == "cancelling":
+                    report["skipped"].append(row["job_id"])
                     continue
                 execution_is_terminal = execution.get("state") in EXECUTION_TERMINAL_STATES
                 execution_has_live_process = _durable_execution_has_live_process(execution)
@@ -657,12 +694,15 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
             report["recovered"].append(job_id)
             continue
         with _open_delegate_jobs_connection() as connection:
-            connection.execute(
+            updated = connection.execute(
                 "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                 "WHERE job_id=? AND state=?",
                 (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_RECLAIM_REASON,
                  job_id, DELEGATE_JOB_RUNNING_STATE))
-        report["reclaimed"].append(job_id)
+        if updated.rowcount != 1:
+            report["errors"].append(f"{job_id}: terminal state CAS conflict")
+        else:
+            report["reclaimed"].append(job_id)
     with _open_delegate_jobs_connection() as connection:
         connection.row_factory = sqlite3.Row
         if retain_payloads:

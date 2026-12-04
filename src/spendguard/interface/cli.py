@@ -170,11 +170,19 @@ def reap_orphaned_warm_servers_cli(argv):
                                   ("scanned", "orphans", "reaped", "cross_uid_skipped", "errors")},
                "unreadable": unreadable_sample, "unreadable_count": unreadable_count,
                "unreadable_truncated": unreadable_count > len(unreadable_sample)}
+    candidates = report.get("candidates", [])
+    payload["candidates"] = candidates
+    payload["sections"] = report.get("sections", [])
+    payload["verdict_counts"] = {verdict: sum(item["verdict"] == verdict for item in candidates)
+                                 for verdict in ("LIVE", "LEAKED", "UNDETERMINED")}
+    payload["killed"] = [item["root_pid"] for item in candidates if item["killed"]]
     if args.json or args.bounded_log:
         rendered = json.dumps(payload, sort_keys=True)
         if args.bounded_log:
             from ..fleet import append_bounded_fleet_log_record
-            append_bounded_fleet_log_record(args.bounded_log, rendered)
+            audit_payload = {key: payload[key] for key in
+                             ("mode", "lane_filter", "verdict_counts", "killed", "errors", "sections")}
+            append_bounded_fleet_log_record(args.bounded_log, json.dumps(audit_payload, sort_keys=True))
         else:
             print(rendered)
     else:
@@ -187,6 +195,8 @@ def reap_orphaned_warm_servers_cli(argv):
                   f"{lane_report['orphan_servers']} provably-dead orphan(s)")
             for owner in lane_report["owners"]:
                 print(f"    owner {owner['owner_pid']}: {owner['state']}; {owner['servers']} server(s)")
+        for candidate in candidates:
+            print("  MCP " + json.dumps(candidate, sort_keys=True))
         action_label = "reaped" if args.execute else "would reap"
         print(f"  {action_label}: {len(report['reaped'] if args.execute else report['orphans'])}; "
               f"errors: {len(report['errors'])}; unreadable: {unreadable_count}")

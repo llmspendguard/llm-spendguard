@@ -51,7 +51,7 @@ CODEX_CONFIG_FILENAME = "config.toml"
 CODEX_DEFAULT_HOME = "~/.codex"
 CODEX_MCP_DEFAULT_URL_PORTS = {"http": 80, "https": 443}
 from .execution_accessors import CODEX_APP_SERVER_RATE_LIMITS_METHOD, CODEX_POOL_WORKER_PREFIX
-CODEX_EXEC_WORK_DIRECTORY_PREFIX = "spendguard-codex-"
+from ...lane_work_directories import CODEX_EXEC_WORK_DIRECTORY_PREFIX
 CODEX_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 CODEX_DELEGATE_OUTPUT_FILENAME = "delegate-final.txt"
 CODEX_CONFIG_OVERRIDE_FLAG = "--config"
@@ -101,7 +101,7 @@ def _codex_stdio_reap_policy(env, cwd=None):
 
 
 def _captured_codex_stdio_is_reapable(proc, birth, policy):
-    """Mechanical identity, exact configured transport signature, sockets and parent guard.
+    """Verify captured identity and protect configured network transports.
 
     The create_time recycle guard needs no psutil-version stamp: `birth` was read by THIS same
     process earlier in the same sweep, so the stamping and comparing psutil are identical and the
@@ -113,42 +113,36 @@ def _captured_codex_stdio_is_reapable(proc, birth, policy):
     argv = proc.cmdline()
     if proc.create_time() != birth or not argv:
         return False
-    if not any(os.path.realpath(argv[0]) == exe and tuple(argv[1:]) == args
+    from ...mcp_launcher_identity import configured_mcp_argv_matches
+    if not any(configured_mcp_argv_matches((exe, *args), argv)
                for exe, args in signatures):
         return False
     sockets = proc.net_connections(kind="inet")
     if any(conn.status == psutil.CONN_LISTEN or
            (conn.laddr and conn.laddr.port in ports) for conn in sockets):
         return False
-    return proc.ppid() == CODEX_ORPHAN_PARENT_PID and proc.create_time() == birth
+    return proc.create_time() == birth
 
 
 def _reap_captured_codex_stdio(captured, policy):
-    """Only signal identity-checked, captured STDIO descendants now adopted by init.
-
-    A live parent of ANY kind is protected, stronger than checking Codex names.
-    Socket inspection must succeed; all listeners are protected, including URL services.
-    psutil's terminate additionally guards against PID reuse at signal time.
-    """
+    """Reap captured identities only through the shared owner/peer and group safety checks."""
     import psutil
-    reaped = 0
-    for pid, birth in captured.items():
+    from ...manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
+
+    signatures, _ports = policy
+    commands = {str(index): [exe, *args] for index, (exe, args) in enumerate(signatures)}
+
+    def captured_identity_is_current(pid):
+        if pid not in captured:
+            return False
         try:
-            proc = psutil.Process(pid)
-            if not _captured_codex_stdio_is_reapable(proc, birth, policy):
-                continue
-            proc.terminate()
-            try:
-                proc.wait(timeout=CODEX_MCP_EXIT_WAIT_S)
-            except psutil.TimeoutExpired:
-                # A TERM-resistant server still gets EVERY safety check before escalation.
-                if not _captured_codex_stdio_is_reapable(proc, birth, policy):
-                    continue
-                proc.kill()
-                proc.wait(timeout=CODEX_MCP_EXIT_WAIT_S)
-            reaped += 1
+            return _captured_codex_stdio_is_reapable(psutil.Process(pid), captured[pid], policy)
         except psutil.Error:
-            continue
+            return False
+
+    candidates = scan_configured_mcp_orphans(
+        execute=True, command_reader=lambda: commands, candidate_guard=captured_identity_is_current)
+    reaped = sum(candidate["killed"] for candidate in candidates)
     logging.getLogger(__name__).info("cold codex MCP cleanup: captured=%d reaped=%d", len(captured), reaped)
     return reaped
 
@@ -170,8 +164,8 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
     try:
         policy = _codex_stdio_reap_policy(child_environment, cwd=cwd)
     except Exception:
-        logger.warning("cold codex MCP cleanup: config unavailable; cleanup disabled", exc_info=True)
-        policy = ([], set())
+        logger.exception("cold codex MCP cleanup: config unavailable; failures=1")
+        raise
     with contextlib.ExitStack() as evidence_streams:
         paths = execution_journal.durable_execution_payload_paths(dispatch_id) if dispatch_id else None
         stdout_target = evidence_streams.enter_context(paths["stdout"].open("ab")) if paths else subprocess.PIPE
@@ -236,7 +230,8 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
                 if child.poll() is not None:
                     _reap_captured_codex_stdio(captured, policy)
             except Exception:
-                logger.warning("cold codex MCP cleanup failed", exc_info=True)
+                logger.exception("cold codex MCP cleanup failed: failures=1")
+                raise
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
 CODEX_EXEC_SUBCOMMAND = "exec"

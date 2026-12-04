@@ -37,9 +37,9 @@ print("-- grok reasoning effort: lane default and explicit pins reach the CLI --
 UNSUPPORTED_GROK_OUTPUT_TOKEN_REQUEST = 123
 grok_commands = []
 real_grok_bin = grok_exec._bin
-real_grok_subprocess_run = grok_exec.subprocess.run
+real_grok_subprocess_run = grok_exec.run_owned_lane_subprocess
 grok_exec._bin = lambda: "/fake/grok"
-grok_exec.subprocess.run = lambda command, **kwargs: (
+grok_exec.run_owned_lane_subprocess = lambda command, **kwargs: (
     grok_commands.append(command) or type("R", (), {"returncode": 0, "stdout": "ok\n", "stderr": ""})()
 )
 # subprocess.run is stubbed above, so no real CLI launches here; lift the suite's offline guard ONLY around these
@@ -50,7 +50,7 @@ with patch.dict(os.environ):
     default_grok_result = grok_exec.run_prompt("prompt", max_tokens=UNSUPPORTED_GROK_OUTPUT_TOKEN_REQUEST)
     high_grok_result = grok_exec.run_prompt("prompt", reasoning="high")
 grok_exec._bin = real_grok_bin
-grok_exec.subprocess.run = real_grok_subprocess_run
+grok_exec.run_owned_lane_subprocess = real_grok_subprocess_run
 grok_quirk = lane_registry.reasoning_quirk("grok")
 record_script_check(fails, "grok omitted effort uses the lane's low default",
    grok_commands[0][grok_commands[0].index(grok_exec.GROK_REASONING_FLAG):][:2]

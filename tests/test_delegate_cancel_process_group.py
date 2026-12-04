@@ -8,7 +8,9 @@ import signal
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import psutil
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -17,7 +19,7 @@ os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from spendguard import process_group_reaper  # noqa: E402
+from spendguard.manage.token_operations import process_group_reaper  # noqa: E402
 
 PROCESS_GROUP_TEST_TERM_GRACE_S = 0.2
 PROCESS_GROUP_TEST_KILL_BASE_S = 2.0
@@ -50,8 +52,7 @@ print(child.pid, flush=True)
 while True: time.sleep(float(sys.argv[4]))
 """
 PROCESS_GROUP_TEST_EPERM_SKIP_REASON = (
-    "SKIP/UNREVIEWED: EPERM denies killpg to a foreign session group; real process-group reap is verified "
-    "only on permissive hosts (CI/Linux)")
+    "SKIP/UNREVIEWED: CODEX_SANDBOX seatbelt denied process-group signalling or probing with EPERM")
 
 
 def discard_process_group_reap_warning(_message):
@@ -72,14 +73,30 @@ def host_permits_foreign_session_killpg():
         try:
             try:
                 os.killpg(leader.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-            except PermissionError:
+                os.killpg(leader.pid, signal.SIGTERM)
+            except PermissionError as error:
+                if os.environ.get("CODEX_SANDBOX") == "seatbelt" and error.errno == errno.EPERM:
+                    return False
+                raise
+            denied = []
+            original_killpg = os.killpg
+            def record_group_signal_denial(group_id, sig):
+                try:
+                    return original_killpg(group_id, sig)
+                except PermissionError as error:
+                    denied.append(error.errno)
+                    raise
+            with patch.object(process_group_reaper.os, "killpg", side_effect=record_group_signal_denial):
+                reaped = process_group_reaper.reap_process_group_bounded(
+                    leader.pid, terminate_grace_s=PROCESS_GROUP_TEST_TERM_GRACE_S,
+                    force_kill_grace_s=PROCESS_GROUP_TEST_KILL_GRACE_S,
+                    poll_interval_s=PROCESS_GROUP_TEST_POLL_S,
+                    warning_context=PROCESS_GROUP_TEST_WARNING_CONTEXT,
+                    emit_warning=discard_process_group_reap_warning)
+            if not reaped and os.environ.get("CODEX_SANDBOX") == "seatbelt" and errno.EPERM in denied:
                 return False
-            return process_group_reaper.reap_process_group_bounded(
-                leader.pid, terminate_grace_s=PROCESS_GROUP_TEST_TERM_GRACE_S,
-                force_kill_grace_s=PROCESS_GROUP_TEST_KILL_GRACE_S,
-                poll_interval_s=PROCESS_GROUP_TEST_POLL_S,
-                warning_context=PROCESS_GROUP_TEST_WARNING_CONTEXT,
-                emit_warning=discard_process_group_reap_warning)
+            assert reaped, "host process-group reap failed"
+            return True
         finally:
             try:
                 os.killpg(leader.pid, signal.SIGKILL)
@@ -116,12 +133,17 @@ def assert_cancel_group_guard_reaps_late_descendant():
                     warning_context=PROCESS_GROUP_TEST_WARNING_CONTEXT,
                     emit_warning=discard_process_group_reap_warning)
             assert reaped is True
+            leader.wait(timeout=PROCESS_GROUP_TEST_KILL_GRACE_S)
             try:
                 os.killpg(leader.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
             except ProcessLookupError as error:
                 assert error.errno == errno.ESRCH
             else:
                 raise AssertionError("cancel returned with a live process-group descendant")
+            try:
+                assert psutil.Process(descendant_pid).status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                pass
             shutil.rmtree(repository)
             assert not repository.exists()
         finally:
@@ -153,6 +175,45 @@ def assert_cancel_group_timeout_warns_and_returns():
     assert len(warnings) == 1 and "still alive" in warnings[0] and "may still be writing" in warnings[0]
 
 
+def assert_zombie_group_scan_survives_disappearing_process():
+    group_id = os.getpid()
+    vanished = Mock(pid=group_id + 1)
+    zombie = Mock(pid=group_id + 2, info={"status": process_group_reaper.psutil.STATUS_ZOMBIE})
+    child = Mock()
+    warnings = []
+    def probe(_group, sig):
+        if sig == process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL:
+            raise PermissionError(errno.EPERM, "probe denied")
+    def membership(pid):
+        if pid == vanished.pid:
+            raise ProcessLookupError(errno.ESRCH, "process disappeared")
+        return group_id
+    with patch.object(process_group_reaper.os, "killpg", side_effect=probe), \
+            patch.object(process_group_reaper.os, "getpgid", side_effect=membership), \
+            patch.object(process_group_reaper.psutil, "process_iter", return_value=[vanished, zombie]):
+        assert process_group_reaper.reap_process_group_bounded(
+            group_id, PROCESS_GROUP_TEST_TERM_GRACE_S, PROCESS_GROUP_TEST_KILL_GRACE_S,
+            PROCESS_GROUP_TEST_POLL_S, PROCESS_GROUP_TEST_WARNING_CONTEXT,
+            emit_warning=warnings.append, owned_child=child)
+    assert child.poll.called
+    assert not warnings
+    with patch.object(process_group_reaper.os, "killpg", side_effect=PermissionError(errno.EPERM, "denied")), \
+            patch.object(process_group_reaper.os, "getpgid", side_effect=membership), \
+            patch.object(process_group_reaper.psutil, "process_iter", return_value=[vanished, zombie]):
+        assert process_group_reaper.reap_process_group_bounded(
+            group_id, PROCESS_GROUP_TEST_TERM_GRACE_S, PROCESS_GROUP_TEST_KILL_GRACE_S,
+            PROCESS_GROUP_TEST_POLL_S, PROCESS_GROUP_TEST_WARNING_CONTEXT,
+            emit_warning=warnings.append, owned_child=child)
+    assert not warnings
+    with patch.object(process_group_reaper.os, "killpg", side_effect=[PermissionError(errno.EPERM, "denied"), None]), \
+            patch.object(process_group_reaper.psutil, "process_iter", return_value=[zombie]):
+        assert not process_group_reaper.reap_process_group_bounded(
+            group_id, PROCESS_GROUP_TEST_TERM_GRACE_S, PROCESS_GROUP_TEST_KILL_GRACE_S,
+            PROCESS_GROUP_TEST_POLL_S, PROCESS_GROUP_TEST_WARNING_CONTEXT,
+            emit_warning=warnings.append, owned_child=child)
+    assert warnings
+
+
 if __name__ == "__main__":
     only_timeout_guard = os.environ.get(PROCESS_GROUP_TEST_ONLY_TIMEOUT_ENV) == PROCESS_GROUP_TEST_ENABLED_VALUE
     if not only_timeout_guard:
@@ -161,5 +222,6 @@ if __name__ == "__main__":
         else:
             print(PROCESS_GROUP_TEST_EPERM_SKIP_REASON)
     assert_cancel_group_timeout_warns_and_returns()
+    assert_zombie_group_scan_survives_disappearing_process()
     print("delegate cancel process-group guard: bounded timeout warning passed" if only_timeout_guard else
           "delegate cancel process-group guards: bounded timeout warning passed; real reap passed or skipped loudly")

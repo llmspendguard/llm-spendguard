@@ -50,7 +50,7 @@ leader_pool = grok_exec._GrokLeaderSocketPool(TEST_POOL_CAPACITY)
 try:
     with patch.object(grok_exec, "_bin", return_value=TEST_GROK_EXECUTABLE), patch.object(
         grok_exec, "_warm_grok_leader_pool", return_value=leader_pool
-    ), patch.object(grok_exec.subprocess, "run", side_effect=blocking_process_runner), patch.object(
+    ), patch.object(grok_exec, "run_owned_lane_subprocess", side_effect=blocking_process_runner), patch.object(
         config, "lane_exec_env", return_value={}
     ):
         with ThreadPoolExecutor(max_workers=TEST_CALL_COUNT_PAST_CAPACITY) as executor:
@@ -84,7 +84,7 @@ def recording_process_runner(command, **_kwargs):
 try:
     with patch.object(grok_exec, "_bin", return_value=TEST_GROK_EXECUTABLE), patch.object(
         grok_exec, "_warm_grok_leader_pool", return_value=leader_pool
-    ), patch.object(grok_exec.subprocess, "run", side_effect=recording_process_runner), patch.object(
+    ), patch.object(grok_exec, "run_owned_lane_subprocess", side_effect=recording_process_runner), patch.object(
         config, "lane_exec_env", return_value={}
     ):
         non_agentic_result = grok_exec.run_prompt("completion")

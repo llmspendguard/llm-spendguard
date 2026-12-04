@@ -78,21 +78,27 @@ with tempfile.TemporaryDirectory() as config_home:
     denied.net_connections.side_effect = psutil.AccessDenied(REAPER_TEST_DENIED_PID)
     processes = {proc.pid: proc for proc in (orphan, http, bound, owned, reused, denied)}
     captured = dict.fromkeys(processes, REAPER_TEST_BIRTH)
-    with patch.object(psutil, "Process", side_effect=processes.__getitem__):
-        reaper_assert_safety("only captured orphaned command server selected", ce._reap_captured_codex_stdio(captured, policy) == 1)
-        reaper_assert_safety("HTTP URL service spared", not http.terminate.called)
-        reaper_assert_safety("configured MCP port spared even without LISTEN status", not bound.terminate.called)
-        reaper_assert_safety("live owner spared", not owned.terminate.called)
-        reaper_assert_safety("PID reuse and inspection uncertainty spared", not reused.terminate.called and not denied.terminate.called)
-        orphan.cmdline.side_effect = psutil.NoSuchProcess(orphan.pid)
-        reaper_assert_safety("repeat cleanup idempotent", ce._reap_captured_codex_stdio(captured, policy) == 0)
-        orphan.cmdline.side_effect = None
-        orphan.wait.side_effect = [psutil.TimeoutExpired(ce.CODEX_MCP_EXIT_WAIT_S), 0]
-        reaper_assert_safety("TERM-resistant orphan rechecked then killed", ce._reap_captured_codex_stdio(captured, policy) == 1 and orphan.kill.called)
-        orphan.kill.reset_mock()
-        orphan.wait.side_effect = psutil.TimeoutExpired(ce.CODEX_MCP_EXIT_WAIT_S)
-        orphan.ppid.side_effect = [ce.CODEX_ORPHAN_PARENT_PID, REAPER_TEST_ROOT_PID]
-        reaper_assert_safety("escalation spares a newly live owner", ce._reap_captured_codex_stdio(captured, policy) == 0 and not orphan.kill.called)
+    from spendguard.manage.token_operations import mcp_orphan_inventory as inventory
+
+    def inspect_captured_cleanup(*, execute, command_reader, candidate_guard):
+        assert execute
+        assert list(command_reader().values()) == [[os.path.realpath(REAPER_TEST_COMMAND), *REAPER_TEST_ARGS]]
+        reaper_assert_safety("captured matching identity accepted", candidate_guard(orphan.pid))
+        reaper_assert_safety("unconfigured command rejected", not candidate_guard(http.pid))
+        reaper_assert_safety("configured MCP port protected", not candidate_guard(bound.pid))
+        reaper_assert_safety("PID reuse and inspection uncertainty protected",
+                             not candidate_guard(reused.pid) and not candidate_guard(denied.pid))
+        reaper_assert_safety("uncaptured identity rejected", not candidate_guard(REAPER_TEST_ROOT_PID))
+        return [{"killed": True}, {"killed": False}]
+
+    with patch.object(psutil, "Process", side_effect=processes.__getitem__), \
+            patch.object(inventory, "scan_configured_mcp_orphans", side_effect=inspect_captured_cleanup):
+        reaper_assert_safety("shared owner and peer reaper decides signals", ce._reap_captured_codex_stdio(captured, policy) == 1)
+
+    launcher = reaper_fixture_process(REAPER_TEST_ORPHAN_PID, argv=("npm", "exec", "example-mcp@latest"))
+    launcher_policy = ([("npx", ("-y", "example-mcp@latest"))], set())
+    reaper_assert_safety("captured npm exec matches configured npx launcher",
+                         ce._captured_codex_stdio_is_reapable(launcher, REAPER_TEST_BIRTH, launcher_policy))
 
     child = MagicMock()
     child.__enter__.return_value = child
@@ -111,10 +117,14 @@ with tempfile.TemporaryDirectory() as config_home:
             patch.object(ce, "_reap_captured_codex_stdio", side_effect=RuntimeError("offline cleanup fault")) as cleanup:
         with tempfile.TemporaryDirectory() as output_home:
             output_path = str(Path(output_home) / "answer")
-            result = ce._run_cold_codex_with_reaper(
-                [REAPER_TEST_COMMAND, "--output-last-message", output_path],
-                timeout=REAPER_TEST_WAIT_S, env={"CODEX_HOME": config_home}, cwd=config_home)
-        reaper_assert_safety("reaper exception preserves successful utility result", result.returncode == 0)
+            try:
+                ce._run_cold_codex_with_reaper(
+                    [REAPER_TEST_COMMAND, "--output-last-message", output_path],
+                    timeout=REAPER_TEST_WAIT_S, env={"CODEX_HOME": config_home}, cwd=config_home)
+            except RuntimeError as exc:
+                reaper_assert_safety("cleanup failure reaches caller", str(exc) == "offline cleanup fault")
+            else:
+                raise AssertionError("cleanup failure was swallowed")
         reaper_assert_safety("run captures descendant identities before cleanup", cleanup.call_args.args[0] == {owned.pid: REAPER_TEST_BIRTH})
 
 print("OK test_codex_stdio_reaper")

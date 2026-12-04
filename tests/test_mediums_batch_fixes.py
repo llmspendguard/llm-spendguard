@@ -70,7 +70,7 @@ os.environ["ANTHROPIC_AUTH_TOKEN"] = "t"
 os.environ["ANTHROPIC_BASE_URL"] = "http://x"
 cap = {}
 se._bin = lambda: "claude"
-se.subprocess.run = lambda cmd, **kw: (cap.__setitem__("env", kw.get("env", {})),
+se.run_owned_lane_subprocess = lambda cmd, **kw: (cap.__setitem__("env", kw.get("env", {})),
                                        types.SimpleNamespace(returncode=0, stdout="{}", stderr=""))[1]
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
