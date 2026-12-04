@@ -41,10 +41,12 @@ from contextlib import contextmanager
 from http import HTTPStatus
 
 PROTOCOL_VERSION = "2024-11-05"     # echoed back to the client if it names one; this is the safe default
-LEDGER_READ_OPERATIONS = ("events", "event", "calls", "count", "aggregate",
-                          "recorded-call-total", "conversation-spend-since", "metrics",
-                          "intent-day-token-costs", "intent-routing-calls",
-                          "intent-day-model-billed-split", "intent-staged-run-evidence")
+from .capability_registry import MCP_CONTRACTS
+
+LEDGER_READ_OPERATIONS = tuple(next(
+    contract.schema["properties"]["operation"]["enum"]
+    for contract in MCP_CONTRACTS if contract.name == "spendguard_ledger_read"
+))
 MCP_PEER_DISCONNECT_PEEK_BYTES = 1
 MCP_PEER_OBSERVER_THREAD_NAME = "spendguard-mcp-ledger-abandonment"
 JSON_RPC_ID_MEMBER = "id"
@@ -626,6 +628,9 @@ def capability_version_operation(args: dict):
     return {**_platform_accessors.resolve_release_status(), "pid": os.getpid(),
             "imported_version": __version__,
             "metadata_version": metadata.version("llm-spendguard"),
+            "http_tool_list_refresh": ("HTTP is stateless and cannot notify clients when tool schemas change. "
+                                       "After a server respawn, the tool list may have changed — reconnect "
+                                       "and request tools/list again."),
             "gate_enforcing": bool(not config.disabled() and gate.resolve__enforcement_armed()),
             "ledger_path": str(Path(config.db_path()).resolve())}
 
@@ -1082,6 +1087,13 @@ def _prewarm_codex_daemon():
               file=sys.stderr, flush=True)
 
 
+def mcp_http_transport_response(request, response):
+    """Do not promise notifications on stateless HTTP's request/response-only transport."""
+    if isinstance(request, dict) and request.get("method") == "initialize" and response:
+        response["result"]["capabilities"]["tools"]["listChanged"] = False
+    return response
+
+
 def build_mcp_http_handler():
     """The `POST /mcp` request handler for the warm HTTP daemon, as a module-level factory so the exact
     over-the-wire response SHAPE is testable without binding the real :4913 daemon or pre-warming codex. Routes
@@ -1138,7 +1150,7 @@ def build_mcp_http_handler():
                 self._send(json.dumps(_err(None, -32700, f"parse error: {e}")))
                 return
             with _mcp_http_request_ledger_lifetime(self.connection):
-                resp = handle(req)             # the ONE shared dispatch (stdio + http in lockstep)
+                resp = mcp_http_transport_response(req, handle(req))
             if isinstance(req, dict) and JSON_RPC_ID_MEMBER not in req:
                 self._send_accepted()          # NEVER a 200 with an empty application/json body (kills strict rmcp)
             else:

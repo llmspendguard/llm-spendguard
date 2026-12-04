@@ -262,7 +262,7 @@ def main(argv=None):
     # LINT GATE FIRST — mirror CI (`ruff check src tests`), so "green locally" means "green in the release build".
     # A suite that passes but fails lint still fails the release; this catches it in seconds instead of at the tag.
     try:
-        lint = subprocess.run([sys.executable, "-m", "ruff", "check", "src", "tests"], cwd=REPO,
+        lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--no-cache", "src", "tests"], cwd=REPO,
                               capture_output=True, text=True)
         if lint.returncode == 0:
             print("[lint] ok: ruff check src tests", flush=True)

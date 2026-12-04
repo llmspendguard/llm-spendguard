@@ -1206,9 +1206,12 @@ def cli_core_version(rest, cmd, argv):
         _s = _rel.served_sha()
         _tag = (f" ({_s['describe']})" + ("  [dirty]" if _s.get("dirty") else "")) if _s else ""
         print(f"llm-spendguard {__version__}{_tag}")
-        if _rel.stale_vs_green():                      # this process is behind the deployed green commit
+        _relation = _rel.green_ancestry_relation()
+        if _relation in ("behind", "ahead", "diverged"):
             _g = _rel.green_pointer() or {}
-            print(f"  ⚠ STALE vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
+            _label = {"behind": "STALE", "ahead": "undeployed / ahead of green",
+                      "diverged": "diverged from green"}[_relation]
+            print(f"  ⚠ {_label} vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
                   "MCP servers roll onto it on their next request. `spendguard release` for detail.")
         return 0
 
