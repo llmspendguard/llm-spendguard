@@ -1584,29 +1584,140 @@ def read_calibration_summary(meta_pattern, label=None, path=None):
 
 
 
+def _read_complete_grouped_report(sql, parameters=(), path=None):
+    """Consume bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = DEFAULT_LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Grouped report page size must be positive")
+    result = []
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(sql, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                result.extend(LedgerReadRow(columns, tuple(row)) for row in page)
+        finally:
+            cursor.close()
+    return tuple(result)
+
+
+def read_cc_overage_tally_rows(path=None):
+    """Aggregate invoice and billed overflow rows by their reporting dimensions."""
+    return _read_complete_grouped_report(
+        "SELECT source,provider,substr(occurred_at,1,7) AS month,intent,"
+        "SUM(realtime_usd) AS amount FROM spend_events "
+        "WHERE (source LIKE ? OR (source LIKE ? AND COALESCE(billed,1)=1)) "
+        "AND COALESCE(status,'') NOT IN ('void','reversed') "
+        "GROUP BY source,provider,month,intent ORDER BY source,provider,month,intent",
+        ("%-invoice", "%-overflow"), path)
+
+
 def read_cc_overflow_conversations(path=None):
-    return read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_OVERFLOW_COLUMNS,
-        "source='claude-code-overflow'", group_by=("conv_id",)), path)
+    return _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_OVERFLOW_COLUMNS) + " FROM spend_events "
+        "WHERE source=? GROUP BY conv_id ORDER BY conv_id",
+        ("claude-code-overflow",), path)
 
 
 def read_cc_attribution_evidence(windows=(), path=None):
-    real = read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_MONTH_COLUMNS,
-        "source='anthropic-invoice' AND intent LIKE 'anthropic-invoice:cc-overage%'", group_by=("mo",)), path)
+    real = _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_ATTRIBUTION_MONTH_COLUMNS) + " "
+        "FROM spend_events WHERE source=? AND intent LIKE ? GROUP BY mo ORDER BY mo",
+        (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN), path)
     window_predicates = []
     window_parameters = []
     for window_start, window_end in windows:
         window_predicates.append("(occurred_at>=? AND occurred_at<?)")
         window_parameters.extend((datetime.datetime.fromtimestamp(window_start, datetime.timezone.utc).isoformat(),
                                   datetime.datetime.fromtimestamp(window_end, datetime.timezone.utc).isoformat()))
+    projection = ("SELECT " + ",".join(CC_ATTRIBUTION_WINDOW_COLUMNS) + " "
+                  "FROM spend_events WHERE " + CC_ESTIMATE_PREDICATE)
+    grouping = " GROUP BY mo,conv_id ORDER BY mo,conv_id"
     evidence = ()
     if window_predicates:
-        evidence = read_ledger_rows(LedgerReadRequest(
-            LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_WINDOW_COLUMNS,
-            CC_ESTIMATE_PREDICATE + " AND (" + " OR ".join(window_predicates) + ")",
-            tuple(window_parameters), group_by=("mo", "conv_id")), path)
-    fallback = read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_FALLBACK_COLUMNS,
-        CC_ESTIMATE_PREDICATE, group_by=("mo", "conv_id")), path)
+        evidence = _read_complete_grouped_report(projection + " AND (" + " OR ".join(window_predicates) + ")" + grouping,
+            tuple(window_parameters), path)
+    fallback = _read_complete_grouped_report(projection + grouping, (), path)
     return real, evidence, fallback
+
+
+CC_CONTEXT_EXPRESSION = "COALESCE(in_tok,0)+COALESCE(cache_read_tok,0)+COALESCE(cache_write_tok,0)"
+CC_CONTEXT_TRAJECTORY_SQL = f"""WITH turns AS (
+ SELECT {CC_CONTEXT_EXPRESSION} AS ctx, COALESCE(cache_read_tok,0) AS cache_read,
+ COALESCE(model,'?') AS model, ROW_NUMBER() OVER (ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND COALESCE(conv_id,'')=? )
+ SELECT COUNT(*) AS turns, COALESCE(MAX(ctx),0) AS maximum, COALESCE(AVG(ctx),0) AS mean,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns"""
+CC_CONTEXT_AGGREGATE_CTE = f"""WITH turns AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, {CC_CONTEXT_EXPRESSION} AS ctx,
+ COALESCE(cache_read_tok,0) AS cache_read, COALESCE(model,'?') AS model,
+ ROW_NUMBER() OVER (PARTITION BY COALESCE(conv_id,'') ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND (? IS NULL OR occurred_at>=?) ),
+ grouped AS (SELECT conv_id, COUNT(*) AS turns, MAX(ctx) AS maximum, AVG(ctx) AS mean,
+ MIN(CASE WHEN rn<=? THEN ctx END) AS recent_min,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns GROUP BY conv_id) """
+CC_CONTEXT_PAGED_SCAN_SQL = CC_CONTEXT_AGGREGATE_CTE + """, scan AS (
+ SELECT COUNT(*) AS examined,
+ COALESCE(SUM(CASE WHEN turns<? THEN 1 ELSE 0 END),0) AS too_few_turns,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min<? THEN 1 ELSE 0 END),0) AS below_threshold,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min>=? THEN 1 ELSE 0 END),0) AS flagged FROM grouped)
+ SELECT grouped.conv_id,grouped.turns,grouped.maximum,grouped.mean,grouped.current,
+ grouped.cache_read,grouped.model,scan.examined,scan.too_few_turns,scan.below_threshold,scan.flagged
+ FROM scan LEFT JOIN grouped ON grouped.turns>=? AND grouped.recent_min>=?
+ ORDER BY grouped.conv_id"""
+CC_COMPACTION_MEDIAN_SQL = f"""WITH positive AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, rowid AS event_id, {CC_CONTEXT_EXPRESSION} AS ctx
+ FROM spend_events WHERE source=? AND ({CC_CONTEXT_EXPRESSION})>0),
+ previous AS (SELECT ctx,LAG(ctx) OVER (PARTITION BY conv_id ORDER BY occurred_at,event_id) AS prev FROM positive),
+ ratios AS (SELECT CAST(prev AS REAL)/ctx AS ratio FROM previous WHERE CAST(prev AS REAL)/ctx>=?),
+ ranked AS (SELECT ratio,ROW_NUMBER() OVER (ORDER BY ratio) AS rn,COUNT(*) OVER () AS n FROM ratios)
+ SELECT AVG(ratio) AS median,COALESCE(MAX(n),0) AS events FROM ranked
+ WHERE rn IN ((n+1)/2,(n+2)/2)"""
+
+
+def read_cc_context_trajectory(conv_id, path=None):
+    """Aggregate one complete conversation without materializing its turns."""
+    return read_ledger_sql(LedgerSQLReadRequest(CC_CONTEXT_TRAJECTORY_SQL, (CC_RESIDENCY_SOURCE, conv_id)), path)[0]
+
+
+def read_cc_compaction_scan(min_context, min_turns, min_day=None, limit=None, path=None):
+    """Yield bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = limit if limit is not None else config.LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Compaction scan page size must be positive")
+    parameters = (CC_RESIDENCY_SOURCE, min_day, min_day, min_turns, min_turns,
+                  min_turns, min_context, min_turns, min_context, min_turns, min_context)
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(CC_CONTEXT_PAGED_SCAN_SQL, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                stats = {name: page[0][columns.index(name)] for name in
+                         ("examined", "too_few_turns", "below_threshold", "flagged")}
+                rows = tuple(LedgerReadRow(columns, tuple(row)) for row in page if row[0] is not None)
+                yield rows, stats
+        finally:
+            cursor.close()
+
+
+def read_cc_compaction_median(min_drop, path=None):
+    """Median of drops from the previous nonzero context, entirely in SQL."""
+    row = read_ledger_sql(LedgerSQLReadRequest(CC_COMPACTION_MEDIAN_SQL, (CC_RESIDENCY_SOURCE, min_drop)), path)[0]
+    return row['median'], row['events']
 
 
 def read_cc_conversation_turns(min_day=None, path=None):
@@ -1659,7 +1770,11 @@ _ledger_read_accessors.set_read_call_metered_intents_resolver(lambda *a, **k: re
 _ledger_read_accessors.set_read_call_output_means_resolver(lambda *a, **k: read_call_output_means(*a, **k))
 _ledger_read_accessors.set_read_cc_attribution_evidence_resolver(lambda *a, **k: read_cc_attribution_evidence(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_cost_resolver(lambda *a, **k: read_cc_conversation_cost(*a, **k))
+_ledger_read_accessors.set_read_cc_context_trajectory_resolver(lambda *a, **k: read_cc_context_trajectory(*a, **k))
+_ledger_read_accessors.set_read_cc_compaction_scan_resolver(lambda *a, **k: read_cc_compaction_scan(*a, **k))
+_ledger_read_accessors.set_read_cc_compaction_median_resolver(lambda *a, **k: read_cc_compaction_median(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_turns_resolver(lambda *a, **k: read_cc_conversation_turns(*a, **k))
+_ledger_read_accessors.set_read_cc_overage_tally_rows_resolver(lambda *a, **k: read_cc_overage_tally_rows(*a, **k))
 _ledger_read_accessors.set_read_cc_overflow_conversations_resolver(lambda *a, **k: read_cc_overflow_conversations(*a, **k))
 _ledger_read_accessors.set_read_cc_residency_totals_resolver(lambda *a, **k: read_cc_residency_totals(*a, **k))
 _ledger_read_accessors.set_read_cc_spend_overview_resolver(lambda *a, **k: read_cc_spend_overview(*a, **k))

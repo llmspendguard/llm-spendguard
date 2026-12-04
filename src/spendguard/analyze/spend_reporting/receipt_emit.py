@@ -180,8 +180,9 @@ def _compaction_hint():
             from ... import claudecode
             kk, _kn = claudecode.measured_compaction_ratio()   # else the ledger context-drop heuristic
         k = round(float(kk), 1) if kk else None
-    except Exception:
-        k = None
+    except Exception as error:
+        print(f"spendguard compaction ratio unavailable: {type(error).__name__}", file=sys.stderr)
+        return {"threshold_tokens": thr, "k": None}
     hint = {"threshold_tokens": thr, "k": k}
     if pending_compaction_scope:
         return hint

@@ -483,14 +483,15 @@ def capability_compaction_candidates_operation(args: dict):
     from .. import claudecode, compaction
     limit = int(args.get("limit") or 10)
     with contextlib.redirect_stdout(io.StringIO()):
-        cands, (k, _kn), stats = claudecode.compaction_candidates()
+        cands, (k, _kn), stats = claudecode.compaction_candidates(limit=limit)
         snippet = compaction.compact_snippet()
     titles = _cc_titles()
     return {"measured_compaction_ratio_k": k, "scanned": stats.get("examined"), "flagged": stats.get("flagged"),
+            "returned": len(cands),
             "candidates": [{"title": _cc_label(c["conv_id"], titles), "current_context_tokens": c["current"], "turns": c["turns"],
                             "reread_usd_per_turn": round(c["recurring_read_usd_per_turn"], 4) if c.get("recurring_read_usd_per_turn") is not None else None,
                             "compacting_saves_usd_per_turn": round(c["saved_usd_per_turn"], 4) if c.get("saved_usd_per_turn") is not None else None}
-                           for c in cands[:limit]],
+                           for c in cands],
             "effective_compact_command": snippet,
             "note": "for a tailored, conversation-specific decision run `spendguard claude-code compact --tailor` (gated)"}
 

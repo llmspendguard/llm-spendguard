@@ -62,7 +62,8 @@ class BrokerLedgerAbandonmentGuards(unittest.TestCase):
         from spendguard import claudecode
         with patch.object(claudecode, "context_trajectory", side_effect=deadline):
             result = residency_gate.evaluate_posttooluse({})
-        self.assertEqual(result, {}, "the PostToolUse advisory must fail open and stay silent")
+        self.assertIn("LedgerQueryDeadline", result["systemMessage"])
+        self.assertNotIn("permissionDecision", result["hookSpecificOutput"])
 
     def test_pool_watchdog_interrupts_inflight_ledger_snapshot_before_recycle(self):
         ledger_path = pathlib.Path(tempfile.mkdtemp(dir=config.HOME)) / pathlib.Path(__file__).stem
