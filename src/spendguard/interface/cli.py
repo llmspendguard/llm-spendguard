@@ -870,6 +870,11 @@ def cli_core_dispatch(rest, cmd, argv):
             print(_json.dumps(st, indent=2, default=str))
             return 0
         print("manage_all (universal admission): %s" % ("ON" if st.get("manage_all") else "OFF"))
+        admission = st.get("admission") or {}
+        print("shared admission:")
+        for pool, details in admission.items():
+            import json as _json
+            print("  %s: %s" % (pool, _json.dumps(details, sort_keys=True, default=str)))
         gov = st.get("governor") or {}
         print("governor — %d active key(s):" % len(gov))
         for k, b in gov.items():
