@@ -1,11 +1,15 @@
 """Measure the installed Claude Stop receipt command with a representative payload."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
 import statistics
 import subprocess
 import time
+
+from spendguard.analyze.spend_reporting.stop_receipt_renderer import STOP_RECEIPT_LOCK
+from spendguard.config import HOME
 
 
 def probe_installed_stop_receipt():
@@ -26,6 +30,10 @@ def probe_installed_stop_receipt():
         start = time.perf_counter()
         subprocess.run(commands[0], shell=True, input=payload, text=True, capture_output=True, check=True)
         elapsed.append((time.perf_counter() - start) * 1000)
+    # The renderer detaches its refresh and passes this lock to the child. Join
+    # the last refresh before returning ownership of the configured home.
+    with (HOME / STOP_RECEIPT_LOCK).open("r+") as refresh_lock:
+        fcntl.flock(refresh_lock, fcntl.LOCK_EX)
     elapsed.sort()
     p90 = elapsed[min(len(elapsed) - 1, int(len(elapsed) * 0.9))]
     print(f"p50={statistics.median(elapsed):.1f}ms p90={p90:.1f}ms max={max(elapsed):.1f}ms")

@@ -30,7 +30,6 @@ RT_LOG = HOME / "realtime_log.jsonl"          # real-time spend log (per-day-per
 
 
 CONFIG_JSON = HOME / "config.json"             # operational (non-secret) config: caps, budget, emit
-DECLARED_METERED_PLACEHOLDERS = {"owner": "REPLACE_WITH_OWNER", "reason": "REPLACE_WITH_REASON"}
 
 
 CODEX_POOL_SIZE_DEFAULT = 20   # warm codex app-servers kept ready per host, fleet-wide default (was 12). The
@@ -67,13 +66,7 @@ WORKSPACE_ROOTS_DEFAULT = ()
 WORKSPACE_EXTRA_VENV_DIRS_DEFAULT = ("~/.venvs",)
 WORKSPACE_SCAN_DEPTH_DEFAULT = 2
 CONSUMER_AUDIT_EXEMPT_DEFAULT = ()
-DECLARED_METERED_WORKLOADS_DEFAULT = {
-    "spendguard:reliability-sweep": {
-        "owner": "spendguard",
-        "reason": "Scheduled metered provider reliability probe",
-        "rate_per_hour": 2,
-    },
-}
+
 
 
 def is_explicit_true(value):
@@ -342,31 +335,6 @@ def _cfg():
 
 def _cfg_get(section, key, default=None):
     return (_cfg().get(section) or {}).get(key, default)
-
-
-def declared_metered_workloads():
-    """Resolve explicit provider-billing declarations, including shipped defaults."""
-    return validate_declared_metered_workloads(_cfg_get("tripwire", "declared_metered", {}))
-
-
-def validate_declared_metered_workloads(configured):
-    """Validate and merge operator declarations before use or persistence."""
-    if not isinstance(configured, dict):
-        raise ValueError("tripwire.declared_metered must be a JSON object")
-    declarations = {**DECLARED_METERED_WORKLOADS_DEFAULT, **configured}
-    for intent, declaration in declarations.items():
-        if not isinstance(intent, str) or not intent.strip() or not isinstance(declaration, dict):
-            raise ValueError("tripwire.declared_metered requires nonempty intent keys and object values")
-        for field in ("owner", "reason"):
-            if not isinstance(declaration.get(field), str) or not declaration[field].strip():
-                raise ValueError(f"tripwire.declared_metered[{intent!r}].{field} must be nonempty")
-            if declaration[field].strip() == DECLARED_METERED_PLACEHOLDERS[field]:
-                raise ValueError(f"tripwire.declared_metered[{intent!r}].{field} must replace the placeholder")
-        rate = declaration.get("rate_per_hour")
-        if rate is not None and (isinstance(rate, bool) or not isinstance(rate, (int, float))
-                                 or not math.isfinite(rate) or rate < 0):
-            raise ValueError(f"tripwire.declared_metered[{intent!r}].rate_per_hour must be finite and nonnegative")
-    return {intent: dict(declaration) for intent, declaration in declarations.items()}
 
 
 def consumer_audit_settings(checkout_path=None):

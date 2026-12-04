@@ -6,9 +6,12 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [0.16.45] — 2026-12-04
 
+- Declare Python 3.11 as the measured complexity minor; other minors report unreviewed.
+
 Removes a hardcoded exemption from the protected-lane leak tripwire and replaces it with declared data.
 
 ### Protected-lane leak tripwire — declared metered workloads
+- Extracted declared-metered configuration validation to restore the configuration store maintainability ratchet.
 - A metered call to a protected plan lane's provider is a leak unless its intent is **declared metered-by-design** in
   `tripwire.declared_metered`. Each declaration carries an owner and a reason, plus an optional `rate_per_hour`.
 - The `spendguard:reliability-sweep` exemption moves out of the tripwire source into a shipped default declaration.
@@ -24,6 +27,12 @@ Removes a hardcoded exemption from the protected-lane leak tripwire and replaces
   - Placeholder owner or reason values are rejected if the command is run unedited.
 - Guards cover: declared versus undeclared intents; executor leaks despite a declaration; a ceiling that scales with
   the window; printed commands applied in forward and reverse order; placeholder rejection.
+
+### Storm coalescer — realtime no longer starved by scheduling latency
+- Each realtime callback's budget now starts when its attempt begins, not when the coordinator is entered. Under
+  CPU contention every item was rerouted to batch before any realtime callback ran (`served=0`), which failed the
+  deploy gate for 0.16.44. Workers that never start stay bounded by the pacing + pool-wave queue allowance, and a
+  hung callback is still rerouted. Guard: `tests/test_storm_coalescer_scheduling_latency_starvation.py`.
 
 ## [0.16.44] — 2026-12-04
 

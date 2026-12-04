@@ -499,6 +499,8 @@ def measure_architectural_complexity(root, settings):
 def select_architectural_interpreter_baseline(settings):
     """Require measurements from this exact Python minor tokenizer version."""
     interpreter = ".".join(map(str, sys.version_info[:2]))
+    if interpreter not in settings["complexity"]["measured_python_minors"]:
+        raise ValueError(f"Python {interpreter} is not a declared measured complexity minor")
     recorded = settings["complexity"]["interpreters"].get(interpreter)
     if recorded is None:
         raise ValueError(f"No reviewed architectural complexity baseline for Python {interpreter}")
@@ -518,8 +520,8 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
     settings = load_architectural_fitness_baseline(root)
-    measured_files = measure_architectural_complexity(root, settings)
     recorded = select_architectural_interpreter_baseline(settings)
+    measured_files = measure_architectural_complexity(root, settings)
     updated_files = {
         name: metrics
         for name, metrics in measured_files.items()
@@ -719,6 +721,13 @@ def run_architectural_fitness_gate(*, context, invariant):
                 f"{len(recorded)} recorded; {len(violations)} new."
             )
         elif invariant == "complexity":
+            interpreter = ".".join(map(str, sys.version_info[:2]))
+            measured_minors = settings["complexity"]["measured_python_minors"]
+            if interpreter not in measured_minors:
+                return CapabilityReadinessEvidence(
+                    "UNREVIEWED",
+                    f"complexity baseline measured on {', '.join(measured_minors)}; running {interpreter} — unreviewed",
+                )
             current = measure_architectural_complexity(root, settings)
             recorded = select_architectural_interpreter_baseline(settings)
             for name, metrics in current.items():
