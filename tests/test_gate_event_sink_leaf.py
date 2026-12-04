@@ -75,4 +75,4 @@ def test_gate_event_sink_leaf():
 
 
 if __name__ == "__main__":
-    main()
+    test_gate_event_sink_leaf()

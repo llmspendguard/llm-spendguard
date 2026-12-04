@@ -365,4 +365,6 @@ if __name__ == "__main__":
         test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(Path(temporary_directory))
     with tempfile.TemporaryDirectory() as temporary_directory:
         test_distribution_check_reports_install_kind_reasons(Path(temporary_directory))
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(Path(temporary_directory))
     print("PASS distribution wheel convergence")

@@ -12,10 +12,21 @@ def test_direct_case_execution_guard_rejects_uninvoked_case():
         script = Path(directory) / "fixture.py"
         script.write_text("def test_uninvoked_fixture():\n    pass\n")
         ok, detail = inspect_direct_case_execution(script)
-        assert not ok and "zero of" in detail, detail
+        assert not ok and "test_uninvoked_fixture" in detail, detail
         script.write_text("def test_invoked_fixture():\n    pass\ntest_invoked_fixture()\n")
         ok, detail = inspect_direct_case_execution(script)
         assert ok, detail
+        script.write_text("def test_called_fixture():\n    pass\n"
+                          "def test_missing_fixture():\n    pass\n"
+                          "test_called_fixture()\n")
+        ok, detail = inspect_direct_case_execution(script)
+        assert not ok and "test_missing_fixture" in detail, detail
+        script.write_text("class TestReceiptFixture:\n"
+                          "    def test_called_method(self):\n        pass\n"
+                          "    def test_missing_method(self):\n        pass\n"
+                          "TestReceiptFixture().test_called_method()\n")
+        ok, detail = inspect_direct_case_execution(script)
+        assert not ok and "TestReceiptFixture.test_missing_method" in detail, detail
         script.write_text("import os\nos._exit(0)\n")
         ok, detail = inspect_direct_case_execution(script)
         assert not ok and "indeterminate" in detail, detail

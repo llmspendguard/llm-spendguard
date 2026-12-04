@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TESTS = os.path.join(REPO, "tests")
 sys.path.insert(0, TESTS)
+sys.path.insert(0, HERE)
 
 CATALOG_DATABASE_BUILDER_PATH = os.path.join(REPO, "scripts", "catalog", "build_catalog_db.py")
 
@@ -53,6 +54,7 @@ from _runner_budget_calibration import (  # noqa: E402
     RUNNER_BUDGET_SCALE_ENV,
     measure_isolated_runner_budget_scale,
 )
+from defined_case_reachability_guard import defined_case_reachability_failures  # noqa: E402
 from spendguard.config import CLI_TEST_OFFLINE_ENVIRONMENT_KEY, CLI_TEST_OFFLINE_ENABLED_VALUE  # noqa: E402
 
 DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
@@ -256,6 +258,13 @@ def main(argv=None):
             print(f"manifest refused: {error}", file=sys.stderr)
             return 1
         return 0
+
+    reachability_failures = defined_case_reachability_failures(TESTS)
+    if reachability_failures:
+        for path, cases in sorted(reachability_failures.items()):
+            print(f"[defined-case reachability] FAIL: {path}: {', '.join(cases)}", file=sys.stderr)
+        return 1
+    print("[defined-case reachability] ok", flush=True)
 
     _, runner_budget_scale = measure_isolated_runner_budget_scale()
 

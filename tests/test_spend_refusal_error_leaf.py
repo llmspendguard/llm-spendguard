@@ -77,4 +77,4 @@ def test_spend_refusal_error_leaf():
 
 
 if __name__ == "__main__":
-    main()
+    test_spend_refusal_error_leaf()

@@ -128,4 +128,4 @@ def test_ledger_read_accessors_leaf():
 
 
 if __name__ == "__main__":
-    main()
+    test_ledger_read_accessors_leaf()

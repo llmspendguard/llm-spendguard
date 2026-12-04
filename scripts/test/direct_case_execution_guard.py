@@ -1,4 +1,4 @@
-"""Check whether direct script execution entered at least one defined test case.
+"""Check whether direct script execution entered every defined test case.
 
 Run this guard with test paths as arguments. A missing execution receipt, including
 when a script replaces its process, is reported as an indeterminate failure.
@@ -18,9 +18,15 @@ DIRECT_CASE_PREFIX = "test_"
 
 def direct_case_defined_names(script_path):
     tree = ast.parse(Path(script_path).read_text(), filename=str(script_path))
-    return {node.name for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name.startswith(DIRECT_CASE_PREFIX)}
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(DIRECT_CASE_PREFIX):
+            names.add(node.name)
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            names.update(f"{node.name}.{method.name}" for method in node.body
+                         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and method.name.startswith(DIRECT_CASE_PREFIX))
+    return names
 
 
 def direct_case_profile_child(script_path, receipt_path):
@@ -29,9 +35,9 @@ def direct_case_profile_child(script_path, receipt_path):
     resolved = os.path.realpath(script_path)
 
     def track_direct_case_calls(frame, event, argument):
-        if (event == "call" and frame.f_code.co_name in expected
+        if (event == "call" and frame.f_code.co_qualname in expected
                 and os.path.realpath(frame.f_code.co_filename) == resolved):
-            seen.add(frame.f_code.co_name)
+            seen.add(frame.f_code.co_qualname)
 
     sys.argv = [script_path]
     sys.path[0] = str(Path(script_path).resolve().parent)
@@ -54,8 +60,9 @@ def inspect_direct_case_execution(script_path):
         if not receipt.exists():
             return False, "case execution indeterminate: child did not write a receipt (possibly re-exec)"
         seen = set(json.loads(receipt.read_text()))
-        if expected and not seen.intersection(expected):
-            return False, f"zero of {len(expected)} defined cases executed"
+        missing = expected - seen
+        if missing:
+            return False, f"unexecuted cases: {', '.join(sorted(missing))}"
         return True, f"{len(seen.intersection(expected))}/{len(expected)} defined cases executed"
 
 

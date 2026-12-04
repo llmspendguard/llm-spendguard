@@ -754,6 +754,8 @@ def test_architectural_violation_red_then_restored_green(tmp_path, architectural
 
 
 if __name__ == "__main__":
+    test_boundary_measurement_is_move_neutral_under_declared_shim_rename()
+    test_moved_module_cross_context_out_edge_is_not_exempted_by_legacy_shim()
     with tempfile.TemporaryDirectory() as architectural_flat_module_directory:
         test_new_top_level_flat_module_is_red_then_recorded_green(
             Path(architectural_flat_module_directory),

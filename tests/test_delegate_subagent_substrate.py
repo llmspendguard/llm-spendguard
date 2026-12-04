@@ -318,6 +318,9 @@ if __name__ == "__main__":
     test_delegate_classifier_cache_is_content_addressed()
     with tempfile.TemporaryDirectory() as substrate_test_directory:
         substrate_test_path = Path(substrate_test_directory)
+        test_delegate_overlong_result_fails_without_truncating_execution_evidence(substrate_test_path)
+        test_delegate_timeout_fails_fast_with_typed_error(substrate_test_path)
+        test_delegate_claude_route_is_a_brief_defect_without_execution(substrate_test_path)
         test_codex_delegate_disables_stdio_and_scopes_automatic_review(substrate_test_path)
         test_delegate_self_narrated_sanctioned_equivalent_is_warning_not_failure(substrate_test_path)
         test_delegate_structured_required_tool_degradation_with_partial_edit_fails_loud(substrate_test_path)
