@@ -29,9 +29,9 @@ Each absence below carries the registry's reviewed reason.
 | C003 | Enable enforcement for future processes | on | capability_on_gate_control_gate_runtime | capability_on_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C005 | Diagnose enforcing interpreter, coverage, routing and configuration | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
-| C006 | Inspect and optionally reap orphaned warm subscription servers | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=True) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
+| C006 | Inspect and optionally reap orphaned warm servers, configured MCP trees, and lane children; lane section reports unattributed_ppid1_count for processes without positive provenance | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=False) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
 | C007 | Recover, archive and optionally process stale lane queue work | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
-| C008 | Verify protected executor work did not leak to other providers | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
+| C008 | Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
 | C009 | Read typed ledger records, aggregates and counts | ledger-read | spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_spend_aggregates(group_by=('provider', 'day'), since=None, until=None, path=None); spendguard.ledger_read.read_recent_calls(since=None, until=None, where=None, limit=None, path=None); spendguard.ledger_read.read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None, where=None, path=None); spendguard.ledger_read.read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S, allow_unsettled=False); spendguard.ledger_read.read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None); spendguard.ledger_read.read_ledger_event(event_id, path=None); spendguard.ledger_read.read_conversation_spend_since(since, conv, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S); spendguard.ledger_read.ledger_read_metrics(); spendguard.budget.spent_since; spendguard.ledger_read.read_spend_since; spendguard.ledger_read.read_intent_day_token_costs; spendguard.ledger_read.read_intent_routing_calls; spendguard.ledger_read.read_intent_day_model_billed_split; spendguard.ledger_read.read_intent_staged_run_evidence | spendguard_ledger_read(operation, table, group_by, event_id, since, conv, deadline_s, until, path, since_day, intent_prefix, intent, cap, allow_unsettled) | [spendguard.ledger_read:read_spend_events](#core-b398bf40107dab1cea7744cd16ecc001901f0ea2385d41431cf38cbafa101fe2); [spendguard.ledger_read:read_spend_aggregates](#core-ddf77ddf36904d1ca7c1735445f192f7c2f647a660bd13f978c0364b9cff0d48); [spendguard.ledger_read:read_recent_calls](#core-2aaec9a980a22b3c742f76f114200ed3f1bc7fffa4229dbc846a0dcd9a15239b); [spendguard.ledger_read:read_filtered_ledger_count](#core-d3ffae247de77b97c78a30abd46b08799555e210d078955e0f674d8ac2dd3d0b); [spendguard.ledger_read:read_recorded_call_total](#core-ae84997608ea7521682713af895e129c5dd07123dc9f987873cbf01bf8e5401c); [spendguard.ledger_read:read_ledger_event](#core-fae328bd5129e10d684c1478adb8482ce57569324c91915aa2019a90f6fceb0f); [spendguard.ledger_read:read_conversation_spend_since](#core-f7572ae4d0cf3263a4263a25b1433bf400c30ee5648cf3950f9ae8160057701c); [spendguard.ledger_read:ledger_read_metrics](#core-a0a020bdbbce41054d34d973da5805386f95fe519d5a0e87d8361b0b2db5fe92); [spendguard.budget:spent_since](#core-29d7d8dee922197176e01c2f6ae85f9faef9b53bd9733d95b4d77e1bae448ddf); [spendguard.ledger_read:read_spend_since](#core-b079f527d01361bb8ce7f9e8d40fe51060c0c336bfaf942993a32f2402d051a7); [spendguard.ledger_read:read_intent_day_token_costs](#core-937d3980c2392951a568de16b89c0e167c3325ba3c318a4792729e9d81eedea8); [spendguard.ledger_read:read_intent_routing_calls](#core-fbfe3075d74b7ad02800e3d7014322e58228b9508c2f4654bbdd0836d50e590d); [spendguard.ledger_read:read_intent_day_model_billed_split](#core-6223537a680079d6031416749b015b6b49f8716b938f15d77bf5af807bdf8d10); [spendguard.ledger_read:read_intent_staged_run_evidence](#core-d4d9b82697dcaad26ee353ae2572ed19234dc843aec1a67d97d5de181b78542a) |
 | C010 | Backfill compression of retained database content | compress-content | spendguard.content_compression_backfill.compress_retained_content_database(database_path=None, *, batch_rows=CONTENT_BACKFILL_BATCH_ROWS) | ABSENT (DELIBERATE): Retained database compression is local storage maintenance, independent of user spending operations. | [spendguard.content_compression_backfill:compress_retained_content_database](#core-b6899eaf3192e427fae63d2b256c722cfbaa391c5bc743d47f714837417fec5b) |
 | C011 | Evaluate an agent-spawn PreToolUse payload | agent-spawn-gate | spendguard.agent_spawn_gate.evaluate_pretooluse(payload) | ABSENT (DELIBERATE): PreToolUse hook payload evaluation belongs to the assistant lifecycle protocol. | [spendguard.agent_spawn_gate:evaluate_pretooluse](#core-f77c7da4899f31a23ea0dc3cff1e702a0414db79bbc295d14a244803469d2998) |
@@ -80,7 +80,7 @@ Each absence below carries the registry's reviewed reason.
 | C054 | Install or remove scheduled spend reports | schedule | spendguard.schedule.install_schedule(interval='hourly', remove=False) | ABSENT (DELIBERATE): Installing scheduled reports requires host scheduler ownership. | [spendguard.schedule:install_schedule](#core-c6be327575f65cb0a2a40e21dbbcbda731ee5bb778b5b0de695f39b50fd418d5) |
 | C055 | Deploy assistant skills into a destination | install-skills | spendguard.setup.install_skills(dest=None) | ABSENT (DELIBERATE): Deploying assistant skill files belongs to host setup. | [spendguard.setup:install_skills](#core-3a242780fcf1ad323ba13bdbe18ecac6f3ce2f6d97b0d0ce90e7439fbf4febc8) |
 | C056 | Install assistant governance rules into project or global files | install-rule | spendguard.setup.install_rule(target=None, glob_=False) | ABSENT (DELIBERATE): Installing assistant governance files belongs to host setup. | [spendguard.setup:install_rule](#core-3a1ef21e6048434a64600f0fd3e8207b91727ecfcc61cc708fc43a957ad4dbb3) |
-| C057 | Install or remove host receipt integrations | install-receipts | ABSENT (DELIBERATE): Shell and assistant receipt installation belongs to host configuration lifecycle. | ABSENT (DELIBERATE): Installing shell and assistant receipt integrations belongs to host setup. |  |
+| C057 | Install or remove host receipt integrations, including the cached fast Stop hook | install-receipts | ABSENT (DELIBERATE): Shell and assistant receipt installation belongs to host configuration lifecycle. | ABSENT (DELIBERATE): Installing shell and assistant receipt integrations belongs to host setup. |  |
 | C058 | Register or remove this MCP server in a client | install-mcp | spendguard.mcp_server.register_client(remove=False) | ABSENT (DELIBERATE): Registering this transport requires client configuration before tools are reachable. | [spendguard.mcp_server:register_client](#core-55a92f3c43f9f3700470fea7650728885a83cf67950e6999794380ef36917377) |
 | C059 | Move project attribution or estimate semantic reattribution | tag | spendguard.tag.move_project(old, new); spendguard.tag.estimate_llm_retag() | capability_tag_tag_move_project; capability_tag_tag_estimate_llm_retag | [spendguard.tag:move_project](#core-c66552e492e2a2bee7f156517b79fc7872516b440a8b37d2ef3a685427979521); [spendguard.tag:estimate_llm_retag](#core-4413b4ff5e539e30cc97beb6e33bac73757931e81fb4dcf1035aefca628fbd06) |
 | C060 | Summarize recorded calls by intent | calls | spendguard.calls.cost_summary(intent=None) | capability_calls_calls_cost_summary | [spendguard.calls:cost_summary](#core-ff8fcc845d5b8f6400dab80e066583b4e7e801effe6da5281f6de5f1c1c916d6) |
@@ -130,8 +130,8 @@ Each absence below carries the registry's reviewed reason.
 | C104 | Synchronize served model identifiers from providers | sync-catalog | spendguard.catalog.pull_live_catalog(providers=None, timeout_s=20) | capability_sync_catalog_catalog_pull_live_catalog | [spendguard.catalog:pull_live_catalog](#core-3e64d2cfd9c646d6b699458744435a73e0de3cf1a1c4f6ba0bda82092561e82d) |
 | C105 | Synchronize and audit model capability bounds | sync-capabilities | spendguard.sync_capabilities.sync_capabilities(dry_run=False) | capability_sync_capabilities_sync_capabilities_sync_capabilities | [spendguard.sync_capabilities:sync_capabilities](#core-b1f8055a1292e26e60da46aaa6b58218eaebdf28ed41e75358a12e6fff49b9f6) |
 | C106 | Read cached or refreshed provider balances | balances | spendguard.balances.all_balances(refresh=False); spendguard.balances.refresh_balances(vendors=None) | capability_balances_balances_all_balances; capability_balances_balances_refresh_balances | [spendguard.balances:all_balances](#core-72a6b6e21315b4fe9774ac9699ce45b256f22111f798380ccb8c40cb171d95da); [spendguard.balances:refresh_balances](#core-73ce6edb6b10c3c98a01f1444af743e0732d056374df12f30baf70f22ca0e098) |
-| C107 | Probe lane/provider reachability with optional remediation | reliability | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | capability_reliability_reliability_sweep; capability_reliability_reliability_remediate | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
-| C108 | Read overall lane/provider health and diagnosis | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
+| C107 | Probe lane/provider reachability concurrently under an overall deadline with optional remediation; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | reliability | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | capability_reliability_reliability_sweep; capability_reliability_reliability_remediate | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
+| C108 | Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
 | C109 | Research and optionally write changed model prices | refresh-prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | [spendguard.refresh:refresh_verified_catalog_prices](#core-d86705726b02fe02ca859b52bd99415b61a2908135f4cace85eafa89fa457286) |
 | C110 | Check stale model-price evidence | check-prices | spendguard.pricing.freshness(today=None) | capability_check_prices_pricing_freshness | [spendguard.pricing:freshness](#core-abfa7c8e78dafcb0985002e7811f19bc59f7f0c95b51b43f467791ca3b22a3e9) |
 | C111 | Predict calibrated cost for a labeled workload | calibrate | spendguard.calibrate.predict_cost(label, n=1, model=None, transport='batch', est_in_tokens=None, est_out_max=None, as_of=None) | capability_calibrate__1_calibrate_predict_cost | [spendguard.calibrate:predict_cost](#core-472d9c47e3796a9c3c592a3bc5452700891aefeb6aa3e10c6a9f2593d6af26c4) |
@@ -181,7 +181,7 @@ Each absence below carries the registry's reviewed reason.
 | C155 | Export a monthly close statement as CSV | close | spendguard.close.to_csv(stmt); spendguard.close.build_close(month) | ABSENT (DELIBERATE): Writing a monthly-close CSV is an operator file-export workflow. | [spendguard.close:to_csv](#core-918699d20ffd15e30ea3a5cb7ff89a957a927370f557b853cfdeadf30e61a8dd); [spendguard.close:build_close](#core-a350a430c63f60cbf0ddae9db08b70771c58070731dfae38f71415809bbed5ff) |
 | C156 | Read shared provider account reconciliation axis | close | spendguard.ledger_sync.leak_line(since=None); spendguard.close.month_window(month) | capability_close__3_ledger_sync_leak_line; capability_close__3_close_month_window | [spendguard.ledger_sync:leak_line](#core-9362401b412b1b805c125045e4ee7d7de9c47aaf0ced3ddfadb9def5512f1657); [spendguard.close:month_window](#core-61b64bd3142812e6d1c7cd900e7c9cce0d613d092b3b21c46109bec455b7dedb) |
 | C157 | Delegate a self-contained task to another provider plan | delegate | spendguard.delegate_router.delegate_task(task, files=None, intent=None, provider='auto', execute=False, timeout=None, cwd=None, warm=False); spendguard.delegate_router.start_delegate_job(task, files=None, intent=None, provider='auto', cwd=None, timeout=None, detached=False, warm=False); spendguard.delegate_router.wait_for_delegate_job_handoff(job_id) | spendguard_delegate(task, files, intent, provider, cwd, execute) | [spendguard.delegate_router:delegate_task](#core-68ddabbd5490ea060407af6d2e38f0366a724e8bcf5ad0394a71f0852c521d8d); [spendguard.delegate_router:start_delegate_job](#core-27b0596e32b63a7c3e4de5028aa61d0e8ca760de16235afe09ba3988e43cc00e); [spendguard.delegate_router:wait_for_delegate_job_handoff](#core-23cfa6dd59c35987fb1c680583bd0660eb48994df194155ee711f3a5a92988f6) |
-| C158 | Read delegated job progress | delegate | spendguard.delegate_jobs.read_delegate_job(job_id) | spendguard_delegate_status(job_id) | [spendguard.delegate_jobs:read_delegate_job](#core-531c16b0caeca81416ad6014208e8847bad71c05ccaf71428cb7a17e57f4dc8a) |
+| C158 | Read delegated job progress and observed Codex phase timings | delegate | spendguard.delegate_jobs.read_delegate_job(job_id) | spendguard_delegate_status(job_id) | [spendguard.delegate_jobs:read_delegate_job](#core-531c16b0caeca81416ad6014208e8847bad71c05ccaf71428cb7a17e57f4dc8a) |
 | C159 | Collect a delegated job result | delegate | spendguard.delegate_jobs.read_delegate_job_result(job_id) | spendguard_delegate_result(job_id) | [spendguard.delegate_jobs:read_delegate_job_result](#core-2cf61e6857bb3198179cbe8eee0415f30de52f1a88fff5df3f7ca826f8cbf66d) |
 | C160 | Recover an interrupted delegated execution | delegate | spendguard.execution_journal.recover_durable_execution(execution_id, *, root=None) | capability_delegate__4_execution_journal_recover_durable_execution | [spendguard.execution_journal:recover_durable_execution](#core-4febdb316dd1d47a25609770d714af32c1449c1567a9b8d0f68836de1b3e2705) |
 | C161 | Build the distribution surface manifest | manifest | spendguard.manifest.build_surface_manifest(*, roots=None, settings=None, now=None) | capability_manifest__1_manifest_build_surface_manifest | [spendguard.manifest:build_surface_manifest](#core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d) |
@@ -246,7 +246,7 @@ Each absence below carries the registry's reviewed reason.
 | C220 | Read durable subscription-lane queue depth | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
 | C221 | Archive and purge old terminal lane-queue records | lanes | spendguard.lane_queue.purge(retain_days=None, archive_path=None, chunk=None, stale_days=None) | ABSENT (DELIBERATE): Archiving terminal queue records belongs to host storage maintenance. | [spendguard.lane_queue:purge](#core-59ad89c22f339a54b6fa4eae408944fbba3f0e9180c93e6638215082ce8c73af) |
 | C222 | Migrate lane-queue storage out of the spend ledger | lanes | spendguard.lane_queue.migrate_from_ledger() | ABSENT (DELIBERATE): Queue database migration belongs to host storage lifecycle maintenance. | [spendguard.lane_queue:migrate_from_ledger](#core-394d72c86f387eaae6bd5e2d2cafac6c280e38cb78e220d53b33568fc3cc84b9) |
-| C223 | Read aggregate admission and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
+| C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
 | C224 | Read the next admission queue plan | plan-queue | spendguard.queue_planner.tick(avg_call_tokens=NOMINAL_CALL_TOKENS, pending_by_intent=None); spendguard.batch_tracker.status() | spendguard_plan_queue() | [spendguard.queue_planner:tick](#core-82fea51d1aebe63a6af678794ebf08e958692b87b88ef9b13e15a0cee4c944c3); [spendguard.batch_tracker:status](#core-be53ce2abbc8feb169b28c9cfc604e5cef3d13d962cf106aa4f4e6b62b60a219) |
 | C225 | Watch queue plans at a bounded or continuous cadence | plan-queue | spendguard.queue_planner.plan_loop(interval_s=None, iterations=None, on_tick=None, avg_call_tokens=NOMINAL_CALL_TOKENS, stop_event=None) | ABSENT (DELIBERATE): A continuous queue watcher owns a host process; tools expose finite planning snapshots. | [spendguard.queue_planner:plan_loop](#core-0e359380813e4fec8c4f012774068f7f81c1a53af3fab16bc5131e124bce7c61) |
 | C226 | Read split real-dollar and subscription-value receipt | receipt | spendguard.receipt.tally(project=None, conv=None); spendguard.receipt.render_tree(scope_org=None, project=None) | capability_receipt__1_receipt_tally; capability_receipt__1_receipt_render_tree | [spendguard.receipt:tally](#core-e3f1e34ed8684336ce6523bbbb51bedf56966a1b4c4815fb631f2c570be97679); [spendguard.receipt:render_tree](#core-ff54ec28ea4b2901430b56b4dcc44c02cbf19c0454e73e405abb3dbdc2ea8b8e) |
@@ -262,13 +262,13 @@ Each absence below carries the registry's reviewed reason.
 | C236 | Plan a whole job set under budget and urgency | submit-jobs | spendguard.whole_job.plan_jobs(jobs, goal=None) | capability_submit_jobs__1_whole_job_plan_jobs | [spendguard.whole_job:plan_jobs](#core-d7560e6b5b5de16891610f1e872d4bba7bf03cb2eecce87c830ffaeef12f7923) |
 | C237 | Execute a whole job set under the same planner | run-jobs | spendguard.whole_job.run_jobs(jobs, goal=None, checkpoint=None); spendguard.whole_job.plan_jobs(jobs, goal=None) | spendguard_run_jobs(jobs, goal) | [spendguard.whole_job:run_jobs](#core-fe7c6b7700ca6245e820f73a7eb1103c0fba6eaa7e00702ff590826091f48951); [spendguard.whole_job:plan_jobs](#core-d7560e6b5b5de16891610f1e872d4bba7bf03cb2eecce87c830ffaeef12f7923) |
 | C238 | Collect submitted whole-job batch results | submit-jobs | spendguard.whole_job.collect_jobs(pending); spendguard.whole_job.load_pending(pending_path) | capability_submit_jobs__3_whole_job_collect_jobs; capability_submit_jobs__3_whole_job_load_pending | [spendguard.whole_job:collect_jobs](#core-ced4e6dea034361e8f1fa08a7620343c48170414360a6a65b7abc34f40e07c3f); [spendguard.whole_job:load_pending](#core-b18419cfba5c2fee4e321842f113f23e578f870ab9506863def975e6c0279c54) |
-| C239 | Read serving and green release alignment | version | spendguard.release.release_status() | spendguard_version() | [spendguard.release:release_status](#core-09c7d0490739d52d23e294b6759d3828232c8e629dd413e61923fb2770600181) |
+| C239 | Read serving and green release alignment; HTTP clients must reconnect after respawn to refresh changed tool schemas | version | spendguard.release.release_status() | spendguard_version() | [spendguard.release:release_status](#core-09c7d0490739d52d23e294b6759d3828232c8e629dd413e61923fb2770600181) |
 | C240 | Attest release convergence across consumers | release | spendguard.release.converge_deployed_release(*, check=False, roots=None, dry_run=False, settings=None) | capability_release__2_release_converge_deployed_release | [spendguard.release:converge_deployed_release](#core-d2ce5e36f9ae7960f2a528f1b65f014da7c94717295f6237fe96503eb5a8ad63) |
 | C241 | Read canonical actionable catalogue and provider-qualified token prices | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.model_catalog.all_records(); spendguard.pricing.price(model, provider=record.provider) | spendguard_models() | [spendguard.model_catalog:all_records](#core-57b94d9c05a84cb88cfe670204b279029c19687a51709c294bd66ce8f55ee9b6); [spendguard.pricing:price](#core-48684c4a316361c99450b70639660d96ad37238bfa1200244eccf5ff4a6e772d) |
 | C242 | Run ONE metered VISION call (image(s) + prompt) through spendguard's governed adapter. The subscription lanes are text-only CLIs, so vision rides the metered API (executor='api'), pixel-priced and bounded by a deadline. Estimate-first: with NO budget_usd it returns ONLY the estimate ($0); pass budget_usd to run (refused over it). A dynamic-key MAP schema is refused before any spend (strict mode empties it to {} — use an ARRAY of {key,value}); paid results are cached by request content, so an identical re-request is $0. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.vision(model, prompt, images, *, schema=None, system=None, sig=None, reasoning=None, max_tokens=None, timeout_s=None, retries=2, no_metered_fallback=False, no_substitution=False) | spendguard_vision(model, prompt, images, schema, system, budget_usd, max_out_tokens, no_cache, timeout_s) | [spendguard.adapters:vision](#core-c28fbbc6d9e7b81fbf3073b3c41732395486919179eccbd63aa1ed11fb87c955) |
 | C243 | The headline for THIS account: REAL $ out the door (subscription base + Claude Code overage + API credits) shown SEPARATELY from est-value (plan-covered Claude Code usage, what it's worth at API rates). The two axes are never summed. $0, read-only. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | capability_spend_overview_mcp_server_capability_spend_overview_operation | spendguard_spend_overview() | [spendguard.mcp_server:capability_spend_overview_operation](#core-35c9492d1c30fb54dd8eef2633765ca4f615093ee823d66cc14259468e608b7b) |
 | C244 | Cost of ONE conversation by its transcript id: plan-covered est-value + observed overage upper bound (the two axes kept separate). Get ids from spendguard_top_conversations. $0, read-only. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.ledger_read.read_cc_conversation_cost(conv, path=None) | spendguard_conversation_cost(conversation_id) | [spendguard.ledger_read:read_cc_conversation_cost](#core-9b9f14c10ac3d2ecf6ecdbe4ada57f7f5326618a2756a57a70c7d5b6166d316c) |
-| C245 | Open conversations that are expensive to keep alive — large re-read context billing every turn — with the $/turn cost, what compacting would save, and the ready-to-paste effective /compact command. Surfaces WHEN compacting a conversation is a good trade. $0, read-only. | claude-code | spendguard.claudecode.compaction_candidates(min_context=None, min_turns=None, min_day=None); spendguard.compaction.compact_snippet() | spendguard_compaction_candidates(limit) | [spendguard.claudecode:compaction_candidates](#core-e0c6bc027509f51ee52b069465806e4e4b3d48ef243a1d36501954d0e78ca2e1); [spendguard.compaction:compact_snippet](#core-7d538e5d056753beb062583208e79f285f934d311981f976c815677b75db1c19) |
+| C245 | Open conversations that are expensive to keep alive — large re-read context billing every turn — with the $/turn cost, what compacting would save, and the ready-to-paste effective /compact command. Surfaces WHEN compacting a conversation is a good trade. $0, read-only. Reports the total flagged and number returned when the candidate list is limited. | claude-code | spendguard.claudecode.compaction_candidates(min_context=None, min_turns=None, min_day=None, limit=None); spendguard.compaction.compact_snippet() | spendguard_compaction_candidates(limit) | [spendguard.claudecode:compaction_candidates](#core-e0c6bc027509f51ee52b069465806e4e4b3d48ef243a1d36501954d0e78ca2e1); [spendguard.compaction:compact_snippet](#core-7d538e5d056753beb062583208e79f285f934d311981f976c815677b75db1c19) |
 | C246 | Estimate, budget-gate the estimate, and cache one governed image request | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | capability_vision_estimate_budget_cache_mcp_server_capability_vision_operation | spendguard_vision(model,prompt,images,budget_usd,max_out_tokens,no_cache,timeout_s) | [spendguard.mcp_server:capability_vision_operation](#core-368fb7d5e641a3b98fa1c329756c2e52007fd0115d365bde59acac295596c715) |
 | C247 | Constrain recommendation count, quality bar and one-call estimate budget | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.advisor.recommend_models(intent,k,quality_bar,run) with config.scoped_intent_cap | spendguard_recommend(intent,k,quality_bar,budget_usd) | [spendguard.advisor:recommend_models](#core-a17c133ed591f37bb800091483a2a96a14fe2e3013f48724b37a39353cadb617) |
 | C248 | Choose whether endpoint health generates cached agentic remediation | reliability | spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run,remediate,timeout_s) | [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
@@ -307,8 +307,10 @@ Each absence below carries the registry's reviewed reason.
 | C281 | Read the catalog and configured embedding input limits enforced by the embed guard | ABSENT (DELIBERATE): Embedding boundaries are an in-process pre-splitting contract; no standalone operator workflow is required. | capability_embedding_input_limits_spendguard_store_reference_data_model_catalog_embedding_input_limits | ABSENT (DELIBERATE): MCP agents do not locally split inputs before spendguard's embedding execution path. | [spendguard.store.reference_data.model_catalog:embedding_input_limits](#core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be) |
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
+| C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
+| C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 
-Counts: ABSENT 104; DELIBERATE 104; PRESENT 745
+Counts: ABSENT 106; DELIBERATE 106; PRESENT 749
 
 ## Capability parameter contracts
 
@@ -346,7 +348,7 @@ Bind cmd=doctor; preserve stale-editable/fleet/startup failure exit logic, cache
 | --- | --- | --- | --- | --- |
 | live | bool | no | false | Bind cmd=doctor; preserve stale-editable/fleet/startup failure exit logic, cached-default/live-only network and healing distinction, every diagnostic. |
 
-### C006: Inspect and optionally reap orphaned warm subscription servers
+### C006: Inspect and optionally reap orphaned warm servers, configured MCP trees, and lane children; lane section reports unattributed_ppid1_count for processes without positive provenance
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard reap-orphans --bounded-log --execute --json --lane.
 
@@ -358,7 +360,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C008: Verify protected executor work did not leak to other providers
+### C008: Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings
 
 Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
 
@@ -711,7 +713,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C057: Install or remove host receipt integrations
+### C057: Install or remove host receipt integrations, including the cached fast Stop hook
 
 Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard install-receipts --host --remove.
 
@@ -1016,13 +1018,13 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C107: Probe lane/provider reachability with optional remediation
+### C107: Probe lane/provider reachability concurrently under an overall deadline with optional remediation; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard reliability --json --notify --remediate --run.
 
 Takes no parameters.
 
-### C108: Read overall lane/provider health and diagnosis
+### C108: Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard health [--run|--no-run] [--timeout_s S] [--json].
 
@@ -1328,7 +1330,7 @@ Governed delegate dry-run is default. Execute with --yes or --execute; --warm re
 
 Takes no parameters.
 
-### C158: Read delegated job progress
+### C158: Read delegated job progress and observed Codex phase timings
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard delegate --status JOB_ID.
 
@@ -1729,9 +1731,9 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C223: Read aggregate admission and execution queue state
+### C223: Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard dispatch [--json]; spendguard dispatch --id ID [--json].
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard dispatch [--json]; spendguard dispatch --id ID [--json]. Shared admission state reports per-pool holders, limits, shed counts and rates, caller-limited attribution, hold percentiles and bookkeeping errors on API, CLI and MCP. Admission telemetry includes bounded recent shed details and explicitly reports read or write failures.
 
 Takes no parameters.
 
@@ -1837,7 +1839,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C239: Read serving and green release alignment
+### C239: Read serving and green release alignment; HTTP clients must reconnect after respawn to refresh changed tool schemas
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard version.
 
@@ -1873,7 +1875,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C245: Open conversations that are expensive to keep alive — large re-read context billing every turn — with the $/turn cost, what compacting would save, and the ready-to-paste effective /compact command. Surfaces WHEN compacting a conversation is a good trade. $0, read-only.
+### C245: Open conversations that are expensive to keep alive — large re-read context billing every turn — with the $/turn cost, what compacting would save, and the ready-to-paste effective /compact command. Surfaces WHEN compacting a conversation is a good trade. $0, read-only. Reports the total flagged and number returned when the candidate list is limited.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard claude-code context [--limit N]; spendguard claude-code compact.
 
@@ -2130,6 +2132,18 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 ### C283: Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home
 
 Selection is deterministic parsing of configured layout, age and filename grammar, not semantic judgement, so no LLM participates. The command is a distinct home-files operation; ledger freelist VACUUM remains scripts/ops/ledger_reclaim.py and is named in help/output.
+
+Takes no parameters.
+
+### C284: Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission
+
+The process-local handle must be released by the caller. A shed returns None; bookkeeping failures raise a named error.
+
+Takes no parameters.
+
+### C285: Read warm Codex pool workers, leases and lifecycle events
+
+Read the current broker owner without starting workers.
 
 Takes no parameters.
 
@@ -3718,13 +3732,15 @@ current context, mean, recurring re-read $/turn, and (only when k is MEASURED) t
 Config: advisor.compaction_context_tokens, advisor.compaction_min_turns. The threshold only PRE-FILTERS which
 sessions to surface; whether the retained context is still worth its cost is an agentic call, not made here.
 Returns (candidates sorted by recurring $/turn desc, (k, k_n), scan-stats {examined, flagged, too_few_turns,
-below_threshold} — so the scan is transparent and never silently truncates).
+below_threshold, returned}. `limit` bounds the returned list after ranking by recurring cost; flagged counts
+all qualifying conversations even when the list is shorter. Defaults to the configured ledger row cap.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | min_context | Any | no | None | Source parameter min_context at src/spendguard/claudecode.py:886; see complete callable contract. |
 | min_turns | Any | no | None | Source parameter min_turns at src/spendguard/claudecode.py:886; see complete callable contract. |
 | min_day | Any | no | None | Source parameter min_day at src/spendguard/claudecode.py:886; see complete callable contract. |
+| limit | Any | no | None | Maximum candidates returned; scan statistics include the total flagged and number returned. |
 
 Returns: `Any`
 
@@ -3924,7 +3940,7 @@ Returns: `Any`
 
 Source: `src/spendguard/cli.py:345 (cli.lane_leak_check_cli)`
 
-Verify protected executor work did not leak to other providers Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
+Verify protected executor work did not leak to other providers, counting declared metered probes separately and enforcing their per-window ceilings Extract parsed-namespace body; executor/provider both-or-neither; omitted targets=config.shed_lanes; preserve terminal precedence LEAK/PROBE_FAILED/INCONCLUSIVE/CLEAN and optional bounded log. Audited CLI invocation: spendguard lane-leak-check --bounded-log --hours --ledger-path --min-other-calls --protect-executor --protect-provider.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -4418,6 +4434,22 @@ PARKED backpressure), and the deadline-cancel counts (the invisible reasoning-cu
 behind its own try so one being unavailable degrades to a named note, never breaks the snapshot.
 
 Takes no parameters.
+
+Returns: `Any`
+
+<a id="core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164"></a>
+
+### `spendguard.dispatch:try_admit`
+
+Source: `src/spendguard/manage/token_operations/dispatch.py`
+
+Acquire a measured admission slot or raise a named bookkeeping error.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| pool | Any | no | 'hooks' | Shared admission pool name. |
+| limit | Any | no | None | Explicit caller limit, or None for the configured or derived broker ceiling. |
+| wait_s | Any | no | None | Wait budget in seconds, or None for the configured or measured default. |
 
 Returns: `Any`
 
@@ -5931,6 +5963,18 @@ Print the complete readiness report and return nonzero unless the model's routed
 
 Returns: `int`
 
+<a id="core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb"></a>
+
+### `spendguard.manage.token_operations.codex_daemon:read_codex_pool_status`
+
+Source: `src/spendguard/manage/token_operations/codex_daemon.py`
+
+Read warm Codex pool workers, leases and lifecycle events
+
+Takes no parameters.
+
+Returns: `dict`
+
 <a id="core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d"></a>
 
 ### `spendguard.manifest:build_surface_manifest`
@@ -6752,14 +6796,13 @@ Returns: `Any`
 
 Source: `src/spendguard/reliability.py:288`
 
-Per UNREACHABLE lane/provider in a sweep result, the agentic remediation (cached). [] when all healthy —
-so a routine check is $0 when nothing is wrong, and only classifies NEW failures. This is the 'tell me which
-lane needs a login' layer: schedule `spendguard reliability --run --remediate` and act on its ACTION lines.
+Classify failed resources concurrently, returning pending actions at the monotonic deadline.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | sweep_result | Any | yes | required | Source parameter sweep_result at src/spendguard/reliability.py:288; see complete callable contract. |
 | model | Any | no | None | Source parameter model at src/spendguard/reliability.py:288; see complete callable contract. |
+| deadline | Any | no | None | Absolute monotonic deadline shared across health stages. |
 
 Returns: `Any`
 
@@ -6769,20 +6812,13 @@ Returns: `Any`
 
 Source: `src/spendguard/reliability.py:166`
 
-The reachability matrix. run=False → estimate only ($0). run=True → probe every lane ($0) + every metered
-provider (a tiny gated ping) → {resource: {reachable, executor, cost, reason, latency}}. For a LANE, `reachable`
-is "the subscription CLI answered"; for a METERED provider it is stricter — "the RAW METERED KEY authenticated"
-(the ping forces metered_only, so a provider whose key is stale reads NOT reachable even when its lane works, and
-`reason` says which). That is the field metered_key_ok/health_reds/the doctor key line trust. Each probe is BOUNDED
-by `timeout_s`, so ONE hung endpoint fails in ~timeout_s instead of its full work-timeout (the agy lane's 300s
-was exactly that wedge). BOTH the lane probes (inside lanes.probe) and the metered pings run CONCURRENTLY, so
-the whole sweep is bounded by the slowest single probe — N providers fit the window one does (a serial metered
-pass overran the spendguard_health MCP call window).
+Estimate or probe metered providers then bounded lanes within a monotonic deadline; reports warmup_s and lane timeout_clipped. Configure reliability.lane_probe_workers and reliability.lane_timeouts_s. Reports lane_scheduling derivation inputs and partial_reason when applicable.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | run | Any | no | False | Source parameter run at src/spendguard/reliability.py:166; see complete callable contract. |
 | timeout_s | Any | no | 20 | Source parameter timeout_s at src/spendguard/reliability.py:166; see complete callable contract. |
+| deadline | Any | no | None | Absolute monotonic deadline shared across health stages. |
 
 Returns: `Any`
 
@@ -7921,26 +7957,29 @@ Returns: `Any`
 
 Source: `src/spendguard/warm_stdio_daemon.py:152`
 
-Reclaim warm-lane servers spendguard spawned whose spawning OWNER is no longer alive (the cross-session leak).
+Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.
 
-Selection is STRUCTURAL: a candidate is only a process carrying spendguard's own owner-marker env (stamped at
-spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with
-that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never
-touched. Each orphan is a session leader, so its whole process group is signalled.
+    Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at
+    spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with
+    that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never
+    touched. Each orphan is a session leader, so its whole process group is signalled.
 
-lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.
-execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.
-Returns {"scanned", "orphans", "reaped", "cross_uid_skipped", "unreadable", "errors", "marked"}. ``marked``
-exposes the lane and
-owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.
-`cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be
-spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a
-possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean".
+    lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.
+    execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.
+    With no lane filter, ``candidates`` also reports configured MCP and attributable lane trees with owner evidence,
+    verdicts and signal outcomes. Uncertain ownership is kept. Returns {"scanned", "orphans", "reaped",
+    "cross_uid_skipped", "unreadable", "errors", "marked", "candidates"}. ``marked``
+    exposes the lane and
+    owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.
+    `cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be
+    spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a
+    possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean".
+    
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| lane | Any | no | None | Reclaim warm-lane servers spendguard spawned whose spawning OWNER is no longer alive (the cross-session leak).<br><br>Selection is STRUCTURAL: a candidate is only a process carrying spendguard's own owner-marker env (stamped at<br>spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with<br>that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never<br>touched. Each orphan is a session leader, so its whole process group is signalled.<br><br>lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.<br>execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.<br>Returns {"scanned", "orphans", "reaped", "cross_uid_skipped", "unreadable", "errors", "marked"}. ``marked``<br>exposes the lane and<br>owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.<br>`cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be<br>spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a<br>possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean". |
-| execute | Any | no | True | Reclaim warm-lane servers spendguard spawned whose spawning OWNER is no longer alive (the cross-session leak).<br><br>Selection is STRUCTURAL: a candidate is only a process carrying spendguard's own owner-marker env (stamped at<br>spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with<br>that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never<br>touched. Each orphan is a session leader, so its whole process group is signalled.<br><br>lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.<br>execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.<br>Returns {"scanned", "orphans", "reaped", "cross_uid_skipped", "unreadable", "errors", "marked"}. ``marked``<br>exposes the lane and<br>owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.<br>`cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be<br>spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a<br>possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean". |
+| lane | Any | no | None | Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.<br><br>    Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at<br>    spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with<br>    that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never<br>    touched. Each orphan is a session leader, so its whole process group is signalled.<br><br>    lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.<br>    execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.<br>    With no lane filter, ``candidates`` also reports configured MCP and attributable lane trees with owner evidence,<br>    verdicts and signal outcomes. Uncertain ownership is kept. Returns {"scanned", "orphans", "reaped",<br>    "cross_uid_skipped", "unreadable", "errors", "marked", "candidates"}. ``marked``<br>    exposes the lane and<br>    owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.<br>    `cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be<br>    spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a<br>    possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean".<br>     |
+| execute | Any | no | False | Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.<br><br>    Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at<br>    spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with<br>    that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never<br>    touched. Each orphan is a session leader, so its whole process group is signalled.<br><br>    lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.<br>    execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.<br>    With no lane filter, ``candidates`` also reports configured MCP and attributable lane trees with owner evidence,<br>    verdicts and signal outcomes. Uncertain ownership is kept. Returns {"scanned", "orphans", "reaped",<br>    "cross_uid_skipped", "unreadable", "errors", "marked", "candidates"}. ``marked``<br>    exposes the lane and<br>    owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.<br>    `cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be<br>    spendguard warm servers. `unreadable` names every OTHER environment read failure — a VISIBLE same-uid gap (a<br>    possible orphan we could not classify), never silently dropped: "cannot tell" is not "clean".<br>     |
 
 Returns: `Any`
 

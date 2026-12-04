@@ -106,6 +106,7 @@ def test_distribution_discovery_subguards_removal():
                 surface = root / "missing-python"
                 stack.enter_context(patch.object(fleet, "registered_interpreters", return_value=[
                     {"python_executable": str(surface)}]))
+                surface = surface.resolve()
             replacement = 'pass'
             if axis == "interpreter":
                 # Remove the complete guard, including its early return.

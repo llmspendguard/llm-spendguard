@@ -113,7 +113,8 @@ def _tally_lines(t: dict) -> list:
         import spendguard.manage.admission.admission_accessors as plan_admission
         risky = [r for r in plan_admission.resolve_risks() if r.get("at_risk")]
         for r in risky:
-            why = "PAID OVERAGE" if r.get("paid_overage") else f"{r.get('remaining_pct')}% remaining"
+            pct = r.get("remaining_pct")
+            why = "PAID OVERAGE" if r.get("paid_overage") else (f"{pct}% remaining" if pct is not None else "remaining unknown")
             lines.append(f":: PLAN RISK 🔴 {r['lane']} {why} — discretionary calls reroute or refuse")
     except Exception:
         lines.append(":: PLAN RISK ⚪ UNKNOWN — admission state unavailable")

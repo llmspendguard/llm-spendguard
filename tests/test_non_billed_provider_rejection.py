@@ -94,3 +94,17 @@ def test_provider_rejection_is_observable_and_absent_from_every_money_reader(tmp
     assert ledger.NON_BILLED_FAILURE_KIND not in ledger._KIND_TO_USD
     assert ledger.NON_BILLED_FAILURE_KIND not in focus_export._BILLED_KINDS
     writer._conn.close()
+
+
+def run_non_billed_provider_rejection_cases():
+    import tempfile
+    from pathlib import Path
+    from pytest import MonkeyPatch
+
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_provider_rejection_is_observable_and_absent_from_every_money_reader(Path(directory), monkeypatch)
+    print("PASS: test_provider_rejection_is_observable_and_absent_from_every_money_reader")
+
+
+if __name__ == "__main__":
+    run_non_billed_provider_rejection_cases()

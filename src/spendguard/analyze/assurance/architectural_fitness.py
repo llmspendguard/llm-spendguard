@@ -741,11 +741,15 @@ def run_architectural_fitness_gate(*, context, invariant):
             detail = f"Vulture {settings['dead_confidence']}% certainty: {len(findings)} findings; {len(allowed)} individually reviewed compatibility exceptions"
         elif invariant == "types":
             targets = settings["type_scope"]
-            completed = subprocess.run(
-                [sys.executable, "-m", "mypy", "--follow-imports=skip", "--no-incremental", *targets],
-                cwd=root, text=True, capture_output=True, check=False,
-            )
+            with tempfile.TemporaryDirectory() as cache_directory:
+                completed = subprocess.run(
+                    [sys.executable, "-m", "mypy", "--follow-imports=skip", "--no-incremental",
+                     "--cache-dir", cache_directory, *targets],
+                    cwd=root, text=True, capture_output=True, check=False,
+                )
             detail = completed.stdout + completed.stderr
+            if completed.returncode not in (0, 1):
+                return CapabilityReadinessEvidence("UNREVIEWED", f"ERROR: mypy tool crashed or could not run (exit {completed.returncode})", (detail,))
             if completed.returncode:
                 violations.append(detail)
         else:

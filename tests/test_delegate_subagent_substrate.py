@@ -66,7 +66,7 @@ def test_delegate_classifier_cache_is_content_addressed():
     assert first != second
 
 
-def test_codex_delegate_enables_mcp_and_scoped_automatic_review(tmp_path):
+def test_codex_delegate_disables_stdio_and_scopes_automatic_review(tmp_path):
     output_text = "tool-backed result"
 
     def substrate_completed_process(command, timeout, environment, cwd):
@@ -75,6 +75,10 @@ def test_codex_delegate_enables_mcp_and_scoped_automatic_review(tmp_path):
         return type("DelegateCompleted", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     with patch.object(codex_exec, "_bin", return_value="codex-fixture"), \
+            patch.object(codex_exec, "_mcp_disable_flags", return_value=["-c", "mcp_servers.fixture={command='fixture',enabled=false}"]), \
+            patch("spendguard.config._cfg_get", side_effect=lambda section, key, default=None:
+                  list(codex_exec.CODEX_DELEGATE_REQUIRED_MCP_SERVERS)
+                  if key == codex_exec.CODEX_DELEGATE_MCP_ALLOWLIST_KEY else default), \
             patch("spendguard.config.lane_exec_env", return_value={}), \
             patch.object(codex_exec, "_run_cold_codex_with_reaper",
                          side_effect=substrate_completed_process) as cold_runner:
@@ -84,7 +88,7 @@ def test_codex_delegate_enables_mcp_and_scoped_automatic_review(tmp_path):
     command = cold_runner.call_args.args[0]
     assert codex_exec.CODEX_AGENTIC_APPROVAL_FLAG in command
     assert "--sandbox" not in command
-    assert codex_exec._mcp_disable_flags()[0] not in command
+    assert "mcp_servers.fixture={command='fixture',enabled=false}" in command
     config_values = [command[index + 1] for index, argument in enumerate(command[:-1])
                      if argument == codex_exec.CODEX_CONFIG_OVERRIDE_FLAG]
     expected_read_only_approvals = {
@@ -93,7 +97,7 @@ def test_codex_delegate_enables_mcp_and_scoped_automatic_review(tmp_path):
         for server, tools in codex_exec.CODEX_DELEGATE_REQUIRED_MCP_READ_ONLY_TOOLS.items()
         for tool in tools
     }
-    assert set(config_values) == expected_read_only_approvals
+    assert set(config_values) == expected_read_only_approvals, (config_values, expected_read_only_approvals)
     assert len(config_values) == len(expected_read_only_approvals)
     assert set(codex_exec.CODEX_DELEGATE_REQUIRED_MCP_READ_ONLY_TOOLS) == set(
         codex_exec.CODEX_DELEGATE_REQUIRED_MCP_SERVERS)
@@ -314,7 +318,10 @@ if __name__ == "__main__":
     test_delegate_classifier_cache_is_content_addressed()
     with tempfile.TemporaryDirectory() as substrate_test_directory:
         substrate_test_path = Path(substrate_test_directory)
-        test_codex_delegate_enables_mcp_and_scoped_automatic_review(substrate_test_path)
+        test_delegate_overlong_result_fails_without_truncating_execution_evidence(substrate_test_path)
+        test_delegate_timeout_fails_fast_with_typed_error(substrate_test_path)
+        test_delegate_claude_route_is_a_brief_defect_without_execution(substrate_test_path)
+        test_codex_delegate_disables_stdio_and_scopes_automatic_review(substrate_test_path)
         test_delegate_self_narrated_sanctioned_equivalent_is_warning_not_failure(substrate_test_path)
         test_delegate_structured_required_tool_degradation_with_partial_edit_fails_loud(substrate_test_path)
         test_delegate_structured_required_tool_degradation_without_work_fails_loud(substrate_test_path)

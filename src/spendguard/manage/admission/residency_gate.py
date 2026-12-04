@@ -228,8 +228,10 @@ def evaluate_posttooluse(payload):
                f"drops it.")
         return {"systemMessage": msg,
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}
-    except LedgerReadError:
-        return silent
+    except LedgerReadError as error:
+        message = f"spendguard residency: context ledger read failed ({type(error).__name__}); nudge unavailable."
+        return {"systemMessage": message,
+                "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
     except Exception:
         return silent
 

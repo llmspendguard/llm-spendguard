@@ -186,5 +186,101 @@ for f in sorted(HERE.glob("test_*.py")):
 check("isolation happens BEFORE spendguard is imported",
       not late, ", ".join(late) + " — the package resolves its paths at import time")
 
+def _direct_host_helper_import_and_redirect(src):
+    """Return direct helper import and proven temporary redirect assignment lines."""
+    tree = ast.parse(src)
+    imports, redirects, temporary = [], [], {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            module = node.module or "" if isinstance(node, ast.ImportFrom) else ""
+            names = [alias.name for alias in node.names]
+            if module.endswith("host_scheduler_boundary") or "host_scheduler_boundary" in names:
+                imports.append(node.lineno)
+        if isinstance(node, ast.Assign):
+            if _is_mkdtemp_call(node.value):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        temporary[target.id] = node.lineno
+            for target in node.targets:
+                if (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                        and target.slice.value == "SPENDGUARD_LAUNCHAGENTS_DIR"
+                        and isinstance(target.value, ast.Attribute) and target.value.attr == "environ"
+                        and isinstance(target.value.value, ast.Name) and target.value.value.id == "os"):
+                    redirects.append((node.lineno, node.value))
+    proven = [line for line, value in redirects if _is_mkdtemp_call(value) or (
+        isinstance(value, ast.Name) and temporary.get(value.id, line) < line)]
+    return imports, proven
+
+
+_direct_helper_import = "from spendguard.platform import host_scheduler_boundary\n"
+_temporary_launchagents = 'os.environ["SPENDGUARD_LAUNCHAGENTS_DIR"] = tempfile.mkdtemp()\n'
+_probe_imports, _probe_redirects = _direct_host_helper_import_and_redirect(
+    _temporary_launchagents + _direct_helper_import)
+check("temporary LaunchAgents redirect is recognized before direct helper import",
+      bool(_probe_imports and _probe_redirects and min(_probe_redirects) < min(_probe_imports)))
+_probe_imports, _probe_redirects = _direct_host_helper_import_and_redirect(
+    _direct_helper_import + _temporary_launchagents)
+check("late LaunchAgents redirect is rejected", min(_probe_redirects) > min(_probe_imports))
+from test_host_scheduler_mutation_boundary import AUTHORITY_HANDLERS
+
+
+def _test_can_mint_host_scheduler_authority(source):
+    """Detect references to minting handlers and literal CLI subprocess commands."""
+    tree = ast.parse(source)
+    handlers = {name for _, name in AUTHORITY_HANDLERS if name != "test_host_scheduler_authority"}
+    module_aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                module_aliases[alias.asname or alias.name] = f"{node.module or ''}.{alias.name}".strip(".")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                module_aliases[alias.asname or alias.name.split(".")[0]] = alias.name
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if any((path.removesuffix(".py").replace("/", ".") == module and
+                    any(alias.name == name for alias in node.names))
+                   for path, name in AUTHORITY_HANDLERS if name in handlers):
+                return True
+        if isinstance(node, ast.Attribute) and node.attr in handlers:
+            if node.attr not in {"main", "cmd"} or (isinstance(node.value, ast.Name)
+                    and (node.value.id in {"schedule", "mcp_server"} or any(
+                        module_aliases.get(node.value.id) == path.removesuffix(".py").replace("/", ".")
+                        for path, name in AUTHORITY_HANDLERS if name == node.attr))):
+                return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"run", "Popen", "check_call", "check_output"} and node.args:
+                argv = node.args[0]
+                if isinstance(argv, (ast.List, ast.Tuple)):
+                    words = [item.value for item in argv.elts if isinstance(item, ast.Constant)
+                             and isinstance(item.value, str)]
+                    if any(pathlib.Path(word).name == "spendguard" for word in words):
+                        if "deploy" in words or "schedule" in words or (
+                                "mcp" in words and {"--install-http", "--migrate-http"} & set(words)):
+                            return True
+    return False
+
+
+check("authority handler reference is detected", _test_can_mint_host_scheduler_authority(
+    "from spendguard.interface.cli import cli_core_deploy\n"))
+check("scheduler CLI subprocess is detected", _test_can_mint_host_scheduler_authority(
+    "subprocess.run(['spendguard', 'schedule'])\n"))
+check("aliased handler import is detected", _test_can_mint_host_scheduler_authority(
+    "from spendguard.platform.schedule import main as invoke\n"))
+check("module CLI subprocess is detected", _test_can_mint_host_scheduler_authority(
+    "subprocess.run([sys.executable, '-m', 'spendguard', 'schedule'])\n"))
+_unisolated_minting_tests = []
+for _test_file in sorted(HERE.glob("test_*.py")):
+    _test_source = _test_file.read_text()
+    if not _test_can_mint_host_scheduler_authority(_test_source):
+        continue
+    _, _helper_redirects = _direct_host_helper_import_and_redirect(_test_source)
+    _package_line, _ = _isolation_facts(_test_source)
+    if not _helper_redirects or (_package_line is not None and min(_helper_redirects) > _package_line):
+        _unisolated_minting_tests.append(_test_file.name)
+check("authority-minting tests redirect LaunchAgents before importing spendguard",
+      not _unisolated_minting_tests, ", ".join(_unisolated_minting_tests))
+
 print(f"\n{'[FAIL]' if failures else 'OK'} test_no_test_touches_real_user_data: {failures} failure(s)")
 sys.exit(1 if failures else 0)

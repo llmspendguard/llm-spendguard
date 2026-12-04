@@ -655,6 +655,31 @@
             "operation": "add_argument",
             "owner": "parser",
             "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--json"
+          },
+          {
+            "operation": "add_argument",
+            "owner": "parser",
+            "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--since-day"
+          },
+          {
+            "operation": "add_argument",
+            "owner": "parser",
+            "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--intent-prefix"
+          },
+          {
+            "operation": "add_argument",
+            "owner": "parser",
+            "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--intent"
+          },
+          {
+            "operation": "add_argument",
+            "owner": "parser",
+            "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--cap"
+          },
+          {
+            "operation": "add_argument",
+            "owner": "parser",
+            "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--allow-unsettled"
           }
         ]
       }

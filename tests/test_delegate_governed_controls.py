@@ -1,6 +1,5 @@
 """Target the governed lifecycle using real local workers; no provider calls."""
 import contextlib
-import errno
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,8 @@ os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from spendguard import delegate_jobs, delegate_router, execution_journal, process_group_reaper  # noqa: E402
+from spendguard.manage.token_operations import (delegate_jobs, delegate_router, execution_journal,
+                                                process_group_reaper)  # noqa: E402
 from test_delegate_cancel_process_group import (  # noqa: E402
     PROCESS_GROUP_TEST_EPERM_SKIP_REASON,
     host_permits_foreign_session_killpg,
@@ -138,12 +138,8 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         with mutation_context:
             cancelled = delegate_jobs.cancel_delegate_job(orphaned_job_id)
         assert isinstance(cancelled, dict) and cancelled["state"] == "killed", cancelled
-        try:
-            os.killpg(worker.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-        except ProcessLookupError as error:
-            assert error.errno == errno.ESRCH
-        else:
-            raise AssertionError("cancel returned while an orphaned process-group descendant survived")
+        assert not process_group_reaper.owned_process_group_alive(worker.pid), (
+            "cancel returned while an orphaned process-group descendant survived")
         shutil.rmtree(repository)
         assert not repository.exists()
     finally:

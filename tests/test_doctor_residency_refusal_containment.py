@@ -13,6 +13,7 @@ align_test_startup_home(DOCTOR_RESIDENCY_REFUSAL_HOME_PREFIX)
 
 import spendguard
 from spendguard import budget, calls, claudecode, config, gate, ledger_read, setup
+from spendguard.platform import platform_accessors
 
 DOCTOR_RESIDENCY_SCHEMA_REASON = "injected missing residency schema"
 DOCTOR_RESIDENCY_CONTINUATION_LINE = "delegation lanes ready: injected continuation"
@@ -57,6 +58,11 @@ def run_doctor_residency_refusal_containment():
             # must neither touch this reader nor turn the refusal into a traceback.
             with patch.object(ledger_read, "read_cc_residency_totals", side_effect=refusal), \
                     patch.object(setup, "_startup_gate_active", return_value=True), \
+                    patch.object(platform_accessors, "resolve_consumer_install_drift", return_value=[]), \
+                    patch.object(platform_accessors, "resolve_enforcing_interpreter_registration_status",
+                                 return_value={"registered": True, "error": None}), \
+                    patch.object(platform_accessors, "resolve_reconcile_registered_host_installations",
+                                 return_value={"escapes": [], "gaps": [], "complete": True, "discovered": []}), \
                     patch("spendguard.delegate_router.delegation_doctor_line",
                           return_value=DOCTOR_RESIDENCY_CONTINUATION_LINE), \
                     contextlib.redirect_stdout(doctor_output), \

@@ -42,7 +42,7 @@ finally:
 
 print("\n-- daemon is default-on, opt-out works, and a daemon failure falls back to cold `kimi -p` --")
 _o_daemon, _o_elig, _o_runwarm, _o_bin2, _o_run = (
-    _kx._daemon_enabled, _kx._warm_model_eligible, kd.run_warm, _kx._bin, _kx.subprocess.run)
+    _kx._daemon_enabled, _kx._warm_model_eligible, kd.run_warm, _kx._bin, _kx.run_owned_lane_subprocess)
 _old_env = os.environ.pop("SPENDGUARD_KIMI_DAEMON", None)
 try:
     fails += ck("daemon is enabled by default", _kx._daemon_enabled())
@@ -58,14 +58,14 @@ try:
     def _cold_ok(cmd, **kwargs):
         return type("ColdResult", (), {
             "returncode": 0, "stdout": '{"role":"assistant","content":"cold answer"}\n', "stderr": ""})()
-    _kx.subprocess.run = _cold_ok
+    _kx.run_owned_lane_subprocess = _cold_ok
     with patch.dict(os.environ):
         os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
         _out = _kx.run_prompt("hi", model=None)
     fails += ck("warm daemon exception degrades cleanly to cold `kimi -p`",
                 _out.get("text") == "cold answer" and not _out.get("error"))
 finally:
-    (_kx._daemon_enabled, _kx._warm_model_eligible, kd.run_warm, _kx._bin, _kx.subprocess.run) = (
+    (_kx._daemon_enabled, _kx._warm_model_eligible, kd.run_warm, _kx._bin, _kx.run_owned_lane_subprocess) = (
         _o_daemon, _o_elig, _o_runwarm, _o_bin2, _o_run)
     if _old_env is not None:
         os.environ["SPENDGUARD_KIMI_DAEMON"] = _old_env

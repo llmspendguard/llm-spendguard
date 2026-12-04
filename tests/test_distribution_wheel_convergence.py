@@ -76,6 +76,7 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
         return original_attestation(*args, **kwargs)
 
     with ExitStack() as patches:
+        patches.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
         replacements = [
             (distribution, "resolve_distribution_target", {"return_value": target}),
             (distribution, "distribution_policy", {"return_value": WHEEL_FIXTURE_POLICY}),
@@ -267,7 +268,8 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
         return 0
 
     healthy_host = distribution.distribution_surface_row("host", "host", True, True)
-    with patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
+    with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+            patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
             distribution, "distribution_policy", return_value=WHEEL_FIXTURE_POLICY), patch.object(
             distribution.consumer_audit, "audit_consumer_workspaces",
             return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
@@ -365,4 +367,6 @@ if __name__ == "__main__":
         test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(Path(temporary_directory))
     with tempfile.TemporaryDirectory() as temporary_directory:
         test_distribution_check_reports_install_kind_reasons(Path(temporary_directory))
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(Path(temporary_directory))
     print("PASS distribution wheel convergence")

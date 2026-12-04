@@ -97,7 +97,7 @@ def _anthropic_batch_reconciliation_cost(model, u):
                          u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0))
 
 
-def refresh_cache(k, cache):
+def refresh_cache(k, cache, strict_fetch=False):
     batches = list_batches(k)
     new = 0
     for b in batches:
@@ -111,6 +111,8 @@ def refresh_cache(k, cache):
             # (timeout + SSL context + closed socket), different content type.
             lines = _get_text(b["results_url"], k).splitlines()
         except Exception as e:
+            if strict_fetch:
+                raise
             print(f"  skip {bid}: {e}", flush=True)
             continue
         by_model = {}
@@ -151,7 +153,7 @@ def refresh_cache(k, cache):
     return new
 
 
-def cost_by_day(since=None):
+def cost_by_day(since=None, strict_fetch=False):
     """Returns (by_day:{date:$}, by_model:{model:$}). Refreshes cache first."""
     k = _anthropic_key()
     if os.path.exists(CACHE_PATH):
@@ -159,7 +161,10 @@ def cost_by_day(since=None):
             cache = json.load(_fh)
     else:
         cache = {}
-    refresh_cache(k, cache)
+    if strict_fetch:
+        refresh_cache(k, cache, strict_fetch=True)
+    else:
+        refresh_cache(k, cache)
     by_day, by_model = {}, {}
     for bid, rec in cache.items():
         d = rec["created_at"]

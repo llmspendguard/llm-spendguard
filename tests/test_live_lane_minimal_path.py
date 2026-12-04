@@ -15,6 +15,9 @@ import os
 import shutil
 import sys
 
+from _pytest_fixture_bridge import align_test_startup_home
+align_test_startup_home(prefix=__name__)
+
 if os.environ.get("SPENDGUARD_LIVE_LANE_TEST") != "1":
     print("SKIP (NAMED GAP, not a silent pass): set SPENDGUARD_LIVE_LANE_TEST=1 on a host with a ready codex lane "
           "to run the live minimal-PATH end-to-end proof (a $0 plan call).")
@@ -27,6 +30,28 @@ os.environ["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
 import spendguard                                   # noqa: E402
 spendguard.require()
 from spendguard import codex_exec                   # noqa: E402
+from spendguard import codex_daemon, config                  # noqa: E402
+from spendguard.manage.token_operations import codex_daemon_broker  # noqa: E402
+import json                                                  # noqa: E402
+
+# Read the deployed broker's configured socket while retaining the isolated test state home.
+_deployed_config = config.DEFAULT_SPENDGUARD_HOME / config.CONFIG_JSON.name
+try:
+    _deployed_settings = json.loads(_deployed_config.read_text())
+except FileNotFoundError:
+    _deployed_settings = {}
+_deployed_socket = _deployed_settings.get("advisor", {}).get("codex_daemon_socket_path")
+_deployed_socket = os.path.expanduser(_deployed_socket) if _deployed_socket else "codex-daemon.sock"
+if not os.path.isabs(_deployed_socket):
+    _deployed_socket = str(config.DEFAULT_SPENDGUARD_HOME / _deployed_socket)
+_original_socket_lookup = codex_daemon_broker.config._cfg_get
+
+def _live_lane_broker_config(section, key, default=None):
+    if (section, key) == ("advisor", "codex_daemon_socket_path"):
+        return _deployed_socket
+    return _original_socket_lookup(section, key, default)
+
+codex_daemon_broker.config._cfg_get = _live_lane_broker_config
 
 
 def check(results, label, ok, extra=""):
@@ -62,9 +87,8 @@ check(r, "codex returned a usable answer containing the expected token",
 # and the initialize handshake stalls the full STARTUP_TIMEOUT (~25s) on EVERY call. A pass here is a turn served
 # well under that budget, proving the handshake completed (not fell back after a 25s stall).
 import time                                                  # noqa: E402
-from spendguard import codex_daemon                          # noqa: E402
 _t = time.time()
-warm = codex_daemon._CodexDaemon().run_warm("Reply with exactly the token WARM_OK and nothing else.",
+warm = codex_daemon.run_warm("Reply with exactly the token WARM_OK and nothing else.",
                                             reasoning="low", timeout=60)
 _warm_s = time.time() - _t
 _warm_text = warm.get("text") if isinstance(warm, dict) else None

@@ -181,7 +181,8 @@ def guard_5_mutating_path_live_probes_before_cached_candidate_install(tmp_path):
     def probe_after_distribution_install(candidate, settings):
         events.append(("probe", candidate))
         return target_proof if any(event[0] == "install" for event in events) else stale_proof
-    with patch.object(distribution, "resolve_distribution_target", return_value=target), \
+    with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+            patch.object(distribution, "resolve_distribution_target", return_value=target), \
          patch.object(distribution.config, "consumer_audit_settings", return_value={}), \
          patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory), \
          patch.object(distribution.consumer_audit, "audit_consumer_workspaces",

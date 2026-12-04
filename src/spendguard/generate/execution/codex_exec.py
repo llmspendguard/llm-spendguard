@@ -47,11 +47,17 @@ from ...execution_journal import (
 CODEX_MCP_SCAN_INTERVAL_S = 0.05
 CODEX_MCP_EXIT_WAIT_S = 1.0
 CODEX_ORPHAN_PARENT_PID = 1
-CODEX_CONFIG_FILENAME = "config.toml"
-CODEX_DEFAULT_HOME = "~/.codex"
+from ...store.configuration.codex_mcp_configuration import (
+    CODEX_CONFIG_FILENAME as CODEX_CONFIG_FILENAME, CODEX_DEFAULT_HOME as CODEX_DEFAULT_HOME, parse_codex_mcp_entry,
+    read_codex_mcp_configuration, resolve_codex_configuration_home,
+)
+CODEX_DELEGATE_MCP_ALLOWLIST_KEY = "codex_delegate_mcp_allowlist"
+CODEX_MCP_SERVER_DISABLED_OVERRIDE = 'mcp_servers.{server}={{{transport}={value},enabled=false}}'
+CODEX_PLUGIN_CACHE_PARTS = ("plugins", "cache")
+CODEX_PLUGIN_MCP_FILENAME = ".mcp.json"
 CODEX_MCP_DEFAULT_URL_PORTS = {"http": 80, "https": 443}
 from .execution_accessors import CODEX_APP_SERVER_RATE_LIMITS_METHOD, CODEX_POOL_WORKER_PREFIX
-CODEX_EXEC_WORK_DIRECTORY_PREFIX = "spendguard-codex-"
+from .lane_work_directories import CODEX_EXEC_WORK_DIRECTORY_PREFIX
 CODEX_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 CODEX_DELEGATE_OUTPUT_FILENAME = "delegate-final.txt"
 CODEX_CONFIG_OVERRIDE_FLAG = "--config"
@@ -75,33 +81,27 @@ CODEX_POOL_CREDENTIAL_STORE_VALUE = "file"
 
 def _codex_stdio_reap_policy(env, cwd=None):
     """Read transport boundaries from the same config home as the child. Fail closed."""
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib
     from urllib.parse import urlparse
-    home = env.get("CODEX_HOME") or os.path.expanduser(CODEX_DEFAULT_HOME)
-    with open(os.path.join(home, CODEX_CONFIG_FILENAME), "rb") as stream:
-        servers = tomllib.load(stream).get("mcp_servers", {})
+    servers, _ = read_codex_mcp_configuration(env)
     signatures, ports = [], set()
     launch_cwd = cwd or os.getcwd()
     search_path = os.pathsep.join(os.path.join(launch_cwd, entry) if not os.path.isabs(entry) else entry
                                  for entry in env.get("PATH", os.defpath).split(os.pathsep))
     for server in servers.values():
-        if server.get("url"):
-            url = urlparse(server["url"])
+        if server.transport == "http":
+            url = urlparse(server.url)
             ports.add(url.port or CODEX_MCP_DEFAULT_URL_PORTS[url.scheme])
-        elif server.get("command"):
-            command = server["command"]
+        else:
+            command, *args = server.argv
             if os.path.dirname(command) and not os.path.isabs(command):
                 command = os.path.join(launch_cwd, command)
             executable = shutil.which(command, path=search_path) or command
-            signatures.append((os.path.realpath(executable), tuple(server.get("args", []))))
+            signatures.append((os.path.realpath(executable), tuple(args)))
     return signatures, ports
 
 
 def _captured_codex_stdio_is_reapable(proc, birth, policy):
-    """Mechanical identity, exact configured transport signature, sockets and parent guard.
+    """Verify captured identity and protect configured network transports.
 
     The create_time recycle guard needs no psutil-version stamp: `birth` was read by THIS same
     process earlier in the same sweep, so the stamping and comparing psutil are identical and the
@@ -113,42 +113,36 @@ def _captured_codex_stdio_is_reapable(proc, birth, policy):
     argv = proc.cmdline()
     if proc.create_time() != birth or not argv:
         return False
-    if not any(os.path.realpath(argv[0]) == exe and tuple(argv[1:]) == args
+    from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches
+    if not any(configured_mcp_argv_matches((exe, *args), argv)
                for exe, args in signatures):
         return False
     sockets = proc.net_connections(kind="inet")
     if any(conn.status == psutil.CONN_LISTEN or
            (conn.laddr and conn.laddr.port in ports) for conn in sockets):
         return False
-    return proc.ppid() == CODEX_ORPHAN_PARENT_PID and proc.create_time() == birth
+    return proc.create_time() == birth
 
 
 def _reap_captured_codex_stdio(captured, policy):
-    """Only signal identity-checked, captured STDIO descendants now adopted by init.
-
-    A live parent of ANY kind is protected, stronger than checking Codex names.
-    Socket inspection must succeed; all listeners are protected, including URL services.
-    psutil's terminate additionally guards against PID reuse at signal time.
-    """
+    """Reap captured identities only through the shared owner/peer and group safety checks."""
     import psutil
-    reaped = 0
-    for pid, birth in captured.items():
+    from ...manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
+
+    signatures, _ports = policy
+    commands = {str(index): [exe, *args] for index, (exe, args) in enumerate(signatures)}
+
+    def captured_identity_is_current(pid):
+        if pid not in captured:
+            return False
         try:
-            proc = psutil.Process(pid)
-            if not _captured_codex_stdio_is_reapable(proc, birth, policy):
-                continue
-            proc.terminate()
-            try:
-                proc.wait(timeout=CODEX_MCP_EXIT_WAIT_S)
-            except psutil.TimeoutExpired:
-                # A TERM-resistant server still gets EVERY safety check before escalation.
-                if not _captured_codex_stdio_is_reapable(proc, birth, policy):
-                    continue
-                proc.kill()
-                proc.wait(timeout=CODEX_MCP_EXIT_WAIT_S)
-            reaped += 1
+            return _captured_codex_stdio_is_reapable(psutil.Process(pid), captured[pid], policy)
         except psutil.Error:
-            continue
+            return False
+
+    candidates = scan_configured_mcp_orphans(
+        execute=True, command_reader=lambda: commands, candidate_guard=captured_identity_is_current)
+    reaped = sum(candidate["killed"] for candidate in candidates)
     logging.getLogger(__name__).info("cold codex MCP cleanup: captured=%d reaped=%d", len(captured), reaped)
     return reaped
 
@@ -170,15 +164,21 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
     try:
         policy = _codex_stdio_reap_policy(child_environment, cwd=cwd)
     except Exception:
-        logger.warning("cold codex MCP cleanup: config unavailable; cleanup disabled", exc_info=True)
-        policy = ([], set())
+        logger.exception("cold codex MCP cleanup: config unavailable; failures=1")
+        raise
     with contextlib.ExitStack() as evidence_streams:
         paths = execution_journal.durable_execution_payload_paths(dispatch_id) if dispatch_id else None
         stdout_target = evidence_streams.enter_context(paths["stdout"].open("ab")) if paths else subprocess.PIPE
         stderr_target = evidence_streams.enter_context(paths["stderr"].open("ab")) if paths else subprocess.PIPE
-        child = evidence_streams.enter_context(subprocess.Popen(cmd, stdout=stdout_target, stderr=stderr_target, text=True,
-                          env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd))
+        spawn_started = time.monotonic()
+        from ...manage.token_operations.process_group_reaper import spawn_recorded_lane_process
+        child = evidence_streams.enter_context(spawn_recorded_lane_process(
+            cmd, lane=os.path.basename(cmd[0]), workdir=cwd, stdout=stdout_target, stderr=stderr_target, text=True,
+            env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=True))
+        spawn_ms = (time.monotonic() - spawn_started) * 1000
         if dispatch_id:
+            from ...manage.token_operations.delegate_phase_evidence import write_delegate_process_phase_evidence
+            write_delegate_process_phase_evidence(paths["stdout"], {"spawn_ms": spawn_ms, "startup_scope": "cold job"})
             execution_journal.bind_durable_execution_child(dispatch_id, child.pid)
         def _capture_cold_codex_descendants(root):
             try:
@@ -212,6 +212,8 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         try:
             stdout, stderr = child.communicate(timeout=timeout)
             if paths:
+                write_delegate_process_phase_evidence(paths["stdout"], {"spawn_ms": spawn_ms,
+                    "completion_ms": (time.monotonic() - spawn_started) * 1000, "startup_scope": "cold job"})
                 for evidence in (stdout_target, stderr_target):
                     evidence.flush()
                     os.fsync(evidence.fileno())
@@ -236,7 +238,8 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
                 if child.poll() is not None:
                     _reap_captured_codex_stdio(captured, policy)
             except Exception:
-                logger.warning("cold codex MCP cleanup failed", exc_info=True)
+                logger.exception("cold codex MCP cleanup failed: failures=1")
+                raise
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
 CODEX_EXEC_SUBCOMMAND = "exec"
@@ -256,8 +259,12 @@ _ABSENT_CONFIRM_TRIES = 3       # a momentarily-ABSENT auth.json (non-atomic ref
 
 def _codex_delegate_read_only_tool_approval_arguments():
     """Build per-invocation auto-approval overrides solely from the delegated MCP SSOT."""
+    from ... import config
+    allowed = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
     arguments = []
     for server, tools in CODEX_DELEGATE_REQUIRED_MCP_READ_ONLY_TOOLS.items():
+        if server not in allowed:
+            continue
         for tool in tools:
             override = CODEX_MCP_TOOL_APPROVAL_OVERRIDE_TEMPLATE.format(
                 server=server, tool=tool, mode=CODEX_DELEGATE_READ_ONLY_APPROVAL_MODE)
@@ -427,12 +434,9 @@ def _plugin_disable_flags():
     of them, so disable each ENABLED plugin for THIS invocation — read live from ~/.codex/config.toml so it adapts to
     whatever the user has (no hardcoded plugin names). NB: a single `-c 'plugins={}'` does NOT work — the per-plugin
     `[plugins."x@y"]` tables win — so each must be turned off by name. Best-effort → [] on any parse problem."""
-    cfg = os.path.expanduser("~/.codex/config.toml")
     try:
-        import tomllib
-        with open(cfg, "rb") as f:
-            d = tomllib.load(f)
-    except Exception:
+        _, d = read_codex_mcp_configuration()
+    except (OSError, ValueError):
         return []
     flags = []
     for name, rec in (d.get("plugins") or {}).items():
@@ -442,17 +446,46 @@ def _plugin_disable_flags():
 
 
 def _mcp_disable_flags():
-    """Disable MCP orchestration for a headless, one-shot `codex exec` — the OTHER half of the cold-start load the
-    plugin disable above addresses. Read-only comprehension does not need the user's configured mcp_servers,
-    while workspace-write agentic runs retain them for tools such as symgrep. MCP-enabled codex sessions
-    CONNECT to shared URL services and SPAWN configured STDIO command servers. The app-server does not reap
-    those command children when the session ends — measured 2026-10-11:
-    at --workers 4 × ~53s/call a long delegation run abandoned ~12 full 7-server sets/min (~1.5 GB/min, hundreds of
-    orphaned procs). Codex 0.160.1 gates configured servers on ONE global key; the global gate is used, NOT per-entry
-    `mcp_servers."x".enabled=false` overrides — a config layer can replace a per-entry's required transport fields and
-    make the app-server exit before the initialize handshake (the warm-daemon path proved this). The warm daemon
-    (codex_daemon) also applies this; cold read-only runs use it to avoid the same leak."""
-    return ["-c", "orchestrator.mcp.enabled=false"]
+    """Disable discovered stdio servers, retaining HTTP servers and explicitly allowed names."""
+    from ... import config
+    allowlist = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
+    if not isinstance(allowlist, list) or any(not isinstance(name, str) for name in allowlist):
+        raise ValueError(f"advisor.{CODEX_DELEGATE_MCP_ALLOWLIST_KEY} must be a list of server names")
+    home = resolve_codex_configuration_home()
+    try:
+        servers, codex_config = read_codex_mcp_configuration()
+    except FileNotFoundError:
+        return []
+    plugins = codex_config.get("plugins", {})
+    if not isinstance(plugins, dict):
+        raise ValueError("Codex plugins must be a table")
+    for plugin_id, plugin in plugins.items():
+        if not isinstance(plugin, dict) or not plugin.get("enabled"):
+            continue
+        plugin_name, separator, marketplace = plugin_id.rpartition("@")
+        if not separator or not plugin_name or not marketplace or any(
+                part in (".", "..") or "/" in part or "\\" in part for part in (plugin_name, marketplace)):
+            raise ValueError(f"Invalid Codex plugin identifier: {plugin_id!r}")
+        plugin_root = Path(home).joinpath(*CODEX_PLUGIN_CACHE_PARTS, marketplace, plugin_name)
+        if not plugin_root.is_dir():
+            continue
+        for manifest in sorted(plugin_root.glob(f"*/{CODEX_PLUGIN_MCP_FILENAME}")):
+            with manifest.open(encoding="utf-8") as stream:
+                plugin_servers = json.load(stream).get("mcpServers", {})
+            if not isinstance(plugin_servers, dict):
+                raise ValueError(f"Codex plugin MCP servers must be a table: {manifest}")
+            for name, server in plugin_servers.items():
+                if name not in servers:
+                    servers[name] = parse_codex_mcp_entry(name, server)
+    flags = []
+    for name, server in servers.items():
+        if name not in allowlist and server.transport == "stdio":
+            if "." in name:
+                raise ValueError(f"Codex cannot safely override MCP server name containing a dot: {name!r}")
+            transport = "command"
+            flags.extend(("-c", CODEX_MCP_SERVER_DISABLED_OVERRIDE.format(
+                server=name, transport=transport, value=json.dumps(server.argv[0]))))
+    return flags
 
 
 def _daemon_enabled():
@@ -484,6 +517,20 @@ def _codex_home():
     """Codex's state dir: $CODEX_HOME, else the documented default ~/.codex. Not hardcoded to one path — an override
     or a relocated home still resolves (and _plugin_disable_flags already reads config.toml from the same home)."""
     return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+
+
+class CodexHostHomeMutationRefused(RuntimeError):
+    """A temporary spendguard home cannot mutate the host Codex home."""
+
+
+def require_codex_host_home_mutation_alignment(destination):
+    """Protect the default Codex home when a test or alternate install redirects spendguard."""
+    from ...platform.host_scheduler_boundary import canonical_spendguard_home
+    host_codex_home = Path(CODEX_DEFAULT_HOME).expanduser().resolve()
+    target = Path(destination).expanduser().resolve()
+    if (target.is_relative_to(host_codex_home)
+            and not canonical_spendguard_home()):
+        raise CodexHostHomeMutationRefused("Codex host home mutation refused: non-canonical spendguard home")
 
 
 def _codex_pool_file_store_toml(source_text):
@@ -524,7 +571,10 @@ def codex_daemon_worker_home(index):
     if configured_root is None:
         configured_root = config._cfg_get("advisor", "codex_daemon_pool_home_root", None)
     root = Path(configured_root).expanduser() if configured_root else config.HOME / CODEX_POOL_DIRECTORY
+    if not root.is_absolute():
+        root = config.HOME / root
     worker_home = (root / f"{CODEX_POOL_WORKER_PREFIX}{index}").resolve()
+    require_codex_host_home_mutation_alignment(worker_home)
     worker_home.mkdir(parents=True, exist_ok=True, mode=CODEX_POOL_PRIVATE_DIRECTORY_MODE)
     worker_home.chmod(CODEX_POOL_PRIVATE_DIRECTORY_MODE)
     source_home = Path(_codex_home()).expanduser().resolve()
@@ -562,6 +612,8 @@ def gc_shell_snapshots(max_age_days=7, apply=False):
            "cutoff_days": max_age_days, "error": None}
     d = os.path.join(_codex_home(), "shell_snapshots")
     out["dir"] = d
+    if apply:
+        require_codex_host_home_mutation_alignment(d)
     if not os.path.isdir(d):
         return out                                        # no dir → genuinely nothing to do (error stays None)
     try:
@@ -775,11 +827,14 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
                     command, resolved_timeout, environment, resolved_cwd)
             except subprocess.TimeoutExpired as error:
                 return {"error": f"cold codex execution timed out after {resolved_timeout} seconds",
-                        "thread": _codex_thread_from_events(error.output) or thread}
+                        "thread": _codex_thread_from_events(error.output) or thread,
+                        "timed_out": True, "latency": time.time() - started_at}
             thread = _codex_thread_from_events(completed.stdout) or thread
             if completed.returncode != 0:
                 return {"error": completed.stderr.strip() or
-                        f"cold codex execution exited {completed.returncode}", "thread": thread}
+                        f"cold codex execution exited {completed.returncode}", "thread": thread,
+                        "exit_status": completed.returncode, "timed_out": False,
+                        "latency": time.time() - started_at}
             try:
                 with open(output_path, encoding="utf-8") as output_stream:
                     answer = output_stream.read()
@@ -803,8 +858,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
     _eff = _codex_effort(reasoning)   # the effort ACTUALLY applied on this lane (Codex's own scale: 'minimal'→'none').
     #                                   Reported on the result so the ledger records what RAN, not the requested tier —
     #                                   letting a caller VERIFY the lane matched its metered fallback's applied reasoning.
-    # Agentic delegation needs the user's configured MCP envelope. The warm app-server deliberately disables MCP,
-    # so this one path uses documented headless approval review and leaves configured servers enabled.
+    # Workspace delegates use the CLI's reviewed approval mode.
     if sandbox == "workspace-write" and delegate_context:
         return _run_agentic_codex_exec(prompt, system=system, model=model, timeout=timeout,
                                        reasoning=reasoning, cwd=cwd)
@@ -842,7 +896,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
 
 
 def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, cwd=None):
-    """Run the delegated workspace task through cold ``codex exec`` with MCP and reviewed approvals enabled."""
+    """Run a workspace task through cold ``codex exec`` with reviewed approvals."""
     executable = _bin()
     if not executable:
         return {"error": "codex CLI unavailable for delegated workspace execution"}
@@ -875,6 +929,7 @@ def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, 
             "--cd", os.fspath(cwd), "--skip-git-repo-check",
         ]
         command.extend(_codex_delegate_read_only_tool_approval_arguments())
+        command.extend(_mcp_disable_flags())
         if model:
             command.extend(["--model", model])
         effort = _codex_effort(reasoning)
@@ -904,7 +959,7 @@ def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, 
         return {"text": answer, "in_tok": input_tokens, "out_tok": output_tokens,
                 "execution_started": True, "thread": thread_id, "transport": "codex-exec-mcp",
                 "approval_mode": CODEX_AGENTIC_APPROVAL_FLAG,
-                "required_mcp_servers": list(CODEX_DELEGATE_REQUIRED_MCP_SERVERS),
+                "required_mcp_servers": list(config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])),
                 "latency": round(time.time() - started_at, 2), "effort": effort, "error": None}
 
 

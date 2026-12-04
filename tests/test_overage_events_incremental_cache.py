@@ -12,12 +12,13 @@ function. No monkeypatching of internals, no network, no LLM. SPENDGUARD_TEST_IS
 cache path is exercised (it is bypassed under isolation).
 """
 import json
+import sqlite3
 import os
 import sys
 import tempfile
 import time
 
-_HOME = tempfile.mkdtemp(prefix="sg-ovg-inc-home-")
+_HOME = os.environ["SPENDGUARD_HOME"]
 _CC = tempfile.mkdtemp(prefix="sg-ovg-inc-cc-")
 os.environ["SPENDGUARD_HOME"] = _HOME
 os.environ["SPENDGUARD_CC_DIR"] = _CC
@@ -71,7 +72,13 @@ ck("the one weekly cap-hit was found", len(full["weekly_hits"]) == 1 and len(ful
 
 cache_path = claudecode._overage_events_cache_path()
 ck("a per-file cache file was written", os.path.exists(cache_path), cache_path)
-blob = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+def _cached_signatures():
+    with sqlite3.connect(cache_path) as db:
+        return {path: {"sig": f"{mtime}:{size}"} for path, size, mtime in
+                db.execute("SELECT path, size, mtime FROM entries WHERE kind = ?", ("overage",))}
+
+
+blob = _cached_signatures()
 ck("the cache holds a per-file entry with a (mtime,size) sig for each transcript",
    all(isinstance(v, dict) and ":" in str(v.get("sig", "")) for v in blob.values()) and len(blob) == 2, blob)
 sig_b_before = (blob.get(pb) or {}).get("sig")
@@ -83,9 +90,29 @@ with open(pb, "a") as fh:
 after = claudecode._overage_events()
 ck("a grown transcript is re-read — the new cap-hit appears (no stale serve)",
    len(after["weekly_hits"]) == len(full["weekly_hits"]) + 1, after)
-blob2 = json.load(open(cache_path))
+blob2 = _cached_signatures()
 ck("the changed file's cache sig was updated", (blob2.get(pb) or {}).get("sig") != sig_b_before,
    (sig_b_before, (blob2.get(pb) or {}).get("sig")))
+
+# The warm path must neither parse transcripts nor rewrite the database.
+from unittest.mock import patch  # noqa: E402
+with patch.object(claudecode, "_parse_overage_transcript", side_effect=AssertionError("unexpected parse")):
+    ck("warm scan avoids parsing every transcript", claudecode._overage_events() == after)
+os.unlink(pb)
+removed = claudecode._overage_events()
+ck("deleted file contribution is removed", removed == full)
+ck("deleted file cache row is removed", pb not in _cached_signatures())
+
+sidebar_dir = tempfile.mkdtemp(prefix="sg-sidebar-")
+os.environ["SPENDGUARD_CC_SESSIONS_DIR"] = sidebar_dir
+sidebar_path = os.path.join(sidebar_dir, "local_session.json")
+with open(sidebar_path, "w") as fh:
+    json.dump({"cliSessionId": "conv_a", "title": "Session", "lastActivityAt": 1}, fh)
+ck("sidebar cold scan returns title", claudecode._sidebar_titles() == {"conv_a": "Session"})
+with patch.object(claudecode, "_parse_sidebar_session", side_effect=AssertionError("unexpected parse")):
+    ck("sidebar warm scan avoids parsing", claudecode._sidebar_titles() == {"conv_a": "Session"})
+os.unlink(sidebar_path)
+ck("deleted sidebar title is removed", claudecode._sidebar_titles() == {})
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_overage_events_incremental_cache: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

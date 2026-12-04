@@ -15,7 +15,7 @@ Cost ≈ pricing.realtime_cost(model, input+cache_create+cache_read, output, cac
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import registered_cli_option_token
-import os, json, glob, pathlib, datetime, hashlib, time
+import os, json, glob, pathlib, datetime, hashlib, time, sqlite3
 
 from ... import config, conv, pricing
 
@@ -293,33 +293,164 @@ def _parse_iso(ts):
 _OVERAGE_EVENT_KEYS = ("weekly_resets", "weekly_hits", "blocked", "overage_direct", "five_hour_hits")
 
 
+TRANSCRIPT_CACHE_FILENAME = "transcript_contributions.sqlite3"
+OVERAGE_FINGERPRINT_WINDOW_BYTES = 65536
+OVERAGE_CACHE_STATS = {}
+DIRECTORY_CACHE_RACY_WINDOW_NS = 1_000_000_000
+OVERAGE_EMPTY_CONTRIBUTION = json.dumps({key: [] for key in _OVERAGE_EVENT_KEYS})
+
+
 def _overage_events_cache_path():
-    return os.path.join(os.path.dirname(config.db_path()), "overage_events_cache.json")
+    return os.path.join(os.path.dirname(config.db_path()), TRANSCRIPT_CACHE_FILENAME)
 
 
-def _load_overage_events_cache():
-    """The per-file parsed-contribution cache {path: {sig, contrib}}, or {} if absent. A PRESENT-but-broken cache is
-    announced (not a silent miss) so a stuck full-rescan is visible."""
+def _walk_session_files_uncached(root, suffix, prefix=""):
+    """Visit files in glob's files-before-subdirectories order without recursive glob overhead."""
     try:
-        with open(_overage_events_cache_path()) as fh:
-            blob = json.load(fh)
-        return blob if isinstance(blob, dict) else {}
+        with os.scandir(root) as entries:
+            items = list(entries)
     except FileNotFoundError:
-        return {}
-    except Exception as e:
-        config.warn_once("[spendguard] overage-events file cache unreadable (%s) — re-reading ALL transcripts this "
-                         "scan (slow); the incremental cache is not engaging" % e)
-        return {}
+        return
+    for item in items:
+        if item.name.startswith(prefix) and item.name.endswith(suffix) and item.is_file():
+            yield item.path
+    for item in items:
+        if item.is_dir(follow_symlinks=False):
+            yield from _walk_session_files_uncached(item.path, suffix, prefix)
 
 
-def _save_overage_events_cache(cache):
-    # Whole-file JSON write goes through the ONE sanctioned writer (config.update_json): atomic + it refuses to
-    # clobber an unparseable file. A rebuildable cache, so quarantine_unparseable moves a corrupt file aside and
-    # rewrites (never wedges the adapter) and keep_backups=0 keeps only `path~`. A declined write is announced.
-    if config.update_json(_overage_events_cache_path(), lambda _old: cache,
-                          reason="overage events file cache", quarantine_unparseable=True, keep_backups=0) is None:
-        config.warn_once("[spendguard] could not write overage-events file cache — the next scan will re-read all "
-                         "transcripts")
+def _walk_session_files(root, suffix, prefix=""):
+    """Reuse stable directory listings, but stat every directory for discovery."""
+    try:
+        db = _session_cache_open()
+    except (OSError, sqlite3.Error) as exc:
+        config.warn_once("[spendguard] directory cache unavailable: %s" % exc)
+        yield from _walk_session_files_uncached(root, suffix, prefix)
+        return
+    try:
+        old = {row[0]: row[1:] for row in db.execute(
+            "SELECT path, device, inode, mtime, scanned, listing FROM directories WHERE root = ?", (root,))}
+        seen = set()
+        def visit(directory):
+            try:
+                stat = os.stat(directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            seen.add(directory)
+            entry = old.get(directory)
+            if (entry and entry[:3] == (stat.st_dev, stat.st_ino, stat.st_mtime_ns)
+                    and entry[3] - stat.st_mtime_ns > DIRECTORY_CACHE_RACY_WINDOW_NS):
+                files, directories = json.loads(entry[4])
+            else:
+                scanned = time.time_ns()
+                try:
+                    with os.scandir(directory) as iterator:
+                        items = list(iterator)
+                    files = [item.name for item in items if item.is_file()]
+                    directories = [item.name for item in items if item.is_dir(follow_symlinks=False)]
+                except FileNotFoundError:
+                    return
+                db.execute("INSERT OR REPLACE INTO directories VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (root, directory, stat.st_dev, stat.st_ino, stat.st_mtime_ns, scanned,
+                            json.dumps((files, directories))))
+            for name in files:
+                if name.startswith(prefix) and name.endswith(suffix):
+                    yield os.path.join(directory, name)
+            for name in directories:
+                yield from visit(os.path.join(directory, name))
+        yield from visit(root)
+        db.executemany("DELETE FROM directories WHERE root = ? AND path = ?",
+                       ((root, path) for path in old.keys() - seen))
+        db.commit()
+    finally:
+        db.close()
+
+
+def _session_cache_open():
+    """A rebuildable, per-file cache; rows are bounded by the files currently present."""
+    path = _overage_events_cache_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE IF NOT EXISTS entries (kind TEXT, path TEXT, size INTEGER, mtime INTEGER, "
+               "payload TEXT, PRIMARY KEY(kind, path))")
+    db.execute("CREATE TABLE IF NOT EXISTS overage_offsets (path TEXT PRIMARY KEY, device INTEGER, inode INTEGER, "
+               "offset INTEGER, fingerprint TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS directories (root TEXT, path TEXT, device INTEGER, inode INTEGER, "
+               "mtime INTEGER, scanned INTEGER, listing TEXT, PRIMARY KEY(root, path))")
+    return db
+
+
+def _overage_prefix_fingerprint(path, offset):
+    with open(path, "rb") as stream:
+        stream.seek(max(0, offset - OVERAGE_FINGERPRINT_WINDOW_BYTES))
+        return hashlib.sha256(stream.read(min(offset, OVERAGE_FINGERPRINT_WINDOW_BYTES))).hexdigest()
+
+
+def _session_cache_scan(kind, paths, parser):
+    """Reuse unchanged file contributions and update only changed and deleted rows."""
+    try:
+        db = _session_cache_open()
+    except (OSError, sqlite3.Error) as exc:
+        config.warn_once("[spendguard] session cache unavailable: %s" % exc)
+        return [parser(path) for path in paths]
+    try:
+        old = {row[0]: row[1:] for row in db.execute(
+            "SELECT path, size, mtime, payload FROM entries WHERE kind = ?", (kind,))}
+        offsets = {row[0]: row[1:] for row in db.execute(
+            "SELECT path, device, inode, offset, fingerprint FROM overage_offsets")} if kind == "overage" else {}
+        if kind == "overage":
+            OVERAGE_CACHE_STATS.clear()
+        results = []
+        seen = set()
+        for path in paths:
+            try:
+                stat = os.stat(path)
+            except FileNotFoundError:
+                continue
+            seen.add(path)
+            entry = old.get(path)
+            if (entry and entry[:2] == (stat.st_size, stat.st_mtime_ns)
+                    and (kind != "overage" or (path in offsets and offsets[path][:2] == (stat.st_dev, stat.st_ino)))):
+                try:
+                    results.append({} if kind == "overage" and entry[2] == OVERAGE_EMPTY_CONTRIBUTION
+                                   else json.loads(entry[2]))
+                    continue
+                except (ValueError, TypeError) as exc:
+                    config.warn_once("[spendguard] session cache entry unreadable: %s" % exc)
+            if kind == "overage":
+                prior = offsets.get(path)
+                reason = "cold"
+                if entry and prior:
+                    device, inode, offset, fingerprint = prior
+                    if (stat.st_dev, stat.st_ino) != (device, inode):
+                        reason = "inode_replaced"
+                    elif stat.st_size < entry[0] or stat.st_size < offset:
+                        reason = "truncated"
+                    elif _overage_prefix_fingerprint(path, offset) != fingerprint:
+                        reason = "prefix_changed"
+                    else:
+                        reason = "resumed"
+                OVERAGE_CACHE_STATS[reason] = OVERAGE_CACHE_STATS.get(reason, 0) + 1
+                if reason == "resumed":
+                    value, offset = parser(path, offset=offset, contribution=json.loads(entry[2]), resumable=True)
+                else:
+                    value, offset = parser(path, resumable=True)
+                fingerprint = _overage_prefix_fingerprint(path, offset)
+                db.execute("INSERT OR REPLACE INTO overage_offsets VALUES (?, ?, ?, ?, ?)",
+                           (path, stat.st_dev, stat.st_ino, offset, fingerprint))
+            else:
+                value = parser(path)
+            results.append(value)
+            db.execute("INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?)",
+                       (kind, path, stat.st_size, stat.st_mtime_ns, json.dumps(value)))
+        db.executemany("DELETE FROM entries WHERE kind = ? AND path = ?",
+                       ((kind, path) for path in old.keys() - seen))
+        if kind == "overage":
+            db.executemany("DELETE FROM overage_offsets WHERE path = ?", ((path,) for path in offsets.keys() - seen))
+        db.commit()
+        return results
+    finally:
+        db.close()
 
 
 def _overage_events(min_day=None):
@@ -337,79 +468,77 @@ def _overage_events(min_day=None):
     seven_day bounds the WEEKLY subscription exhaustion; five_hour adds shorter same-plan overage windows.
     Read-only, pure parse, $0 — no LLM, no network, no admin API.
 
-    INCREMENTAL: each file's parsed contribution is cached on disk keyed by (mtime_ns, size). claude-code transcripts
-    are APPEND-ONLY, so a changed mtime+size reliably means "the file grew" → re-read it; an unchanged file's
-    contribution is reused verbatim, which removes the ~10s full re-read that otherwise ran on every call (it sits on
+    INCREMENTAL: each file's parsed contribution and complete-line byte offset are cached on disk. A matching
+    prefix fingerprint and inode allow appends to resume from that offset; changed prefixes or replacement files
+    are reparsed. An unchanged file's contribution is reused verbatim (it sits on
     plan_admission's hot path via overage.current_overage_status). The per-file parse is unchanged and the merged
     result is IDENTICAL to a full scan, so full-history callers (reconcile_billing_state, attribute_overage) are
     unaffected. The cache is bypassed when `min_day` filters the parse and under SPENDGUARD_TEST_ISOLATED (hermetic)."""
     out = {k: [] for k in _OVERAGE_EVENT_KEYS}
     if not os.path.isdir(_projects_dir()):
         return out
-    use_cache = (min_day is None and not os.getenv("SPENDGUARD_TEST_ISOLATED"))
-    old_cache = _load_overage_events_cache() if use_cache else {}
-    fresh_cache = {}
-    for path in glob.glob(os.path.join(_projects_dir(), "**", "*.jsonl"), recursive=True):
-        conv = os.path.basename(path)[:-6] if path.endswith(".jsonl") else os.path.basename(path)
-        sig = None
-        try:
-            st = os.stat(path)
-            sig = "%d:%d" % (st.st_mtime_ns, st.st_size)      # append-only → (mtime,size) is a reliable "grew" signal
-        except OSError:
-            sig = None                                        # unstattable → never cached, always parsed (safe)
-        hit = old_cache.get(path) if (use_cache and sig is not None) else None
-        if hit and hit.get("sig") == sig and isinstance(hit.get("contrib"), dict):
-            contrib = hit["contrib"]                          # unchanged file → reuse its parsed contribution verbatim
-        else:
-            contrib = {k: [] for k in _OVERAGE_EVENT_KEYS}    # changed / new / uncacheable → parse it (logic UNCHANGED)
-            try:
-                for line in open(path, errors="ignore"):
-                    line = line.strip()
-                    if not line or ("quotaLimits" not in line and "weekly limit" not in line):
-                        continue                                    # cheap pre-filter — only limit-bearing lines are parsed
-                    try:
-                        o = json.loads(line)
-                    except Exception:
-                        continue
-                    ts = o.get("timestamp") or ""
-                    if min_day and ts[:10] and ts[:10] < min_day:
-                        continue
-                    q = o.get("quotaLimits")
-                    if isinstance(q, dict):
-                        rlt = q.get("rateLimitType")
-                        ra = None
-                        if q.get("resetsAt"):
-                            try:
-                                ra = float(q["resetsAt"])
-                            except (TypeError, ValueError):
-                                ra = None
-                        if rlt == "seven_day":
-                            contrib["weekly_hits"].append({"ts": ts, "conv": conv})   # a WEEKLY cap-hit → boundary B
-                            if ra:
-                                contrib["weekly_resets"].append(ra)                    # the provider's reset grid anchor
-                        elif rlt == "five_hour":
-                            contrib["five_hour_hits"].append({"ts": ts, "conv": conv, "resets_at": ra})  # 5h rolling cap-hit → short overage window
-                        if q.get("isUsingOverage") is True:
-                            contrib["overage_direct"].append({"ts": ts, "conv": conv, "resets_at": q.get("resetsAt")})
-                        elif q.get("overageStatus") == "rejected" or q.get("status") == "rejected":
-                            contrib["blocked"].append({"ts": ts, "conv": conv, "reason": q.get("overageDisabledReason"),
-                                                       "rate_limit_type": rlt})
-                    m = o.get("message") or {}
-                    c = m.get("content")
-                    txt = c if isinstance(c, str) else (json.dumps(c) if c else "")
-                    if "hit your weekly limit" in txt:
-                        contrib["weekly_hits"].append({"ts": ts, "conv": conv})       # the human-facing weekly cap-hit
-            except Exception:
-                contrib = {k: [] for k in _OVERAGE_EVENT_KEYS}   # a mid-file read error → this file contributes nothing (as before)
-        if use_cache and sig is not None:
-            fresh_cache[path] = {"sig": sig, "contrib": contrib}
-        for k in _OVERAGE_EVENT_KEYS:
-            out[k].extend(contrib.get(k, []))
-    if use_cache:
-        _save_overage_events_cache(fresh_cache)               # only files seen this scan persist → deleted files drop out
+    paths = list(_walk_session_files(_projects_dir(), ".jsonl"))
+    if min_day is None and not os.getenv("SPENDGUARD_TEST_ISOLATED"):
+        contributions = _session_cache_scan("overage", paths, _parse_overage_transcript)
+    else:
+        contributions = (_parse_overage_transcript(path, min_day) for path in paths)
+    for contrib in contributions:
+        for key in _OVERAGE_EVENT_KEYS:
+            out[key].extend(contrib.get(key, []))
     out["weekly_resets"] = sorted(set(out["weekly_resets"]))
     return out
 
+
+
+def _parse_overage_transcript(path, min_day=None, *, offset=0, contribution=None, resumable=False):
+    conv = os.path.basename(path)[:-6]
+    contrib = contribution if contribution is not None else {k: [] for k in _OVERAGE_EVENT_KEYS}
+    complete_offset = offset
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(offset)
+            for raw_line in stream:
+                if not raw_line.endswith(b"\n"):
+                    break
+                complete_offset += len(raw_line)
+                line = raw_line.decode(errors="ignore")
+                if "quotaLimits" not in line and "weekly limit" not in line:
+                    continue                                    # filter before allocating or decoding a record
+                try:
+                    o = json.loads(line)
+                except Exception:
+                    continue
+                ts = o.get("timestamp") or ""
+                if min_day and ts[:10] and ts[:10] < min_day:
+                    continue
+                q = o.get("quotaLimits")
+                if isinstance(q, dict):
+                    rlt = q.get("rateLimitType")
+                    ra = None
+                    if q.get("resetsAt"):
+                        try:
+                            ra = float(q["resetsAt"])
+                        except (TypeError, ValueError):
+                            ra = None
+                    if rlt == "seven_day":
+                        contrib["weekly_hits"].append({"ts": ts, "conv": conv})   # a WEEKLY cap-hit → boundary B
+                        if ra:
+                            contrib["weekly_resets"].append(ra)                    # the provider's reset grid anchor
+                    elif rlt == "five_hour":
+                        contrib["five_hour_hits"].append({"ts": ts, "conv": conv, "resets_at": ra})  # 5h rolling cap-hit → short overage window
+                    if q.get("isUsingOverage") is True:
+                        contrib["overage_direct"].append({"ts": ts, "conv": conv, "resets_at": q.get("resetsAt")})
+                    elif q.get("overageStatus") == "rejected" or q.get("status") == "rejected":
+                        contrib["blocked"].append({"ts": ts, "conv": conv, "reason": q.get("overageDisabledReason"),
+                                                   "rate_limit_type": rlt})
+                m = o.get("message") or {}
+                c = m.get("content")
+                txt = c if isinstance(c, str) else (json.dumps(c) if c else "")
+                if "hit your weekly limit" in txt:
+                    contrib["weekly_hits"].append({"ts": ts, "conv": conv})       # the human-facing weekly cap-hit
+    except (OSError, MemoryError):
+        raise  # Never cache a partially read contribution as complete.
+    return (contrib, complete_offset) if resumable else contrib
 
 def _overage_windows(ev):
     """From the observed provider signals, build the OVERAGE windows [B, R), MERGED, from two sources:
@@ -610,23 +739,20 @@ def overage_tally():
     invoiced month's overflow is billed=0 by _supersede_overflow_for_invoiced_months). GENERAL across lanes —
     anthropic (claude-code), openai (codex), zai, … — by the same provider match the reconciliation uses.
     Read-only, $0. Returns {provider: {invoiced_usd, estimate_usd, total_usd, months_invoiced, months_estimate}}."""
-    import spendguard.manage.admission.admission_accessors as budget
-    led = budget.resolve__ledger()
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_cc_overage_tally_rows
     out = {}
-
-    def _acc(pattern, field, month_field, intent_pred=None, **kw):
-        cols = ("provider", "month", "realtime_usd", "intent") if intent_pred else ("provider", "month", "realtime_usd")
-        for row in led.source_rows(pattern, cols=cols, source_is_like=True, **kw):
-            if intent_pred and not intent_pred(row[3]):
-                continue                                 # not an authoritative overage charge (e.g. a refund) — skip
-            prov, month, rt = row[0], row[1], row[2]
-            d = out.setdefault(prov or "?", {"invoiced_usd": 0.0, "estimate_usd": 0.0,
-                                             "months_invoiced": set(), "months_estimate": set()})
-            d[field] += float(rt or 0.0)
-            d[month_field].add(month)
-
-    _acc("%-invoice", "invoiced_usd", "months_invoiced", intent_pred=_is_authoritative_overage_intent)  # statement truth
-    _acc("%-overflow", "estimate_usd", "months_estimate", only_billed=True)                              # un-invoiced est
+    for row in resolve_read_cc_overage_tally_rows():
+        source, prov, month, intent, amount = row.values
+        if source.endswith("-invoice"):
+            if not _is_authoritative_overage_intent(intent):
+                continue
+            field, month_field = "invoiced_usd", "months_invoiced"
+        else:
+            field, month_field = "estimate_usd", "months_estimate"
+        d = out.setdefault(prov or "?", {"invoiced_usd": 0.0, "estimate_usd": 0.0,
+                                         "months_invoiced": set(), "months_estimate": set()})
+        d[field] += float(amount or 0.0)
+        d[month_field].add(month)
     for d in out.values():
         d["total_usd"] = round(d["invoiced_usd"] + d["estimate_usd"], 2)
         d["invoiced_usd"], d["estimate_usd"] = round(d["invoiced_usd"], 2), round(d["estimate_usd"], 2)
@@ -810,7 +936,7 @@ def attribute_overage(top=12):
                 for conv_id, v in convs.items():
                     real_by_conv[conv_id] = real_by_conv.get(conv_id, 0.0) + realm * (v / tot)
     unattr = sum(real_by_month.values()) - sum(real_by_conv.values())
-    titles = _sidebar_titles()
+    titles = _sidebar_titles() if top and real_by_conv else {}
     print("claude-code overage ATTRIBUTION — real invoice overage distributed to conversations")
     print(f"  real overage ${sum(real_by_month.values()):,.2f} (invoices) → attributed ${sum(real_by_conv.values()):,.2f}"
           + (f"  ·  ${fb_total:,.2f} via est-value share (months with no cap-hit window)" if fb_total > 0.005 else "")
@@ -854,20 +980,8 @@ def measured_compaction_ratio(min_drop=2.0):
     reduction factor is MEASURABLE from the ledger itself — never assumed. Only drops of at least `min_drop`× count
     (a real reset, not turn-to-turn wobble). Returns (k, n_events); (None, 0) when none is observed — so 'compacting
     cuts it ~k×' is only ever shown from measured evidence."""
-    ks = []
-    for _conv_id, seq in _cc_conv_rows().items():          # key unused here (only the seq) — named to not shadow `conv`
-        prev = None
-        for _occ, _model, i, cr, cw in seq:
-            ctx = i + cr + cw
-            if prev and ctx > 0 and prev / ctx >= min_drop:
-                ks.append(prev / ctx)
-            if ctx > 0:
-                prev = ctx
-    if not ks:
-        return None, 0
-    ks.sort()
-    n = len(ks)
-    return (ks[n // 2] if n % 2 else (ks[n // 2 - 1] + ks[n // 2]) / 2.0), n
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_cc_compaction_median
+    return resolve_read_cc_compaction_median(min_drop)
 
 
 def context_trajectory(conv_id):
@@ -875,47 +989,57 @@ def context_trajectory(conv_id):
     model} where context = in_tok + cache_read + cache_write per turn. `current` = the last turn's context (what each
     further turn re-reads); recurring_read_usd_per_turn = last turn's cache_read × the model's cache-read rate — the $
     this open session spends EVERY turn just re-reading its retained context. None where unpriced/empty."""
-    seq = _cc_conv_rows().get(conv_id) or []
-    if not seq:
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_cc_context_trajectory
+    row = resolve_read_cc_context_trajectory(conv_id)
+    if not row["turns"]:
         return {"turns": 0, "current": 0, "max": 0, "mean": 0.0, "recurring_read_usd_per_turn": None, "model": None}
-    ctxs = [i + cr + cw for _o, _m, i, cr, cw in seq]
-    _occ, last_model, _li, last_cr, _lcw = seq[-1]
-    rate = _cache_read_rate(last_model)
-    recur = (last_cr * rate) if rate is not None else None
-    return {"turns": len(seq), "current": ctxs[-1], "max": max(ctxs), "mean": sum(ctxs) / len(ctxs),
-            "recurring_read_usd_per_turn": recur, "model": last_model}
+    rate = _cache_read_rate(row["model"])
+    recur = (row["cache_read"] * rate) if rate is not None else None
+    return {"turns": row["turns"], "current": row["current"], "max": row["maximum"], "mean": row["mean"],
+            "recurring_read_usd_per_turn": recur, "model": row["model"]}
 
 
-def compaction_candidates(min_context=None, min_turns=None, min_day=None):
+def compaction_candidates(min_context=None, min_turns=None, min_day=None, limit=None):
     """Conversations sustaining a large re-read context — the ones expensive to keep OPEN. A conversation qualifies
     when its most-recent `min_turns` turns ALL have context (in+cache_read+cache_write) >= `min_context`. For each:
     current context, mean, recurring re-read $/turn, and (only when k is MEASURED) the $/turn a compaction would save.
     Config: advisor.compaction_context_tokens, advisor.compaction_min_turns. The threshold only PRE-FILTERS which
     sessions to surface; whether the retained context is still worth its cost is an agentic call, not made here.
     Returns (candidates sorted by recurring $/turn desc, (k, k_n), scan-stats {examined, flagged, too_few_turns,
-    below_threshold} — so the scan is transparent and never silently truncates)."""
+    below_threshold, returned}. `limit` bounds the returned list after ranking by recurring cost; flagged counts
+    all qualifying conversations even when the list is shorter. Defaults to the configured ledger row cap."""
     min_context = int(min_context if min_context is not None
                       else config._cfg_get("advisor", "compaction_context_tokens", 100000))
     min_turns = int(min_turns if min_turns is not None
                     else config._cfg_get("advisor", "compaction_min_turns", 5))
     k, k_n = measured_compaction_ratio()
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_cc_compaction_scan
+    result_limit = limit if limit is not None else config.LEDGER_READ_ROW_CAP
+    if result_limit <= 0:
+        raise ValueError("Compaction candidate limit must be positive")
+    page_size = config.LEDGER_READ_ROW_CAP
     out = []
-    examined = short = below = 0                             # every conversation NOT flagged is COUNTED — the scan is
-    for conv_id, seq in _cc_conv_rows(min_day=min_day).items():  # transparent (no silent truncation of the candidate set)
-        examined += 1
-        if len(seq) < min_turns:
-            short += 1
-            continue
-        if any((i + cr + cw) < min_context for _o, _m, i, cr, cw in seq[-min_turns:]):
-            below += 1                                      # not SUSTAINED above the threshold (one big turn ≠ bloat)
-            continue
-        traj = context_trajectory(conv_id)
-        recur = traj["recurring_read_usd_per_turn"]
-        saved = (recur * (1.0 - 1.0 / k)) if (recur is not None and k) else None
-        out.append({"conv_id": conv_id, "turns": traj["turns"], "current": traj["current"], "mean": traj["mean"],
-                    "recurring_read_usd_per_turn": recur, "compact_k": k, "saved_usd_per_turn": saved})
+    for rows, scan in resolve_read_cc_compaction_scan(min_context, min_turns, min_day, page_size):
+        for row in rows:
+            # Eligibility is scoped to min_day; historically trajectory used the whole conversation.
+            if min_day:
+                traj = context_trajectory(row["conv_id"])
+            else:
+                rate = _cache_read_rate(row["model"])
+                recur = row["cache_read"] * rate if rate is not None else None
+                traj = {"turns": row["turns"], "current": row["current"], "mean": row["mean"],
+                        "recurring_read_usd_per_turn": recur}
+            recur = traj["recurring_read_usd_per_turn"]
+            saved = (recur * (1.0 - 1.0 / k)) if (recur is not None and k) else None
+            out.append({"conv_id": row["conv_id"], "turns": traj["turns"], "current": traj["current"],
+                        "mean": traj["mean"], "recurring_read_usd_per_turn": recur, "compact_k": k,
+                        "saved_usd_per_turn": saved})
+        out.sort(key=lambda r: (r["recurring_read_usd_per_turn"] or 0.0), reverse=True)
+        del out[result_limit:]
     out.sort(key=lambda r: (r["recurring_read_usd_per_turn"] or 0.0), reverse=True)
-    return out, (k, k_n), {"examined": examined, "flagged": len(out), "too_few_turns": short, "below_threshold": below}
+    return out, (k, k_n), {"examined": scan["examined"], "flagged": scan["flagged"],
+                           "returned": len(out), "too_few_turns": scan["too_few_turns"],
+                           "below_threshold": scan["below_threshold"]}
 
 
 _RESIDENCY_SOURCES = ("instructions", "tool_result", "conversation")
@@ -1248,18 +1372,18 @@ def context_cmd(conv_id=None, top=10):
                   "the lever is accumulated tool output. WHETHER a given tool result could have been delegated (read "
                   "once in a subagent, not re-read every turn) is an agentic call about the work's shape, not decided here.")
         return 0
-    cands, (k, k_n), stats = compaction_candidates()
+    cands, (k, k_n), stats = compaction_candidates(limit=top)
     ktxt = (f"measured compaction ratio k≈{k:.1f}× (from {k_n} observed context drops)" if k
             else "compaction ratio not yet measured (no context-drop events seen) — savings shown as —")
     thr = int(config._cfg_get("advisor", "compaction_context_tokens", 100000))
     print(f"claude-code context — compaction candidates (re-read context ≥ {thr:,} tok sustained); {ktxt}")
     print(f"  scanned {stats['examined']:,} conversations → {stats['flagged']} candidate(s) "
-          f"({stats['below_threshold']:,} below threshold · {stats['too_few_turns']:,} too few turns)")
+          f"({stats['returned']:,} returned · {stats['below_threshold']:,} below threshold · {stats['too_few_turns']:,} too few turns)")
     if not cands:
         print("  (no open conversation is sustaining a context above the threshold)")
         return 0
     titles = _sidebar_titles()
-    for c in cands[:top]:
+    for c in cands:
         r = c["recurring_read_usd_per_turn"]; s = c["saved_usd_per_turn"]
         rtxt = ("$%.4f/turn" % r) if r is not None else "—"
         stxt = (" → compacting saves ~$%.4f/turn" % s) if s is not None else ""
@@ -1283,20 +1407,26 @@ def _sidebar_titles():
     active one. Best-effort → {} when the store is absent (a non-desktop / headless host) — the caller then falls
     back to the uuid, so a missing store degrades the LABEL, never the numbers."""
     out = {}
-    for p in glob.glob(os.path.join(_sidebar_store_dir(), "**", "local_*.json"), recursive=True):
-        try:
-            with open(p, "r", errors="replace") as f:
-                o = json.load(f)
-        except Exception:
+    paths = list(_walk_session_files(_sidebar_store_dir(), ".json", "local_"))
+    for record in _session_cache_scan("sidebar", paths, _parse_sidebar_session):
+        if not record:
             continue
-        cli = o.get("cliSessionId")
-        title = o.get("title")
-        if not cli or not title:
-            continue
-        la = o.get("lastActivityAt") or 0
-        if cli not in out or la > out[cli][0]:
-            out[cli] = (la, title)
-    return {k: v[1] for k, v in out.items()}
+        cli, title, activity = record
+        if cli not in out or activity > out[cli][0]:
+            out[cli] = (activity, title)
+    return {key: value[1] for key, value in out.items()}
+
+
+def _parse_sidebar_session(path):
+    try:
+        with open(path, "r", errors="replace") as fh:
+            record = json.load(fh)
+    except (OSError, ValueError) as exc:
+        config.warn_once("[spendguard] sidebar session unreadable: %s" % exc)
+        return None
+    if not record.get("cliSessionId") or not record.get("title"):
+        return None
+    return [record["cliSessionId"], record["title"], record.get("lastActivityAt") or 0]
 
 
 def _conv_label(conv_id, titles, width=34):

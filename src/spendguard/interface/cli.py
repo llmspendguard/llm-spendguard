@@ -170,11 +170,19 @@ def reap_orphaned_warm_servers_cli(argv):
                                   ("scanned", "orphans", "reaped", "cross_uid_skipped", "errors")},
                "unreadable": unreadable_sample, "unreadable_count": unreadable_count,
                "unreadable_truncated": unreadable_count > len(unreadable_sample)}
+    candidates = report.get("candidates", [])
+    payload["candidates"] = candidates
+    payload["sections"] = report.get("sections", [])
+    payload["verdict_counts"] = {verdict: sum(item["verdict"] == verdict for item in candidates)
+                                 for verdict in ("LIVE", "LEAKED", "UNDETERMINED")}
+    payload["killed"] = [item["root_pid"] for item in candidates if item["killed"]]
     if args.json or args.bounded_log:
         rendered = json.dumps(payload, sort_keys=True)
         if args.bounded_log:
             from ..fleet import append_bounded_fleet_log_record
-            append_bounded_fleet_log_record(args.bounded_log, rendered)
+            audit_payload = {key: payload[key] for key in
+                             ("mode", "lane_filter", "verdict_counts", "killed", "errors", "sections")}
+            append_bounded_fleet_log_record(args.bounded_log, json.dumps(audit_payload, sort_keys=True))
         else:
             print(rendered)
     else:
@@ -187,6 +195,8 @@ def reap_orphaned_warm_servers_cli(argv):
                   f"{lane_report['orphan_servers']} provably-dead orphan(s)")
             for owner in lane_report["owners"]:
                 print(f"    owner {owner['owner_pid']}: {owner['state']}; {owner['servers']} server(s)")
+        for candidate in candidates:
+            print("  MCP " + json.dumps(candidate, sort_keys=True))
         action_label = "reaped" if args.execute else "would reap"
         print(f"  {action_label}: {len(report['reaped'] if args.execute else report['orphans'])}; "
               f"errors: {len(report['errors'])}; unreadable: {unreadable_count}")
@@ -552,7 +562,12 @@ def cli_core_deploy(rest, cmd, argv):
                 return 1
         from .. import fleet as _fleet
         try:
-            for _job in _fleet.install_periodic_launchd_fleet_jobs():
+            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+            authority = HostSchedulerAuthority()
+            if sys.platform == "darwin":
+                from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
+                install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
+            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority):
                 _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
                 print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
         except Exception as _job_error:
@@ -611,9 +626,11 @@ def cli_core_deploy(rest, cmd, argv):
         _host_install_failures = []
         if _refresh_deployments:
             from ..setup import install_hook as _install_host_gate
+            from ..platform.host_scheduler_boundary import require_host_installation_consistency
             for _escape in _host_install_audit["escapes"]:
                 _interpreter = _escape["python_executable"]
                 try:
+                    require_host_installation_consistency(sys.executable)
                     if _install_host_gate(user=True, python=_interpreter) != 0:
                         _host_install_failures.append({"python_executable": _interpreter,
                                                        "error": "install-hook did not establish enforcement"})
@@ -870,6 +887,11 @@ def cli_core_dispatch(rest, cmd, argv):
             print(_json.dumps(st, indent=2, default=str))
             return 0
         print("manage_all (universal admission): %s" % ("ON" if st.get("manage_all") else "OFF"))
+        admission = st.get("admission") or {}
+        print("shared admission:")
+        for pool, details in admission.items():
+            import json as _json
+            print("  %s: %s" % (pool, _json.dumps(details, sort_keys=True, default=str)))
         gov = st.get("governor") or {}
         print("governor — %d active key(s):" % len(gov))
         for k, b in gov.items():
@@ -1201,9 +1223,12 @@ def cli_core_version(rest, cmd, argv):
         _s = _rel.served_sha()
         _tag = (f" ({_s['describe']})" + ("  [dirty]" if _s.get("dirty") else "")) if _s else ""
         print(f"llm-spendguard {__version__}{_tag}")
-        if _rel.stale_vs_green():                      # this process is behind the deployed green commit
+        _relation = _rel.green_ancestry_relation()
+        if _relation in ("behind", "ahead", "diverged"):
             _g = _rel.green_pointer() or {}
-            print(f"  ⚠ STALE vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
+            _label = {"behind": "STALE", "ahead": "undeployed / ahead of green",
+                      "diverged": "diverged from green"}[_relation]
+            print(f"  ⚠ {_label} vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
                   "MCP servers roll onto it on their next request. `spendguard release` for detail.")
         return 0
 

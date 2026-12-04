@@ -68,10 +68,32 @@ def test_codex_warm_and_cold_spawns_inherit_lease_marker():
         captured_environment.update(kwargs["env"])
         return child
 
+    from spendguard.manage.token_operations import process_group_reaper
+
     with patch.object(codex_exec, "_codex_stdio_reap_policy", return_value=([], set())), \
-            patch.object(codex_exec.subprocess, "Popen", side_effect=capture_spawn), \
+            patch.object(codex_exec, "_reap_captured_codex_stdio"), \
+            patch.object(process_group_reaper, "spawn_recorded_lane_process", side_effect=capture_spawn), \
             patch("psutil.Process", side_effect=RuntimeError("offline process fixture")):
         codex_exec._run_cold_codex_with_reaper(
             [os.devnull], REENTRANCY_TEST_TIMEOUT_S, {}, os.curdir)
 
     assert captured_environment[config.CODEX_LEASE_ACTIVE_ENV] == REENTRANCY_TEST_MARKER_VALUE
+
+
+def run_codex_reentrancy_divert_cases():
+    import tempfile
+    from pytest import MonkeyPatch
+
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_nested_codex_lease_diverts_to_tracked_cold_exec_without_pool_lease(monkeypatch)
+    print("PASS: test_nested_codex_lease_diverts_to_tracked_cold_exec_without_pool_lease")
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_unmarked_codex_request_keeps_normal_warm_pool_path(monkeypatch)
+    print("PASS: test_unmarked_codex_request_keeps_normal_warm_pool_path")
+    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+        test_codex_warm_and_cold_spawns_inherit_lease_marker()
+    print("PASS: test_codex_warm_and_cold_spawns_inherit_lease_marker")
+
+
+if __name__ == "__main__":
+    run_codex_reentrancy_divert_cases()

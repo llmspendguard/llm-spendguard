@@ -37,7 +37,7 @@ class ZCodeAgenticExecutorContractTests(unittest.TestCase):
             with (patch.dict(os.environ, keys),
                   patch.object(lane_subprocess_env, "refuse_isolated_cli_launch"),
                   patch.object(zcode_exec, "_bin", return_value=executable),
-                  patch.object(zcode_exec.subprocess, "run", side_effect=capture_zcode_subprocess),
+                  patch.object(zcode_exec, "run_owned_lane_subprocess", side_effect=capture_zcode_subprocess),
                   patch.object(config, "lane_exec_env", wraps=config.lane_exec_env) as plan_environment):
                 result = zcode_exec.run_prompt("offline fixture", agentic=True, cwd=directory)
             self.assertIsNone(result["error"])

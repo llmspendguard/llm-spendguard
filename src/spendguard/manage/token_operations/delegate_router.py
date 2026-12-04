@@ -572,8 +572,11 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
                               saved_usd=max(0, (avoided or 0) - actual_api),
                               basis="delegate", why=classification["why"])
         guard.record_saving("delegate", max(0, (avoided or 0) - actual_api))
-    est_value_basis = ("lane-measured tokens" if classification["kind"] == "oneshot"
-                       else "token estimate (warm daemon); reconcile plan value via `spendguard codex sync`")
+    if classification["kind"] == "oneshot":
+        est_value_basis = "lane-measured tokens"
+    else:
+        path = "cold execution" if execution.get("transport") else "warm daemon" if execution.get("turn") else "execution path unknown"
+        est_value_basis = f"token estimate ({path}); reconcile plan value via `spendguard codex sync`"
     receipt = {"plan": estimate["plan"], "model": estimate["model"], "real_api_usd": actual_api,
                "subscription_usd": DELEGATE_INCREMENTAL_SUBSCRIPTION_USD,
                "est_value_usd": actual_value, "saved_overage_usd": avoided,
@@ -672,7 +675,9 @@ def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
     source_root = os.fspath(Path(__file__).resolve().parents[3])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (source_root, environment.get("PYTHONPATH"))))
     with paths["stderr"].open("ab") as diagnostics:
-        worker = subprocess.Popen([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
+        from .process_group_reaper import spawn_recorded_lane_process
+        worker = spawn_recorded_lane_process([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
+                                  lane=DELEGATE_WORKER_MODULE,
                                   env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
                                   stderr=diagnostics, start_new_session=True, close_fds=True)
     execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)
@@ -832,6 +837,7 @@ def delegate_cli(argv=None):
     if release_warning:
         print(release_warning, file=diagnostic_stream)
     files = [p for p in (args.files or "").split(",") if p]
+    classification = {}
     if args.yes and not args.estimate:
         classification = classify_task(args.task, files=files, provider=args.provider)
         if classification.get("kind") == "agentic":
@@ -845,7 +851,7 @@ def delegate_cli(argv=None):
     else:
         result = delegate_task(args.task, files=files, intent=args.intent, provider=args.provider,
                                execute=False, timeout=args.timeout, cwd=args.cwd, warm=args.warm)
-    classification = result.get("classification") or {}
+    classification = result.get("classification") or classification
     estimate = result.get("estimate") or {}
     if result["status"] != "executed":
         print(f"classification: {classification.get('kind', 'error')}"

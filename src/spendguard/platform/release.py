@@ -33,6 +33,7 @@ from .. import config
 # The green pointer lives in the state home (SPENDGUARD_HOME), beside the ledger and caches — resolved live so a
 # test's isolated home is honoured. NOT cached at import: the home can be set after this module loads.
 POINTER_NAME = "current_release.json"
+GIT_PROBE_TIMEOUT_SECONDS = 3
 
 
 def pointer_path():
@@ -50,7 +51,7 @@ def _git_src(*args):
     timeout). Never raises — a version probe must not break a caller."""
     try:
         p = subprocess.run(["git", "-C", str(_src_root()), *args],
-                           capture_output=True, text=True, timeout=3)
+                           capture_output=True, text=True, timeout=GIT_PROBE_TIMEOUT_SECONDS)
     except Exception:
         return None
     if p.returncode != 0:
@@ -102,15 +103,35 @@ def green_pointer():
         return None
 
 
-def stale_vs_green():
-    """Is THIS process behind the green pointer? True only when both SHAs are known AND differ — a newer green
-    commit has been deployed than the one this process is running. Unknown either way (no pointer, no git) →
-    False, so a server never respawns on a signal it cannot establish."""
+def green_ancestry_relation():
+    """Return the served commit's mechanical ancestry relation to green, or unknown on git failure."""
     g = green_pointer()
     s = served_sha()
-    if not g or not s:
-        return False
-    return g.get("sha") != s.get("sha")
+    served = (s or {}).get("sha")
+    green = (g or {}).get("sha")
+    if not served or not green:
+        return "unknown"
+    if served == green:
+        return "aligned"
+    def ancestor_result(ancestor, descendant):
+        try:
+            result = subprocess.run(["git", "-C", str(_src_root()), "merge-base", "--is-ancestor",
+                                     ancestor, descendant], capture_output=True,
+                                    timeout=GIT_PROBE_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result.returncode if result.returncode in (0, 1) else None
+
+    behind = ancestor_result(served, green)
+    ahead = ancestor_result(green, served)
+    if behind is None or ahead is None:
+        return "unknown"
+    return "behind" if behind == 0 else "ahead" if ahead == 0 else "diverged"
+
+
+def stale_vs_green():
+    """True only when the served commit is an ancestor of a newer green commit."""
+    return green_ancestry_relation() == "behind"
 
 
 class SourceFreshnessVerdict(TypedDict):

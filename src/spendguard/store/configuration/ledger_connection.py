@@ -98,7 +98,8 @@ def validate_isolated_sqlite_open_path(database):
         if (root_value := os.environ.get(environment_key))
     )
     allowed_roots = live_allowed_roots + (
-        (ISOLATED_SQLITE_IMPORT_HOME_ROOT,) if ISOLATED_SQLITE_IMPORT_HOME_ROOT is not None else ()
+        (ISOLATED_SQLITE_IMPORT_HOME_ROOT.expanduser().resolve(),)
+        if ISOLATED_SQLITE_IMPORT_HOME_ROOT is not None else ()
     )
     if any(database_path == allowed_root or allowed_root in database_path.parents for allowed_root in allowed_roots):
         return

@@ -52,6 +52,17 @@ def _fake_git(*args):
 
 
 release._git_src = _fake_git
+_real_release_subprocess_run = release.subprocess.run
+
+
+def _fake_release_ancestry_run(command, **kwargs):
+    if "--is-ancestor" in command:
+        ancestor, descendant = command[-2:]
+        return subprocess.CompletedProcess(command, 0 if (ancestor, descendant) == ("a" * 40, "b" * 40) else 1)
+    return _real_release_subprocess_run(command, **kwargs)
+
+
+release.subprocess.run = _fake_release_ancestry_run
 
 
 def _fake_editable_install_kind():
@@ -148,6 +159,7 @@ record_script_check(fails, "stale_vs_green() is False when the served version is
 record_script_check(fails, "release_status note says version unknown, server keeps running", "unknown" in release.release_status()["note"])
 
 print("\n-- the tag release cannot publish without exact-commit green CI proof --")
+release.subprocess.run = _real_release_subprocess_run
 repository_root = pathlib.Path(__file__).resolve().parents[1]
 release_workflow_path = repository_root / ".github" / "workflows" / "release.yml"
 release_workflow = yaml.safe_load(release_workflow_path.read_text())

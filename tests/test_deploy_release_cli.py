@@ -13,6 +13,7 @@ import os
 import pathlib
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-deploycli-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -202,7 +203,12 @@ def _fail_stale_discovered_escape(apply):
 
 _setup.install_hook = _register_discovered_escape
 fleet.verify_and_refresh_registered_interpreters = _fail_stale_discovered_escape
-rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart"])
+refused_rc, refused_out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart"])
+record_script_check(fails, "deploy refuses foreign-home automatic host gate installation",
+                    refused_rc == 1 and "non-canonical spendguard home" in refused_out
+                    and str(_escaped_python.resolve()) not in {row["python_executable"] for row in fleet.registered_interpreters()})
+with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"):
+    rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart"])
 registered_after_deploy = {row["python_executable"] for row in fleet.registered_interpreters()}
 record_script_check(fails, "deploy registers a structurally discovered host escape before registered-interpreter verification",
    str(_escaped_python.resolve()) in registered_after_deploy

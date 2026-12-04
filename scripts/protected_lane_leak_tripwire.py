@@ -20,6 +20,13 @@ LEAK_EXIT = 1
 INCONCLUSIVE_EXIT = 2
 PROBE_FAILED_EXIT = 3
 DEFAULT_MIN_OTHER_CALLS = 1
+RELIABILITY_SWEEP_CALL_CEILING_PER_WINDOW = 2
+DECLARED_METERED_PROBES = {
+    "spendguard:reliability-sweep": {
+        "reason": "Deliberate metered-provider reachability pings from health",
+        "call_ceiling_per_window": RELIABILITY_SWEEP_CALL_CEILING_PER_WINDOW,
+    },
+}
 HOURS_PER_DAY = Decimal("24")
 ZERO_DOLLARS = Decimal("0")
 API_EXECUTORS = (None, "", "api")
@@ -67,6 +74,23 @@ def protected_billing_groups(rows, protected_executor: str, protected_provider: 
     return metered_rows, plan_rows, other_call_count
 
 
+
+def separate_declared_metered_probes(metered_rows):
+    declared, undeclared = [], []
+    for row in metered_rows:
+        (declared if row["intent"] in DECLARED_METERED_PROBES else undeclared).append(row)
+    counts = defaultdict(int)
+    for row in declared:
+        counts[row["intent"]] += 1
+    exceeded = any(count > DECLARED_METERED_PROBES[intent]["call_ceiling_per_window"]
+                   for intent, count in counts.items())
+    for intent, count in sorted(counts.items()):
+        declaration = DECLARED_METERED_PROBES[intent]
+        print(f"DECLARED PROBE intent={intent!r}, calls={count}, "
+              f"ceiling={declaration['call_ceiling_per_window']} per window, "
+              f"reason={declaration['reason']}")
+    return declared, undeclared, exceeded
+
 def summarized_protected_rows(rows):
     grouped = defaultdict(lambda: {"in_tok": 0, "num_calls": 0, "last_ts": None})
     for row in rows:
@@ -107,8 +131,10 @@ def run_protected_lane_probe(arguments: argparse.Namespace) -> int:
     rows = read_ledger_sql(request, path=arguments.ledger_path)
     metered_rows, plan_rows, other_call_count = protected_billing_groups(
         rows, arguments.protect_executor, arguments.protect_provider)
+    _declared, undeclared, exceeded = separate_declared_metered_probes(metered_rows)
     if metered_rows or plan_rows:
         print_leak_report(metered_rows, plan_rows, arguments.hours)
+    if undeclared or exceeded or plan_rows:
         return LEAK_EXIT
     if other_call_count < arguments.min_other_calls:
         print(f"INCONCLUSIVE: only {other_call_count} other-lane calls in the last {arguments.hours:g} h "

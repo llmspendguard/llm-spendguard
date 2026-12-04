@@ -32,6 +32,7 @@ from contextlib import closing
 
 from .. import config
 from spendguard.platform import platform_accessors
+from . import host_scheduler_boundary as host_scheduler
 
 _registered_pid = None                               # successful once-per-process register() guard, fork-safe by PID
 _consumer_deregister_hook_pid = None
@@ -51,6 +52,14 @@ LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL = "com.spendguard.lane-leak-tripwire"
 LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S = 60 * 60
 LANE_LEAK_TRIPWIRE_LOG_BASENAME = "lane-leak-tripwire.log"
 LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG = "--bounded-log"
+LEAK_CACHE_REFRESH_LAUNCHD_LABEL = "com.spendguard.leak-cache-refresh"
+LEAK_CACHE_REFRESH_LOG_BASENAME = "leak-cache-refresh.log"
+# Two opportunities per stale window, leaving time to recover from one failed pull.
+LEAK_CACHE_REFRESH_INTERVAL_S = config.LEAK_CACHE_STALE_AFTER_SECONDS // 2
+LEAK_CACHE_REFRESH_COMMAND = (
+    "from spendguard.analyze.reconciliation.ledger_sync import run_periodic_leak_cache_refresh; "
+    "run_periodic_leak_cache_refresh()"
+)
 FLEET_SECONDS_PER_HOUR = 60 * 60
 FLEET_LOG_MAX_BYTES = 5 * 1024 * 1024
 FLEET_LOG_KEEP = 1
@@ -117,7 +126,11 @@ def periodic_launchd_job_registry():
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
     lane_leak_log_path = config.HOME / LANE_LEAK_TRIPWIRE_LOG_BASENAME
-    return ({"Label": ORPHAN_REAP_LAUNCHD_LABEL,
+    return ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
+             "ProgramArguments": [sys.executable, "-c", LEAK_CACHE_REFRESH_COMMAND],
+             "RunAtLoad": True, "StartInterval": LEAK_CACHE_REFRESH_INTERVAL_S,
+             "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
+            {"Label": ORPHAN_REAP_LAUNCHD_LABEL,
              "ProgramArguments": [str(spendguard_binary), *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS,
                                   ORPHAN_REAP_BOUNDED_LOG_FLAG, str(orphan_log_path)],
              "RunAtLoad": True, "StartInterval": ORPHAN_REAP_LAUNCHD_INTERVAL_S,
@@ -159,27 +172,31 @@ def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BY
         stream.write(encoded)
 
 
-def install_periodic_launchd_fleet_jobs():
+def install_periodic_launchd_fleet_jobs(*, authority=None):
     """Idempotently install and kickstart every registered periodic fleet job on macOS."""
     if sys.platform != "darwin" or os.environ.get(FLEET_TEST_ISOLATION_ENV):
         return []
-    launchd_directory = pathlib.Path.home().joinpath(*FLEET_LAUNCHD_DIRECTORY_PARTS)
-    launchd_directory.mkdir(parents=True, exist_ok=True)
+    host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
     config.HOME.mkdir(parents=True, exist_ok=True)
     domain = "gui/%d" % os.getuid()
     installed = []
     for document in periodic_launchd_job_registry():
-        path = launchd_directory / (document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
+        path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
         encoded = plistlib.dumps(document)
         try:
             current = path.read_bytes()
         except FileNotFoundError:
             current = None
         if current != encoded:
-            path.write_bytes(encoded)
+            host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=sys.executable)
+            if host_scheduler.host_scheduler_redirect() is not None:
+                installed.append({"label": document["Label"], "path": str(path),
+                                  "bootstrap_rc": None, "kickstart_rc": None,
+                                  "error": "scheduler execution refused: redirect is active"})
+                continue
             if current is not None:
                 # launchd retains the loaded definition after a plist changes; bootstrap alone cannot update it.
-                subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, document["Label"])],
+                host_scheduler.run_host_scheduler_command("launchctl", "bootout", "%s/%s" % (domain, document["Label"]),
                                capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         clean_report = None
         if document["Label"] == QUEUE_MANAGE_LAUNCHD_LABEL and current is None:
@@ -189,9 +206,9 @@ def install_periodic_launchd_fleet_jobs():
                 installed.append({"label": document["Label"], "path": str(path),
                                   "clean_only": clean_report, "install_skipped": True})
                 continue
-        bootstrap = subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True,
+        bootstrap = host_scheduler.run_host_scheduler_command("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True,
                                    timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
-        kickstart = subprocess.run(["launchctl", "kickstart", "%s/%s" % (domain, document["Label"])],
+        kickstart = host_scheduler.run_host_scheduler_command("launchctl", "kickstart", "%s/%s" % (domain, document["Label"]),
                                    capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         installed.append({"label": document["Label"], "path": str(path),
                           "bootstrap_rc": bootstrap.returncode, "kickstart_rc": kickstart.returncode,
@@ -457,6 +474,12 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
     __version__, so staleness is read off the real loaded code, not a start-time guess. Supervision is caller-declared;
     no command-line or process inspection is used to infer it. ``label`` remains a legacy storage alias only."""
     global _consumer_deregister_hook_pid, _registered_pid
+    if supervision_mode not in (None, SUPERVISION_LAUNCHD):
+        return
+    try:
+        served_identity = (platform_accessors.resolve_served_sha() or {}) if _registered_pid != os.getpid() else {}
+    except Exception:
+        return
     _consumer_registration_lock.acquire()
     try:
         current_pid = os.getpid()
@@ -478,7 +501,7 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
                 consumer_gate_enforcing = not gate.resolve__disabled() and gate.resolve__enforcement_armed()
             except Exception:
                 consumer_gate_enforcing = False
-            s = platform_accessors.resolve_served_sha() or {}
+            s = served_identity
             now = _fleet_iso()
             try:
                 try:
@@ -780,8 +803,8 @@ def _consumer_install_state(python_executable, repo_root, source_version,
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "install probe failed").strip())
     details = json.loads(result.stdout)
-    module_path = pathlib.Path(details["module_path"])
-    source_root = repo_root / "src"
+    module_path = pathlib.Path(details["module_path"]).resolve()
+    source_root = (repo_root / "src").resolve()
     if not details.get("distribution_present", True):
         details["state"] = (
             "pathinjected_managed" if module_path.is_relative_to(source_root)

@@ -20,7 +20,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "the model you're about to use \u2014 shows the delta vs the recommendation"
+        "literal": "the model you're about to use — shows the delta vs the recommendation"
       }
     },
     "evidence": "src/spendguard/advise.py:272"
@@ -35,7 +35,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "replay the advisor as of this date (YYYY-MM-DD) \u2014 backtest"
+        "literal": "replay the advisor as of this date (YYYY-MM-DD) — backtest"
       }
     },
     "evidence": "src/spendguard/advise.py:273"
@@ -251,7 +251,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "comma-separated reasoning ladder to sweep PER model, e.g. 'minimal,low,medium,high' \u2014 finds the cheapest (model, effort) that holds quality. Omitted \u2192 one arm per model at its default effort."
+        "literal": "comma-separated reasoning ladder to sweep PER model, e.g. 'minimal,low,medium,high' — finds the cheapest (model, effort) that holds quality. Omitted → one arm per model at its default effort."
       }
     },
     "evidence": "src/spendguard/analyze/measurement/bakeoff.py:383"
@@ -338,7 +338,7 @@
         "expression": "float"
       },
       "help": {
-        "literal": "DETERMINISM: run each arm as a measurement at this temperature (e.g. 0) \u2014 one deterministic pass per arm instead of n replicates. FORCES the metered API (a $0 lane has no temperature channel). Omit to run at production settings on the $0 lane."
+        "literal": "DETERMINISM: run each arm as a measurement at this temperature (e.g. 0) — one deterministic pass per arm instead of n replicates. FORCES the metered API (a $0 lane has no temperature channel). Omit to run at production settings on the $0 lane."
       }
     },
     "evidence": "src/spendguard/analyze/measurement/bakeoff.py:391"
@@ -888,7 +888,7 @@
         "literal": true
       },
       "help": {
-        "literal": "cheap\u2192strong, comma-separated (e.g. gpt-5-nano,gpt-5-mini,gpt-5.5)"
+        "literal": "cheap→strong, comma-separated (e.g. gpt-5-nano,gpt-5-mini,gpt-5.5)"
       }
     },
     "evidence": "src/spendguard/cascade.py:98"
@@ -1525,7 +1525,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "who is registering these (e.g. warden) \u2014 recorded so doctor attributes them"
+        "literal": "who is registering these (e.g. warden) — recorded so doctor attributes them"
       }
     },
     "evidence": "src/spendguard/interface/cli.py:1455"
@@ -1557,11 +1557,11 @@
       "--id"
     ],
     "attributes": {
-      "required": {
-        "literal": true
-      },
       "type": {
         "expression": "int"
+      },
+      "help": {
+        "literal": "Show one queue row by ID; omit for aggregate admission and queue state."
       }
     },
     "evidence": "src/spendguard/interface/cli.py:1018"
@@ -1627,7 +1627,7 @@
         "literal": "store_true"
       },
       "help": {
-        "literal": "ACCOUNT-level view: provider truth is account-wide; on a shared account each org's statement residual includes its siblings \u2014 this view shows the account axis whole"
+        "literal": "ACCOUNT-level view: provider truth is account-wide; on a shared account each org's statement residual includes its siblings — this view shows the account axis whole"
       }
     },
     "evidence": "src/spendguard/close.py:86"
@@ -2176,7 +2176,7 @@
         "literal": null
       },
       "help": {
-        "literal": "use only this many of the vendors (the first N) \u2014 you pick the panel size"
+        "literal": "use only this many of the vendors (the first N) — you pick the panel size"
       }
     },
     "evidence": "src/spendguard/interface/crossllm.py:425"
@@ -2931,7 +2931,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "activity/intent \u2014 adds the LEARNED estimate from your history (spendguard calibrate) next to this naive projection"
+        "literal": "activity/intent — adds the LEARNED estimate from your history (spendguard calibrate) next to this naive projection"
       }
     },
     "evidence": "src/spendguard/estimate.py:124"
@@ -3036,7 +3036,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "judge tier: embed | rubric | custom:<module.fn> (your own callable (ref,out)->0..1 \u2014 wrap promptfoo assertions or any domain check). For PROSE outputs: a caged semantic equivalence tier (embed=embedding cosine, rubric=LLM judge) \u2014 costs extra, meta-capped"
+        "literal": "judge tier: embed | rubric | custom:<module.fn> (your own callable (ref,out)->0..1 — wrap promptfoo assertions or any domain check). For PROSE outputs: a caged semantic equivalence tier (embed=embedding cosine, rubric=LLM judge) — costs extra, meta-capped"
       }
     },
     "evidence": "src/spendguard/analyze/measurement/experiment.py:422"
@@ -3132,7 +3132,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "where to write kept outputs (jsonl) \u2014 realtime mode"
+        "literal": "where to write kept outputs (jsonl) — realtime mode"
       }
     },
     "evidence": "src/spendguard/analyze/measurement/experiment.py:443"
@@ -3612,7 +3612,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "tasks .jsonl \u2014 each line {\"custom_id\": <id>, \"content\": <user text>}; spendguard builds the per-model request envelope (RECOMMENDED \u2014 the caller never hand-rolls a body, so a model-wrong param like max_tokens-vs-max_completion_tokens can't reach the API)"
+        "literal": "tasks .jsonl — each line {\"custom_id\": <id>, \"content\": <user text>}; spendguard builds the per-model request envelope (RECOMMENDED — the caller never hand-rolls a body, so a model-wrong param like max_tokens-vs-max_completion_tokens can't reach the API)"
       }
     },
     "evidence": "src/spendguard/openai_batch_cli.py:29"
@@ -3627,7 +3627,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "a PRE-BUILT request .jsonl (legacy \u2014 you own each body's per-model params)"
+        "literal": "a PRE-BUILT request .jsonl (legacy — you own each body's per-model params)"
       }
     },
     "evidence": "src/spendguard/openai_batch_cli.py:32"
@@ -3786,7 +3786,7 @@
         "literal": null
       },
       "help": {
-        "literal": "tag this batch's spend with a job-type intent (e.g. symgrep-block-index) \u2014 else it attributes to '(none)', exactly like an untagged realtime call"
+        "literal": "tag this batch's spend with a job-type intent (e.g. symgrep-block-index) — else it attributes to '(none)', exactly like an untagged realtime call"
       }
     },
     "evidence": "src/spendguard/openai_batch_cli.py:44"
@@ -3975,7 +3975,7 @@
         "literal": "store_true"
       },
       "help": {
-        "literal": "agentically judge batching candidates (packable job items vs latency-sensitive interactive) and emit `batch_savings` \u2014 SPENDS a small meta-caged call per candidate"
+        "literal": "agentically judge batching candidates (packable job items vs latency-sensitive interactive) and emit `batch_savings` — SPENDS a small meta-caged call per candidate"
       }
     },
     "evidence": "src/spendguard/analyze/measurement/prompts.py:246"
@@ -4385,7 +4385,7 @@
         "literal": "+"
       },
       "help": {
-        "literal": "intent:n[:urgent|deferrable] \u2014 e.g. loinc-map:5000 triage:50:urgent"
+        "literal": "intent:n[:urgent|deferrable] — e.g. loinc-map:5000 triage:50:urgent"
       }
     },
     "evidence": "src/spendguard/route_horizon.py:273"
@@ -4820,7 +4820,7 @@
         "literal": "store_true"
       },
       "help": {
-        "literal": "gate the per-USER site of the target python (covers `python3 \u2026` from anywhere for that interpreter \u2014 the system-python bypass)"
+        "literal": "gate the per-USER site of the target python (covers `python3 …` from anywhere for that interpreter — the system-python bypass)"
       }
     },
     "evidence": "src/spendguard/setup.py:886"
@@ -4835,7 +4835,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "target interpreter for --user (default: current python). Use the system python you want to gate, e.g. /opt/homebrew/bin/python3 \u2014 writes a path-injecting usercustomize, NO pip, so it works on PEP668-managed pythons"
+        "literal": "target interpreter for --user (default: current python). Use the system python you want to gate, e.g. /opt/homebrew/bin/python3 — writes a path-injecting usercustomize, NO pip, so it works on PEP668-managed pythons"
       }
     },
     "evidence": "src/spendguard/setup.py:888"
@@ -5081,7 +5081,7 @@
     ],
     "attributes": {
       "help": {
-        "literal": "parse each reply's OUTCOME as the text after this marker (e.g. 'DECISION:') \u2014 scores stability on the decision label, not incidental wording"
+        "literal": "parse each reply's OUTCOME as the text after this marker (e.g. 'DECISION:') — scores stability on the decision label, not incidental wording"
       }
     },
     "evidence": "src/spendguard/analyze/measurement/stability.py:108"
@@ -5222,7 +5222,7 @@
         "literal": null
       },
       "help": {
-        "literal": "budget_usd \u2014 estimate-first cap; REQUIRED to --execute"
+        "literal": "budget_usd — estimate-first cap; REQUIRED to --execute"
       }
     },
     "evidence": "src/spendguard/whole_job.py:493"

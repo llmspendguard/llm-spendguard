@@ -3,7 +3,7 @@ be TOLD what activates it (init + doctor print this; `spendguard lanes --probe` 
 rule under test: a macOS keychain item alone reads 'unknown', never 'ok' — it can belong to the desktop app
 while the CLI is logged out (the live 2026-07-16 lesson). Offline: CLIs + auth artifacts stubbed.
 """
-import os, sys, tempfile
+import os, sys, tempfile, threading
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-lanes-")
@@ -37,9 +37,9 @@ print("-- grok reasoning effort: lane default and explicit pins reach the CLI --
 UNSUPPORTED_GROK_OUTPUT_TOKEN_REQUEST = 123
 grok_commands = []
 real_grok_bin = grok_exec._bin
-real_grok_subprocess_run = grok_exec.subprocess.run
+real_grok_subprocess_run = grok_exec.run_owned_lane_subprocess
 grok_exec._bin = lambda: "/fake/grok"
-grok_exec.subprocess.run = lambda command, **kwargs: (
+grok_exec.run_owned_lane_subprocess = lambda command, **kwargs: (
     grok_commands.append(command) or type("R", (), {"returncode": 0, "stdout": "ok\n", "stderr": ""})()
 )
 # subprocess.run is stubbed above, so no real CLI launches here; lift the suite's offline guard ONLY around these
@@ -50,7 +50,7 @@ with patch.dict(os.environ):
     default_grok_result = grok_exec.run_prompt("prompt", max_tokens=UNSUPPORTED_GROK_OUTPUT_TOKEN_REQUEST)
     high_grok_result = grok_exec.run_prompt("prompt", reasoning="high")
 grok_exec._bin = real_grok_bin
-grok_exec.subprocess.run = real_grok_subprocess_run
+grok_exec.run_owned_lane_subprocess = real_grok_subprocess_run
 grok_quirk = lane_registry.reasoning_quirk("grok")
 record_script_check(fails, "grok omitted effort uses the lane's low default",
    grok_commands[0][grok_commands[0].index(grok_exec.GROK_REASONING_FLAG):][:2]
@@ -140,7 +140,16 @@ antigravity_exec.run_prompt = lambda p, system=None, model=None, timeout=None: {
 zai_exec.run_prompt = lambda p, system=None, model=None, timeout=None: {"text": "OK", "in_tok": 3, "out_tok": 1, "latency": 0.4, "error": None}
 kimi_exec.run_prompt = lambda p, system=None, model=None, timeout=None, reasoning=None, max_tokens=None: {"text": "OK", "in_tok": 4, "out_tok": 1, "latency": 0.5, "error": None}
 grok_exec.run_prompt = lambda p, system=None, model=None, timeout=None, reasoning=None, max_tokens=None: {"text": "OK", "in_tok": 4, "out_tok": 1, "latency": 0.5, "error": None}
+probe_record_threads = []
+original_record_probe = lanes._record_probe
+def _record_probe_with_thread_evidence(lane, ok):
+    probe_record_threads.append(threading.get_ident())
+    original_record_probe(lane, ok)
+lanes._record_probe = _record_probe_with_thread_evidence
 res = {r["lane"]: r for r in lanes.probe()}
+lanes._record_probe = original_record_probe
+record_script_check(fails, "probe evidence writes are serialized by the caller",
+   bool(probe_record_threads) and all(t == threading.get_ident() for t in probe_record_threads))
 record_script_check(fails, "live lane reports ok", res["claude-code"]["ok"] and res["claude-code"]["text"] == "OK")
 record_script_check(fails, "probe pins an explicit cheap tier (immune to a stale CLI default model)",
    probe_seen["claude_model"] == "haiku")
