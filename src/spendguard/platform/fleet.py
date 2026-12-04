@@ -82,6 +82,7 @@ FLEET_RETIREMENT_TABLE = "fleet_retirement_audit"
 # retain the complete evidence indefinitely in the audit table.
 FLEET_RETIRED_GONE_REASON = "process identity gone"
 FLEET_RETIRED_INTERPRETER_REASON = "interpreter or environment missing"
+FLEET_CONSUMER_PSUTIL_VERSION_INDEX = 9
 CONSUMER_ROLE_COLUMN = "role"
 CONSUMER_GATE_ENFORCING_COLUMN = "gate_enforcing"
 CONSUMER_ROLE_UNSPECIFIED = "unspecified"
@@ -354,16 +355,24 @@ def enforcing_interpreter_registration_status():
 
 
 def _fleet_interpreter_path_is_missing(entry):
-    """Only a missing path proves absence; permission and I/O failures propagate."""
+    """Prove absence only while the recorded environment's parent is reachable."""
+    root = pathlib.Path(entry["venv_root"])
+    try:
+        root.stat()
+    except FileNotFoundError:
+        try:
+            root.parent.stat()
+        except OSError:
+            return False
+        return True
     try:
         pathlib.Path(entry["python_executable"]).stat()
-        pathlib.Path(entry["venv_root"]).stat()
     except FileNotFoundError:
         return True
     return False
 
 
-def registered_interpreters(repo_root=None):
+def registered_interpreters(repo_root=None, retire=False):
     """Persistent deployment inventory, optionally scoped by recorded venv path containment.
 
     Registrations store the venv root, not an owning repository. An external/shared venv's
@@ -383,7 +392,7 @@ def registered_interpreters(repo_root=None):
             missing.append(entry)
         else:
             active.append(entry)
-    if missing:
+    if missing and retire:
         with closing(_fleet_db()) as connection:
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -401,7 +410,7 @@ def registered_interpreters(repo_root=None):
                                             entry["python_executable"], FLEET_RETIRED_INTERPRETER_REASON, current_entry)
                     connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
                                        (entry["python_executable"],))
-    inventory = active
+    inventory = active if retire else inventory
     if repo_root is None:
         return inventory
     resolved_repo_root = pathlib.Path(repo_root).expanduser().resolve()
@@ -680,7 +689,7 @@ def running_consumers(prune=True):
                     for pid, create_time, evidence in gone:
                         current = c.execute("SELECT pid_create_time,pid_psutil_version FROM consumers WHERE pid=?",
                                             (pid,)).fetchone()
-                        if (current is None or current != (create_time, evidence[9]) or
+                        if (current is None or current != (create_time, evidence[FLEET_CONSUMER_PSUTIL_VERSION_INDEX]) or
                                 _classify_fleet_pid_identity(pid, *current) != _FLEET_PID_GONE):
                             continue
                         _audit_fleet_retirement(c, CONSUMER_TABLE_NAME, pid, FLEET_RETIRED_GONE_REASON, evidence)

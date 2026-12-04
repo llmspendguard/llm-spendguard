@@ -1,12 +1,15 @@
 """Record-backed user-site convergence preserves every unrelated byte."""
 import csv
 import json
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
+from unittest import mock
 
 from spendguard.platform.distribution_user_site import (
     probe_distribution_user_site, quarantine_distribution_user_artifacts,
-    recorded_distribution_user_artifacts,
+    recorded_distribution_user_artifacts, lock_distribution_user_site_processes,
 )
 
 
@@ -47,6 +50,41 @@ def verify_distribution_user_site_convergence():
         for path in artifacts:
             assert not path.exists()
             assert (quarantine / path.relative_to(site)).exists()
+        # A failed move must not leave a partially retired installation behind.
+        from spendguard.platform import distribution_user_site as user_site
+        first = site / 'rollback-first'
+        second = site / 'rollback-second'
+        first.write_text('first')
+        second.write_text('second')
+        real_move = user_site.shutil.move
+        def fail_second_move(source, destination):
+            if str(source) == str(second):
+                raise OSError('injected move failure')
+            return real_move(source, destination)
+        with mock.patch.object(user_site.shutil, 'move', side_effect=fail_second_move):
+            try:
+                quarantine_distribution_user_artifacts(site, [first, second], root / 'quarantine')
+            except OSError:
+                pass
+            else:
+                raise AssertionError('injected failure was ignored')
+        assert first.read_text() == 'first' and second.read_text() == 'second'
+        # The lock is visible across process boundaries, including path aliases.
+        alias = root / 'site-alias'
+        alias.symlink_to(site, target_is_directory=True)
+        lock_root = root / 'locks'
+        child = """import fcntl,hashlib,pathlib,sys
+site,root=sys.argv[1:]
+key=hashlib.sha256(str(pathlib.Path(site).resolve()).encode()).hexdigest()
+with (pathlib.Path(root)/('user-site-'+key+'.lock')).open('a') as handle:
+ try: fcntl.flock(handle.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+ except BlockingIOError: sys.exit(1)
+"""
+        with lock_distribution_user_site_processes(site, lock_root):
+            locked = subprocess.run([sys.executable, '-c', child, str(alias), str(lock_root)], check=False)
+            assert locked.returncode != 0
+        unlocked = subprocess.run([sys.executable, '-c', child, str(alias), str(lock_root)], check=False)
+        assert unlocked.returncode == 0
         stdlib = root / 'stdlib'
         stdlib.mkdir()
         (stdlib / 'EXTERNALLY-MANAGED').touch()

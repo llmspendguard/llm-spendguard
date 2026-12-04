@@ -102,3 +102,19 @@ def serialize_ledger_descriptor_setup(deadline_at):
         yield
     finally:
         _ledger_descriptor_capture_lock.release()
+
+
+def try_acquire_ledger_descriptor_setup():
+    """Attempt finalizer admission without ever blocking cyclic GC."""
+    return _ledger_descriptor_capture_lock.acquire(blocking=False)
+
+
+def release_ledger_descriptor_setup():
+    """Release capture admission acquired by the finalizer."""
+    _ledger_descriptor_capture_lock.release()
+
+
+def count_bound_ledger_connections():
+    """Count all currently tracked owners for admission-accounting checks."""
+    with _ledger_descriptor_owner_lock:
+        return len(_ledger_descriptor_owners)

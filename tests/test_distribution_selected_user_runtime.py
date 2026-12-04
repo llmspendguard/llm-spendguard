@@ -12,10 +12,11 @@ import sys
 import sysconfig
 import tempfile
 import zipfile
+from unittest import mock
 
 import spendguard
 from spendguard import setup
-from spendguard.platform import distribution_user_site
+from spendguard.platform import distribution, distribution_user_site
 
 SELECTED_RUNTIME_FIXTURE_POST_RELEASE = 1
 SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S = 60
@@ -101,7 +102,41 @@ def verify_selected_runtime_real_base_startup():
                 str(interpreter), SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
             assert paths['externally_managed'] is True
             assert distribution_user_site.install_selected_distribution_user_hook(
-                str(interpreter), wheel, version, runtime_root, setup._install_hook_source_path) == 0
+                str(interpreter), wheel, version, runtime_root, setup._install_hook_source_path, SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S) == 0
+            # Exercise the real apply rollback after an editable install fails.
+            site = Path(paths['site'])
+            site.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(wheel) as archive:
+                archive.extractall(site)
+            assert setup._install_hook_source_path(str(site), user=True, python=str(interpreter), install_pkg=False) == 0
+            target = {'sha': 'fixture', 'version': version, 'green_version': version, 'checkout': str(root)}
+            inventory = {'interpreters': [{'python': str(interpreter), 'kind': 'framework-python'}], 'gaps': []}
+            audit = {'consumers': [], 'pruned_at_depth': []}
+            with mock.patch.object(distribution, 'resolve_distribution_target', return_value=target), \
+                 mock.patch.object(distribution, 'distribution_policy', return_value={
+                     'probe_timeout_s': SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S,
+                     'install_timeout_s': SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S}), \
+                 mock.patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit), \
+                 mock.patch.object(distribution.setup, 'discover_distribution_interpreters', return_value=inventory), \
+                 mock.patch.object(distribution, 'inspect_distribution_install', return_value={}), \
+                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
+                 mock.patch.object(distribution, 'attest_distribution_api_consumers', return_value=[]), \
+                 mock.patch.object(distribution, 'attest_distribution_daemons', return_value=[]), \
+                 mock.patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host')), \
+                 mock.patch.object(distribution, 'prepare_distribution_checkout', return_value=root), \
+                 mock.patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel), \
+                 mock.patch.object(distribution.fleet, '_refresh_editable_install', side_effect=RuntimeError('injected install failure')), \
+                 mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
+                 mock.patch.object(distribution, 'distribution_config_value', return_value=str(root / 'state')), \
+                 mock.patch.object(distribution_user_site, 'probe_distribution_user_site', return_value={
+                     'site': str(site), 'externally_managed': False}):
+                result = distribution.distribute_fleet(settings={})
+            row = next((row for row in result['surfaces'] if row['surface'] == str(interpreter)), result)
+            restored = subprocess.run([str(interpreter), '-c', 'import spendguard; spendguard.require()'],
+                                      env=environment, capture_output=True, text=True,
+                                      timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
+            assert restored.returncode == 0, restored.stderr
+            assert 'prior installation restored' in row.get('straggler_reason', ''), row
         finally:
             os.environ.clear()
             os.environ.update(old_environment)
@@ -111,7 +146,7 @@ def verify_selected_runtime_real_base_startup():
         report = json.loads(completed.stdout)
         assert report['armed'] is True
         assert report['version'] == version, report
-        assert Path(report['file']).is_relative_to(runtime), report
+        assert Path(report['file']).is_relative_to(site), report
     print('selected distribution user runtime: PASS (real externally-managed startup; RECORD tamper refused)')
 
 

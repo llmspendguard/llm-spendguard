@@ -130,6 +130,15 @@ def enforce_mcp_descriptor_headroom(fraction):
 def report_mcp_owned_ledger_descriptors(ledger_path):
     """Report descriptors proven to have been opened by managed connections."""
     from spendguard.store.configuration.ledger_descriptor_ownership import list_bound_ledger_descriptors
+    from spendguard.store.configuration import ledger_connection
+    from spendguard.store.configuration.ledger_descriptor_ownership import count_bound_ledger_connections
+    # Provenance is meaningful only while every owner is a counted live handle
+    # and the configured admission ceiling has not been exceeded.
+    owners = count_bound_ledger_connections()
+    generation = ledger_connection._LEDGER_ADMISSION
+    with generation.lock:
+        if owners != generation.live_count or owners > ledger_connection.ledger_connection_limit():
+            return None
     return list_bound_ledger_descriptors(ledger_path)
 
 

@@ -1,5 +1,7 @@
 """Exercise verify-only distribution through the actual module entry point."""
 import json
+import hashlib
+import sqlite3
 import os
 from pathlib import Path
 import subprocess
@@ -27,11 +29,23 @@ def exercise_distribution_cli_state_snapshot(state_exists):
         state = home / "state"
         if state_exists:
             state.mkdir()
-        original_entries = set(home.rglob("*"))
         environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(state),
                            PYTHONPATH=str(CLI_READONLY_SOURCE), PYTHONDONTWRITEBYTECODE="1",
                            SPENDGUARD_NO_AUTOINSTALL="1", SPENDGUARD_TEST_ISOLATED="1",
                            SPENDGUARD_TEST_CLI_OFFLINE="1")
+        if state_exists:
+            initialize = subprocess.run(
+                [str(python), "-B", "-c", "from spendguard.platform import fleet; fleet._fleet_db().close()"],
+                env=environment, capture_output=True, text=True, check=False)
+            assert initialize.returncode == 0, initialize.stderr
+            with sqlite3.connect(state / "fleet.db") as connection:
+                missing_root = home / "removed-venv"
+                connection.execute(
+                    "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                    (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture"))
+        original_entries = set(home.rglob("*"))
+        original_contents = {path: hashlib.sha256(path.read_bytes()).digest()
+                             for path in original_entries if path.is_file()}
         result = subprocess.run([str(python), *CLI_READONLY_ARGUMENTS], env=environment,
                                 capture_output=True, text=True, check=False)
         assert result.returncode == 1, (result.stdout, result.stderr)
@@ -40,10 +54,12 @@ def exercise_distribution_cli_state_snapshot(state_exists):
         assert report["check"] is True and report["exit_code"] == 1, report
         assert report["summary"]["unreviewed"], report
         assert set(home.rglob("*")) == original_entries, list(home.rglob("*"))
+        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in original_contents} == original_contents
         imported = subprocess.run([str(python), *CLI_READONLY_IMPORT_ARGUMENTS], env=environment,
                                   capture_output=True, text=True, check=False)
         assert imported.returncode == 0, (imported.stdout, imported.stderr)
         assert set(home.rglob("*")) == original_entries, list(home.rglob("*"))
+        assert {path: hashlib.sha256(path.read_bytes()).digest() for path in original_contents} == original_contents
 
 
 def test_distribution_check_cli_entry_is_zero_mutation():

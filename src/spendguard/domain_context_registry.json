@@ -50,7 +50,8 @@
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
         "store.configuration.provider_key_env_registry",
-        "store.configuration.codex_mcp_configuration"
+        "store.configuration.codex_mcp_configuration",
+        "store.configuration.ledger_descriptor_ownership"
       ],
       "published_names": [
         "ConfigurationReadError",
@@ -759,7 +760,8 @@
         "platform.remote",
         "platform.offline_python_build",
         "platform.launchd_labels",
-        "platform.host_scheduler_boundary"
+        "platform.host_scheduler_boundary",
+        "platform.distribution_user_site"
       ],
       "published_names": [
         "RECLAIM_DEFAULT_CACHE_DIRECTORIES",

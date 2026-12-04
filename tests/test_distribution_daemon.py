@@ -160,8 +160,11 @@ def exercise_distribution_handoff_identity():
     new_pid = old_pid + 1
     consumer = {"pid": old_pid, "pid_create_time": DAEMON_FIXTURE_CREATED,
                 "supervision_ref": daemon.MCP_HTTP_LAUNCHD_LABEL}
-    service = {"label_used": daemon.MCP_HTTP_LAUNCHD_LABEL, "listener_pid": new_pid}
-    with patch.object(daemon.fleet, "_classify_fleet_pid_identity", return_value=daemon.fleet._FLEET_PID_GONE), \
+    service = {"label_used": daemon.MCP_HTTP_LAUNCHD_LABEL, "listener_pid": new_pid,
+               "listener_create_time": DAEMON_FIXTURE_CREATED}
+    with patch.object(daemon.fleet, "_classify_fleet_pid_identity",
+                      side_effect=lambda pid, created, version: (daemon.fleet._FLEET_PID_GONE if pid == old_pid
+                                                                 else daemon.fleet._FLEET_PID_VERIFIED_LIVE)), \
          patch.object(daemon, "inspect_live_mcp_service", return_value=service):
         assert daemon.verify_distribution_mcp_handoff(consumer, new_pid, DAEMON_FIXTURE_ENDPOINT, {})
         service["listener_pid"] = old_pid
@@ -207,7 +210,7 @@ def exercise_distribution_daemon_enumeration():
                                                   settings={"mcp_endpoint": DAEMON_FIXTURE_ENDPOINT})
         assert len(rows) == 2
         stdio = next(row for row in rows if row["surface"] == f"mcp-process:{DAEMON_FIXTURE_PID}")
-        assert stdio["kind"] == "declared-non-probeable" and stdio["straggler_reason"] is None
+        assert stdio["kind"] == "attestation" and stdio["straggler_reason"]
         assert stdio["healthy"] is None and stdio["on_version"] is None
         assert next(row for row in rows if row is not stdio)["straggler_reason"]
         assert {row["surface"] for row in rows} == {f"mcp-process:{DAEMON_FIXTURE_PID}", DAEMON_FIXTURE_ENDPOINT}
@@ -381,6 +384,7 @@ def exercise_live_mcp_unowned_service_finding():
     responses = [SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\n", returncode=0, stderr=""),
                  SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\t0\t{label}\n", returncode=0, stderr="")]
     with patch.object(daemon.subprocess, "run", side_effect=responses), \
+         patch.object(daemon.psutil, "Process", return_value=SimpleNamespace(create_time=lambda: DAEMON_FIXTURE_CREATED)), \
          patch.object(daemon.fleet, "running_consumers", return_value=[]):
         finding = daemon.inspect_live_mcp_service({"mcp_endpoint": f"http://fixture.invalid:{port}/mcp"})
     assert finding["label_used"] == label and finding["package_owned"] is False

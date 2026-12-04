@@ -60,3 +60,21 @@ def exercise_distribution_complete_summary_outputs():
 
 if __name__ == "__main__":
     exercise_distribution_complete_summary_outputs()
+
+
+def exercise_stdio_registry_staleness():
+    from spendguard import distribution_daemon as daemon
+
+    target = {"sha": SUMMARY_COMPLETENESS_TARGET["sha"]}
+    consumer = {"pid": 1, "supervision_ref": daemon.MCP_STDIO_LAUNCHD_LABEL,
+                "served_sha": "obsolete-fixture-sha", "stale": True}
+    with patch.object(daemon.fleet, "running_consumers", return_value=[consumer]), \
+         patch.object(daemon, "prove_distribution_mcp_daemon", return_value={"straggler_reason": None}):
+        rows = daemon.attest_distribution_daemons(target, check=True, settings={})
+        assert rows[0]["straggler_reason"]
+        consumer.update(served_sha=None, stale=None)
+        rows = daemon.attest_distribution_daemons(target, check=True, settings={})
+        assert rows[0]["kind"] == "attestation" and rows[0]["straggler_reason"]
+
+
+exercise_stdio_registry_staleness()

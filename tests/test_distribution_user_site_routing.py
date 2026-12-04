@@ -6,7 +6,7 @@ from unittest import mock
 from spendguard.platform import distribution
 
 
-def verify_distribution_base_python_routing(externally_managed=True):
+def verify_distribution_base_python_routing(externally_managed=True, fail_install=False):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         site = root / 'site'
@@ -35,27 +35,33 @@ def verify_distribution_base_python_routing(externally_managed=True):
              mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
              mock.patch.object(distribution, 'distribution_user_site', create=True) as user_site, \
              mock.patch.object(distribution, 'distribution_config_value', return_value=str(root / 'quarantine')):
+            user_site.lock_distribution_user_site_processes.return_value = __import__('contextlib').nullcontext()
             user_site.probe_distribution_user_site.return_value = plan
             user_site.recorded_distribution_user_artifacts.return_value = [stale]
             dry = distribution.distribute_fleet(dry_run=True, settings={})
             row = next(row for row in dry['surfaces'] if row['surface'] == python)
             assert row['action_taken'] == ('would-arm-user-hook-no-pip' if externally_managed else 'would-reinstall-editable'), row
             assert row['quarantine_plan'] == [str(stale)]
-            assert row['arm_plan'] == str(site / 'usercustomize.py')
+            assert row['arm_plan'] == str(site.resolve() / 'usercustomize.py')
             user_site.quarantine_distribution_user_artifacts.assert_not_called()
             arm.assert_not_called()
             assert stale.read_text() == 'old'
+            if fail_install:
+                pip.side_effect = RuntimeError('injected install failure')
             distribution.distribute_fleet(settings={})
+            if fail_install:
+                user_site.restore_quarantined_distribution_user_artifacts.assert_called_once()
             user_site.quarantine_distribution_user_artifacts.assert_called_once()
             if externally_managed:
                 arm.assert_not_called()
                 user_site.install_selected_distribution_user_hook.assert_called_once_with(
                     python, root / 'selected.whl', target['version'], str(root / 'quarantine'),
-                    distribution.setup._install_hook_source_path)
+                    distribution.setup._install_hook_source_path, 5)
                 pip.assert_not_called()
             else:
                 user_site.install_selected_distribution_user_hook.assert_not_called()
-                arm.assert_called_once_with(user=True, python=python, install_pkg=False)
+                if not fail_install:
+                    arm.assert_called_once_with(user=True, python=python, install_pkg=False)
                 pip.assert_called_once()
     print('distribution base-python routing: PASS')
 
@@ -63,3 +69,4 @@ def verify_distribution_base_python_routing(externally_managed=True):
 if __name__ == '__main__':
     import sys
     verify_distribution_base_python_routing(externally_managed='--stacked' not in sys.argv)
+    verify_distribution_base_python_routing(externally_managed=False, fail_install=True)

@@ -112,8 +112,8 @@ def inspect_live_mcp_service(settings=None):
         label = registered[0] if registered else labels[0]
         owned = label == MCP_HTTP_LAUNCHD_LABEL
         return {"label_used": label, "package_owned": owned, "listener_present": True, "listener_pid": pid,
-                "reason": "package-owned MCP service" if owned else "installed MCP service is not package-owned"}
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                "listener_create_time": psutil.Process(pid).create_time(), "reason": "package-owned MCP service" if owned else "installed MCP service is not package-owned"}
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, psutil.Error) as exc:
         return {"label_used": None, "package_owned": None, "reason": f"MCP service ownership unproven: {exc}"}
 
 
@@ -187,7 +187,10 @@ def verify_distribution_mcp_handoff(consumer, pid, endpoint, settings):
     if old_identity != fleet._FLEET_PID_GONE:
         return False
     service = inspect_live_mcp_service({**settings, "mcp_endpoint": endpoint})
-    return service.get("label_used") == label and service.get("listener_pid") == pid
+    return (service.get("label_used") == label and service.get("listener_pid") == pid
+            and fleet._classify_fleet_pid_identity(pid, service.get("listener_create_time"),
+                                                   consumer.get("pid_psutil_version"))
+            == fleet._FLEET_PID_VERIFIED_LIVE)
 
 
 def prove_distribution_mcp_daemon(consumer, target, settings):
@@ -210,8 +213,8 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
         replaced = bool(pid and consumer.get("pid") is not None and pid != consumer["pid"])
         if not pid or (replaced and not verify_distribution_mcp_handoff(consumer, pid, endpoint, settings)):
             raise ValueError("live MCP responder PID does not match enumerated daemon")
-        created = psutil.Process(pid).create_time() if replaced else consumer.get("pid_create_time")
-        identity = fleet._classify_fleet_pid_identity(pid, created, consumer.get("pid_psutil_version"))
+        identity = (fleet._FLEET_PID_VERIFIED_LIVE if replaced else fleet._classify_fleet_pid_identity(
+            pid, consumer.get("pid_create_time"), consumer.get("pid_psutil_version")))
         if identity != fleet._FLEET_PID_VERIFIED_LIVE:
             raise ValueError("daemon process identity cannot be proven")
         expected_version = target.get("version")
@@ -273,10 +276,18 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
         # Its declared transport must remain visible without claiming a live proof.
         if (not consumer.get("endpoint") and
                 consumer.get("supervision_ref") == MCP_STDIO_LAUNCHD_LABEL):
+            served_sha = consumer.get("served_sha")
+            stale = consumer.get("stale")
+            if served_sha and target.get("sha"):
+                stale = served_sha != target["sha"]
+            reason = ("stdio consumer serves stale code" if stale is True else
+                      "stdio consumer staleness is unknown" if stale is None else None)
             rows.append({"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),
-                         "kind": "declared-non-probeable", "on_version": None, "healthy": None,
-                         "fd_ok": None, "action_taken": "none", "straggler_reason": None,
-                         "evidence": {"transport": "stdio", "reason": "client-owned transport has no independent endpoint"}})
+                         "kind": "attestation" if stale is None else "declared-non-probeable",
+                         "on_version": None, "healthy": None,
+                         "fd_ok": None, "action_taken": "none", "straggler_reason": reason,
+                         "evidence": {"transport": "stdio", "served_sha": served_sha, "stale": stale,
+                                      "reason": "client-owned transport has no independent endpoint"}})
             continue
         action = "none"
         restart_evidence = None

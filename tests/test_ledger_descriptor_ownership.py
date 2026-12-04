@@ -1,7 +1,16 @@
 """Real SQLite opens must supply connection-bound MCP descriptor evidence."""
 import os
 import tempfile
+import threading
+import sys
+
+if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="descriptor-ownership-")
+    os.execv(sys.executable, [sys.executable, *sys.argv])
 from pathlib import Path
+
+os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp())
 from unittest.mock import patch
 
 from spendguard import config, mcp_fd_lifecycle
@@ -9,6 +18,7 @@ from spendguard.store.configuration import ledger_descriptor_ownership as owners
 from spendguard.store.configuration import ledger_connection as connection_source
 
 OWNERSHIP_PROBE_TABLE = "descriptor_provenance"
+OWNERSHIP_EVENT_TIMEOUT_S = 5
 
 
 def verify_real_ledger_descriptor_provenance():
@@ -64,6 +74,43 @@ def verify_descriptor_close_serializes_with_open_capture():
     print("[OK] explicit close and destructor cannot race descriptor capture")
 
 
+def verify_finalizer_does_not_wait_for_capture():
+    with tempfile.TemporaryDirectory() as directory:
+        ledger = Path(directory) / Path(config.db_path()).name
+        connection = config.open_ledger_connection(ledger)
+        finished = threading.Event()
+
+        def finalize_under_admission():
+            with connection_source._LEDGER_ADMISSION.lock:
+                connection.__del__()
+                finished.set()
+
+        with ownership.serialize_ledger_descriptor_setup(None):
+            worker = threading.Thread(target=finalize_under_admission, daemon=True)
+            worker.start()
+            assert finished.wait(OWNERSHIP_EVENT_TIMEOUT_S), "finalizer blocked on capture"
+        worker.join()
+    print("[OK] finalizer defers capture without holding admission")
+
+
+def verify_maintenance_ownership_and_ceiling():
+    with tempfile.TemporaryDirectory() as directory:
+        ledger = Path(directory) / Path(config.db_path()).name
+        pooled = config.open_ledger_connection(ledger)
+        maintenance = config.open_ledger_maintenance_connection(ledger)
+        try:
+            observed = ownership.snapshot_ledger_family_descriptors(ledger)
+            assert set(mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger)) == observed
+            with patch.object(connection_source, "ledger_connection_limit", return_value=1):
+                assert mcp_fd_lifecycle.report_mcp_owned_ledger_descriptors(ledger) is None
+        finally:
+            maintenance.close()
+            pooled.close()
+    print("[OK] maintenance handles are bound and excess owners fail closed")
+
+
 if __name__ == "__main__":
     verify_real_ledger_descriptor_provenance()
     verify_descriptor_close_serializes_with_open_capture()
+    verify_finalizer_does_not_wait_for_capture()
+    verify_maintenance_ownership_and_ceiling()

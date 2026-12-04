@@ -70,6 +70,8 @@ DISTRIBUTION_SNAPSHOT_MISSING_ENTRY_SENTINEL = "missing-after-walk"
 DISTRIBUTION_SNAPSHOT_NONREGULAR_ENTRY_SENTINEL = "nonregular-entry"
 DISTRIBUTION_SNAPSHOT_LOGGER = logging.getLogger(__name__)
 DISTRIBUTION_PROBE_BASE_LOCK = threading.Lock()
+DISTRIBUTION_USER_SITE_LOCKS = {}
+DISTRIBUTION_USER_SITE_LOCKS_GUARD = threading.Lock()
 DISTRIBUTION_PROBE_HOME_HASH_LENGTH = 16
 DISTRIBUTION_PROBE_OWNER_PID_KEY = "owner_pid"
 DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY = "owner_create_time"
@@ -821,6 +823,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
+        fleet.registered_interpreters(retire=True)
     rows = []
     target = None
     audit_pruning = []
@@ -908,6 +911,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 continue
             try:
                 paths = distribution_user_site.probe_distribution_user_site(python, policy["probe_timeout_s"])
+                paths["site"] = str(Path(paths["site"]).resolve())
+                with DISTRIBUTION_USER_SITE_LOCKS_GUARD:
+                    DISTRIBUTION_USER_SITE_LOCKS.setdefault(paths["site"], threading.Lock())
                 paths["artifacts"] = distribution_user_site.recorded_distribution_user_artifacts(paths["site"])
                 user_site_plans[python] = paths
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -959,31 +965,51 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 live_probe = None
                 if error:
                     return action, error, live_probe
-                try:
-                    user_plan = user_site_plans.get(python)
-                    if user_plan:
-                        distribution_user_site.quarantine_distribution_user_artifacts(
-                            Path(user_plan["site"]), user_plan["artifacts"],
-                            distribution_config_value("user_site_quarantine_root"))
-                    live_probe = probe_distribution_interpreter(python, policy)
-                    if user_plan and user_plan["externally_managed"]:
-                        action = "user-hook-no-pip"
-                    elif not (user_plan and user_plan["artifacts"]) and distribution_interpreter_on_target(live_probe, target):
-                        action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
-                    else:
-                        fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
-                        action = "editable-reinstalled"
-                    if user_plan and user_plan["externally_managed"]:
-                        hook_code = distribution_user_site.install_selected_distribution_user_hook(
-                            python, selected_wheel, target["version"],
-                            distribution_config_value("user_site_runtime_root"), setup._install_hook_source_path)
-                    else:
-                        hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
-                                     else setup.install_hook(user=True, python=python, install_pkg=False))
-                    if hook_code:
-                        error = f"gate arm exited {hook_code}"
-                except Exception as exc:
-                    error = f"convergence failed: {exc}"
+                user_plan = user_site_plans.get(python)
+                lock = DISTRIBUTION_USER_SITE_LOCKS[user_plan["site"]] if user_plan else contextlib.nullcontext()
+                process_lock = (distribution_user_site.lock_distribution_user_site_processes(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                    if user_plan else contextlib.nullcontext())
+                with lock, process_lock:
+                    quarantine = None
+                    try:
+                        if user_plan:
+                            # Validate and stage the selected runtime before removing the old installation.
+                            distribution_user_site.prepare_selected_distribution_user_runtime(
+                                selected_wheel, target["version"], distribution_config_value(
+                                    distribution_user_site.USER_SITE_RUNTIME_SETTING))
+                            artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
+                            quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
+                                Path(user_plan["site"]), artifacts, distribution_config_value(
+                                    distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                        live_probe = probe_distribution_interpreter(python, policy)
+                        if user_plan and user_plan["externally_managed"]:
+                            action = "user-hook-no-pip"
+                        elif not (user_plan and artifacts) and distribution_interpreter_on_target(live_probe, target):
+                            action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
+                        else:
+                            fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
+                            action = "editable-reinstalled"
+                        if user_plan and user_plan["externally_managed"]:
+                            hook_code = distribution_user_site.install_selected_distribution_user_hook(
+                                python, selected_wheel, target["version"], distribution_config_value(
+                                    distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
+                                policy["probe_timeout_s"])
+                        else:
+                            hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
+                                         else setup.install_hook(user=True, python=python, install_pkg=False))
+                        if hook_code:
+                            raise RuntimeError(f"gate arm exited {hook_code}")
+                    except Exception as exc:
+                        if quarantine:
+                            try:
+                                distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+                            except Exception as restore_exc:
+                                error = f"convergence failed: {exc}; restoration failed: {restore_exc}"
+                            else:
+                                error = f"convergence failed: {exc}; prior installation restored"
+                        else:
+                            error = f"convergence failed: {exc}"
                 return action, error, live_probe
 
             worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
