@@ -69,6 +69,8 @@ SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
+           "Restorable audit and artifacts retired from interpreter user sites."),
           ("probe_cache_dirname", "distribution-probe-cache", "str",
            "Spendguard-home directory containing the content-addressed probe base snapshot."),
           ("probe_cache_root", str(Path(tempfile.gettempdir()) / "spendguard-distribution-probe-cache"), "str",

@@ -6,6 +6,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 - Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
 - Guard manifest probes against startup-hook inventory pollution and assert the expected retirement count in summary coverage.
+- Plan and quarantine RECORD-owned user-site artifacts before convergence; route externally managed base interpreters through the user hook without pip.
+
+- Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
 
 ## [0.16.46] — 2026-12-04
 

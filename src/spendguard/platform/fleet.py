@@ -908,6 +908,7 @@ def consumer_install_drift():
     from spendguard.platform.manifest import MANIFEST_DISTRIBUTION_NAME
     from .. import pricing
     repo_root = pathlib.Path(__file__).resolve().parents[3]
+    checkout_available = (repo_root / "pyproject.toml").is_file()
     drift = []
     try:
         with closing(_fleet_db()) as connection:
@@ -923,15 +924,16 @@ def consumer_install_drift():
             if not _consumer_install_is_verified_fresh(details, __version__, pricing.PRICING_VERIFIED):
                 if details["state"] == "editable_shadowed_by_egg_info":
                     remediation = "remove stale in-tree metadata: %s" % details.get("selected_metadata_path")
-                elif details["state"] == "noneditable_pinned":
+                elif details["state"] == "noneditable_pinned" or not checkout_available:
                     remediation = f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}"
                 else:
                     remediation = f"{python_executable} -m pip install -e {repo_root}"
                 drift.append({"venv": venv, **details,
                               "remediation": remediation})
         except Exception as exc:
-            drift.append({"venv": venv, "error": str(exc),
-                          "remediation": f"{python_executable} -m pip install -e {repo_root}"})
+            remediation = (f"{python_executable} -m pip install -e {repo_root}" if checkout_available
+                           else f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}")
+            drift.append({"venv": venv, "error": str(exc), "remediation": remediation})
     return drift
 
 

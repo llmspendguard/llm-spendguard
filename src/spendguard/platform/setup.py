@@ -16,6 +16,19 @@ from .. import config, config_schema
 # comment about it. --uninstall then deleted a hook we never created, and the install path treated it as
 # ours to overwrite. A distinctive marker we emit ourselves is the only honest test of authorship, and
 # deleting someone else's interpreter hook is not something they can recover from here.
+_LEGACY_SITECUSTOMIZE_BODY = '''# Auto-installs the spendguard cost gate for every process in this venv (the `spendguard` package).
+# Kill switches checked HERE first, before the import, so disabling works even if the package is broken:
+#   GATE_DISABLE=1 (per-run)  OR  `spendguard off` (persistent flag).  Nuclear option: delete this file.
+import os, sys
+from pathlib import Path
+_home = os.environ.get("SPENDGUARD_HOME") or str(Path.home() / ".spendguard")
+if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_home, "disabled")):
+    try:
+        import spendguard
+        spendguard.install()
+    except Exception as _e:  # never let the gate break a process
+        sys.stderr.write(f"[sitecustomize] spendguard not installed: {_e}\\n")
+'''
 _PTH_NAME = "spendguard_gate_hook.pth"
 _SITECUSTOMIZE_HOOK_NAME = "sitecustomize.py"
 _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
@@ -37,6 +50,7 @@ _NO_BUILD_ISOLATION_OPTION = "--no-build-isolation"
 _PIP_NO_INDEX_ENVIRONMENT_VARIABLE = "PIP_NO_INDEX"
 _PIP_FALSE_ENVIRONMENT_VALUES = frozenset(("", "0", "false", "no", "off"))
 _SETUPTOOLS_DISTRIBUTION_NAME = "setuptools"
+_CONSUMER_PIP_TIMEOUT_ATTEMPTS = 2
 _SETUPTOOLS_VERSION_PROBE = (
     "import importlib.metadata as m;"
     "import setuptools;"
@@ -107,6 +121,19 @@ def _consumer_editable_install_command(python_executable, repo_root, timeout, en
             _PEP517_EDITABLE_INSTALL_OPTION, *isolation_options, *_EDITABLE_INSTALL_OPTIONS]
 
 
+def run_consumer_pip_with_timeout_retry(command, timeout):
+    """Retry a timed-out pip process once; name exhaustion as retryable."""
+    import subprocess
+    for attempt in range(_CONSUMER_PIP_TIMEOUT_ATTEMPTS):
+        try:
+            return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if attempt + 1 == _CONSUMER_PIP_TIMEOUT_ATTEMPTS:
+                raise RuntimeError(
+                    f"pip install timeout: retryable after {_CONSUMER_PIP_TIMEOUT_ATTEMPTS} "
+                    f"attempts of {timeout} seconds each") from exc
+
+
 def refresh_consumer_editable_package(python_executable, repo_root, timeout):
     """Install this checkout into a consumer interpreter; shared by install-hook and fleet promotion."""
     import subprocess
@@ -119,7 +146,7 @@ def refresh_consumer_editable_package(python_executable, repo_root, timeout):
                 python_executable, _declared_setuptools_build_requirement(repo_root), timeout))):
         ensure_python_build_backend(repo_root, python_executable=python_executable, timeout=timeout)
     install_command = _consumer_editable_install_command(python_executable, repo_root, timeout)
-    result = subprocess.run(install_command, capture_output=True, text=True, timeout=timeout)
+    result = run_consumer_pip_with_timeout_retry(install_command, timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "pip install failed").strip())
     metadata_probe = subprocess.run([str(python_executable), "-c", _EDITABLE_METADATA_PROBE],
@@ -137,9 +164,8 @@ def consumer_wheel_install_command(python_executable, wheel_cache, version):
 
 def refresh_consumer_wheel_package(python_executable, wheel_cache, version, timeout):
     """Install one cached wheel without consulting an index."""
-    import subprocess
     command = consumer_wheel_install_command(python_executable, wheel_cache, version)
-    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    result = run_consumer_pip_with_timeout_retry(command, timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "pip wheel install failed").strip())
 
@@ -760,6 +786,7 @@ def gate_pth_hidden_diagnosis(target, timeout=10):
 def _startup_gate_active(target, timeout=10):
     """True only when startup itself loaded spendguard's existing public install path (no probe-side import)."""
     import subprocess
+    import sys
     import tempfile
     code = ("import sys;"
             "m=sys.modules.get('spendguard');"
@@ -771,8 +798,16 @@ def _startup_gate_active(target, timeout=10):
             probe_environment[_SPENDGUARD_HOME_ENVIRONMENT_VARIABLE] = probe_home
             r = subprocess.run([target, "-c", code], capture_output=True, text=True,
                                check=True, timeout=timeout, env=probe_environment)
-        return r.stdout.strip() == "1"
-    except Exception:
+        active = r.stdout.strip() == "1"
+        if not active and r.stderr:
+            print(r.stderr, file=sys.stderr, end="")
+        return active
+    except subprocess.CalledProcessError as exc:
+        if exc.stderr:
+            print(exc.stderr, file=sys.stderr, end="")
+        return False
+    except Exception as exc:
+        print(f"  ✗ startup gate probe failed: {exc}", file=sys.stderr)
         return False
 
 
@@ -847,6 +882,7 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
     Closes the system-python bypass. `--uninstall` removes the hook."""
     import subprocess
     from pathlib import Path
+    inject_src = _pkg_src()
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
     if cross:
         target = python or __import__("sys").executable
@@ -893,13 +929,14 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
             else:
                 print(f"  (no spendguard hook at {owned_hook})")
         return 1 if refused else 0
-    if os.path.exists(hook) and not any(
-            marker in _reads(hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
+    if os.path.exists(hook) and not (
+            _reads(hook) == _LEGACY_SITECUSTOMIZE_BODY or any(
+                marker in _reads(hook) for marker in (_SENTINEL, _PTH_SENTINEL))):
         print(f"  ✗ {hook} exists and isn't ours — not overwriting. Merge the spendguard.install() snippet manually.")
         return 1
 
     if cross:                                       # path-injected — no pip (PEP668-safe)
-        body = _sitecustomize_hook_source(inject_src=_pkg_src(), prefer_installed=prefer_installed)
+        body = _sitecustomize_hook_source(inject_src=inject_src, prefer_installed=prefer_installed)
         open(hook, "w").write(body)
     else:
         pkg_root = str(Path(__file__).resolve().parents[3])
@@ -912,22 +949,18 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
             except RuntimeError as exc:
                 print("  ✗ pip install failed:\n" + str(exc)); return 1
         open(hook, "w").write(_sitecustomize_hook_source(
-            inject_src=_pkg_src(), prefer_installed=prefer_installed))
+            inject_src=inject_src, prefer_installed=prefer_installed))
 
     print(f"  ✓ hook → {hook}")
+    if not cross:
+        if os.path.exists(pth_hook) and not any(
+                marker in _reads(pth_hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
+            print(f"  ✗ {pth_hook} is not ours; refusing to overwrite it.")
+            return 1
+        pth_hook.write_text(_gate_hook_for_checkout_src(
+            inject_src, prefer_installed=prefer_installed))
+        print(f"  ✓ shadow-proof hook → {pth_hook}")
     active = _startup_gate_active(target)
-    if not active and not cross:
-        resolved = _resolved_sitecustomize(target)
-        if resolved and os.path.realpath(resolved) != os.path.realpath(hook):
-            if os.path.exists(pth_hook) and not any(
-                    marker in _reads(pth_hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
-                print(f"  ✗ startup gate INACTIVE: {resolved} shadows {hook}, and {pth_hook} is not ours; "
-                      "refusing to overwrite it.")
-                return 1
-            pth_hook.write_text(_gate_hook_for_checkout_src(
-                _pkg_src(), prefer_installed=prefer_installed))
-            print(f"  ! {resolved} shadows {hook}; installed shadow-proof fallback → {pth_hook}")
-            active = _startup_gate_active(target)
     if not active:
         resolved = _resolved_sitecustomize(target)
         why = (f"sitecustomize resolves to {resolved}, not {hook}" if resolved and

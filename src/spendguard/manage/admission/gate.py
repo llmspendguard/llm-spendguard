@@ -2636,7 +2636,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 for _drift in _consumer_drift:
                     _skew = (f"running source v{_code_v}, install pinned v{_drift.get('metadata_version')}"
                              if _drift.get("metadata_version") else _drift.get("error", "install state unknown"))
-                    print(f"  consumer  : 🔴 {_drift.get('venv')} — {_skew}; "
+                    print(f"  fleet consumer (registered, may differ from this interpreter): 🔴 {_drift.get('venv')} — {_skew}; "
                           f"fix: `{_drift.get('remediation')}`")
                 _registry_audit = _platform_accessors.resolve_reconcile_registered_host_installations()
                 for _escape in _registry_audit["escapes"]:
