@@ -42,8 +42,6 @@ from spendguard.store.configuration.config_store import (  # absolute so runpy.r
     WORKSPACE_EXTRA_VENV_DIRS_DEFAULT as WORKSPACE_EXTRA_VENV_DIRS_DEFAULT,
     WORKSPACE_SCAN_DEPTH_DEFAULT as WORKSPACE_SCAN_DEPTH_DEFAULT,
     CONSUMER_AUDIT_EXEMPT_DEFAULT as CONSUMER_AUDIT_EXEMPT_DEFAULT,
-    DECLARED_METERED_WORKLOADS_DEFAULT as DECLARED_METERED_WORKLOADS_DEFAULT,
-    DECLARED_METERED_PLACEHOLDERS as DECLARED_METERED_PLACEHOLDERS,
     codex_network_access_enabled_for_sandbox as codex_network_access_enabled_for_sandbox,
     validate_codex_sandbox_mode as validate_codex_sandbox_mode,
     CODEX_SESSION_REAP_DEFAULTS as CODEX_SESSION_REAP_DEFAULTS,
@@ -73,8 +71,6 @@ from spendguard.store.configuration.config_store import (  # absolute so runpy.r
     cfg_invalidate as cfg_invalidate,
     _cfg as _cfg,
     _cfg_get as _cfg_get,
-    declared_metered_workloads as declared_metered_workloads,
-    validate_declared_metered_workloads as validate_declared_metered_workloads,
     consumer_audit_settings as consumer_audit_settings,
     codex_session_reap_settings as codex_session_reap_settings,
     codex_daemon_pool_settings as codex_daemon_pool_settings,
@@ -134,6 +130,13 @@ from spendguard.store.configuration.config_store import (  # absolute so runpy.r
     disk_guard_floor_bytes as disk_guard_floor_bytes,
     spend_daily_rollup_reporting_timezone as spend_daily_rollup_reporting_timezone,
     spend_daily_rollup_audit_interval_seconds as spend_daily_rollup_audit_interval_seconds,
+)
+
+from spendguard.store.configuration.declared_metered_config import (
+    DECLARED_METERED_WORKLOADS_DEFAULT as DECLARED_METERED_WORKLOADS_DEFAULT,
+    DECLARED_METERED_PLACEHOLDERS as DECLARED_METERED_PLACEHOLDERS,
+    declared_metered_workloads as declared_metered_workloads,
+    validate_declared_metered_workloads as validate_declared_metered_workloads,
 )
 
 from spendguard.store.configuration.ledger_connection import (  # absolute so runpy.run_path(config.__file__) can re-exec this module

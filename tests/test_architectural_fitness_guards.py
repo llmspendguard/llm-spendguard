@@ -753,6 +753,26 @@ def test_architectural_violation_red_then_restored_green(tmp_path, architectural
         assert "No reviewed architectural complexity baseline" in unsupported.detail
 
 
+
+def test_undeclared_architectural_minor_is_unreviewed():
+    """An unmeasured interpreter is not a regression or a reviewed pass."""
+    from unittest.mock import patch
+
+    repository = Path(__file__).resolve().parents[1]
+    settings = load_architectural_fitness_baseline(repository)
+    measured = settings["complexity"]["measured_python_minors"]
+    simulated = (int(measured[0].split(".")[0]), int(measured[0].split(".")[1]) + 1)
+    with patch.object(sys, "version_info", simulated):
+        result = run_architectural_fitness_gate(context={"repo_root": repository}, invariant="complexity")
+    assert result.status == "UNREVIEWED", result
+    assert ".".join(map(str, simulated)) in result.detail
+    assert all(minor in result.detail for minor in measured)
+    assert set(settings["complexity"]["interpreters"]) == set(measured)
+    with patch.object(sys, "version_info", simulated):
+        with pytest.raises(ValueError, match="not a declared measured complexity minor"):
+            regenerate_architectural_complexity_baseline(repository)
+
+
 if __name__ == "__main__":
     test_boundary_measurement_is_move_neutral_under_declared_shim_rename()
     test_moved_module_cross_context_out_edge_is_not_exempted_by_legacy_shim()
@@ -826,6 +846,8 @@ if __name__ == "__main__":
                 Path(architectural_growth_directory), *architectural_growth_case,
             )
     print("cycle magnitude: LARGER SCC RED / MORE CYCLIC EDGES RED")
+    test_undeclared_architectural_minor_is_unreviewed()
+    print("complexity minors: UNDECLARED UNREVIEWED / REGENERATION REJECTED / BASELINE DECLARED")
     with tempfile.TemporaryDirectory() as architectural_regeneration_directory:
         test_complexity_regeneration_preserves_active_ratchet(Path(architectural_regeneration_directory))
     print("complexity regeneration: SURGICAL / FAIL-CLOSED / IDEMPOTENT")

@@ -6,9 +6,12 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [0.16.45] — 2026-12-04
 
+- Declare Python 3.11 as the measured complexity minor; other minors report unreviewed.
+
 Removes a hardcoded exemption from the protected-lane leak tripwire and replaces it with declared data.
 
 ### Protected-lane leak tripwire — declared metered workloads
+- Extracted declared-metered configuration validation to restore the configuration store maintainability ratchet.
 - A metered call to a protected plan lane's provider is a leak unless its intent is **declared metered-by-design** in
   `tripwire.declared_metered`. Each declaration carries an owner and a reason, plus an optional `rate_per_hour`.
 - The `spendguard:reliability-sweep` exemption moves out of the tripwire source into a shipped default declaration.

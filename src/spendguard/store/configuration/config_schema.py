@@ -39,10 +39,12 @@ def configured_agent_near_cap_threshold():
     return float(config._cfg_get("agent_spawn_gate", "near_cap_remaining_pct", declared["default"]))
 
 SETTINGS = [
+    # Operator declarations overlay shipped metered-workload defaults.
+    # Validation rejects placeholders before a declaration can be persisted.
     dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",
          env=None, default=config.DECLARED_METERED_WORKLOADS_DEFAULT, kind="json", secret=False,
-         desc="Metered-by-design intents: JSON object mapping intent to owner, reason, and optional "
-              "rate_per_hour. Configured entries overlay shipped defaults; rates bound probe calls per hour."),
+         desc="Metered-by-design intents: JSON object mapping intent to owner, reason, and optional rate_per_hour. "
+              "Configured entries overlay shipped defaults; rates bound probe calls per hour."),
     # Ledger connection policy is owner-tunable through the same registry as
     # setup/config, rather than hidden in connection-specific PRAGMA literals.
     # The reset wait is independently constrained against the live maintenance
