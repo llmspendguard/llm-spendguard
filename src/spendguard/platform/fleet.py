@@ -32,6 +32,7 @@ from contextlib import closing
 
 from .. import config
 from spendguard.platform import platform_accessors
+from . import host_scheduler_boundary as host_scheduler
 
 _registered_pid = None                               # successful once-per-process register() guard, fork-safe by PID
 _consumer_deregister_hook_pid = None
@@ -171,27 +172,31 @@ def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BY
         stream.write(encoded)
 
 
-def install_periodic_launchd_fleet_jobs():
+def install_periodic_launchd_fleet_jobs(*, authority=None):
     """Idempotently install and kickstart every registered periodic fleet job on macOS."""
     if sys.platform != "darwin" or os.environ.get(FLEET_TEST_ISOLATION_ENV):
         return []
-    launchd_directory = pathlib.Path.home().joinpath(*FLEET_LAUNCHD_DIRECTORY_PARTS)
-    launchd_directory.mkdir(parents=True, exist_ok=True)
+    host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
     config.HOME.mkdir(parents=True, exist_ok=True)
     domain = "gui/%d" % os.getuid()
     installed = []
     for document in periodic_launchd_job_registry():
-        path = launchd_directory / (document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
+        path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
         encoded = plistlib.dumps(document)
         try:
             current = path.read_bytes()
         except FileNotFoundError:
             current = None
         if current != encoded:
-            path.write_bytes(encoded)
+            host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=sys.executable)
+            if host_scheduler.host_scheduler_redirect() is not None:
+                installed.append({"label": document["Label"], "path": str(path),
+                                  "bootstrap_rc": None, "kickstart_rc": None,
+                                  "error": "scheduler execution refused: redirect is active"})
+                continue
             if current is not None:
                 # launchd retains the loaded definition after a plist changes; bootstrap alone cannot update it.
-                subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, document["Label"])],
+                host_scheduler.run_host_scheduler_command("launchctl", "bootout", "%s/%s" % (domain, document["Label"]),
                                capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         clean_report = None
         if document["Label"] == QUEUE_MANAGE_LAUNCHD_LABEL and current is None:
@@ -201,9 +206,9 @@ def install_periodic_launchd_fleet_jobs():
                 installed.append({"label": document["Label"], "path": str(path),
                                   "clean_only": clean_report, "install_skipped": True})
                 continue
-        bootstrap = subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True,
+        bootstrap = host_scheduler.run_host_scheduler_command("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True,
                                    timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
-        kickstart = subprocess.run(["launchctl", "kickstart", "%s/%s" % (domain, document["Label"])],
+        kickstart = host_scheduler.run_host_scheduler_command("launchctl", "kickstart", "%s/%s" % (domain, document["Label"]),
                                    capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         installed.append({"label": document["Label"], "path": str(path),
                           "bootstrap_rc": bootstrap.returncode, "kickstart_rc": kickstart.returncode,

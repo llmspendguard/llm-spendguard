@@ -1273,8 +1273,10 @@ def cmd(argv=None, *, install_http=None, migrate_http=None):
     if args.install_http or args.migrate_http:
         if install_http is None or migrate_http is None:
             ap.error("HTTP service management requires the CLI entrypoint")
-        result = (install_http(port=args.port) if args.install_http
-                  else migrate_http(apply=args.apply))
+        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+        authority = HostSchedulerAuthority()
+        result = (install_http(port=args.port, authority=authority) if args.install_http
+                  else migrate_http(apply=args.apply, authority=authority))
         print(json.dumps(result, indent=2, default=str))
         return 0
     if args.http:

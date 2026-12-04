@@ -8,6 +8,8 @@ import io
 import json
 import tempfile
 
+os.environ["SPENDGUARD_LAUNCHAGENTS_DIR"] = tempfile.mkdtemp(prefix="spendguard-mcp-scheduler-")
+
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-mcp-")

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from ... import config
 
@@ -368,6 +369,8 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
         if dry_run:
             action = CONSUMER_AUDIT_ACTION_WOULD_ARM
         else:
+            from spendguard.platform.host_scheduler_boundary import require_host_installation_consistency
+            require_host_installation_consistency(sys.executable)
             from spendguard.platform import platform_accessors as _platform_accessors
             if _platform_accessors.resolve_install_hook(os.fspath(venv), install_pkg=False) == 0:
                 action = CONSUMER_AUDIT_ACTION_ARMED

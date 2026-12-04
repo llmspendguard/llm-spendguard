@@ -4,6 +4,9 @@ import importlib
 import pathlib
 import plistlib
 import sys
+
+from _pytest_fixture_bridge import align_test_startup_home
+align_test_startup_home(prefix=__name__)
 import tempfile
 from unittest.mock import patch
 
@@ -152,11 +155,12 @@ warm_stdio_daemon.psutil.Process = original_process
 
 with tempfile.TemporaryDirectory(prefix="sg-codex-owner-plist-") as plist_root:
     plist_home = pathlib.Path(plist_root)
-    with patch.object(codex_broker_owner.pathlib.Path, "home", return_value=plist_home):
-        first_path = codex_broker_owner.install_codex_broker_owner_launchd()
+    with (patch.dict(os.environ, {codex_broker_owner.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV: str(plist_home)}),
+          patch.object(codex_broker_owner.config, "DEFAULT_SPENDGUARD_HOME", codex_broker_owner.config.HOME)):
+        first_path = codex_broker_owner.install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=codex_broker_owner.host_scheduler.test_host_scheduler_authority())
         first_bytes = first_path.read_bytes()
         first_mtime = first_path.stat().st_mtime_ns
-        second_path = codex_broker_owner.install_codex_broker_owner_launchd()
+        second_path = codex_broker_owner.install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=codex_broker_owner.host_scheduler.test_host_scheduler_authority())
     plist_document = plistlib.loads(first_bytes)
     record_script_check(failures, "broker plist propagates configured spendguard home",
                         plist_document.get("EnvironmentVariables", {}).get("SPENDGUARD_HOME")
@@ -166,6 +170,48 @@ with tempfile.TemporaryDirectory(prefix="sg-codex-owner-plist-") as plist_root:
                         == codex_broker_owner.CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT)
     record_script_check(failures, "broker plist reinstall is idempotent",
                         second_path.read_bytes() == first_bytes and second_path.stat().st_mtime_ns == first_mtime)
+
+with tempfile.TemporaryDirectory(prefix="sg-codex-client-plist-") as client_root:
+    client_plist = pathlib.Path(client_root) / (codex_broker_owner.CODEX_BROKER_OWNER_LAUNCHD_LABEL + ".plist")
+    original_plist = b"existing host declaration"
+    client_plist.write_bytes(original_plist)
+    with (patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=client_plist),
+          patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True),
+          patch.object(codex_broker_owner.host_scheduler, "run_host_scheduler_command")):
+        importlib.reload(codex_broker_owner)
+        with (patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=client_plist),
+              patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True)):
+            missing_socket_client = codex_daemon_broker._CodexDaemonBroker(OfflinePool())
+            missing_socket_client._become_owner_if_available = lambda: False
+            missing_socket_client._call_owner = lambda *args, **kwargs: None
+            missing_socket_client.broker_run_warm("offline client fixture")
+    record_script_check(failures, "client leaves host plist byte-identical", client_plist.read_bytes() == original_plist)
+    with patch.dict(os.environ, {codex_broker_owner.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV: ""}):
+        try:
+            codex_broker_owner.install_codex_broker_owner_launchd(
+                deployed_python=sys.executable, authority=codex_broker_owner.host_scheduler.HostSchedulerAuthority())
+        except codex_broker_owner.host_scheduler.HostSchedulerMutationRefused as refusal:
+            refused = "non-canonical" in str(refusal)
+        else:
+            refused = False
+    record_script_check(failures, "installer refuses non-canonical home", refused)
+    with (patch.dict(os.environ, {codex_broker_owner.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV: str(client_root)}),
+          patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=client_plist)):
+        try:
+            codex_broker_owner.install_codex_broker_owner_launchd(
+                deployed_python=client_plist, authority=codex_broker_owner.host_scheduler.test_host_scheduler_authority())
+        except codex_broker_owner.host_scheduler.HostSchedulerMutationRefused as refusal:
+            wrong_python_refused = "interpreter" in str(refusal)
+        else:
+            wrong_python_refused = False
+    record_script_check(failures, "installer refuses a different interpreter", wrong_python_refused)
+    client_plist.unlink()
+    with (patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=client_plist),
+          patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True)):
+        missing_error = missing_socket_client.broker_run_warm("offline client fixture")
+    record_script_check(failures, "missing declaration reports deployment command",
+                        "not installed" in missing_error.get("error", "")
+                        and "spendguard deploy" in missing_error.get("error", ""))
 
 print("\n%s test_dedicated_codex_broker_owner: %d failure(s)" %
       ("[FAIL]" if failures else "OK", len(failures)))

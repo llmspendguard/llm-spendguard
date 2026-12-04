@@ -27,7 +27,34 @@ sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
 from spendguard import config, conv  # noqa: E402
 from spendguard.store.configuration import ledger_connection  # noqa: E402
+from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 import test_runner as hermeticity_pytest_runner  # noqa: E402
+
+
+def verify_chunked_child_home_and_scheduler_roots():
+    """The child cannot inherit the operator's home or scheduler destination."""
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as root:
+        child_root = Path(root).resolve()
+        scratch_home = child_root / "home"
+        scratch_tmpdir = child_root / "tmp"
+        scratch_home.mkdir()
+        scratch_tmpdir.mkdir()
+        environment = chunked_suite._child_env(
+            str(scratch_home), str(scratch_tmpdir), hermeticity_pytest_runner.MIN_RUNNER_SCALE
+        )
+        for key in ("HOME", "SPENDGUARD_HOME", HOST_SCHEDULER_REDIRECT_ENV):
+            assert Path(environment[key]).resolve().is_relative_to(child_root), key
+        assert Path(environment["HOME"]).resolve() == scratch_home
+        assert Path(environment["SPENDGUARD_HOME"]).resolve() == scratch_home
+        assert Path(environment[HOST_SCHEDULER_REDIRECT_ENV]).resolve() == scratch_tmpdir
+    with patch.object(chunked_suite.subprocess, "run", return_value=SimpleNamespace(
+            returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr="")) as child_process:
+        chunked_suite._run_one(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
+    actual_environment = child_process.call_args.kwargs["env"]
+    actual_root = Path(actual_environment["HOME"]).resolve()
+    for key in ("HOME", "SPENDGUARD_HOME", HOST_SCHEDULER_REDIRECT_ENV):
+        assert Path(actual_environment[key]).resolve().is_relative_to(actual_root), key
+    assert not actual_root.exists()
 
 
 def verify_gate_hermeticity_isolation_contract():
@@ -138,4 +165,5 @@ def verify_gate_hermeticity_isolation_contract():
 
 
 if __name__ == "__main__":
+    verify_chunked_child_home_and_scheduler_roots()
     verify_gate_hermeticity_isolation_contract()

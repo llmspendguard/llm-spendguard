@@ -56,7 +56,9 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
         broker = codex_daemon_broker._CodexDaemonBroker(local)
         with patch.object(broker, "_become_owner_if_available", return_value=False), \
                 patch.object(broker, "_call_owner", return_value=None), \
-                patch.object(broker, "broker_running", return_value=False):
+                patch.object(broker, "broker_running", return_value=False), \
+                patch("spendguard.manage.token_operations.codex_broker_owner.codex_broker_owner_plist_path") as plist:
+            plist.return_value.is_file.return_value = True
             self.assertIn("unreachable", broker.broker_run_warm(ADMISSION_TEST_PROMPT)["error"])
             self.assertIs(broker.broker_ensure_running(), False)
         local.run_warm.assert_not_called()

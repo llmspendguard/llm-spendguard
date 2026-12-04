@@ -756,7 +756,8 @@
         "platform.runner",
         "platform.remote",
         "platform.offline_python_build",
-        "platform.launchd_labels"
+        "platform.launchd_labels",
+        "platform.host_scheduler_boundary"
       ],
       "published_names": [
         "RECLAIM_DEFAULT_CACHE_DIRECTORIES",

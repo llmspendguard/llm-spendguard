@@ -32,6 +32,7 @@ def fake_plutil_run(label=None, returncode=0, stderr=""):
 
 
 def launchd_fixture(monkeypatch, tmp_path):
+    monkeypatch.setenv(jobs.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV, str(tmp_path))
     path = tmp_path / "owned.plist"
     monkeypatch.setattr(jobs, "mcp_http_launchd_plist_path", lambda: path)
     monkeypatch.setattr(jobs, "mcp_http_install_pythonpath", lambda: str(tmp_path / "checkout" / "src"))
@@ -52,7 +53,7 @@ def test_http_installer_absent_uses_resolved_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(receipt, "_spendguard_bin", lambda: "/resolved/spendguard")
     monkeypatch.setattr(jobs.distribution_daemon, "inspect_live_mcp_service",
                         lambda settings=None: {"listener_present": False, "package_owned": None})
-    result = jobs.install_mcp_http_launchd_daemon()
+    result = jobs.install_mcp_http_launchd_daemon(authority=jobs.host_scheduler.test_host_scheduler_authority())
     document = plistlib.loads(path.read_bytes())
     assert result["status"] == "installed"
     assert document["ProgramArguments"] == ["/resolved/spendguard", "mcp", "--http", "--port", "12345"]
@@ -67,7 +68,7 @@ def test_http_installer_healthy_noop_and_dry_run(monkeypatch, tmp_path):
     monkeypatch.setattr(jobs.distribution_daemon, "inspect_live_mcp_service",
                         lambda settings=None: {"package_owned": True, "listener_present": True})
     monkeypatch.setattr(jobs.distribution_daemon, "read_live_mcp_release_status", lambda settings=None: {})
-    assert jobs.install_mcp_http_launchd_daemon()["status"] == "unchanged"
+    assert jobs.install_mcp_http_launchd_daemon(authority=jobs.host_scheduler.test_host_scheduler_authority())["status"] == "unchanged"
     assert jobs.install_mcp_http_launchd_daemon(apply=False)["status"] == "planned"
     assert not path.exists()
     launchctl.assert_not_called()
@@ -87,7 +88,7 @@ def test_http_installer_wheel_omits_pythonpath(monkeypatch, tmp_path):
     monkeypatch.setattr(jobs, "mcp_http_install_pythonpath", lambda: None)
     monkeypatch.setattr(jobs.distribution_daemon, "inspect_live_mcp_service",
                         lambda settings=None: {"listener_present": False, "package_owned": None})
-    assert jobs.install_mcp_http_launchd_daemon()["status"] == "installed"
+    assert jobs.install_mcp_http_launchd_daemon(authority=jobs.host_scheduler.test_host_scheduler_authority())["status"] == "installed"
     assert "PYTHONPATH" not in plistlib.loads(path.read_bytes())["EnvironmentVariables"]
 
 
@@ -105,7 +106,7 @@ def migration_fixture(monkeypatch, launchd_fixture, tmp_path):
 
 
 def assert_unverified_foreign_preserved(migrate, foreign):
-    result = migrate(apply=True)
+    result = migrate(apply=True, authority=jobs.host_scheduler.test_host_scheduler_authority())
     assert not result["migrated"]
     assert not result["verified"]
     assert result["restored"]
@@ -150,7 +151,7 @@ def test_migration_removes_foreign_only_after_verified_owned_replacement(monkeyp
     foreign = migration_fixture(monkeypatch, fixture, tmp_path)
     monkeypatch.setattr(jobs.distribution_daemon, "restart_and_verify_live_mcp",
                         lambda **kwargs: {"verified": True, "package_owned": True})
-    result = jobs.migrate_mcp_http_to_package_owned(apply=True)
+    result = jobs.migrate_mcp_http_to_package_owned(apply=True, authority=jobs.host_scheduler.test_host_scheduler_authority())
     assert result["migrated"] and result["verified"]
     assert not foreign.exists()
     assert len(list(tmp_path.glob("*.bak"))) == 1

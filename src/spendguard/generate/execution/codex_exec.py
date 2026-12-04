@@ -517,6 +517,20 @@ def _codex_home():
     return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 
 
+class CodexHostHomeMutationRefused(RuntimeError):
+    """A temporary spendguard home cannot mutate the host Codex home."""
+
+
+def require_codex_host_home_mutation_alignment(destination):
+    """Protect the default Codex home when a test or alternate install redirects spendguard."""
+    from ...platform.host_scheduler_boundary import canonical_spendguard_home
+    host_codex_home = Path(CODEX_DEFAULT_HOME).expanduser().resolve()
+    target = Path(destination).expanduser().resolve()
+    if (target.is_relative_to(host_codex_home)
+            and not canonical_spendguard_home()):
+        raise CodexHostHomeMutationRefused("Codex host home mutation refused: non-canonical spendguard home")
+
+
 def _codex_pool_file_store_toml(source_text):
     """Set the root credential-store assignment using TOML parsing, preserving all other config evidence."""
     try:
@@ -558,6 +572,7 @@ def codex_daemon_worker_home(index):
     if not root.is_absolute():
         root = config.HOME / root
     worker_home = (root / f"{CODEX_POOL_WORKER_PREFIX}{index}").resolve()
+    require_codex_host_home_mutation_alignment(worker_home)
     worker_home.mkdir(parents=True, exist_ok=True, mode=CODEX_POOL_PRIVATE_DIRECTORY_MODE)
     worker_home.chmod(CODEX_POOL_PRIVATE_DIRECTORY_MODE)
     source_home = Path(_codex_home()).expanduser().resolve()
@@ -595,6 +610,8 @@ def gc_shell_snapshots(max_age_days=7, apply=False):
            "cutoff_days": max_age_days, "error": None}
     d = os.path.join(_codex_home(), "shell_snapshots")
     out["dir"] = d
+    if apply:
+        require_codex_host_home_mutation_alignment(d)
     if not os.path.isdir(d):
         return out                                        # no dir → genuinely nothing to do (error stays None)
     try:

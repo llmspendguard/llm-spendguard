@@ -367,8 +367,11 @@ class _CodexDaemonBroker:
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         if result is None:
-            from .codex_broker_owner import ensure_codex_broker_owner_running
-            ensure_codex_broker_owner_running()
+            from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
+            try:
+                ensure_codex_broker_owner_running()
+            except CodexBrokerOwnerNotInstalled as exc:
+                return {"error": str(exc)}
             result = self._call_owner(kwargs)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
@@ -382,8 +385,11 @@ class _CodexDaemonBroker:
         if isinstance(result, _BrokerAttachImportFailure):
             return {"rate_limits": None, "error": str(result.error)}
         if result is None:
-            from .codex_broker_owner import ensure_codex_broker_owner_running
-            ensure_codex_broker_owner_running()
+            from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
+            try:
+                ensure_codex_broker_owner_running()
+            except CodexBrokerOwnerNotInstalled as exc:
+                return {"rate_limits": None, "error": str(exc)}
             result = self._call_owner(kwargs, method="read_rate_limits")
         if isinstance(result, _BrokerAttachImportFailure):
             return {"rate_limits": None, "error": str(result.error)}
@@ -402,8 +408,12 @@ class _CodexDaemonBroker:
             return self._local.ensure_running()
         if self.broker_running():
             return True
-        from .codex_broker_owner import ensure_codex_broker_owner_running
-        ensure_codex_broker_owner_running()
+        from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
+        try:
+            ensure_codex_broker_owner_running()
+        except CodexBrokerOwnerNotInstalled as exc:
+            config.warn_once(str(exc))
+            return False
         if self.broker_running():
             return True
         config.warn_once("[spendguard] codex broker unavailable; uncounted local startup refused")

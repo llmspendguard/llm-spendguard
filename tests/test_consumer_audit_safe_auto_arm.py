@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -55,7 +56,8 @@ def make_fake_venv(root, package_present=True):
     return venv
 
 
-with tempfile.TemporaryDirectory(prefix="consumer-audit-proof-") as temporary:
+with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+        tempfile.TemporaryDirectory(prefix="consumer-audit-proof-") as temporary:
     fixture_root = Path(temporary)
     config.HOME = fixture_root / "spendguard-state"
     config.KEYS_ENV = config.HOME / "keys.env"

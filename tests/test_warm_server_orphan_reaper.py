@@ -21,6 +21,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 import psutil
 
 from spendguard import warm_stdio_daemon as wd
+from spendguard.manage.token_operations import mcp_orphan_inventory
 
 
 class _FakeNoSuchProcess(Exception):
@@ -152,7 +153,9 @@ def test_reaps_exactly_the_marked_orphans_of_the_named_lane():
 def test_lane_none_reaps_every_lanes_orphans():
     _, restore = _install(*_scenario())
     try:
-        report = wd.reap_orphaned_warm_servers(lane=None, execute=True)
+        report = wd.reap_orphaned_warm_servers(lane=None, execute=True,
+            inventory_reader=lambda **kwargs: mcp_orphan_inventory.scan_configured_mcp_orphans(
+                protected_reader=set, **kwargs))
         reaped = set(report["reaped"])
         assert {ORPHAN_CODEX, RECYCLED_CODEX} <= reaped, report
         assert ORPHAN_KIMI in reaped, report

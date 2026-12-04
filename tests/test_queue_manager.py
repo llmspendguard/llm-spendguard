@@ -8,6 +8,7 @@ import os
 import plistlib
 import sys
 import tempfile
+from unittest.mock import Mock
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -235,7 +236,7 @@ def test_periodic_registry_contains_both_bounded_log_jobs():
 def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_idempotent(monkeypatch, tmp_path):
     monkeypatch.delenv(fleet.FLEET_TEST_ISOLATION_ENV, raising=False)
     monkeypatch.setattr(fleet.sys, "platform", "darwin")
-    monkeypatch.setattr(fleet.pathlib.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv(fleet.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV, str(tmp_path))
     monkeypatch.setattr(fleet.config, "HOME", tmp_path / "spendguard-home")
     clean_calls = []
     monkeypatch.setattr(lane_queue, "manage_queue_tick",
@@ -246,23 +247,27 @@ def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_
         launchctl_calls.append(command)
         return type("Result", (), {"returncode": 0})()
 
-    monkeypatch.setattr(fleet.subprocess, "run", record_queue_scheduler_launchctl)
-    fleet.install_periodic_launchd_fleet_jobs()
-    queue_plist = tmp_path.joinpath(*fleet.FLEET_LAUNCHD_DIRECTORY_PARTS) / (
+    scheduler = Mock(wraps=fleet.host_scheduler)
+    scheduler.host_scheduler_redirect.return_value = None
+    scheduler.run_host_scheduler_command.side_effect = (
+        lambda program, *args, **kwargs: record_queue_scheduler_launchctl([program, *args], **kwargs))
+    monkeypatch.setattr(fleet, "host_scheduler", scheduler)
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
+    queue_plist = tmp_path / (
         fleet.QUEUE_MANAGE_LAUNCHD_LABEL + fleet.FLEET_LAUNCHD_PLIST_SUFFIX)
     emitted = plistlib.loads(queue_plist.read_bytes())
     assert emitted["ProgramArguments"][1:3] == ["queue-manage", "--execute"]
     assert emitted["ProgramArguments"][0] == str(fleet.pathlib.Path(sys.executable).with_name("spendguard"))
     assert emitted["StartInterval"] == fleet.QUEUE_MANAGE_LAUNCHD_INTERVAL_S
     installed_stat = queue_plist.stat()
-    fleet.install_periodic_launchd_fleet_jobs()
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
     assert queue_plist.stat().st_mtime_ns == installed_stat.st_mtime_ns
     assert not any(command[1] == "bootout" for command in launchctl_calls)
     assert clean_calls == [{"execute": True, "process": False}]
     emitted["ProgramArguments"].remove("--execute")
     queue_plist.write_bytes(plistlib.dumps(emitted))
     launchctl_calls.clear()
-    fleet.install_periodic_launchd_fleet_jobs()
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
     queue_commands = [command for command in launchctl_calls
                       if any(fleet.QUEUE_MANAGE_LAUNCHD_LABEL in argument for argument in command)]
     assert [command[1] for command in queue_commands] == ["bootout", "bootstrap", "kickstart"]

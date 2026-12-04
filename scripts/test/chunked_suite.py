@@ -56,6 +56,7 @@ from _runner_budget_calibration import (  # noqa: E402
 )
 from defined_case_reachability_guard import defined_case_reachability_failures  # noqa: E402
 from spendguard.config import CLI_TEST_OFFLINE_ENVIRONMENT_KEY, CLI_TEST_OFFLINE_ENABLED_VALUE  # noqa: E402
+from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 
 DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
 LOCAL_DURATION_CACHE = os.path.join(REPO, ".test_durations.local.json")
@@ -149,6 +150,8 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
     tiktoken_cache_value = env.get(GATE_TIKTOKEN_CACHE_ENV_NAME)
     if not tiktoken_cache_value or not os.path.isdir(tiktoken_cache_value):
         raise GateTestEnvironmentError("test isolation violated: stable tiktoken cache missing")
+    if os.path.realpath(env.get(HOST_SCHEDULER_REDIRECT_ENV, "")) != expected_tmpdir:
+        raise GateTestEnvironmentError("test isolation violated: scheduler redirect escaped per-file temp directory")
     if env.get(GATE_TEST_ISOLATED_ENV) != GATE_TEST_ENABLED:
         raise GateTestEnvironmentError("test isolation violated: isolated test signal missing")
     if env.get(CLI_TEST_OFFLINE_ENVIRONMENT_KEY) != CLI_TEST_OFFLINE_ENABLED_VALUE:
@@ -164,6 +167,7 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env[GATE_TIKTOKEN_CACHE_ENV_NAME] = (
         GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or os.path.realpath(GATE_TIKTOKEN_CACHE_DIRECTORY)
     )
+    env[HOST_SCHEDULER_REDIRECT_ENV] = os.path.realpath(scratch_tmpdir)
     env[GATE_TEST_ISOLATED_ENV] = GATE_TEST_ENABLED
     env[CLI_TEST_OFFLINE_ENVIRONMENT_KEY] = CLI_TEST_OFFLINE_ENABLED_VALUE
     env[RUNNER_BUDGET_SCALE_ENV] = str(runner_budget_scale)
@@ -214,9 +218,8 @@ def _run_one(path, runner_budget_scale):
     if not real.startswith(tests_root):
         return 2, "", f"refused: {path} is not under {TESTS}"
     scratch_home = tempfile.mkdtemp(prefix=SCRATCH_HOME_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
-    scratch_tmpdir = None
+    scratch_tmpdir = scratch_home
     try:
-        scratch_tmpdir = tempfile.mkdtemp(prefix=GATE_SCRATCH_TMPDIR_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
         p = subprocess.run([sys.executable, real], env=env, timeout=FILE_BUDGET_S,
@@ -229,8 +232,6 @@ def _run_one(path, runner_budget_scale):
         # (some 0.5GB each — the codex/claudecode state tests write a ~110MB json plus its rotated backups);
         # measured 2026-09-14: 7,794 dirs / 29.9GB in $TMPDIR with the disk at 100%.
         shutil.rmtree(scratch_home, ignore_errors=True)
-        if scratch_tmpdir is not None:
-            shutil.rmtree(scratch_tmpdir, ignore_errors=True)
 
 
 def main(argv=None):

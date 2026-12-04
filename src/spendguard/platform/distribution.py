@@ -759,6 +759,9 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    if not check and not dry_run:
+        from .host_scheduler_boundary import require_host_installation_consistency
+        require_host_installation_consistency(sys.executable)
     rows = []
     target = None
     audit_pruning = []

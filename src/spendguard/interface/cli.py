@@ -562,7 +562,12 @@ def cli_core_deploy(rest, cmd, argv):
                 return 1
         from .. import fleet as _fleet
         try:
-            for _job in _fleet.install_periodic_launchd_fleet_jobs():
+            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+            authority = HostSchedulerAuthority()
+            if sys.platform == "darwin":
+                from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
+                install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
+            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority):
                 _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
                 print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
         except Exception as _job_error:
@@ -621,9 +626,11 @@ def cli_core_deploy(rest, cmd, argv):
         _host_install_failures = []
         if _refresh_deployments:
             from ..setup import install_hook as _install_host_gate
+            from ..platform.host_scheduler_boundary import require_host_installation_consistency
             for _escape in _host_install_audit["escapes"]:
                 _interpreter = _escape["python_executable"]
                 try:
+                    require_host_installation_consistency(sys.executable)
                     if _install_host_gate(user=True, python=_interpreter) != 0:
                         _host_install_failures.append({"python_executable": _interpreter,
                                                        "error": "install-hook did not establish enforcement"})

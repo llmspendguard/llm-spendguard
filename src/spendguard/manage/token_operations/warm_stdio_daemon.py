@@ -122,7 +122,7 @@ def _warm_reap_process_group(pid):
         emit_warning=config.warn_once)
 
 
-def reap_orphaned_warm_servers(lane=None, execute=False):
+def reap_orphaned_warm_servers(lane=None, execute=False, *, inventory_reader=None):
     """Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.
 
     Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at
@@ -155,7 +155,8 @@ def reap_orphaned_warm_servers(lane=None, execute=False):
     if lane is None:
         from .mcp_orphan_inventory import scan_configured_mcp_orphans
         try:
-            report["candidates"] = scan_configured_mcp_orphans(execute=execute, sections=report["sections"])
+            report["candidates"] = (inventory_reader or scan_configured_mcp_orphans)(
+                execute=execute, sections=report["sections"])
             report["errors"].extend(f"{section['name']} unavailable: {section['error']}"
                                     for section in report["sections"] if section["status"] == "unavailable")
             for candidate in report["candidates"]:

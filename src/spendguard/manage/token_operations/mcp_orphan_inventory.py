@@ -45,7 +45,13 @@ def read_mcp_process_snapshot():
 
 def read_mcp_launchd_job_pids():
     """Return protected launchd job leaders, failing closed if inventory is unavailable."""
-    output = subprocess.run(["launchctl", "list"], check=True, capture_output=True, text=True,
+    from ...platform.host_scheduler_boundary import (HostSchedulerExecutionRefused, host_scheduler_redirect,
+                                                    run_host_scheduler_command)
+    if host_scheduler_redirect() is not None:
+        raise HostSchedulerExecutionRefused(
+            "MCP launchd inventory unavailable under redirect: inject protected_reader into "
+            "scan_configured_mcp_orphans or inventory_reader into reap_orphaned_warm_servers")
+    output = run_host_scheduler_command("launchctl", "list", check=True, capture_output=True, text=True,
                             timeout=MCP_INVENTORY_COMMAND_TIMEOUT_S).stdout.splitlines()
     if not output or output[0].split() != ["PID", "Status", "Label"]:
         raise ValueError("unexpected launchctl list header")

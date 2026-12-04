@@ -1,12 +1,11 @@
-"""Launchd ownership for the host-wide Codex broker; consumers only install/kickstart and attach."""
+"""Launchd ownership for the host-wide Codex broker; consumers only start an existing declaration and attach."""
 import os
-import pathlib
 import plistlib
-import subprocess
 import sys
 
 from ... import config
 from ...launchd_labels import CODEX_BROKER_OWNER_LAUNCHD_LABEL
+from ...platform import host_scheduler_boundary as host_scheduler
 
 
 CODEX_BROKER_OWNER_ROLE = "codex-broker-owner"
@@ -20,7 +19,7 @@ CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT = 4096
 def run_declared_launchd_action(action_arguments, label):
     """Run one launchctl action against an explicitly declared label; never discovers by command line."""
     domain_label = "%s/%s" % (LAUNCHD_GUI_DOMAIN_TEMPLATE % os.getuid(), label)
-    return subprocess.run(["launchctl", *action_arguments, domain_label], capture_output=True, text=True,
+    return host_scheduler.run_host_scheduler_command("launchctl", *action_arguments, domain_label, capture_output=True, text=True,
                           timeout=CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S)
 
 
@@ -30,16 +29,24 @@ def launchd_codex_broker_owner_supported():
 
 
 def codex_broker_owner_plist_path():
-    return pathlib.Path.home().joinpath(*CODEX_BROKER_OWNER_LAUNCHD_DIRECTORY_PARTS) / (
-        CODEX_BROKER_OWNER_LAUNCHD_LABEL + CODEX_BROKER_OWNER_PLIST_SUFFIX)
+    return host_scheduler.host_scheduler_path(CODEX_BROKER_OWNER_LAUNCHD_LABEL + CODEX_BROKER_OWNER_PLIST_SUFFIX)
 
 
 def codex_broker_owner_program_arguments():
     return [sys.executable, "-m", "spendguard.manage.token_operations.codex_broker_owner"]
 
 
-def install_codex_broker_owner_launchd():
+class CodexBrokerOwnerInstallRefused(RuntimeError):
+    """The caller cannot declare the host-wide broker owner."""
+
+
+class CodexBrokerOwnerNotInstalled(RuntimeError):
+    """No host-wide broker declaration is available to start."""
+
+
+def install_codex_broker_owner_launchd(*, deployed_python, authority=None):
     """Write the package-owned KeepAlive job idempotently; never unload or kill an existing process."""
+    host_scheduler.require_host_scheduler_authority(authority, interpreter=deployed_python)
     path = codex_broker_owner_plist_path()
     config.HOME.mkdir(parents=True, exist_ok=True)
     log_path = config.HOME / (CODEX_BROKER_OWNER_ROLE + ".log")
@@ -55,20 +62,21 @@ def install_codex_broker_owner_launchd():
     except FileNotFoundError:
         current = None
     if current != encoded:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(encoded)
+        host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=deployed_python)
     return path
 
 
 def ensure_codex_broker_owner_running():
-    """Install and kickstart the one launchd owner; launchd keeps a healthy existing owner unchanged."""
+    """Start an existing declaration without modifying host configuration."""
     if not launchd_codex_broker_owner_supported():
         config.warn_once("[spendguard] dedicated codex broker owner requires launchd on this platform")
         return False
+    path = codex_broker_owner_plist_path()
+    if not path.is_file():
+        raise CodexBrokerOwnerNotInstalled("codex broker owner not installed — run `spendguard deploy`")
     try:
-        path = install_codex_broker_owner_launchd()
         domain = LAUNCHD_GUI_DOMAIN_TEMPLATE % os.getuid()
-        subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True,
+        host_scheduler.run_host_scheduler_command("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True,
                        timeout=CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S)
         result = run_declared_launchd_action(("kickstart",), CODEX_BROKER_OWNER_LAUNCHD_LABEL)
         return result.returncode == 0
