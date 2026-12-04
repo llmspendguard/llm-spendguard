@@ -31,6 +31,8 @@ import logging
 import os
 import pathlib
 import sys
+import time
+import shlex
 
 from ... import config
 from ...sources import CLAUDE_CODE_SOURCE, CODEX_SOURCE
@@ -42,6 +44,10 @@ from .receipt_tally import (
     tally as tally,
 )
 
+
+STOP_RECEIPT_SESSION_RETENTION = 64
+STOP_RECEIPT_CACHE_NAME = "stop_receipt_cache.json"
+STOP_RECEIPT_RENDERER_NAME = "stop_receipt_renderer.py"
 
 # ── rendering ─────────────────────────────────────────────────────────────--
 from .receipt_render import (
@@ -238,6 +244,14 @@ def cli(args) -> int:
             _output = {"systemMessage": _msg}
             if _hook_context:
                 _output["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": _hook_context}
+            if os.getenv("SPENDGUARD_STOP_REFRESH") == "1":
+                _session = info.get("session_id") or info.get("sessionId") or ""
+                def _store_stop_receipt_cache(data):
+                    sessions = data.get("sessions", {})
+                    sessions[_session] = {"updated_at": time.time(), "output": _output}
+                    ordered = sorted(sessions, key=lambda key: sessions[key].get("updated_at", 0), reverse=True)
+                    return {"sessions": {key: sessions[key] for key in ordered[:STOP_RECEIPT_SESSION_RETENTION]}}
+                config.update_json(config.HOME / STOP_RECEIPT_CACHE_NAME, _store_stop_receipt_cache)
             print(json.dumps(_output))
             return 0
         if registered_cli_option_token('receipt/--precompact-hook') in args:
@@ -324,6 +338,22 @@ def _spendguard_bin():
     return shutil.which("spendguard") or str(pathlib.Path(sys.prefix) / "bin" / "spendguard")
 
 
+def stop_receipt_upgrade_notice():
+    """Report a previously installed slow Stop receipt when present."""
+    settings = pathlib.Path.home() / ".claude" / "settings.json"
+    try:
+        data = json.loads(settings.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return f"  receipt hook: unable to inspect settings: {exc}"
+    for group in data.get("hooks", {}).get("Stop", []):
+        for hook in group.get("hooks", []):
+            if hook.get("command", "").endswith("receipt --stop-hook"):
+                return "  receipt hook: slow legacy Stop hook; upgrade: spendguard install-receipts"
+    return None
+
+
 def _install_claude_code(remove=False):
     import shutil
     sg = _spendguard_bin()
@@ -344,7 +374,7 @@ def _install_claude_code(remove=False):
         # whole GROUP that contained our command — deleting unrelated hooks a user had placed in the same group.
         stop = []
         for g in (hooks.get("Stop") or []):
-            kept = [h for h in (g.get("hooks") or []) if not h.get("command", "").endswith("receipt --stop-hook")]
+            kept = [h for h in (g.get("hooks") or []) if not (h.get("command", "").endswith("receipt --stop-hook") or STOP_RECEIPT_RENDERER_NAME in h.get("command", ""))]
             if kept:                                    # a group left with other hooks survives (with ours removed);
                 stop.append({**g, "hooks": kept})       # a group that held ONLY our hook is dropped
         if "Stop" in hooks:
@@ -380,12 +410,17 @@ def _install_claude_code(remove=False):
         except Exception:
             _cmd = f"env SPENDGUARD_NO_AUTOINSTALL=1 {sg} receipt --statusline"
         cfg["statusLine"] = {"type": "command", "command": _cmd, "padding": 0}
+        _renderer = config.HOME / STOP_RECEIPT_RENDERER_NAME
+        _renderer.write_text(pathlib.Path(__file__).with_name(STOP_RECEIPT_RENDERER_NAME).read_text())
+        _fast_command = " ".join(shlex.quote(part) for part in
+                                 (sys.executable, "-S", "-I", str(_renderer), sg))
         stop = cfg.setdefault("hooks", {}).setdefault("Stop", [])
-        if not any(h.get("command", "").endswith("receipt --stop-hook")
-                   for g in stop for h in (g.get("hooks") or [])):
-            stop.append({"hooks": [{"type": "command",
-                                    "command": f"env SPENDGUARD_NO_AUTOINSTALL=1 {sg} receipt --stop-hook",
-                                    "timeout": 5}]})
+        for group in stop:
+            group["hooks"] = [h for h in group.get("hooks", []) if not
+                              (h.get("command", "").endswith("receipt --stop-hook") or
+                               STOP_RECEIPT_RENDERER_NAME in h.get("command", ""))]
+        stop[:] = [group for group in stop if group.get("hooks")]
+        stop.append({"hooks": [{"type": "command", "command": _fast_command, "timeout": 5}]})
         # PreCompact: inject the preservation guidance (cuts the measured 19% auto-compaction loss) + record the
         # event. Added ALONGSIDE any existing PreCompact hooks (e.g. ccwatch's), never replacing them.
         pre = cfg.setdefault("hooks", {}).setdefault("PreCompact", [])

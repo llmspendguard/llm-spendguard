@@ -80,7 +80,7 @@ Each absence below carries the registry's reviewed reason.
 | C054 | Install or remove scheduled spend reports | schedule | spendguard.schedule.install_schedule(interval='hourly', remove=False) | ABSENT (DELIBERATE): Installing scheduled reports requires host scheduler ownership. | [spendguard.schedule:install_schedule](#core-c6be327575f65cb0a2a40e21dbbcbda731ee5bb778b5b0de695f39b50fd418d5) |
 | C055 | Deploy assistant skills into a destination | install-skills | spendguard.setup.install_skills(dest=None) | ABSENT (DELIBERATE): Deploying assistant skill files belongs to host setup. | [spendguard.setup:install_skills](#core-3a242780fcf1ad323ba13bdbe18ecac6f3ce2f6d97b0d0ce90e7439fbf4febc8) |
 | C056 | Install assistant governance rules into project or global files | install-rule | spendguard.setup.install_rule(target=None, glob_=False) | ABSENT (DELIBERATE): Installing assistant governance files belongs to host setup. | [spendguard.setup:install_rule](#core-3a1ef21e6048434a64600f0fd3e8207b91727ecfcc61cc708fc43a957ad4dbb3) |
-| C057 | Install or remove host receipt integrations | install-receipts | ABSENT (DELIBERATE): Shell and assistant receipt installation belongs to host configuration lifecycle. | ABSENT (DELIBERATE): Installing shell and assistant receipt integrations belongs to host setup. |  |
+| C057 | Install or remove host receipt integrations, including the cached fast Stop hook | install-receipts | ABSENT (DELIBERATE): Shell and assistant receipt installation belongs to host configuration lifecycle. | ABSENT (DELIBERATE): Installing shell and assistant receipt integrations belongs to host setup. |  |
 | C058 | Register or remove this MCP server in a client | install-mcp | spendguard.mcp_server.register_client(remove=False) | ABSENT (DELIBERATE): Registering this transport requires client configuration before tools are reachable. | [spendguard.mcp_server:register_client](#core-55a92f3c43f9f3700470fea7650728885a83cf67950e6999794380ef36917377) |
 | C059 | Move project attribution or estimate semantic reattribution | tag | spendguard.tag.move_project(old, new); spendguard.tag.estimate_llm_retag() | capability_tag_tag_move_project; capability_tag_tag_estimate_llm_retag | [spendguard.tag:move_project](#core-c66552e492e2a2bee7f156517b79fc7872516b440a8b37d2ef3a685427979521); [spendguard.tag:estimate_llm_retag](#core-4413b4ff5e539e30cc97beb6e33bac73757931e81fb4dcf1035aefca628fbd06) |
 | C060 | Summarize recorded calls by intent | calls | spendguard.calls.cost_summary(intent=None) | capability_calls_calls_cost_summary | [spendguard.calls:cost_summary](#core-ff8fcc845d5b8f6400dab80e066583b4e7e801effe6da5281f6de5f1c1c916d6) |
@@ -711,7 +711,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C057: Install or remove host receipt integrations
+### C057: Install or remove host receipt integrations, including the cached fast Stop hook
 
 Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard install-receipts --host --remove.
 

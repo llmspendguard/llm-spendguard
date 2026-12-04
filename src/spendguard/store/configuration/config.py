@@ -241,3 +241,7 @@ set_ledger_connection_accessors(
 
 
 # Cache publication never waits behind a spend writer; the authoritative heap is available.
+
+
+# Cached provider verdicts older than this are reported as stale.
+LEAK_CACHE_STALE_AFTER_SECONDS = 24 * 60 * 60
