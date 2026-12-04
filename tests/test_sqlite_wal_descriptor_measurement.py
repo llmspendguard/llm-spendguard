@@ -19,10 +19,11 @@ SQLITE_MEASUREMENT_FD_DIRECTORY = Path("/dev/fd")
 
 
 def measure_sqlite_wal_descriptor_views(ledger_path):
-    paths = (ledger_path, *(Path(str(ledger_path) + suffix) for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES))
+    ledger_path = ledger_path.resolve()
+    paths = (ledger_path, *(Path(str(ledger_path) + suffix).resolve() for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES))
     identities = {(path.stat().st_dev, path.stat().st_ino) for path in paths}
     process_files = psutil.Process().open_files()
-    psutil_count = sum(Path(item.path) in paths for item in process_files)
+    psutil_count = sum(Path(item.path).resolve() in paths for item in process_files)
     fd_count = 0
     for entry in SQLITE_MEASUREMENT_FD_DIRECTORY.iterdir():
         try:

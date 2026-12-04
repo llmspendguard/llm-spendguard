@@ -50,7 +50,8 @@ def _sample_mcp_descriptor_bracket(process, family_paths, reader):
 
 def evaluate_mcp_descriptor_samples(process, ledger_path, reader, samples, spacing, soft_limit, fraction):
     """Sample all descriptors and classify the bracketed accounting evidence."""
-    family_paths = {ledger_path, *(Path(str(ledger_path) + suffix) for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES)}
+    ledger_path = Path(ledger_path).resolve()
+    family_paths = {ledger_path, *(Path(str(ledger_path) + suffix).resolve() for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES)}
     readings = []
     for index in range(samples):
         if index:
@@ -110,5 +111,4 @@ def enforce_mcp_descriptor_headroom(fraction):
     if after >= soft * fraction:
         raise MCPDescriptorPressureError(
             f"MCP descriptor pressure persists after pool recycle: open={after} soft={soft}")
-
 
