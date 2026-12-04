@@ -316,7 +316,7 @@ Counts: ABSENT 106; DELIBERATE 106; PRESENT 749
 
 ### C001: Converge and attest installed consumers onto the selected distribution
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, stragglers, retired dead, unreviewed, and coverage denominator; incomplete discovery remains unreviewed.
 
 Takes no parameters.
 

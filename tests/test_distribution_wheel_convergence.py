@@ -307,6 +307,10 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
     correct_python = str(tmp_path / "correct" / "bin" / "python")
     wrong_python = str(tmp_path / "wrong" / "bin" / "python")
     editable_python = str(tmp_path / "editable" / "bin" / "python")
+    for executable in (correct_python, wrong_python, editable_python):
+        executable_path = Path(executable)
+        executable_path.parent.mkdir(parents=True, exist_ok=True)
+        executable_path.touch()
     verified_at = datetime.now(timezone.utc).isoformat()
     persisted = {"schema_version": manifest.MANIFEST_SCHEMA_VERSION,
                  "writer_version": manifest.SPENDGUARD_WRITER_VERSION,

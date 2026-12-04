@@ -47,7 +47,8 @@ def distribution_inventory_fixture():
 
 
 def assert_distribution_inventory_named_red(result, surface):
-    assert result["exit_code"] != 0 and surface in result["summary"]["stragglers"], result
+    summary = result["summary"]
+    assert result["exit_code"] != 0 and surface in summary["stragglers"] + summary["unreviewed"], result
 
 
 def test_distribution_external_symlinked_venv_is_named_consumer():

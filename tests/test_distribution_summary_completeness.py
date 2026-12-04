@@ -24,12 +24,15 @@ def exercise_distribution_complete_summary_outputs():
             (distribution, "attest_distribution_api_consumers", failed),
             (distribution, "attest_distribution_daemons", []),
             (distribution, "attest_distribution_host", host),
+            (distribution.fleet, "fleet_retired_identity_count", 0),
         ):
             stack.enter_context(patch.object(owner, name, return_value=value))
         result = distribution.distribute_fleet(check=True)
         expected = [row["surface"] for row in failed]
         assert result["exit_code"] != 0
-        assert result["summary"] == {"converged": 1, "total": len(failed) + 1, "stragglers": expected}
+        assert result["summary"] == {"converged": 1, "total": len(failed) + 1,
+                                     "coverage_denominator": len(failed) + 1, "stragglers": expected,
+                                     "retired_dead": 0, "unreviewed": []}
         for arguments in (["--check", "--json"], ["--check"]):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):

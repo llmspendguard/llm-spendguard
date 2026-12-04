@@ -38,7 +38,7 @@ def exercise_distribution_cli_state_snapshot(state_exists):
         assert result.stdout.strip(), result.stderr
         report = json.loads(result.stdout)
         assert report["check"] is True and report["exit_code"] == 1, report
-        assert report["summary"]["stragglers"], report
+        assert report["summary"]["unreviewed"], report
         assert set(home.rglob("*")) == original_entries, list(home.rglob("*"))
         imported = subprocess.run([str(python), *CLI_READONLY_IMPORT_ARGUMENTS], env=environment,
                                   capture_output=True, text=True, check=False)

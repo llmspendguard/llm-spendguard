@@ -108,7 +108,7 @@ def test_distribution_discovery_failure_retains_host_and_daemon_attestation():
             dist, "attest_distribution_host", return_value=healthy_host) as host:
         result = dist.distribute_fleet(check=True, settings={})
     assert result["exit_code"] != 0
-    assert set(result["summary"]["stragglers"]) == {"consumer-audit", "interpreter-discovery"}
+    assert set(result["summary"]["unreviewed"]) == {"consumer-audit", "interpreter-discovery"}
     assert {row["surface"] for row in result["surfaces"]} >= {"fixture-host", "fixture-daemon"}
     daemon.assert_called_once()
     host.assert_called_once()

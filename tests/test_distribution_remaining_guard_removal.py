@@ -31,7 +31,7 @@ def test_distribution_aggregation_unhealthy_guard_removal():
             distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row(
                 "host", "host", True, False)):
         mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
-            ('int(bool(stragglers) or not rows)', 'int(not rows)'),))
+            ('int(bool(stragglers or unreviewed) or not rows)', 'int(not rows)'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("host", settings), distribution, "distribute_fleet", mutant)
 
@@ -88,8 +88,9 @@ def test_distribution_discovery_subguards_removal():
             stack.enter_context(patch.object(fleet, "discover_host_spendguard_installations", return_value=[]))
             surface = workspace
             if axis == "walk":
-                def fail_remaining_discovery_walk(scan_root, onerror):
-                    onerror(PermissionError(None, REMAINING_GUARD_FAILURE, str(scan_root)))
+                def fail_remaining_discovery_walk(scan_root, onerror=None, **_kwargs):
+                    if onerror:
+                        onerror(PermissionError(None, REMAINING_GUARD_FAILURE, str(scan_root)))
                     return iter(())
                 stack.enter_context(patch.object(setup.os, "walk", side_effect=fail_remaining_discovery_walk))
             elif axis == "budget":

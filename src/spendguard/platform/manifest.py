@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import urllib.parse
 from functools import lru_cache
@@ -171,11 +172,16 @@ def interpreter_audit_cache_key(python_executable: str) -> dict:
 def inspect_interpreter_install_kind(python_executable: str, *, timeout_seconds: float, environment=None) -> dict:
     """Read installed distribution metadata in the target interpreter."""
     try:
-        completed = subprocess.run(
-            [python_executable, "-c", MANIFEST_INTERPRETER_PROBE, MANIFEST_DISTRIBUTION_NAME,
-             MANIFEST_IMPORT_PACKAGE_NAME],
-            capture_output=True, text=True, timeout=timeout_seconds, check=False, env=environment,
-        )
+        # Target startup hooks can register the interpreter.  A metadata-only probe
+        # must never write those registrations into the caller's active inventory.
+        with tempfile.TemporaryDirectory() as probe_home:
+            probe_environment = dict(os.environ if environment is None else environment)
+            probe_environment["SPENDGUARD_HOME"] = probe_home
+            completed = subprocess.run(
+                [python_executable, "-c", MANIFEST_INTERPRETER_PROBE, MANIFEST_DISTRIBUTION_NAME,
+                 MANIFEST_IMPORT_PACKAGE_NAME],
+                capture_output=True, text=True, timeout=timeout_seconds, check=False, env=probe_environment,
+            )
         if completed.returncode:
             return {"install_kind": MANIFEST_UNKNOWN_KIND, "wheel_version": None,
                     "verification_error": completed.stderr or completed.stdout}

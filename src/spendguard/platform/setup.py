@@ -545,6 +545,19 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
             gaps.append({"surface": discovery_name, "reason": f"discovery failed: {exc}"})
     scan_roots = list(resolved_settings.get("workspace_roots", ()) if roots is None else roots)
     scan_roots.extend(resolved_settings.get("workspace_extra_venv_dirs", ()))
+    # Use the deploy audit's shallow repository inventory before the bounded deep walk:
+    # a large early subtree must not hide sibling repositories from distribution.
+    try:
+        repositories = consumer_audit.enumerate_consumer_repositories(
+            scan_roots, resolved_settings.get("workspace_scan_depth", config.WORKSPACE_SCAN_DEPTH_DEFAULT))
+        extra_dirs = tuple(Path(value).expanduser() for value in
+                           resolved_settings.get("workspace_extra_venv_dirs", ()))
+        for repository in repositories["repositories"]:
+            for venv in consumer_audit.enumerate_consumer_venvs(repository, extra_dirs):
+                retain_distribution_interpreter(venv / consumer_audit.CONSUMER_AUDIT_BIN_DIRECTORY_NAME /
+                                                consumer_audit.CONSUMER_AUDIT_PYTHON_EXECUTABLE_NAME, venv, "venv")
+    except OSError as exc:
+        gaps.append({"surface": "consumer repository inventory", "reason": f"enumeration failed: {exc}"})
     for value in extra or ():
         candidate = Path(value).expanduser().absolute()
         if candidate.is_file():

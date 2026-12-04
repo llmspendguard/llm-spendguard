@@ -508,6 +508,11 @@ def distribution_manifest_cache_status(persisted_manifest, roots, audit_settings
     if persisted_manifest.get("enumeration_root_mtimes") != current_mtimes:
         status["reason"] = "enumeration roots changed; stale, re-enumerate"
         return status
+    if persisted_manifest.get("gaps") or any(
+            surface.get("surface_kind") == "venv" and not Path(surface["canonical_path"]).is_file()
+            for surface in persisted_manifest.get("surfaces", ())):
+        status["reason"] = "inventory incomplete or interpreter missing; stale, re-enumerate"
+        return status
     status["authoritative"] = True
     return status
 
@@ -951,12 +956,22 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             rows.append(distribution_surface_row("host", "host", reason=str(exc)))
     except Exception as exc:
         rows.append(distribution_surface_row("distribution", "attestation", reason=f"proof unavailable: {type(exc).__name__}: {exc}"))
-    stragglers = [row["surface"] for row in rows if row["straggler_reason"]]
+    try:
+        retired_dead = fleet.fleet_retired_identity_count(fleet._INTERPRETER_REGISTRATION_TABLE)
+    except Exception as exc:
+        retired_dead = None
+        rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
+    unreviewed = [row["surface"] for row in rows if row["straggler_reason"] and
+                  (row["kind"] in ("enumeration", "attestation") or
+                   (row.get("probe") is not None and not row["probe"].get("confirmed")))]
+    stragglers = [row["surface"] for row in rows if row["straggler_reason"] and row["surface"] not in unreviewed]
+    converged = sum(not row["straggler_reason"] for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
-            "summary": {"converged": len(rows) - len(stragglers), "total": len(rows), "stragglers": stragglers},
-            "exit_code": int(bool(stragglers) or not rows)}
+            "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
+                        "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed},
+            "exit_code": int(bool(stragglers or unreviewed) or not rows)}
 
 
 def render_distribution_table(result):

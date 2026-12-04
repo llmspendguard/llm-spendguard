@@ -77,6 +77,11 @@ FLEET_PIPX_INVENTORY_SOURCE = "pipx"
 FLEET_PIPX_INVENTORY_COMMAND = ("pipx", "list", "--json")
 _INTERPRETER_REGISTRATION_TABLE = "registered_interpreters"
 CONSUMER_TABLE_NAME = "consumers"
+FLEET_RETIREMENT_TABLE = "fleet_retirement_audit"
+# Retire immediately when the recorded process identity or installation is proven absent;
+# retain the complete evidence indefinitely in the audit table.
+FLEET_RETIRED_GONE_REASON = "process identity gone"
+FLEET_RETIRED_INTERPRETER_REASON = "interpreter or environment missing"
 CONSUMER_ROLE_COLUMN = "role"
 CONSUMER_GATE_ENFORCING_COLUMN = "gate_enforcing"
 CONSUMER_ROLE_UNSPECIFIED = "unspecified"
@@ -273,6 +278,9 @@ def _fleet_db(read_only=False):
     c.execute(f"""CREATE TABLE IF NOT EXISTS {_INTERPRETER_REGISTRATION_TABLE}(
         python_executable TEXT PRIMARY KEY, venv_root TEXT NOT NULL, code_version TEXT,
         metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)""")
+    c.execute(f"""CREATE TABLE IF NOT EXISTS {FLEET_RETIREMENT_TABLE}(
+        retired_ts TEXT NOT NULL, inventory TEXT NOT NULL, identity TEXT NOT NULL,
+        reason TEXT NOT NULL, evidence TEXT NOT NULL)""")
     # Existing registries predate install-refresh metadata. Keep migration additive so every consumer can continue
     # registering while a newer spendguard gradually rolls through the fleet.
     columns = {row[1] for row in c.execute("PRAGMA table_info(consumers)").fetchall()}
@@ -345,6 +353,16 @@ def enforcing_interpreter_registration_status():
             "python_executable": str(pathlib.Path(sys.executable).resolve())}
 
 
+def _fleet_interpreter_path_is_missing(entry):
+    """Only a missing path proves absence; permission and I/O failures propagate."""
+    try:
+        pathlib.Path(entry["python_executable"]).stat()
+        pathlib.Path(entry["venv_root"]).stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def registered_interpreters(repo_root=None):
     """Persistent deployment inventory, optionally scoped by recorded venv path containment.
 
@@ -359,6 +377,31 @@ def registered_interpreters(repo_root=None):
     keys = ("python_executable", "venv_root", "code_version", "metadata_version", "catalog_verified",
             "first_seen", "last_seen")
     inventory = [dict(zip(keys, row)) for row in rows]
+    active, missing = [], []
+    for entry in inventory:
+        if _fleet_interpreter_path_is_missing(entry):
+            missing.append(entry)
+        else:
+            active.append(entry)
+    if missing:
+        with closing(_fleet_db()) as connection:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                for entry in missing:
+                    current = connection.execute(
+                        f"SELECT {','.join(keys)} FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
+                        (entry["python_executable"],)).fetchone()
+                    if current is None:
+                        continue
+                    current_entry = dict(zip(keys, current))
+                    if current_entry != entry or not _fleet_interpreter_path_is_missing(current_entry):
+                        active.append(current_entry)
+                        continue
+                    _audit_fleet_retirement(connection, _INTERPRETER_REGISTRATION_TABLE,
+                                            entry["python_executable"], FLEET_RETIRED_INTERPRETER_REASON, current_entry)
+                    connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
+                                       (entry["python_executable"],))
+    inventory = active
     if repo_root is None:
         return inventory
     resolved_repo_root = pathlib.Path(repo_root).expanduser().resolve()
@@ -567,6 +610,23 @@ def _fleet_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def _audit_fleet_retirement(connection, inventory, identity, reason, evidence):
+    """Record full evidence in the same transaction that retires an identity."""
+    connection.execute(f"INSERT INTO {FLEET_RETIREMENT_TABLE} VALUES(?,?,?,?,?)",
+                       (_fleet_iso(), inventory, str(identity), reason, json.dumps(evidence)))
+
+
+def fleet_retired_identity_count(inventory):
+    """Count durable retirements, including zero for registries predating the audit schema."""
+    with closing(_fleet_db(read_only=True)) as connection:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type=? AND name=?",
+                                    (SQLITE_TABLE_OBJECT_TYPE, FLEET_RETIREMENT_TABLE)).fetchone()
+        if not exists:
+            return 0
+        return connection.execute(f"SELECT COUNT(*) FROM {FLEET_RETIREMENT_TABLE} WHERE inventory=?",
+                                  (inventory,)).fetchone()[0]
+
+
 def running_consumers(prune=True):
     """The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
     from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
@@ -594,12 +654,9 @@ def running_consumers(prune=True):
                 inventory_surface = f"consumer pid:{pid}"
                 identity_state = _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version)
                 if identity_state == _FLEET_PID_GONE:
-                    label_loaded = (launchd_consumer_label_loaded(supervision_ref)
-                                    if supervision_mode == SUPERVISION_LAUNCHD else False)
-                    if label_loaded is False:
-                        gone.append((pid, recorded_create_time))
-                        if prune:
-                            continue
+                    gone.append((pid, recorded_create_time, inventory_row))
+                    if prune:
+                        continue
                 identity_verified = identity_state == _FLEET_PID_VERIFIED_LIVE
                 if not identity_verified or not green_sha or not sha:
                     stale = None                      # cannot establish from a sha compare (no pointer / pinned install)
@@ -618,13 +675,20 @@ def running_consumers(prune=True):
                             "python_executable": python_executable,
                             "gate_enforcing": (None if recorded_enforcement is None else recorded_enforcement == 1)})
             if prune and gone:
-                c.executemany("DELETE FROM consumers WHERE pid=? AND pid_create_time IS ?", gone)
-                c.commit()
+                with c:
+                    c.execute("BEGIN IMMEDIATE")
+                    for pid, create_time, evidence in gone:
+                        current = c.execute("SELECT pid_create_time,pid_psutil_version FROM consumers WHERE pid=?",
+                                            (pid,)).fetchone()
+                        if (current is None or current != (create_time, evidence[9]) or
+                                _classify_fleet_pid_identity(pid, *current) != _FLEET_PID_GONE):
+                            continue
+                        _audit_fleet_retirement(c, CONSUMER_TABLE_NAME, pid, FLEET_RETIRED_GONE_REASON, evidence)
+                        c.execute("DELETE FROM consumers WHERE pid=? AND pid_create_time IS ?", (pid, create_time))
     except Exception as exc:
-        if not prune:
-            inventory_error = RuntimeError(f"{inventory_surface} enumeration failed: {exc}")
-            inventory_error.surface = inventory_surface
-            raise inventory_error from exc
+        inventory_error = RuntimeError(f"{inventory_surface} enumeration failed: {exc}")
+        inventory_error.surface = inventory_surface
+        raise inventory_error from exc
     return out
 
 
@@ -1044,9 +1108,14 @@ def fleet_summary():
     """One dict for `spendguard fleet` / doctor, including any identity-verification gap. $0."""
     procs = running_consumers()
     g = platform_accessors.resolve_green_pointer() or {}
+    retired = fleet_retired_identity_count(CONSUMER_TABLE_NAME)
     return {"green": g.get("short") or g.get("sha"), "n": len(procs),
             "stale": sum(1 for p in procs if p.get("stale")),
-            "unverifiable": sum(1 for p in procs if not p.get("identity_verified")), "consumers": procs}
+            "unverifiable": sum(1 for p in procs if not p.get("identity_verified")),
+            "converged": sum(1 for p in procs if p.get("stale") is False),
+            "real_stragglers": sum(1 for p in procs if p.get("stale") is True),
+            "retired_dead": retired,
+            "unreviewed": sum(1 for p in procs if p.get("stale") is None), "consumers": procs}
 
 
 from . import platform_accessors as _platform_accessors

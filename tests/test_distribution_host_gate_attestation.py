@@ -88,7 +88,8 @@ def test_distribution_host_requires_confirmed_enforcing_gate():
                 assert host["straggler_reason"] == "host gate proof unconfirmed"
             elif not proof.get("gate_enforcing"):
                 assert host["straggler_reason"] == "host gate not enforcing"
-            assert result["summary"]["stragglers"] == ([] if healthy else ["host"])
+            category = "stragglers" if proof.get("confirmed") else "unreviewed"
+            assert result["summary"][category] == ([] if healthy else ["host"])
             assert (code == 0) is healthy
             doctor_calls = [call for call in doctor.call_args_list
                             if call.args[0] == [sys.executable, "-m", "spendguard", "doctor"]]

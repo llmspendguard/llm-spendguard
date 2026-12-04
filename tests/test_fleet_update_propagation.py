@@ -70,6 +70,9 @@ with tempfile.TemporaryDirectory() as affinity_directory:
     affinity_alias.symlink_to(affinity_repo, target_is_directory=True)
     affinity_venvs = (affinity_repo / "environment", affinity_other_repo / "environment")
     affinity_executables = tuple(str(venv / "bin" / "python") for venv in affinity_venvs)
+    for executable in affinity_executables:
+        pathlib.Path(executable).parent.mkdir(parents=True)
+        pathlib.Path(executable).touch()
     with fleet._fleet_db() as affinity_connection:
         affinity_connection.executemany(
             "INSERT INTO registered_interpreters"
@@ -135,6 +138,7 @@ registered_audit = fleet.reconcile_registered_host_installations(discovered)
 ck("fully registered discovered host reports complete", registered_audit["complete"] is True)
 
 other_python = fake_cli_root / "other-python"
+other_python.touch()
 with fleet._fleet_db() as registration_connection:
     registration_connection.execute(
         "INSERT INTO registered_interpreters"
