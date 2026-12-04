@@ -8,6 +8,10 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
 from spendguard import config, dispatch
 
 SATURATION_POOL = 'saturation-regression-pool'

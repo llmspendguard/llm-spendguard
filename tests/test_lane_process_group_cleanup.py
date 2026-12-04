@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from spendguard import config
 from spendguard.generate.execution import antigravity_exec, grok_exec, kimi_exec, subscription_exec, zcode_exec
 from spendguard.manage.token_operations import execution_journal
 from spendguard.manage.token_operations.process_group_reaper import run_owned_lane_subprocess
@@ -20,6 +21,8 @@ POLL_INTERVAL_S = 0.02
 @pytest.mark.parametrize("lane", [kimi_exec, antigravity_exec, subscription_exec, zcode_exec, grok_exec])
 def test_lane_runner_uses_owned_process_group(lane, monkeypatch):
     monkeypatch.setattr(lane, "_bin", lambda: "/nonexistent/lane")
+    # The runner is mocked below, so no subscription CLI can be launched.
+    monkeypatch.setattr(config, "lane_exec_env", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(execution_journal, "current_durable_execution_id", lambda: None)
     calls = []
     def runner(*args, **kwargs):

@@ -1,13 +1,12 @@
 """Conservative census of configured MCP process trees using owner-side process facts."""
 import os
-from pathlib import Path
 import subprocess
 import sys
-import tomllib
 
 import psutil
 
 from ... import config
+from ...codex_mcp_configuration import read_codex_mcp_configuration
 from .lane_orphan_provenance import classify_lane_orphan_provenance, sweep_stale_lane_group_records
 from .process_group_reaper import reap_process_group_bounded
 
@@ -15,9 +14,6 @@ MCP_INVENTORY_COMMAND_TIMEOUT_S = 10
 MCP_REAP_GRACE_S = 5
 MCP_REAP_POLL_S = 0.05
 MCP_INIT_PID = 1
-MCP_CONFIG_HOME_ENV = "CODEX_HOME"
-MCP_CONFIG_DEFAULT_HOME = ".codex"
-MCP_CONFIG_FILE = "config.toml"
 MCP_VERDICTS = ("LIVE", "LEAKED", "UNDETERMINED")
 MCP_PS_FIELDS = {"darwin": "pid=,ppid=,pgid=,rss=",
                  "linux": "pid=,ppid=,pgid=,rss="}
@@ -133,13 +129,9 @@ def probe_mcp_stdin_peer(root_pid, member_pids):
 
 
 def read_configured_mcp_commands():
-    """Read configured servers; integration will point this seam at shared Codex discovery."""
-    home = Path(os.environ.get(MCP_CONFIG_HOME_ENV, Path.home() / MCP_CONFIG_DEFAULT_HOME)).expanduser()
-    with (home / MCP_CONFIG_FILE).open("rb") as source:
-        settings = tomllib.load(source)
-    return {name: [entry["command"], *entry.get("args", [])]
-            for name, entry in settings.get("mcp_servers", {}).items()
-            if isinstance(entry, dict) and isinstance(entry.get("command"), str)}
+    """Include disabled stdio servers: previously launched processes may still leak."""
+    servers, _ = read_codex_mcp_configuration()
+    return {name: list(server.argv) for name, server in servers.items() if server.transport == "stdio"}
 
 
 def mcp_tree_members(root_pid, rows):

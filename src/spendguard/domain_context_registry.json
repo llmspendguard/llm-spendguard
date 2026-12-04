@@ -48,7 +48,8 @@
         "store.configuration.lane_subprocess_env",
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
-        "store.configuration.provider_key_env_registry"
+        "store.configuration.provider_key_env_registry",
+        "codex_mcp_configuration"
       ],
       "published_names": [
         "ConfigurationReadError",
@@ -363,7 +364,8 @@
         "generate.execution.subscription_exec",
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
-        "generate.execution.zcode_exec"
+        "generate.execution.zcode_exec",
+        "lane_work_directories"
       ],
       "published_names": []
     },
@@ -506,7 +508,11 @@
         "manage.token_operations.kimi_daemon",
         "manage.token_operations.resource_state",
         "manage.token_operations.lane_recovery",
-        "manage.token_operations.comprehend"
+        "manage.token_operations.comprehend",
+        "mcp_launcher_identity",
+        "manage.token_operations.delegate_phase_evidence",
+        "manage.token_operations.lane_orphan_provenance",
+        "manage.token_operations.mcp_orphan_inventory"
       ],
       "published_names": [
         "current_durable_execution_id"
@@ -646,7 +652,8 @@
         "analyze.spend_reporting.receipt_emit",
         "analyze.spend_reporting.receipt_cli",
         "analyze.spend_reporting.spend_reporting_accessors",
-        "analyze.spend_reporting.spend_reporting_resolver_bootstrap"
+        "analyze.spend_reporting.spend_reporting_resolver_bootstrap",
+        "analyze.spend_reporting.stop_receipt_renderer"
       ],
       "published_names": [
         "ReceiptPlanAllocationRefused",
@@ -696,8 +703,8 @@
         "analyze.assurance.verify",
         "analyze.assurance.architectural_fitness",
         "analyze.assurance.capability_readiness",
-      "analyze.assurance.capability_readiness_gates",
-      "analyze.assurance.mcp_freshness_readiness",
+        "analyze.assurance.capability_readiness_gates",
+        "analyze.assurance.mcp_freshness_readiness",
         "analyze.assurance.external_standard_readiness",
         "analyze.assurance.ledger_performance_benchmark",
         "analyze.assurance.source_compact",

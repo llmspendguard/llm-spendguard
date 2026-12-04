@@ -47,8 +47,10 @@ from ...execution_journal import (
 CODEX_MCP_SCAN_INTERVAL_S = 0.05
 CODEX_MCP_EXIT_WAIT_S = 1.0
 CODEX_ORPHAN_PARENT_PID = 1
-CODEX_CONFIG_FILENAME = "config.toml"
-CODEX_DEFAULT_HOME = "~/.codex"
+from ...codex_mcp_configuration import (
+    CODEX_CONFIG_FILENAME as CODEX_CONFIG_FILENAME, CODEX_DEFAULT_HOME as CODEX_DEFAULT_HOME, parse_codex_mcp_entry,
+    read_codex_mcp_configuration, resolve_codex_configuration_home,
+)
 CODEX_DELEGATE_MCP_ALLOWLIST_KEY = "codex_delegate_mcp_allowlist"
 CODEX_MCP_SERVER_DISABLED_OVERRIDE = 'mcp_servers.{server}={{{transport}={value},enabled=false}}'
 CODEX_PLUGIN_CACHE_PARTS = ("plugins", "cache")
@@ -79,28 +81,22 @@ CODEX_POOL_CREDENTIAL_STORE_VALUE = "file"
 
 def _codex_stdio_reap_policy(env, cwd=None):
     """Read transport boundaries from the same config home as the child. Fail closed."""
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib
     from urllib.parse import urlparse
-    home = env.get("CODEX_HOME") or os.path.expanduser(CODEX_DEFAULT_HOME)
-    with open(os.path.join(home, CODEX_CONFIG_FILENAME), "rb") as stream:
-        servers = tomllib.load(stream).get("mcp_servers", {})
+    servers, _ = read_codex_mcp_configuration(env)
     signatures, ports = [], set()
     launch_cwd = cwd or os.getcwd()
     search_path = os.pathsep.join(os.path.join(launch_cwd, entry) if not os.path.isabs(entry) else entry
                                  for entry in env.get("PATH", os.defpath).split(os.pathsep))
     for server in servers.values():
-        if server.get("url"):
-            url = urlparse(server["url"])
+        if server.transport == "http":
+            url = urlparse(server.url)
             ports.add(url.port or CODEX_MCP_DEFAULT_URL_PORTS[url.scheme])
-        elif server.get("command"):
-            command = server["command"]
+        else:
+            command, *args = server.argv
             if os.path.dirname(command) and not os.path.isabs(command):
                 command = os.path.join(launch_cwd, command)
             executable = shutil.which(command, path=search_path) or command
-            signatures.append((os.path.realpath(executable), tuple(server.get("args", []))))
+            signatures.append((os.path.realpath(executable), tuple(args)))
     return signatures, ports
 
 
@@ -436,12 +432,9 @@ def _plugin_disable_flags():
     of them, so disable each ENABLED plugin for THIS invocation — read live from ~/.codex/config.toml so it adapts to
     whatever the user has (no hardcoded plugin names). NB: a single `-c 'plugins={}'` does NOT work — the per-plugin
     `[plugins."x@y"]` tables win — so each must be turned off by name. Best-effort → [] on any parse problem."""
-    cfg = os.path.expanduser("~/.codex/config.toml")
     try:
-        import tomllib
-        with open(cfg, "rb") as f:
-            d = tomllib.load(f)
-    except Exception:
+        _, d = read_codex_mcp_configuration()
+    except (OSError, ValueError):
         return []
     flags = []
     for name, rec in (d.get("plugins") or {}).items():
@@ -453,23 +446,14 @@ def _plugin_disable_flags():
 def _mcp_disable_flags():
     """Disable discovered stdio servers, retaining HTTP servers and explicitly allowed names."""
     from ... import config
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib
     allowlist = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
     if not isinstance(allowlist, list) or any(not isinstance(name, str) for name in allowlist):
         raise ValueError(f"advisor.{CODEX_DELEGATE_MCP_ALLOWLIST_KEY} must be a list of server names")
-    home = os.environ.get("CODEX_HOME") or os.path.expanduser(CODEX_DEFAULT_HOME)
+    home = resolve_codex_configuration_home()
     try:
-        with open(os.path.join(home, CODEX_CONFIG_FILENAME), "rb") as stream:
-            codex_config = tomllib.load(stream)
+        servers, codex_config = read_codex_mcp_configuration()
     except FileNotFoundError:
         return []
-    servers = codex_config.get("mcp_servers", {})
-    if not isinstance(servers, dict):
-        raise ValueError("Codex mcp_servers must be a table")
-    servers = dict(servers)
     plugins = codex_config.get("plugins", {})
     if not isinstance(plugins, dict):
         raise ValueError("Codex plugins must be a table")
@@ -489,17 +473,16 @@ def _mcp_disable_flags():
             if not isinstance(plugin_servers, dict):
                 raise ValueError(f"Codex plugin MCP servers must be a table: {manifest}")
             for name, server in plugin_servers.items():
-                servers.setdefault(name, server)
+                if name not in servers:
+                    servers[name] = parse_codex_mcp_entry(name, server)
     flags = []
     for name, server in servers.items():
-        if not isinstance(server, dict):
-            raise ValueError(f"Codex MCP server {name!r} must be a table")
-        if name not in allowlist and "command" in server:
+        if name not in allowlist and server.transport == "stdio":
             if "." in name:
                 raise ValueError(f"Codex cannot safely override MCP server name containing a dot: {name!r}")
             transport = "command"
             flags.extend(("-c", CODEX_MCP_SERVER_DISABLED_OVERRIDE.format(
-                server=name, transport=transport, value=json.dumps(server[transport]))))
+                server=name, transport=transport, value=json.dumps(server.argv[0]))))
     return flags
 
 

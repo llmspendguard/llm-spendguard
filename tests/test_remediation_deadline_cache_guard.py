@@ -1,13 +1,13 @@
 """Regression guards for remediation cache identity, expiry and bounded parallel execution."""
 import datetime
 import hashlib
-import time
+import threading
 from unittest import mock
 
 from spendguard import reliability
 
-_DELAY_S = 0.2
-_DEADLINE_S = 0.05
+_EVENT_WAIT_S = 5.0
+_EXPIRED_DEADLINE = 0.0
 _TTL_AGO_S = reliability._REMEDIATION_CACHE_TTL_S + 60
 _RESOURCE = "guard-resource"
 _REASON = "same failure"
@@ -39,21 +39,39 @@ def _guard_cached_login_is_not_reused():
 
 
 def _guard_remediation_deadline():
-    def slow(*args):
-        time.sleep(_DELAY_S)
+    release = threading.Event()
+    def blocked_until_release(*args, release_event=release):
+        release_event.wait(_EVENT_WAIT_S)
+        return {"issue": "done", "fix": "done", "command": "", "cached": False}
+
+    def blocked(*args):
+        entered.wait(timeout=_EVENT_WAIT_S)
+        release.wait(_EVENT_WAIT_S)
         return {"issue": "done", "fix": "done", "command": "", "cached": False}
 
     sweep = {"lanes": {"first": _FIELDS, "second": _FIELDS}, "metered": {}}
-    with mock.patch.object(reliability, "_classify_remediation", side_effect=slow):
-        start = time.monotonic()
-        actions = reliability.remediate(sweep, deadline=start + _DEADLINE_S)
-        assert time.monotonic() - start < _DELAY_S
-    assert len(actions) == len(sweep["lanes"]) and all(action["timed_out"] for action in actions)
-    with mock.patch.object(reliability, "_classify_remediation", side_effect=slow):
-        start = time.monotonic()
-        actions = reliability.remediate(sweep)
-        assert time.monotonic() - start < _DELAY_S * len(sweep["lanes"])
-    assert len(actions) == len(sweep["lanes"])
+    try:
+        with mock.patch.object(reliability, "_classify_remediation", side_effect=blocked_until_release):
+            actions = reliability.remediate(sweep, deadline=_EXPIRED_DEADLINE)
+            assert len(actions) == len(sweep["lanes"])
+            assert all(action["timed_out"] for action in actions)
+    finally:
+        release.set()
+
+    entered = threading.Barrier(len(sweep["lanes"]) + 1)
+    release = threading.Event()
+    result = []
+    with mock.patch.object(reliability, "_classify_remediation", side_effect=blocked):
+        worker = threading.Thread(target=lambda: result.extend(reliability.remediate(sweep)))
+        worker.start()
+        try:
+            entered.wait(timeout=_EVENT_WAIT_S)
+            assert not result
+        finally:
+            release.set()
+            worker.join(_EVENT_WAIT_S)
+    assert not worker.is_alive()
+    assert len(result) == len(sweep["lanes"])
 
 
 if __name__ == "__main__":

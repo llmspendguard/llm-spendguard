@@ -7,6 +7,10 @@ import sys
 import tempfile
 import time
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
 from spendguard import config
 from spendguard.manage.token_operations.lane_orphan_provenance import LANE_PROVENANCE_DIRECTORY
 from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans

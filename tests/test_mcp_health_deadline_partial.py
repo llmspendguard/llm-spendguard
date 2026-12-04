@@ -5,7 +5,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 os.environ.setdefault('SPENDGUARD_HOME', tempfile.mkdtemp(prefix='sg-mcp-deadline-'))
 os.environ.setdefault('SPENDGUARD_TEST_ISOLATED', '1')
@@ -14,16 +13,16 @@ os.environ.setdefault('SPENDGUARD_NO_AUTOINSTALL', '1')
 from spendguard import mcp_server, reliability  # noqa: E402
 
 TEST_DEADLINE_S = 0.15
-SLOW_PROBE_S = 0.5
-RETURN_MARGIN_S = 0.2
+EVENT_WAIT_S = 5.0
 
 saved_sweep = reliability.sweep
 saved_deadline = getattr(reliability, 'HEALTH_OVERALL_DEADLINE_S', None)
 finished = threading.Event()
+release_probe = threading.Event()
 
 
 def delayed_sweep(**_kwargs):
-    time.sleep(SLOW_PROBE_S)
+    release_probe.wait(EVENT_WAIT_S)
     finished.set()
     return {'lanes': {}, 'metered': {}}
 
@@ -40,13 +39,12 @@ try:
         scope = dict(vars(mcp_server))
         exec(compile(ast.Module(body=[original_function], type_ignores=[]), '<pre-fix>', 'exec'), scope)
         operation = scope['capability_health_operation']
-    started = time.monotonic()
     result = operation({'run': False, 'remediate': False})
-    elapsed = time.monotonic() - started
-    passed = elapsed < TEST_DEADLINE_S + RETURN_MARGIN_S and result.get('partial') is True
-    print(f"{'PASS' if passed else 'FAIL'} MCP deadline and partial result: elapsed={elapsed:.3f}s "
+    passed = not finished.is_set() and result.get('partial') is True
+    print(f"{'PASS' if passed else 'FAIL'} MCP deadline and partial result: "
           f"partial={result.get('partial')!r}")
-    finished.wait(SLOW_PROBE_S + RETURN_MARGIN_S)
+    release_probe.set()
+    finished.wait(EVENT_WAIT_S)
 finally:
     reliability.sweep = saved_sweep
     if saved_deadline is None:

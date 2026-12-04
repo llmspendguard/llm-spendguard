@@ -24,7 +24,7 @@ class LaneExecutorTimeoutContractTests(unittest.TestCase):
                 with (patch.object(executor, "_bin", return_value=FIXTURE_EXECUTABLE),
                       patch.object(config, "lane_exec_env", return_value={}),
                       patch.object(execution_journal, "current_durable_execution_id", return_value=None),
-                      patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(
+                      patch.object(executor, "run_owned_lane_subprocess", side_effect=subprocess.TimeoutExpired(
                           FIXTURE_EXECUTABLE, FIXTURE_TIMEOUT))):
                     result = executor.run_prompt(FIXTURE_PROMPT, timeout=FIXTURE_TIMEOUT, **options)
                 self.assertTrue(result.get("timed_out"), result)
