@@ -45,6 +45,7 @@ def install_codex_broker_owner_launchd():
     log_path = config.HOME / (CODEX_BROKER_OWNER_ROLE + ".log")
     document = {"Label": CODEX_BROKER_OWNER_LAUNCHD_LABEL,
                 "ProgramArguments": codex_broker_owner_program_arguments(),
+                "EnvironmentVariables": {"SPENDGUARD_HOME": str(config.HOME)},
                 "RunAtLoad": True, "KeepAlive": True,
                 "SoftResourceLimits": {"NumberOfFiles": CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT},
                 "StandardErrorPath": str(log_path), "StandardOutPath": str(log_path)}

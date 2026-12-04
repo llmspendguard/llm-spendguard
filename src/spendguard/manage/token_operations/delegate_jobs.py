@@ -41,6 +41,7 @@ DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
+DELEGATE_JOB_MILLISECONDS_PER_SECOND = 1000
 DELEGATE_JOB_DEFAULT_RETENTION_S = 604800
 DELEGATE_JOB_DEFAULT_STALENESS_MARGIN_S = 60
 DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S = 1800
@@ -127,6 +128,12 @@ def _ensure_delegate_jobs_schema(connection):
     connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_session_leases(
         thread_id TEXT NOT NULL, worker_pid INTEGER NOT NULL, worker_birth REAL NOT NULL,
         active INTEGER NOT NULL, PRIMARY KEY(thread_id,worker_pid,worker_birth))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_session_reap_claims(
+        thread_id TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL, owner_birth REAL NOT NULL,
+        owner_psutil_version TEXT)""")
+    lease_columns = {row[1] for row in connection.execute("PRAGMA table_info(delegate_codex_session_leases)")}
+    if "worker_psutil_version" not in lease_columns:
+        connection.execute("ALTER TABLE delegate_codex_session_leases ADD COLUMN worker_psutil_version TEXT")
 
 
 @contextlib.contextmanager
@@ -137,7 +144,6 @@ def _open_delegate_jobs_connection(job_id=None):
             "delegate_jobs", "busy_timeout_ms", DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS))
         if busy_timeout_ms < 0:
             raise ValueError("delegate_jobs.busy_timeout_ms must be nonnegative")
-
         def initialize_delegate_jobs_with_contention_policy(connection):
             config.run_ledger_setup_pragmas(connection, (f"busy_timeout={busy_timeout_ms}",))
             _ensure_delegate_jobs_schema(connection)
@@ -330,6 +336,13 @@ def read_delegate_job(job_id):
         row = _delegate_job_row(job_id)
     result = dict(row)
     result.update(_delegate_job_workspace_details(row))
+    if row["execution_id"]:
+        from .delegate_phase_evidence import summarize_delegate_phase_evidence
+        from .execution_journal import durable_execution_payload_paths
+        phases = summarize_delegate_phase_evidence(
+            durable_execution_payload_paths(row["execution_id"])["stdout"], row["codex_thread_id"])
+        if phases is not None:
+            result["phase_timings"] = phases
     result.pop("result_payload", None)
     result["dirty_before"] = json.loads(result["dirty_before"])
     if (result["state"] == DELEGATE_JOB_RUNNING_STATE
@@ -718,12 +731,16 @@ def register_codex_session_lease(thread_id, worker_pid):
     import psutil
     birth = psutil.Process(worker_pid).create_time()
     with _open_delegate_jobs_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                              (thread_id,)).fetchone():
+            raise RuntimeError(f"codex session is reaping: {thread_id}")
         connection.execute("DELETE FROM delegate_codex_session_leases "
                            "WHERE worker_pid=? AND worker_birth=? AND active=0 AND thread_id!=?",
                            (worker_pid, birth, thread_id))
         connection.execute("INSERT OR REPLACE INTO delegate_codex_session_leases "
-                           "(thread_id,worker_pid,worker_birth,active) VALUES(?,?,?,1)",
-                           (thread_id, worker_pid, birth))
+                           "(thread_id,worker_pid,worker_birth,active,worker_psutil_version) VALUES(?,?,?,1,?)",
+                           (thread_id, worker_pid, birth, psutil.__version__))
 
 
 def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
@@ -740,9 +757,8 @@ def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
 def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_state=None, dead_identity=None):
     """Bounded completion-driven session deletion, never touching Codex databases.
 
-    Hold the journal writer transaction from eligibility recheck through delete
-    and receipt so a concurrent resume cannot acquire a lease in between. A
-    crash after deletion retries the idempotent CLI primitive on the next tick.
+    A durable identity-bound claim excludes resumes while deletion runs without
+    a database transaction. Dead claim owners can be recovered on a later pass.
     """
     report = {"reaped": [], "skipped": [], "errors": []}
     try:
@@ -751,6 +767,10 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             return report
         if not executable or owner_identity_state is None or dead_identity is None:
             return report
+        import psutil
+        reaper_pid = os.getpid()
+        reaper_birth = psutil.Process(reaper_pid).create_time()
+        reaper_version = psutil.__version__
         current = now or datetime.datetime.now(datetime.timezone.utc)
         success_cutoff = (current - datetime.timedelta(seconds=settings["success_grace_s"])).isoformat()
         failure_cutoff = (current - datetime.timedelta(seconds=settings["failure_grace_s"])).isoformat()
@@ -761,10 +781,18 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
         arguments = (*DELEGATE_JOB_TERMINAL_STATES, DELEGATE_JOB_DONE_STATE, success_cutoff,
                      DELEGATE_JOB_DONE_STATE, failure_cutoff)
         with _open_delegate_jobs_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            claims = connection.execute(
+                "SELECT thread_id,owner_pid,owner_birth,owner_psutil_version "
+                "FROM delegate_codex_session_reap_claims").fetchall()
+            for claimed_thread, pid, birth, version in claims:
+                if owner_identity_state(pid, birth, version) == dead_identity:
+                    connection.execute("DELETE FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                       (claimed_thread,))
             stale_leases = connection.execute(
-                "SELECT thread_id,worker_pid,worker_birth FROM delegate_codex_session_leases").fetchall()
-            for leased_thread, worker_pid, worker_birth in stale_leases:
-                if owner_identity_state(worker_pid, worker_birth) == dead_identity:
+                "SELECT thread_id,worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases").fetchall()
+            for leased_thread, worker_pid, worker_birth, worker_version in stale_leases:
+                if owner_identity_state(worker_pid, worker_birth, worker_version) == dead_identity:
                     connection.execute("DELETE FROM delegate_codex_session_leases "
                                        "WHERE thread_id=? AND worker_pid=? AND worker_birth=?",
                                        (leased_thread, worker_pid, worker_birth))
@@ -780,10 +808,11 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
                 continue
             handled_threads.add(thread_id)
             with _open_delegate_jobs_connection() as connection:
-                # The first write acquires the cross-process reservation before
-                # reads: lease registration cannot slip through the safety check.
-                connection.execute("UPDATE delegate_codex_session_leases SET active=active WHERE thread_id=?",
-                                   (thread_id,))
+                connection.execute("BEGIN IMMEDIATE")
+                if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                      (thread_id,)).fetchone():
+                    report["skipped"].append(job_id)
+                    continue
                 shared = connection.execute(
                     "SELECT job_id,state,updated_ts,codex_session_reaped_at FROM delegate_jobs "
                     "WHERE codex_thread_id=?", (thread_id,)).fetchall()
@@ -796,28 +825,38 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
                         safe = False
                     if reaped_at is None:
                         eligible.append(shared_id)
-                leases = connection.execute("SELECT worker_pid,worker_birth FROM delegate_codex_session_leases "
+                leases = connection.execute("SELECT worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases "
                                             "WHERE thread_id=?", (thread_id,)).fetchall()
                 if (not safe or not eligible or any(
-                        owner_identity_state(pid, birth) != dead_identity
-                        for pid, birth in leases)):
+                        owner_identity_state(pid, birth, version) != dead_identity
+                        for pid, birth, version in leases)):
                     report["skipped"].append(job_id)
                     continue
-                attempts += 1
-                failure_reason = None
-                try:
-                    deleted = subprocess.run([executable, "delete", thread_id, "--force"],
-                                             capture_output=True, text=True,
-                                             env=config.lane_exec_env(executable),
-                                             timeout=settings["delete_timeout_s"])
-                    expected_missing = {template.format(thread_id=thread_id)
-                                        for template in CODEX_DELETE_MISSING_SESSION_TEMPLATES}
-                    missing = any(line.removeprefix("Error: ") in expected_missing
-                                  for line in (deleted.stderr or "").splitlines())
-                    if deleted.returncode != 0 and not missing:
-                        failure_reason = f"codex delete exited {deleted.returncode}: {deleted.stderr}"
-                except (OSError, subprocess.SubprocessError) as error:
-                    failure_reason = f"{type(error).__name__}: {error}"
+                connection.execute(
+                    "INSERT INTO delegate_codex_session_reap_claims VALUES(?,?,?,?)",
+                    (thread_id, reaper_pid, reaper_birth, reaper_version))
+            attempts += 1
+            failure_reason = None
+            try:
+                deleted = subprocess.run([executable, "delete", thread_id, "--force"],
+                                         capture_output=True, text=True,
+                                         env=config.lane_exec_env(executable),
+                                         timeout=settings["delete_timeout_s"])
+                expected_missing = {template.format(thread_id=thread_id)
+                                    for template in CODEX_DELETE_MISSING_SESSION_TEMPLATES}
+                missing = any(line.removeprefix("Error: ") in expected_missing
+                              for line in (deleted.stderr or "").splitlines())
+                if deleted.returncode != 0 and not missing:
+                    failure_reason = f"codex delete exited {deleted.returncode}: {deleted.stderr}"
+            except (OSError, subprocess.SubprocessError) as error:
+                failure_reason = f"{type(error).__name__}: {error}"
+            with _open_delegate_jobs_connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                removed_claim = connection.execute("DELETE FROM delegate_codex_session_reap_claims "
+                                                   "WHERE thread_id=? AND owner_pid=? AND owner_birth=?",
+                                                   (thread_id, reaper_pid, reaper_birth))
+                if removed_claim.rowcount != 1:
+                    raise RuntimeError(f"codex session reap claim lost: {thread_id}")
                 if failure_reason is not None:
                     connection.execute(
                         "UPDATE delegate_jobs SET codex_session_reap_attempts=codex_session_reap_attempts+1,"

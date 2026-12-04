@@ -85,11 +85,11 @@ def test_silent_lease_is_reclaimed_and_retired():
         result = pool.pool_run_warm(LEASE_PROMPT)
     release_turn.set()
 
-    assert result["error"] == "codex lease no-progress reclaim"
+    assert result["error"] == "codex lease no-progress deadline expired"
     assert recoveries == [(worker, True)]
 
 
-def test_progressing_lease_is_reclaimed_at_absolute_backstop():
+def test_progressing_lease_survives_caller_deadline():
     release_turn = threading.Event()
 
     def runaway_turn(**_kwargs):
@@ -105,5 +105,13 @@ def test_progressing_lease_is_reclaimed_at_absolute_backstop():
         result = pool.pool_run_warm(LEASE_PROMPT)
     release_turn.set()
 
-    assert result["error"] == "codex lease absolute backstop expired"
-    assert recoveries == [(worker, True)]
+    assert result["error"] == "codex caller deadline expired"
+    assert recoveries == []
+
+
+if __name__ == "__main__":
+    for progress_test in (test_progressing_lease_completes_and_is_checked_in,
+                          test_silent_lease_is_reclaimed_and_retired,
+                          test_progressing_lease_survives_caller_deadline):
+        progress_test()
+        print("PASS", progress_test.__name__)

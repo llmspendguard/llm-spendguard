@@ -269,13 +269,15 @@ def check_detached_adoption_rejects_stale_loss():
 def check_warm_cancellation_stops_retry():
     """A killed leased app-server must not restart the cancelled delegate."""
     from spendguard import codex_daemon, execution_journal
+    from spendguard.manage.token_operations import delegate_phase_evidence
     daemon = codex_daemon._CodexDaemon()
     daemon._cancel_idle_shutdown = lambda: None
     daemon._schedule_idle_shutdown = lambda: None
     daemon._enter_warm_evidence_scope = lambda: "offline-warm-execution"
     daemon._leave_warm_evidence_scope = lambda execution_id: None
     daemon._reference_warm_stderr_archive = lambda *args: None
-    with patch.object(daemon, "ensure_running", return_value=SimpleNamespace(pid=os.getpid())) as ensure, \
+    with patch.object(delegate_phase_evidence, "write_delegate_process_phase_evidence"), \
+            patch.object(daemon, "ensure_running", return_value=SimpleNamespace(pid=os.getpid())) as ensure, \
             patch.object(daemon, "shutdown"), \
             patch.object(daemon, "_write_rpc", side_effect=BrokenPipeError), \
             patch.object(execution_journal, "recover_durable_execution",

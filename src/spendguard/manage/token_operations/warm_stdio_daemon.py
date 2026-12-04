@@ -582,12 +582,14 @@ class _WarmStdioJsonRpcDaemon:
                                          delete=False) as warm_stderr_archive:
             self._reference_warm_stderr_archive(warm_stderr_archive)
             try:
+                spawn_started = time.monotonic()
                 p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
                                  bufsize=0, cwd=_SAFE_CWD,
                                  start_new_session=hasattr(os, "killpg") and hasattr(os, "getpgid"),
                                  env={**config.lane_exec_env(launcher), **self._environment_overrides,
                                       **self._lease_marker_env(),
                                       **_warm_owner_marker_env(self._LANE_LABEL)})   # owner identity last: authoritative
+                p._spendguard_spawn_ms = (time.monotonic() - spawn_started) * 1000
             except Exception:
                 return None
         p._spendguard_stderr_archive = warm_stderr_archive.name
@@ -601,7 +603,9 @@ class _WarmStdioJsonRpcDaemon:
                 self._reader_threads_by_process[p] = reader_thread
             reader_thread.start()                              # the sole reader for THIS proc
             try:
+                handshake_started = time.monotonic()
                 ok = bool(self._handshake(p))
+                p._spendguard_handshake_ms = (time.monotonic() - handshake_started) * 1000
             except (BrokenPipeError, OSError):
                 ok = False
         except BaseException:

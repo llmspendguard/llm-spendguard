@@ -181,7 +181,7 @@ Each absence below carries the registry's reviewed reason.
 | C155 | Export a monthly close statement as CSV | close | spendguard.close.to_csv(stmt); spendguard.close.build_close(month) | ABSENT (DELIBERATE): Writing a monthly-close CSV is an operator file-export workflow. | [spendguard.close:to_csv](#core-918699d20ffd15e30ea3a5cb7ff89a957a927370f557b853cfdeadf30e61a8dd); [spendguard.close:build_close](#core-a350a430c63f60cbf0ddae9db08b70771c58070731dfae38f71415809bbed5ff) |
 | C156 | Read shared provider account reconciliation axis | close | spendguard.ledger_sync.leak_line(since=None); spendguard.close.month_window(month) | capability_close__3_ledger_sync_leak_line; capability_close__3_close_month_window | [spendguard.ledger_sync:leak_line](#core-9362401b412b1b805c125045e4ee7d7de9c47aaf0ced3ddfadb9def5512f1657); [spendguard.close:month_window](#core-61b64bd3142812e6d1c7cd900e7c9cce0d613d092b3b21c46109bec455b7dedb) |
 | C157 | Delegate a self-contained task to another provider plan | delegate | spendguard.delegate_router.delegate_task(task, files=None, intent=None, provider='auto', execute=False, timeout=None, cwd=None, warm=False); spendguard.delegate_router.start_delegate_job(task, files=None, intent=None, provider='auto', cwd=None, timeout=None, detached=False, warm=False); spendguard.delegate_router.wait_for_delegate_job_handoff(job_id) | spendguard_delegate(task, files, intent, provider, cwd, execute) | [spendguard.delegate_router:delegate_task](#core-68ddabbd5490ea060407af6d2e38f0366a724e8bcf5ad0394a71f0852c521d8d); [spendguard.delegate_router:start_delegate_job](#core-27b0596e32b63a7c3e4de5028aa61d0e8ca760de16235afe09ba3988e43cc00e); [spendguard.delegate_router:wait_for_delegate_job_handoff](#core-23cfa6dd59c35987fb1c680583bd0660eb48994df194155ee711f3a5a92988f6) |
-| C158 | Read delegated job progress | delegate | spendguard.delegate_jobs.read_delegate_job(job_id) | spendguard_delegate_status(job_id) | [spendguard.delegate_jobs:read_delegate_job](#core-531c16b0caeca81416ad6014208e8847bad71c05ccaf71428cb7a17e57f4dc8a) |
+| C158 | Read delegated job progress and observed Codex phase timings | delegate | spendguard.delegate_jobs.read_delegate_job(job_id) | spendguard_delegate_status(job_id) | [spendguard.delegate_jobs:read_delegate_job](#core-531c16b0caeca81416ad6014208e8847bad71c05ccaf71428cb7a17e57f4dc8a) |
 | C159 | Collect a delegated job result | delegate | spendguard.delegate_jobs.read_delegate_job_result(job_id) | spendguard_delegate_result(job_id) | [spendguard.delegate_jobs:read_delegate_job_result](#core-2cf61e6857bb3198179cbe8eee0415f30de52f1a88fff5df3f7ca826f8cbf66d) |
 | C160 | Recover an interrupted delegated execution | delegate | spendguard.execution_journal.recover_durable_execution(execution_id, *, root=None) | capability_delegate__4_execution_journal_recover_durable_execution | [spendguard.execution_journal:recover_durable_execution](#core-4febdb316dd1d47a25609770d714af32c1449c1567a9b8d0f68836de1b3e2705) |
 | C161 | Build the distribution surface manifest | manifest | spendguard.manifest.build_surface_manifest(*, roots=None, settings=None, now=None) | capability_manifest__1_manifest_build_surface_manifest | [spendguard.manifest:build_surface_manifest](#core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d) |
@@ -307,8 +307,9 @@ Each absence below carries the registry's reviewed reason.
 | C281 | Read the catalog and configured embedding input limits enforced by the embed guard | ABSENT (DELIBERATE): Embedding boundaries are an in-process pre-splitting contract; no standalone operator workflow is required. | capability_embedding_input_limits_spendguard_store_reference_data_model_catalog_embedding_input_limits | ABSENT (DELIBERATE): MCP agents do not locally split inputs before spendguard's embedding execution path. | [spendguard.store.reference_data.model_catalog:embedding_input_limits](#core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be) |
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
+| C284 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 
-Counts: ABSENT 104; DELIBERATE 104; PRESENT 745
+Counts: ABSENT 104; DELIBERATE 104; PRESENT 748
 
 ## Capability parameter contracts
 
@@ -1328,7 +1329,7 @@ Governed delegate dry-run is default. Execute with --yes or --execute; --warm re
 
 Takes no parameters.
 
-### C158: Read delegated job progress
+### C158: Read delegated job progress and observed Codex phase timings
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard delegate --status JOB_ID.
 
@@ -2130,6 +2131,12 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 ### C283: Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home
 
 Selection is deterministic parsing of configured layout, age and filename grammar, not semantic judgement, so no LLM participates. The command is a distinct home-files operation; ledger freelist VACUUM remains scripts/ops/ledger_reclaim.py and is named in help/output.
+
+Takes no parameters.
+
+### C284: Read warm Codex pool workers, leases and lifecycle events
+
+Read the current broker owner without starting workers.
 
 Takes no parameters.
 
@@ -5930,6 +5937,18 @@ Print the complete readiness report and return nonzero unless the model's routed
 | intent | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional attribution intent. |
 
 Returns: `int`
+
+<a id="core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb"></a>
+
+### `spendguard.manage.token_operations.codex_daemon:read_codex_pool_status`
+
+Source: `src/spendguard/manage/token_operations/codex_daemon.py`
+
+Read warm Codex pool workers, leases and lifecycle events
+
+Takes no parameters.
+
+Returns: `dict`
 
 <a id="core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d"></a>
 
