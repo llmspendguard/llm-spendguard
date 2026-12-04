@@ -26,14 +26,31 @@ import functools
 import os
 import pathlib
 import subprocess
+import threading
 from typing import Optional, TypedDict
 
 from .. import config
+from . import platform_accessors as _platform_accessors
+
+GIT_PROBE_TIMEOUT_SECONDS = config.GIT_PROBE_TIMEOUT_SECONDS
 
 # The green pointer lives in the state home (SPENDGUARD_HOME), beside the ledger and caches — resolved live so a
 # test's isolated home is honoured. NOT cached at import: the home can be set after this module loads.
 POINTER_NAME = "current_release.json"
-GIT_PROBE_TIMEOUT_SECONDS = 3
+# A cache prevents repeated probes after the first result but does not serialize
+# concurrent cache misses. Hold this lock outside the cache so only one thread
+# captures the identity, including a None result, for the lifetime of a process.
+# The lock must be replaced after fork: its owning thread may not exist in the child.
+_served_identity_lock = threading.RLock()
+
+
+def _reset_served_identity_lock_after_fork():
+    global _served_identity_lock
+    _served_identity_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_served_identity_lock_after_fork)
 
 
 def pointer_path():
@@ -41,7 +58,7 @@ def pointer_path():
 
 
 def _src_root():
-    """The directory the package's code is imported FROM (…/src/spendguard). git run here targets the spendguard
+    """The directory the package's code is imported FROM (…/src/spendguard/platform). git run here targets the spendguard
     repo whether or not the process's CWD is inside it."""
     return pathlib.Path(__file__).resolve().parent
 
@@ -54,22 +71,18 @@ def _git_src(*args):
                            capture_output=True, text=True, timeout=GIT_PROBE_TIMEOUT_SECONDS)
     except Exception:
         return None
-    if p.returncode != 0:
-        return None
-    return p.stdout.strip()
+    return p.stdout.strip() if p.returncode == 0 else None
 
 
 def _tracked_dirty():
-    """True iff a TRACKED file has an uncommitted change (porcelain line not starting with '??'). Untracked-only
-    (scratch, ignored outputs) does NOT count as dirty — the committed code is what is served."""
-    out = _git_src("status", "--porcelain")
-    if not out:
-        return False
-    return any(not ln.startswith("??") for ln in out.splitlines() if ln.strip())
+    """True iff a TRACKED file has an uncommitted change. Untracked-only (scratch and ignored outputs)
+    does NOT count as dirty: the committed code is what is served. Asking git to omit untracked entries also
+    avoids walking large ignored or scratch trees while resolving the first consumer identity."""
+    return bool(_git_src("status", "--porcelain", "--untracked-files=no"))
 
 
 @functools.lru_cache(maxsize=1)
-def served_sha():
+def _cached_served_identity():
     """The commit this process's code was imported from — captured on the FIRST call and FROZEN for the life of
     the process (memoised write-once; there is deliberately NO refresh). The editable install serves the working
     tree, so HEAD is that identity, with a `dirty` flag when tracked files were uncommitted at startup. Returns
@@ -88,6 +101,15 @@ def served_sha():
     return {"sha": sha, "short": sha[:7], "dirty": _tracked_dirty(),
             "describe": _git_src("describe", "--tags", "--always", "--dirty") or sha[:7]}
 
+
+
+def served_sha():
+    """Return the process identity, single-flighting its cached first resolution."""
+    with _served_identity_lock:
+        return _cached_served_identity()
+
+
+served_sha.cache_clear = _cached_served_identity.cache_clear
 
 def green_pointer():
     """The current green pointer dict {sha, short, describe, ts, gate, actor}, or None if none has been
@@ -251,8 +273,6 @@ def converge_deployed_release(*, check=False, roots=None, dry_run=False, setting
     from .distribution import distribute_fleet
     return distribute_fleet(check=check, roots=roots, dry_run=dry_run, settings=settings)
 
-
-from . import platform_accessors as _platform_accessors
 
 _platform_accessors.set__tracked_dirty_resolver(lambda *args, **kwargs: _tracked_dirty(*args, **kwargs))
 _platform_accessors.set_exit_if_stale_resolver(lambda *args, **kwargs: exit_if_stale(*args, **kwargs))

@@ -6292,18 +6292,18 @@
     ]
   ],
   "recorded_dynamic_spendguard_imports": [
-    "src/spendguard/analyze/learning/lane_bandit.py:296",
-    "src/spendguard/analyze/measurement/lane_servability.py:289",
-    "src/spendguard/generate/execution/adapters.py:1555",
-    "src/spendguard/generate/execution/adapters.py:96",
-    "src/spendguard/generate/spend_capture/gpu_port.py:278",
-    "src/spendguard/generate/spend_capture/sources.py:78",
-    "src/spendguard/manage/admission/gate.py:2314",
-    "src/spendguard/manage/admission/gate.py:2325",
-    "src/spendguard/manage/admission/gate.py:2367",
-    "src/spendguard/manage/token_operations/delegate_router.py:229",
-    "src/spendguard/manage/token_operations/delegate_router.py:493",
-    "src/spendguard/platform/lanes.py:65"
+    "[\"src/spendguard/analyze/learning/lane_bandit.py\", \"_run_arm\", \"BinOp(left=Constant(value='.'), op=Add(), right=Subscript(value=Name(id='entry', ctx=Load()), slice=Constant(value=1), ctx=Load()))\", 1]",
+    "[\"src/spendguard/analyze/measurement/lane_servability.py\", \"_resolve_servability_lane_module\", \"JoinedStr(values=[Constant(value='...'), FormattedValue(value=Name(id='mod', ctx=Load()), conversion=-1)])\", 1]",
+    "[\"src/spendguard/generate/execution/adapters.py\", \"_call_once\", \"JoinedStr(values=[Constant(value='.'), FormattedValue(value=Name(id='_configured_module', ctx=Load()), conversion=-1)])\", 1]",
+    "[\"src/spendguard/generate/execution/adapters.py\", \"_lane_for\", \"JoinedStr(values=[Constant(value='.'), FormattedValue(value=Name(id='mod', ctx=Load()), conversion=-1)])\", 1]",
+    "[\"src/spendguard/generate/spend_capture/gpu_port.py\", \"_register_gpu_sources\", \"JoinedStr(values=[Constant(value='.'), FormattedValue(value=Name(id='mod_name', ctx=Load()), conversion=-1)])\", 1]",
+    "[\"src/spendguard/generate/spend_capture/sources.py\", \"_register_builtins._mk._factory\", \"JoinedStr(values=[Constant(value='.'), FormattedValue(value=Name(id='mod_name', ctx=Load()), conversion=-1)])\", 1]",
+    "[\"src/spendguard/manage/admission/gate.py\", \"_imported_adapter_sdk_is_wired\", \"BinOp(left=Constant(value='...'), op=Add(), right=Name(id='adapter_module_name', ctx=Load()))\", 1]",
+    "[\"src/spendguard/manage/admission/gate.py\", \"_install_imported_adapter_sdk\", \"BinOp(left=Constant(value='...'), op=Add(), right=Name(id='adapter_module_name', ctx=Load()))\", 1]",
+    "[\"src/spendguard/manage/admission/gate.py\", \"install\", \"BinOp(left=Constant(value='...'), op=Add(), right=Name(id='_mod', ctx=Load()))\", 1]",
+    "[\"src/spendguard/manage/token_operations/delegate_router.py\", \"_route_agentic\", \"JoinedStr(values=[Constant(value='spendguard.generate.execution.'), FormattedValue(value=BoolOp(op=Or(), values=[Call(func=Attribute(value=Name(id='spec', ctx=Load()), attr='get', ctx=Load()), args=[Constant(value='agentic_exec')], keywords=[]), Subscript(value=Name(id='spec', ctx=Load()), slice=Constant(value='exec'), ctx=Load())]), conversion=-1)])\", 1]",
+    "[\"src/spendguard/manage/token_operations/delegate_router.py\", \"delegation_lanes_ready\", \"JoinedStr(values=[Constant(value='spendguard.generate.execution.'), FormattedValue(value=BoolOp(op=Or(), values=[Call(func=Attribute(value=Name(id='spec', ctx=Load()), attr='get', ctx=Load()), args=[Constant(value='agentic_exec')], keywords=[]), Subscript(value=Name(id='spec', ctx=Load()), slice=Constant(value='exec'), ctx=Load())]), conversion=-1)])\", 1]",
+    "[\"src/spendguard/platform/lanes.py\", \"_import_executor_module\", \"BinOp(left=Constant(value='..'), op=Add(), right=Subscript(value=Name(id='spec', ctx=Load()), slice=Constant(value='exec'), ctx=Load()))\", 1]"
   ],
   "recorded_legacy_flat_modules": [
     "__main__.py",

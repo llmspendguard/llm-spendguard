@@ -2,10 +2,17 @@
 import io
 import os
 import threading
+import subprocess
+import time
+import tempfile
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard.interface import mcp_server
-from spendguard.platform import manifest, release
+from spendguard.platform import manifest, platform_accessors, release
+from spendguard.generate.execution import adapters
 
 
 def test_editable_freshness_uses_checkout_head_instead_of_pointer():
@@ -58,9 +65,92 @@ def test_idle_stdio_rechecks_freshness_without_a_request(monkeypatch, partial_fr
         os.close(write_fd)
 
 
+IDENTITY_GIT_PROBE_COUNT = 3
+IDENTITY_CONCURRENT_CALLERS = 12
+IDENTITY_PROBE_DELAY_SECONDS = 0.03
+
+
+def test_served_identity_single_flights_git_probes():
+    calls = []
+    barrier = threading.Barrier(IDENTITY_CONCURRENT_CALLERS)
+
+    def record_identity_probe(command, **kwargs):
+        calls.append(command)
+        time.sleep(IDENTITY_PROBE_DELAY_SECONDS)
+        return subprocess.CompletedProcess(command, 0, stdout="fixture-sha")
+
+    def resolve_concurrent_identity():
+        barrier.wait()
+        return release.served_sha()
+
+    release.served_sha.cache_clear()
+    try:
+        with patch.object(release, "subprocess", SimpleNamespace(run=record_identity_probe)), \
+             patch.object(manifest, "inspect_current_interpreter_install_kind",
+                          return_value={"install_kind": manifest.MANIFEST_EDITABLE_KIND}), \
+             ThreadPoolExecutor(max_workers=IDENTITY_CONCURRENT_CALLERS) as pool:
+            identities = list(pool.map(lambda _: resolve_concurrent_identity(), range(IDENTITY_CONCURRENT_CALLERS)))
+        assert len(calls) == IDENTITY_GIT_PROBE_COUNT, (
+            f"expected one identity probe sequence, got {len(calls)} git invocations")
+        assert all(identity == identities[0] for identity in identities)
+    finally:
+        release.served_sha.cache_clear()
+
+
+def test_tracked_dirty_excludes_untracked_and_detects_tracked_changes(tmp_path):
+    def git_fixture(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git_fixture("init")
+    tracked = tmp_path / "tracked"
+    tracked.write_text("original")
+    git_fixture("add", tracked.name)
+    with patch.object(release, "_src_root", return_value=tmp_path):
+        (tmp_path / "untracked").write_text("scratch")
+        with patch.object(release, "_git_src", wraps=release._git_src) as probe:
+            assert release._tracked_dirty()
+            assert probe.call_args.args == ("status", "--porcelain", "--untracked-files=no")
+        git_fixture("-c", f"user.name={tmp_path.name}", "-c", f"user.email={tmp_path.name}@localhost", "commit", "-m", tmp_path.name)
+        assert not release._tracked_dirty()
+        tracked.write_text("modified")
+        assert release._tracked_dirty()
+
+
+REGISTRATION_GUARD_WAIT_SECONDS = 5
+
+
+def test_consumer_registration_does_not_block_call_path():
+    entered = threading.Event()
+    release_worker = threading.Event()
+    finished = threading.Event()
+    previous_pid = adapters._consumer_registration_started_pid
+
+    def block_registration_for_guard():
+        entered.set()
+        release_worker.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+        finished.set()
+
+    adapters._consumer_registration_started_pid = None
+    try:
+        with patch.object(platform_accessors, "resolve_register_consumer", block_registration_for_guard), \
+             patch.object(platform_accessors, "resolve_consumer_registered_here", return_value=True):
+            adapters._start_consumer_registration()
+            assert entered.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+            assert not finished.is_set()
+            release_worker.set()
+            assert finished.wait(REGISTRATION_GUARD_WAIT_SECONDS)
+    finally:
+        release_worker.set()
+        adapters._consumer_registration_started_pid = previous_pid
+
+
 if __name__ == "__main__":
     from pytest import MonkeyPatch
 
+    test_consumer_registration_does_not_block_call_path()
+    test_served_identity_single_flights_git_probes()
+    with tempfile.TemporaryDirectory() as directory:
+        test_tracked_dirty_excludes_untracked_and_detects_tracked_changes(Path(directory))
     test_editable_freshness_uses_checkout_head_instead_of_pointer()
     with MonkeyPatch.context() as patcher:
         test_idle_stdio_rechecks_freshness_without_a_request(patcher)

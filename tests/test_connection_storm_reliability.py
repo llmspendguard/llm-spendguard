@@ -27,6 +27,10 @@ import time
 import functools
 import pathlib
 import gc
+import ast
+import inspect
+import types
+from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-connstorm-")
@@ -93,7 +97,7 @@ def _run_storm(ceiling, burst, prompt, deadline_s):
     adapters._call_once = prov
     adapters._lane_for = lambda v: None          # force METERED (vendor: key) so the per-vendor window applies
     adapters._resolve_guard.on = True            # skip the served-substitute resolver (no network / no model swap)
-    t0 = time.time()
+    t0 = time.monotonic()
     rows, err = [], None
     try:
         rows = lane_balance.bulk_delegate([prompt] * burst, "storm:probe",
@@ -109,7 +113,26 @@ def _run_storm(ceiling, burst, prompt, deadline_s):
         if not (failed_storm_row or {}).get("text"):
             print(f"  failed storm result: {failed_storm_row!r}")
     return {"max_inflight": prov.max_inflight, "conn_429s": prov.conn_429s, "client_fail": client_fail,
-            "elapsed": time.time() - t0, "deadline": deadline_s, "err": err}
+            "elapsed": time.monotonic() - t0, "deadline": deadline_s, "err": err}
+
+
+def verify_connection_storm_duration_avoids_wall_clock():
+    """A wall-clock adjustment must not affect the measured storm duration."""
+    rows = [{"text": "ok"}]
+    ceiling, _, _ = _VARIETY[0]
+    with patch.object(lane_balance, "bulk_delegate", return_value=rows), \
+            patch.dict(_run_storm.__globals__, {"time": types.SimpleNamespace(
+                monotonic=time.monotonic, time=lambda: (_ for _ in ()).throw(
+                    AssertionError("wall clock used for storm duration")))}):
+        result = _run_storm(ceiling, len(rows), MODEL, STORM_DEADLINE_BASE_SECONDS)
+    assert result["elapsed"] >= 0 and result["client_fail"] == 0
+    # The adapter's connection retry budget must use the same sleep-safe clock.
+    adapter_tree = ast.parse(inspect.getsource(adapters.call))
+    wall_clock_calls = [node for node in ast.walk(adapter_tree)
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == "time"
+                        and node.func.attr == "time"]
+    assert not wall_clock_calls, "adapter retry deadline must not use the wall clock"
 
 
 def _run_explicitly_collected_storm_matrix():
@@ -150,6 +173,7 @@ def _run_explicitly_collected_storm_matrix():
 
 
 def main():
+    verify_connection_storm_duration_avoids_wall_clock()
     # Fault dimension: do not let incidental automatic collection hide stale
     # handles between cold starts. The baseline assertion catches retained
     # handles even when cap-time collection happens to prevent exhaustion.

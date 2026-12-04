@@ -101,7 +101,7 @@ try:
     import time as _time_mod
     raised_c = None
     try:
-        adapters.call("openai:gpt-5.5", "hi", max_tokens=50, _conn_tries=2, _t_conn0=_time_mod.time())
+        adapters.call("openai:gpt-5.5", "hi", max_tokens=50, _conn_tries=2, _t_conn0=_time_mod.monotonic())
     except TypeError as e:
         raised_c = str(e)
     check("call(_conn_tries=…, _t_conn0=…) did NOT raise the alias-reject TypeError", raised_c is None)
