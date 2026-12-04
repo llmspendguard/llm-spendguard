@@ -491,6 +491,7 @@
         "manage.token_operations.lane_queue",
         "manage.token_operations.queue_planner",
         "manage.token_operations.storm_coalescer",
+        "manage.token_operations.storm_realtime_wait",
         "manage.token_operations.storm_submit",
         "manage.token_operations.storm_route",
         "manage.token_operations.delegate_router",

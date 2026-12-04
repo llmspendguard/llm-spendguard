@@ -1306,6 +1306,10 @@
           "src/spendguard/store/configuration/declared_metered_config.py": {
             "max_cc": 16,
             "mi": 50.225019517600316
+          },
+          "src/spendguard/manage/token_operations/storm_realtime_wait.py": {
+            "max_cc": 6,
+            "mi": 80.54932382339211
           }
         },
         "measured_extremes": {
@@ -1392,7 +1396,8 @@
     "reviewed_declared_metered_config_extraction": "Measured new configuration module extracted from the existing store; the original store ratchet remains unchanged.",
     "measured_python_minors": [
       "3.11"
-    ]
+    ],
+    "reviewed_storm_realtime_wait_helper_extraction": "2026-12-04: Reviewed the complete body of manage/token_operations/storm_realtime_wait.py (await_realtime_attempt): the per-item realtime coordinator wait extracted from storm_coalescer._run_realtime_paced so the scheduling-latency starvation fix did not regress storm_coalescer MI (now 29.97 vs 29.91). One function, one loop; new file, measured not invented."
   },
   "dead_allowlist": [
     {
