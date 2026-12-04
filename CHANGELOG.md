@@ -4,6 +4,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Plan and quarantine RECORD-owned user-site artifacts before convergence; route externally managed base interpreters through the user hook without pip.
+
+- Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
+
 ## [0.16.46] — 2026-12-04
 
 - Start Codex pool recovery threads under the pool lock before publishing them to readers.

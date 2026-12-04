@@ -3,6 +3,7 @@
 Offline and hermetic: every subprocess boundary is faked; no interpreter, pip, network, or LLM runs.
 """
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -17,6 +18,21 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import coverage, setup  # noqa: E402
+
+
+_LEGACY_SITECUSTOMIZE_BODY = '''# Auto-installs the spendguard cost gate for every process in this venv (the `spendguard` package).
+# Kill switches checked HERE first, before the import, so disabling works even if the package is broken:
+#   GATE_DISABLE=1 (per-run)  OR  `spendguard off` (persistent flag).  Nuclear option: delete this file.
+import os, sys
+from pathlib import Path
+_home = os.environ.get("SPENDGUARD_HOME") or str(Path.home() / ".spendguard")
+if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_home, "disabled")):
+    try:
+        import spendguard
+        spendguard.install()
+    except Exception as _e:  # never let the gate break a process
+        sys.stderr.write(f"[sitecustomize] spendguard not installed: {_e}\\n")
+'''
 
 
 def _venv():
@@ -112,11 +128,33 @@ def test_hook_fires_with_present_ungated_sdk_fails_loudly():
 def test_shadow_installs_owned_pth_and_reverifies():
     venv, _, active = _venv()
     shadow = Path(tempfile.mkdtemp()) / "sitecustomize.py"
-    with patch("subprocess.run", _fake_run(active, startup=(False, True), resolved=shadow)):
+    with patch("subprocess.run", _fake_run(active, startup=(True,), resolved=shadow)):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     pth = active / setup._PTH_NAME
     assert pth.exists()
     assert setup._SENTINEL in pth.read_text()
+
+
+
+def test_legacy_sitecustomize_is_adopted_and_pth_armed():
+    venv, _, active = _venv()
+    (active / "sitecustomize.py").write_text(_LEGACY_SITECUSTOMIZE_BODY)
+    with patch("subprocess.run", _fake_run(active)):
+        assert setup.install_hook(str(venv), install_pkg=False) == 0
+    assert (active / setup._PTH_NAME).exists()
+
+
+
+def test_legacy_hook_on_actual_venv():
+    with tempfile.TemporaryDirectory() as root:
+        venv = Path(root) / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        target = venv / "bin" / "python"
+        active = Path(setup._interpreter_purelib(str(target)))
+        (active / "sitecustomize.py").write_text(_LEGACY_SITECUSTOMIZE_BODY)
+        assert setup.install_hook(str(venv), install_pkg=False) == 0
+        assert (active / setup._PTH_NAME).is_file()
+        assert setup._startup_gate_active(str(target))
 
 
 def test_uninstall_owns_both_hooks_and_refuses_foreign():
@@ -144,6 +182,8 @@ def test_coverage_uses_only_interpreter_purelib():
         assert coverage._is_gated(str(venv)) is True
 
 
+test_legacy_hook_on_actual_venv()
+test_legacy_sitecustomize_is_adopted_and_pth_armed()
 test_targets_interpreter_reported_purelib()
 test_inactive_startup_fails_without_success_claim()
 test_hook_fires_with_no_sdks_reports_wired_not_enforcing()

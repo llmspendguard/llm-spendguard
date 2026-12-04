@@ -24,7 +24,7 @@ Each absence below carries the registry's reviewed reason.
 
 | ID | Capability | CLI | API | MCP | Core contracts |
 | --- | --- | --- | --- | --- | --- |
-| C001 | Converge and attest installed consumers onto the selected distribution | distribute | spendguard.distribution.distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None) | ABSENT (DELIBERATE): Installed package convergence belongs to the external host deployment workflow. | [spendguard.distribution:distribute_fleet](#core-623c13035b1e27f089e5786a20cc25cc60c17c94812688cabe1893620b843e38) |
+| C001 | Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans | distribute | spendguard.distribution.distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None) | ABSENT (DELIBERATE): Installed package convergence belongs to the external host deployment workflow. | [spendguard.distribution:distribute_fleet](#core-623c13035b1e27f089e5786a20cc25cc60c17c94812688cabe1893620b843e38) |
 | C002 | Read enforcement status and current budget usage | status | capability_status_gate_control_gate_runtime | capability_status_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C003 | Enable enforcement for future processes | on | capability_on_gate_control_gate_runtime | capability_on_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
@@ -314,7 +314,7 @@ Counts: ABSENT 106; DELIBERATE 106; PRESENT 749
 
 ## Capability parameter contracts
 
-### C001: Converge and attest installed consumers onto the selected distribution
+### C001: Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version.
 

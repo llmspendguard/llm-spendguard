@@ -25,6 +25,7 @@ from .. import config, consumer_audit, fleet, release, setup
 from . import platform_accessors as _platform_accessors
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
 from . import offline_python_build
+from . import distribution_user_site
 
 
 # Re-export the daemon helpers through the accessor seam (binding, not a def, so the
@@ -841,6 +842,20 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                                  if managed_venv else (True, None))
             planned.append((python, item, install, dev_status, classification_error))
 
+        user_site_plans = {}
+        user_site_errors = {}
+        for python, item, _install, _dev_status, _classification_error in planned:
+            if item.get("kind") == "venv":
+                continue
+            try:
+                paths = distribution_user_site.probe_distribution_user_site(python, policy["probe_timeout_s"])
+                paths["artifacts"] = distribution_user_site.recorded_distribution_user_artifacts(paths["site"])
+                user_site_plans[python] = paths
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                user_site_errors[python] = f"user-site inspection failed: {exc}"
+        planned = [(python, item, install, dev_status, user_site_errors.get(python) or error)
+                   for python, item, install, dev_status, error in planned]
+
         install_results = {}
         wheel_candidates = [(python, item, install) for python, item, install, dev_status, classification_error in planned
                             if dev_status is False and classification_error is None]
@@ -883,9 +898,18 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 action = "none"
                 error = classification_error
                 live_probe = None
+                if error:
+                    return action, error, live_probe
                 try:
+                    user_plan = user_site_plans.get(python)
+                    if user_plan:
+                        distribution_user_site.quarantine_distribution_user_artifacts(
+                            Path(user_plan["site"]), user_plan["artifacts"],
+                            distribution_config_value("user_site_quarantine_root"))
                     live_probe = probe_distribution_interpreter(python, policy)
-                    if distribution_interpreter_on_target(live_probe, target):
+                    if user_plan and user_plan["externally_managed"]:
+                        action = "user-hook-no-pip"
+                    elif not (user_plan and user_plan["artifacts"]) and distribution_interpreter_on_target(live_probe, target):
                         action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
                     else:
                         fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
@@ -916,7 +940,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             if dev_status is True and not check and not dry_run and checkout:
                 action, error, _live_probe = editable_results[python]
             elif dry_run and not check:
-                action = "would-reinstall-editable" if dev_status is True else "would-install-wheel"
+                user_plan = user_site_plans.get(python)
+                action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
+                          "would-reinstall-editable" if dev_status is True else "would-install-wheel")
             elif not check and not dry_run and dev_status is False:
                 action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
             probe = probe_distribution_interpreter(python, policy)
@@ -931,7 +957,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             rows.append(distribution_surface_row(python, item["kind"], on_target,
                                                  probe.get("confirmed") and probe.get("gate_enforcing") and not error,
                                                  action=action, reason=error or attestation_reason, probe=probe,
-                                                 install=refreshed_install, dev_venv=dev_status is True))
+                                                 install=refreshed_install, dev_venv=dev_status is True,
+                                                 quarantine_plan=[str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])],
+                                                 arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run:
             try:
@@ -967,6 +995,9 @@ def render_distribution_table(result):
         f" reason={cache.get('reason')}" if cache.get("reason") else "")] if cache else [])
     lines.append(" | ".join(fields))
     lines.extend(" | ".join(str(row[field]) for field in fields) for row in result["surfaces"])
+    for row in result["surfaces"]:
+        if row.get("quarantine_plan"):
+            lines.extend(f"  would quarantine: {path}" for path in row["quarantine_plan"])
     lines.append(json.dumps({"summary": result["summary"], "exit_code": result["exit_code"]}, sort_keys=True))
     return "\n".join(lines)
 
