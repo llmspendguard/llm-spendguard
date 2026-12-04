@@ -767,7 +767,7 @@
   },
   {
     "name": "spendguard_dispatch_state",
-    "description": "Live ADMISSION + QUEUE + reasoning-cut state \u2014 'is anything rate-limited / is the queue backing up / are we burning money on reasoning cut mid-thought'. Returns the governor's per-key concurrency/rpm/tpm + in-flight/waiting, the SELF-CALIBRATED per-vendor limits (learned from provider 429 + success headers), the durable queue depth incl. PARKED (capacity backpressure), and the deadline-cancel counts (billed by the provider, invisible to the local ledger). The same data the CLI `spendguard dispatch` prints (api/MCP/cli parity). $0.",
+    "description": "Live ADMISSION + QUEUE + reasoning-cut state \u2014 'is anything rate-limited / is the queue backing up / are we burning money on reasoning cut mid-thought'. Returns the governor's per-key concurrency/rpm/tpm + in-flight/waiting, the SELF-CALIBRATED per-vendor limits (learned from provider 429 + success headers), the durable queue depth incl. PARKED (capacity backpressure), and the deadline-cancel counts (billed by the provider, invisible to the local ledger). The same data the CLI `spendguard dispatch` prints (api/MCP/cli parity). $0. Shared admission reports each pool\u2019s holders and limit, shed count and rate, caller-limited attribution, hold-time percentiles and bookkeeping errors.",
     "schema": {
       "type": "object",
       "properties": {

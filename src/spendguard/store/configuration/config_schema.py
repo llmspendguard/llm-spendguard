@@ -686,6 +686,11 @@ SETTINGS = [
               "that actually 429s) via dispatch.tpm_<vendor> (e.g. SPENDGUARD_DISPATCH_TPM_OPENAI=2000000); both 0 = "
               "concurrency-only. A managed serial call NEVER sheds a $0 lane to the paid API (shed=False — no surprise "
               "spend); it queues within its deadline. SPENDGUARD_DISPATCH_OFF=1 disables all admission underneath."),
+    dict(section="dispatch", key="admit_wait_s", store="config.json:dispatch.admit_wait_s",
+         env="SPENDGUARD_DISPATCH_ADMIT_WAIT_S", default=None, kind="float", secret=False,
+         desc="Shared admission wait budget in seconds. When unset, use the pool's measured median hold time; "
+              "until measurements exist, use the documented review-duration bootstrap. Explicit per-call wait_s "
+              "overrides this setting."),
     dict(section="dispatch", key="cooldown_cap_s", store="config.json:dispatch.cooldown_cap_s",
          env="SPENDGUARD_DISPATCH_COOLDOWN_CAP_S", default=300, kind="int", secret=False,
          desc="Ceiling (seconds) on any single vendor cooldown set from a 429's Retry-After (self-calibration). The "

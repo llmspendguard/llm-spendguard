@@ -246,7 +246,7 @@ Each absence below carries the registry's reviewed reason.
 | C220 | Read durable subscription-lane queue depth | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
 | C221 | Archive and purge old terminal lane-queue records | lanes | spendguard.lane_queue.purge(retain_days=None, archive_path=None, chunk=None, stale_days=None) | ABSENT (DELIBERATE): Archiving terminal queue records belongs to host storage maintenance. | [spendguard.lane_queue:purge](#core-59ad89c22f339a54b6fa4eae408944fbba3f0e9180c93e6638215082ce8c73af) |
 | C222 | Migrate lane-queue storage out of the spend ledger | lanes | spendguard.lane_queue.migrate_from_ledger() | ABSENT (DELIBERATE): Queue database migration belongs to host storage lifecycle maintenance. | [spendguard.lane_queue:migrate_from_ledger](#core-394d72c86f387eaae6bd5e2d2cafac6c280e38cb78e220d53b33568fc3cc84b9) |
-| C223 | Read aggregate admission and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
+| C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
 | C224 | Read the next admission queue plan | plan-queue | spendguard.queue_planner.tick(avg_call_tokens=NOMINAL_CALL_TOKENS, pending_by_intent=None); spendguard.batch_tracker.status() | spendguard_plan_queue() | [spendguard.queue_planner:tick](#core-82fea51d1aebe63a6af678794ebf08e958692b87b88ef9b13e15a0cee4c944c3); [spendguard.batch_tracker:status](#core-be53ce2abbc8feb169b28c9cfc604e5cef3d13d962cf106aa4f4e6b62b60a219) |
 | C225 | Watch queue plans at a bounded or continuous cadence | plan-queue | spendguard.queue_planner.plan_loop(interval_s=None, iterations=None, on_tick=None, avg_call_tokens=NOMINAL_CALL_TOKENS, stop_event=None) | ABSENT (DELIBERATE): A continuous queue watcher owns a host process; tools expose finite planning snapshots. | [spendguard.queue_planner:plan_loop](#core-0e359380813e4fec8c4f012774068f7f81c1a53af3fab16bc5131e124bce7c61) |
 | C226 | Read split real-dollar and subscription-value receipt | receipt | spendguard.receipt.tally(project=None, conv=None); spendguard.receipt.render_tree(scope_org=None, project=None) | capability_receipt__1_receipt_tally; capability_receipt__1_receipt_render_tree | [spendguard.receipt:tally](#core-e3f1e34ed8684336ce6523bbbb51bedf56966a1b4c4815fb631f2c570be97679); [spendguard.receipt:render_tree](#core-ff54ec28ea4b2901430b56b4dcc44c02cbf19c0454e73e405abb3dbdc2ea8b8e) |
@@ -307,8 +307,9 @@ Each absence below carries the registry's reviewed reason.
 | C281 | Read the catalog and configured embedding input limits enforced by the embed guard | ABSENT (DELIBERATE): Embedding boundaries are an in-process pre-splitting contract; no standalone operator workflow is required. | capability_embedding_input_limits_spendguard_store_reference_data_model_catalog_embedding_input_limits | ABSENT (DELIBERATE): MCP agents do not locally split inputs before spendguard's embedding execution path. | [spendguard.store.reference_data.model_catalog:embedding_input_limits](#core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be) |
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
+| C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
 
-Counts: ABSENT 104; DELIBERATE 104; PRESENT 745
+Counts: ABSENT 106; DELIBERATE 106; PRESENT 746
 
 ## Capability parameter contracts
 
@@ -1729,9 +1730,9 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C223: Read aggregate admission and execution queue state
+### C223: Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard dispatch [--json]; spendguard dispatch --id ID [--json].
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard dispatch [--json]; spendguard dispatch --id ID [--json]. Shared admission state reports per-pool holders, limits, shed counts and rates, caller-limited attribution, hold percentiles and bookkeeping errors on API, CLI and MCP. Admission telemetry includes bounded recent shed details and explicitly reports read or write failures.
 
 Takes no parameters.
 
@@ -2130,6 +2131,12 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 ### C283: Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home
 
 Selection is deterministic parsing of configured layout, age and filename grammar, not semantic judgement, so no LLM participates. The command is a distinct home-files operation; ledger freelist VACUUM remains scripts/ops/ledger_reclaim.py and is named in help/output.
+
+Takes no parameters.
+
+### C284: Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission
+
+The process-local handle must be released by the caller. A shed returns None; bookkeeping failures raise a named error.
 
 Takes no parameters.
 
@@ -4418,6 +4425,22 @@ PARKED backpressure), and the deadline-cancel counts (the invisible reasoning-cu
 behind its own try so one being unavailable degrades to a named note, never breaks the snapshot.
 
 Takes no parameters.
+
+Returns: `Any`
+
+<a id="core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164"></a>
+
+### `spendguard.dispatch:try_admit`
+
+Source: `src/spendguard/manage/token_operations/dispatch.py`
+
+Acquire a measured admission slot or raise a named bookkeeping error.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| pool | Any | no | 'hooks' | Shared admission pool name. |
+| limit | Any | no | None | Explicit caller limit, or None for the configured or derived broker ceiling. |
+| wait_s | Any | no | None | Wait budget in seconds, or None for the configured or measured default. |
 
 Returns: `Any`
 

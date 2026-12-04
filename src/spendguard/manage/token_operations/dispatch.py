@@ -33,6 +33,9 @@ four-vendor panel is unconstrained by either.
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import os
+import select
+import json
+import sys
 import threading
 import time
 
@@ -538,12 +541,25 @@ def _xp_off():
 class _XPSlot:
     """One held cross-process lane slot — an flock on one of the key's slot files. Released on the call's exit,
     or by the OS if this process dies (flock is bound to the fd, so there are no stale slots to reap)."""
-    __slots__ = ("fd",)
+    __slots__ = ("fd", "path", "admission_pool", "admission_started")
 
-    def __init__(self, fd):
+    def __init__(self, fd, path=None):
         self.fd = fd
+        self.path = path
+        self.admission_pool = None
+        self.admission_started = None
 
     def release(self):
+        if self.admission_pool is not None:
+            try:
+                _admission_record(self.admission_pool, "released", {"hold_s": time.monotonic() - self.admission_started})
+            finally:
+                try:
+                    os.ftruncate(self.fd, 0)
+                finally:
+                    _fcntl.flock(self.fd, _fcntl.LOCK_UN)
+                    os.close(self.fd)
+            return
         try:
             _fcntl.flock(self.fd, _fcntl.LOCK_UN)
         finally:
@@ -571,9 +587,12 @@ def _acquire_xp(key, limit, deadline_s):
             fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
             try:
                 _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-                return _XPSlot(fd)
-            except OSError:
+                return _XPSlot(fd, d / f"slot-{i}.lock")
+            except BlockingIOError:
                 os.close(fd)                     # slot held by another process — try the next
+            except OSError:
+                os.close(fd)
+                raise
         left = float(deadline_s) - (time.monotonic() - t0)
         if left <= 0:
             raise DispatchTimeout(f"'{key}' cross-process lane full ({int(limit)} slots held by other "
@@ -1182,6 +1201,13 @@ def admission_state():
     behind its own try so one being unavailable degrades to a named note, never breaks the snapshot."""
     out = {"manage_all": _managed_all_on(), "governor": queue_state(), "learned_limits": learned_limits()}
     try:
+        out["admission"] = _admission_snapshot()
+    except Exception as e:
+        import spendguard.manage.admission.admission_accessors as _g
+        if _g.resolve_is_deliberate_stop(e):
+            raise
+        out["admission"] = {"error": f"admission bookkeeping error: {type(e).__name__}: {e}"}
+    try:
         from . import token_operations_accessors
         out["queue"] = token_operations_accessors.resolve_queue_depth()
     except Exception as e:
@@ -1258,6 +1284,169 @@ def lane_free(lane):
 # none is free, SHEDS immediately (never spawns / never waits). Machine-wide (flock), so one shared ceiling bounds
 # the whole hook fleet (honestreview / ccwatch / 7thsense) across every process, not per-system.
 DEFAULT_ADMIT = 6              # capacity-derived admission floor; explicit operator caps still win
+# Bootstrap from 1,146 honestreview completed review durations on 2026-12-03: p50=.568 s.
+# This proxy excludes slot overhead and censored reviews; replace it with measured broker holds as they accrue.
+ADMISSION_BOOTSTRAP_WAIT_S = 0.568
+ADMISSION_MAX_WAIT_S = 15.0
+ADMISSION_WINDOW_S = 86400.0
+ADMISSION_BUCKET_WIDTH_S = 60
+ADMISSION_BUCKET_RETENTION_S = ADMISSION_WINDOW_S + ADMISSION_BUCKET_WIDTH_S
+ADMISSION_RECENT_SHEDS_LIMIT = 20
+ADMISSION_RECORD_MAX_BYTES = select.PIPE_BUF
+_ADMISSION_WRITE_FAILURES = {}
+_ADMISSION_WAIT_MEDIANS = {}
+ADMISSION_POLL_S = 0.1
+ADMISSION_CALLER_TAG_ENV = "SPENDGUARD_ADMISSION_CALLER"
+
+
+class AdmissionBookkeepingError(RuntimeError):
+    """Admission could not be measured; callers must not mistake this for a shed or admission."""
+
+
+def _admission_event_directory():
+    from ... import config
+    return config.HOME / "dispatch" / "admission_events"
+
+
+def _admission_fallback_error(pool, exc, event=None):
+    """Keep failure visible without changing admission or relying on another disk write."""
+    _ADMISSION_WRITE_FAILURES[pool] = _ADMISSION_WRITE_FAILURES.get(pool, 0) + 1
+    print(f"admission bookkeeping error: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def _admission_record(pool, event, payload):
+    """Append exactly one compact, bounded record; telemetry never controls admission."""
+    try:
+        now = time.time()
+        directory = _admission_event_directory() / pool.encode().hex()
+        directory.mkdir(parents=True, exist_ok=True)
+        bucket = int(now // ADMISSION_BUCKET_WIDTH_S) * ADMISSION_BUCKET_WIDTH_S
+        data = {key: payload.get(key) for key in ("requested_limit", "effective_limit", "derived_capacity",
+                "caller_limited", "wait_s", "hold_s") if key in payload}
+        data["pid"] = os.getpid()
+        record = (json.dumps([now, pool, event, data], separators=(",", ":")) + "\n").encode()
+        if len(record) >= ADMISSION_RECORD_MAX_BYTES:
+            raise ValueError("admission event exceeds atomic record size")
+        fd = os.open(directory / f"{bucket}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            if os.write(fd, record) != len(record):
+                raise OSError("short admission telemetry write")
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError) as exc:
+        _admission_fallback_error(pool, exc, event)
+
+
+def _admission_events():
+    """Read every retained event in the window and delete only fully expired buckets."""
+    root = _admission_event_directory()
+    now = time.time()
+    cutoff = now - ADMISSION_WINDOW_S
+    events = []
+    try:
+        if not root.exists():
+            return events
+        if not os.access(root, os.R_OK | os.W_OK | os.X_OK):
+            raise OSError(f"admission telemetry directory is unreadable or unwritable: {root}")
+        for directory in root.iterdir():
+            if not directory.is_dir():
+                raise OSError(f"invalid admission telemetry directory: {directory}")
+            for path in directory.glob("*.log"):
+                bucket = int(path.stem)
+                if bucket + ADMISSION_BUCKET_WIDTH_S <= now - ADMISSION_BUCKET_RETENTION_S:
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
+                try:
+                    with path.open() as stream:
+                        for line in stream:
+                            row = json.loads(line)
+                            if row[0] >= cutoff:
+                                events.append(tuple(row))
+                except FileNotFoundError:
+                    continue
+        return sorted(events, key=lambda row: row[0])
+    except (OSError, ValueError, TypeError, IndexError) as exc:
+        raise AdmissionBookkeepingError(f"admission telemetry read error: {type(exc).__name__}: {exc}") from exc
+
+
+def _admission_percentile(values, quantile):
+    if not values:
+        return None
+    values = sorted(values)
+    return values[round((len(values) - 1) * quantile)]
+
+
+def _admission_holders(pool):
+    """Read metadata only from occupied slot flocks; stale unlocked files are ignored."""
+    holders = []
+    for path in _xp_dir(f"admit:{pool}").glob("slot-*.lock"):
+        fd = os.open(path, os.O_RDWR)
+        try:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.lseek(fd, 0, os.SEEK_SET)
+                with os.fdopen(os.dup(fd), "r") as stream:
+                    try:
+                        holder = json.load(stream)
+                        os.kill(holder["pid"], 0)
+                        holder["age_s"] = max(0.0, time.time() - holder["started_at"])
+                    except (ValueError, UnicodeError, KeyError, OSError):
+                        holder = {"pid": None, "age_s": None, "error": "holder metadata unavailable"}
+                holders.append(holder)
+            else:
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    return holders
+
+
+def _admission_snapshot():
+    try:
+        events = _admission_events()
+    except AdmissionBookkeepingError as exc:
+        return {pool: {"bookkeeping_errors": count, "error": str(exc)}
+                for pool, count in _ADMISSION_WRITE_FAILURES.items()} or {"telemetry": {"error": str(exc)}}
+    counts = {}
+    for _, pool, event, _ in events:
+        counts[pool, event] = counts.get((pool, event), 0) + 1
+    pools = {pool for _, pool, _, _ in events} | set(_ADMISSION_WRITE_FAILURES)
+    result = {}
+    for pool in pools:
+        rows = [(event, data) for _, name, event, data in events if name == pool]
+        attempts = [(event, data) for event, data in rows if event in ("admitted", "shed", "disabled")]
+        latest = attempts[-1][1] if attempts else {}
+        sheds = counts.get((pool, "shed"), 0)
+        total = sum(counts.get((pool, event), 0) for event in ("admitted", "shed", "disabled"))
+        durations = [data["hold_s"] for event, data in rows if event == "released"]
+        holders = _admission_holders(pool) if _fcntl else []
+        _ADMISSION_WAIT_MEDIANS[pool] = _admission_percentile(durations, 0.5)
+        result[pool] = {"held": len(holders), "holders": holders, "limit": latest.get("effective_limit"),
+                        "derived_capacity": latest.get("derived_capacity"), "caller_limited": latest.get("caller_limited"),
+                        "shed_count": sheds, "shed_rate": sheds / total if total else 0.0, "window_s": ADMISSION_WINDOW_S,
+                        "disabled_count": counts.get((pool, "disabled"), 0),
+                        "hold_p50_s": _admission_percentile(durations, 0.5),
+                        "hold_p90_s": _admission_percentile(durations, 0.9),
+                        "bookkeeping_errors": _ADMISSION_WRITE_FAILURES.get(pool, 0),
+                        "recent_sheds": [data for event, data in rows if event == "shed"][-ADMISSION_RECENT_SHEDS_LIMIT:]}
+        if _ADMISSION_WRITE_FAILURES.get(pool):
+            result[pool]["error"] = "admission telemetry write failed in this process"
+    return result
+
+
+def _admission_wait_budget(pool):
+    from ... import config
+    value = os.environ.get(_dispatch_limit_env_key("admit_wait_s"))
+    if value is None:
+        value = config._cfg_get("dispatch", "admit_wait_s", None)
+    if value is None:
+        value = _ADMISSION_WAIT_MEDIANS.get(pool)
+    if value is None:
+        value = ADMISSION_BOOTSTRAP_WAIT_S
+    return max(0.0, min(float(value), ADMISSION_MAX_WAIT_S))
 
 
 class _NoopAdmit:
@@ -1322,17 +1511,56 @@ def _resolve_admit_ceiling(pool):
         return DEFAULT_ADMIT
 
 
-def try_admit(pool="hooks", limit=None):
-    """NON-BLOCKING cross-process admission on a named POOL. Reserve one of `limit` machine-wide slots for `pool`
-    RIGHT NOW and return a handle (truthy; call `.release()` when done), or None if every slot is held (SHED — do NOT
-    spawn, do NOT wait). This is what lets a hook fleet self-limit at the SOURCE: honestreview/ccwatch/7thsense call
-    `h = dispatch.try_admit('hooks')` and skip-with-a-note when `h is None`, so a busy machine never accumulates
-    hundreds of waiting review processes — a refused caller never starts. Slots are flock-based, so a crashed
-    holder's slot frees automatically (no stale reap). Gating-off / no fcntl → a no-op handle that always admits."""
-    lim = int(limit) if limit is not None else _resolve_admit_ceiling(pool)
+def _try_admit_measured(pool, limit, wait_s):
+    """Reserve a shared slot within wait_s, returning a releasable handle or None on recorded saturation.
+
+    None limit selects the configured or derived broker ceiling; None wait selects the configured or measured wait.
+    Telemetry failures are reported and counted separately; the slot flock determines admission.
+    """
+    derived = available_capacity(pool)
+    lim = max(1, int(limit) if limit is not None else _resolve_admit_ceiling(pool))
+    caller = {"pid": os.getpid(), "argv0": sys.argv[0], "tag": os.environ.get(ADMISSION_CALLER_TAG_ENV)}
+    data = {"requested_limit": limit, "effective_limit": lim, "derived_capacity": derived,
+            "caller_limited": limit is not None and lim < derived, "caller": caller}
     if _off() or _xp_off():
+        data["reason"] = "dispatch disabled" if _off() else "cross-process admission disabled or unavailable"
+        _admission_record(pool, "disabled", data)
         return _NOOP_ADMIT
-    try:
-        return _acquire_xp(f"admit:{pool}", max(1, lim), 0.0)   # deadline 0 → one non-blocking pass, then shed
-    except DispatchTimeout:
-        return None
+    budget = _admission_wait_budget(pool) if wait_s is None else max(0.0, float(wait_s))
+    data["wait_s"] = budget
+    deadline = time.monotonic() + budget
+    while True:
+        try:
+            slot = _acquire_xp(f"admit:{pool}", lim, 0.0)
+        except DispatchTimeout:
+            slot = None
+        if slot is not None:
+            try:
+                holder = dict(caller, started_at=time.time())
+                encoded = json.dumps(holder).encode()
+                os.ftruncate(slot.fd, 0)
+                os.lseek(slot.fd, 0, os.SEEK_SET)
+                os.write(slot.fd, encoded)
+                slot.admission_pool = pool
+                slot.admission_started = time.monotonic()
+            except Exception:
+                slot.release()
+                raise
+        if slot is not None:
+            _admission_record(pool, "admitted", data)
+            return slot
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            data["holders"] = _admission_holders(pool)
+            _admission_record(pool, "shed", data)
+            return None
+        time.sleep(min(ADMISSION_POLL_S, remaining))
+
+
+def try_admit(pool="hooks", limit=None, wait_s=None):
+    """Acquire a slot, or return None on saturation.
+
+    Telemetry errors never change admission; they are reported on stderr and counted in this process.
+    Admission-mechanism failures propagate to the caller.
+    """
+    return _try_admit_measured(pool, limit, wait_s)
