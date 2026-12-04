@@ -4,6 +4,27 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+## [0.16.45] — 2026-12-04
+
+Removes a hardcoded exemption from the protected-lane leak tripwire and replaces it with declared data.
+
+### Protected-lane leak tripwire — declared metered workloads
+- A metered call to a protected plan lane's provider is a leak unless its intent is **declared metered-by-design** in
+  `tripwire.declared_metered`. Each declaration carries an owner and a reason, plus an optional `rate_per_hour`.
+- The `spendguard:reliability-sweep` exemption moves out of the tripwire source into a shipped default declaration.
+  The tripwire no longer contains any intent literal, and an AST guard keeps it that way.
+- The probe ceiling is now `rate_per_hour × --hours`, and the output prints the arithmetic. It was a fixed 2 calls per
+  window, so a 6-hour window failed on harmless health pings.
+- Rows billed to the protected executor are always leaks, declared or not. The output now prints an explicit
+  `EXECUTOR LEAKS: n` line, 0 included.
+- Declared metered spend is reported next to the verdict (calls, API $, owner, reason) and is never silently dropped.
+- Each undeclared intent gets a per-entry command:
+  `spendguard config set tripwire.declared_metered.<intent> '{"owner":…,"reason":…}'`.
+  - The command merges one entry, so it is safe in any order and safe to repeat.
+  - Placeholder owner or reason values are rejected if the command is run unedited.
+- Guards cover: declared versus undeclared intents; executor leaks despite a declaration; a ceiling that scales with
+  the window; printed commands applied in forward and reverse order; placeholder rejection.
+
 ## [0.16.44] — 2026-12-04
 
 An operations release. Makes the Stop-hook receipt, the hook broker, the context-cost tools, the health sweep and the

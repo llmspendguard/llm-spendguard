@@ -1044,6 +1044,8 @@ def _write_store(s, value):
     store this command can't own (secrets live in keys.env / the real env, never in config.json)."""
     import json
     store = s["store"]
+    if store == "config.json:tripwire.declared_metered" and value is not None:
+        config.validate_declared_metered_workloads(value)
     if store.startswith("config.json:"):
         remainder = store[len("config.json:"):]
         if (store == "config.json:consumer_audit_exempt" and value is not None
@@ -1099,6 +1101,27 @@ def cmd_config(argv=None):
 
 def set_declared_configuration_value(dotted: str, raw: str) -> int:
     """Write one declared setting using its existing coercion and store policy."""
+    entry_prefix = "tripwire.declared_metered."
+    if dotted.startswith(entry_prefix):
+        intent = dotted[len(entry_prefix):]
+        try:
+            value = _coerce(raw, "json")
+            config.validate_declared_metered_workloads({intent: value})
+            def merge_metered_declaration(data):
+                declarations = data.setdefault("tripwire", {}).setdefault("declared_metered", {})
+                config.validate_declared_metered_workloads(declarations)
+                declarations[intent] = value
+                return data
+            config.update_json(config.CONFIG_JSON, merge_metered_declaration, required=True)
+            config._cfg._cache = None
+        except (ValueError, TypeError) as e:
+            print(f"cannot set {dotted}: {e}")
+            return 2
+        except Exception as e:
+            print(f"cannot set {dotted}: {e}")
+            return 1
+        print(f"{dotted} = {value}   → {config.CONFIG_JSON}")
+        return 0
     by_dotted = {f"{s['section']}.{s['key']}": s for s in config_schema.SETTINGS}
     s = by_dotted.get(dotted)
     if not s:
