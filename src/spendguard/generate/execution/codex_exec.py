@@ -171,8 +171,10 @@ def _run_cold_codex_with_reaper(cmd, timeout, env, cwd):
         stdout_target = evidence_streams.enter_context(paths["stdout"].open("ab")) if paths else subprocess.PIPE
         stderr_target = evidence_streams.enter_context(paths["stderr"].open("ab")) if paths else subprocess.PIPE
         spawn_started = time.monotonic()
-        child = evidence_streams.enter_context(subprocess.Popen(cmd, stdout=stdout_target, stderr=stderr_target, text=True,
-                          env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd))
+        from ...manage.token_operations.process_group_reaper import spawn_recorded_lane_process
+        child = evidence_streams.enter_context(spawn_recorded_lane_process(
+            cmd, lane=os.path.basename(cmd[0]), workdir=cwd, stdout=stdout_target, stderr=stderr_target, text=True,
+            env=child_environment, stdin=subprocess.DEVNULL, cwd=cwd, start_new_session=True))
         spawn_ms = (time.monotonic() - spawn_started) * 1000
         if dispatch_id:
             from ...manage.token_operations.delegate_phase_evidence import write_delegate_process_phase_evidence

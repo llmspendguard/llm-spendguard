@@ -3,21 +3,11 @@ import json
 import subprocess
 import tempfile
 import os
-from pathlib import Path
 
 import psutil
 
-from ...lane_work_directories import ANTIGRAVITY_WORK_DIRECTORY_PREFIX
-from ...lane_work_directories import CODEX_EXEC_WORK_DIRECTORY_PREFIX
-from ...lane_work_directories import GROK_WORK_DIRECTORY_PREFIX
-from ...lane_work_directories import KIMI_WORK_DIRECTORY_PREFIX
-from ...lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
-from ...lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
 from .owner_liveness import classify_recorded_owner_liveness
 
-LANE_WORK_DIRECTORY_PREFIXES = (ANTIGRAVITY_WORK_DIRECTORY_PREFIX, CODEX_EXEC_WORK_DIRECTORY_PREFIX,
-                                GROK_WORK_DIRECTORY_PREFIX, KIMI_WORK_DIRECTORY_PREFIX,
-                                SUBSCRIPTION_WORK_DIRECTORY_PREFIX, ZCODE_WORK_DIRECTORY_PREFIX)
 LANE_INIT_PID = 1
 LANE_CWD_PROBE_TIMEOUT_S = 10
 LANE_OWNER_MARKER_ENV = "SPENDGUARD_LANE_OWNER"
@@ -90,31 +80,27 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
     """Return a lane verdict, or None when no spendguard provenance is established."""
     try:
         record = read_recorded_lane_group(pid)
-        marker, cwd = provenance_reader(pid)
     except (psutil.Error, OSError):
-        return "UNDETERMINED", None, None, "lane provenance unavailable"
+        record = None
     if record:
         marker = json.dumps({"pid": record["owner_pid"], "create_time": record["owner_start_time"],
                              "psutil_version": record["psutil_version"]})
-    owner = None
-    if marker:
-        try:
-            owner = json.loads(marker)
-            owner_pid = int(owner["pid"])
-            created = float(owner["create_time"])
-            version = owner["psutil_version"]
-        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
-            return "UNDETERMINED", None, None, "invalid lane owner marker"
-        owner_status = classify_recorded_owner_liveness(owner_pid, created, version)
-        provenance = "inherited lane owner marker"
-    elif (cwd and Path(cwd).is_relative_to(tempfile.gettempdir()) and
-          any(part.startswith(LANE_WORK_DIRECTORY_PREFIXES) for part in
-              Path(cwd).relative_to(tempfile.gettempdir()).parts)):
-        owner_pid = rows[pid]["ppid"]
-        owner_status = None
-        provenance = "declared lane work directory prefix"
     else:
-        return "UNDETERMINED", None, None, "no attributable lane provenance"
+        try:
+            marker, _ = provenance_reader(pid)
+        except (psutil.Error, OSError):
+            return None
+    if not marker:
+        return None
+    try:
+        owner = json.loads(marker)
+        owner_pid = int(owner["pid"])
+        created = float(owner["create_time"])
+        version = owner["psutil_version"]
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+    owner_status = classify_recorded_owner_liveness(owner_pid, created, version)
+    provenance = "recorded lane group" if record else "inherited lane owner marker"
     root = rows[pid]
     session_alive = bool(({root["sid"], root["pgid"]} - members - {LANE_INIT_PID, 0}) & rows.keys())
     if root["ppid"] != LANE_INIT_PID and root["ppid"] in rows:

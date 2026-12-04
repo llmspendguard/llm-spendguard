@@ -675,7 +675,9 @@ def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
     source_root = os.fspath(Path(__file__).resolve().parents[3])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (source_root, environment.get("PYTHONPATH"))))
     with paths["stderr"].open("ab") as diagnostics:
-        worker = subprocess.Popen([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
+        from .process_group_reaper import spawn_recorded_lane_process
+        worker = spawn_recorded_lane_process([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
+                                  lane=DELEGATE_WORKER_MODULE,
                                   env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
                                   stderr=diagnostics, start_new_session=True, close_fds=True)
     execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)

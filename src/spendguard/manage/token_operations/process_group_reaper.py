@@ -66,6 +66,21 @@ def process_group_gone_after_permission_denied(process_group_id, owned_child):
     return False
 
 
+def spawn_recorded_lane_process(command, *, lane, workdir=None, **kwargs):
+    """Spawn a session leader with durable and inherited owner provenance."""
+    child_env = dict(kwargs.pop("env", None) or os.environ)
+    child_env[LANE_OWNER_MARKER_ENV] = json.dumps({"pid": os.getpid(),
+        "create_time": psutil.Process(os.getpid()).create_time(), "psutil_version": psutil.__version__})
+    child = subprocess.Popen(command, env=child_env, **kwargs)
+    try:
+        record_owned_lane_group(child, lane, workdir)
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    return child
+
+
 def run_owned_lane_subprocess(command, *, on_started=None, input=None, timeout=None,
                               capture_output=False, check=False, **kwargs):
     """Run a lane in its own session; reap its entire group on timeout or cancellation."""
@@ -77,14 +92,10 @@ def run_owned_lane_subprocess(command, *, on_started=None, input=None, timeout=N
         if "stdin" in kwargs:
             raise ValueError("input cannot be combined with stdin")
         kwargs["stdin"] = subprocess.PIPE
-    child_env = dict(kwargs.pop("env", None) or os.environ)
-    child_env[LANE_OWNER_MARKER_ENV] = json.dumps({"pid": os.getpid(),
-        "create_time": psutil.Process(os.getpid()).create_time(), "psutil_version": psutil.__version__})
-    kwargs["env"] = child_env
     kwargs["start_new_session"] = True
-    child = subprocess.Popen(command, **kwargs)
+    child = spawn_recorded_lane_process(command, lane=os.path.basename(command[0]),
+                                        workdir=kwargs.get("cwd"), **kwargs)
     try:
-        record_owned_lane_group(child, os.path.basename(command[0]), kwargs.get("cwd"))
         if on_started is not None:
             on_started(child.pid)
         stdout, stderr = child.communicate(input=input, timeout=timeout)

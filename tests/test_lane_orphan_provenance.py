@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 import psutil
 
-from spendguard.generate.execution.kimi_exec import KIMI_WORK_DIRECTORY_PREFIX
 from spendguard.manage.token_operations import lane_orphan_provenance
 from spendguard.manage.token_operations.lane_orphan_provenance import classify_lane_orphan_provenance
 from spendguard.manage.token_operations.process_group_reaper import LANE_OWNER_MARKER_ENV, run_owned_lane_subprocess
@@ -26,18 +25,16 @@ def test_lane_marker_from_dead_owner_identifies_leak():
         assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (marker, None))[0] == "LEAKED"
     finally:
         lane_orphan_provenance.classify_recorded_owner_liveness = original
-    assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None))[0] == "UNDETERMINED"
-    assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT},
-                                           lambda _: (None, os.path.join(tempfile.gettempdir(), f"{KIMI_WORK_DIRECTORY_PREFIX}fixture")))[0] == "LEAKED"
+    assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None)) is None
 
 
 def test_unattributable_lane_inspection_is_undetermined():
     rows = {TEST_ROOT: {"ppid": TEST_INIT, "sid": TEST_ROOT, "pgid": TEST_ROOT}}
     with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None):
-        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: ("invalid JSON", None))[0] == "UNDETERMINED"
-        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None))[0] == "UNDETERMINED"
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: ("invalid JSON", None)) is None
+        assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT}, lambda _: (None, None)) is None
         assert classify_lane_orphan_provenance(TEST_ROOT, rows, {TEST_ROOT},
-            lambda _: (_ for _ in ()).throw(psutil.AccessDenied(TEST_ROOT)))[0] == "UNDETERMINED"
+            lambda _: (_ for _ in ()).throw(psutil.AccessDenied(TEST_ROOT))) is None
 
 
 def test_gone_lane_group_record_is_removed():
@@ -60,7 +57,35 @@ def test_lane_runner_sets_owner_marker():
     assert marker["create_time"] == psutil.Process(os.getpid()).create_time()
 
 
+def test_unattributed_inventory_is_counted():
+    from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
+    rows = {TEST_ROOT: {"pid": TEST_ROOT, "ppid": TEST_INIT, "sid": TEST_ROOT,
+                        "pgid": TEST_ROOT, "rss": 1, "argv": [], "argv_error": "unreadable"}}
+    sections = []
+    with patch.object(lane_orphan_provenance, "read_recorded_lane_group", return_value=None):
+        result = scan_configured_mcp_orphans(snapshot_reader=lambda: rows, protected_reader=set,
+            command_reader=dict, peer_probe=lambda *_: (None, "unknown"), sections=sections,
+            lane_classifier=lambda pid, snapshot, members: classify_lane_orphan_provenance(
+                pid, snapshot, members, lambda _: (None, None)))
+    assert result == []
+    assert next(section for section in sections if section["name"] == "lane_orphans")["unattributed_ppid1_count"] == 1
+
+
+def test_lane_spawn_boundaries_record_and_export_provenance():
+    import inspect
+    from spendguard.generate.execution import codex_exec
+    from spendguard.manage.token_operations import delegate_router, process_group_reaper, warm_stdio_daemon
+    boundaries = (process_group_reaper.run_owned_lane_subprocess, codex_exec._run_cold_codex_with_reaper,
+                  delegate_router._launch_detached_delegate_worker, warm_stdio_daemon._WarmStdioJsonRpcDaemon._spawn)
+    for boundary in boundaries:
+        assert "spawn_recorded_lane_process(" in inspect.getsource(boundary), boundary
+    shared = inspect.getsource(process_group_reaper.spawn_recorded_lane_process)
+    assert "record_owned_lane_group(" in shared and "LANE_OWNER_MARKER_ENV" in shared
+
+
 if __name__ == "__main__":
+    test_lane_spawn_boundaries_record_and_export_provenance()
+    test_unattributed_inventory_is_counted()
     test_lane_marker_from_dead_owner_identifies_leak()
     test_lane_runner_sets_owner_marker()
     test_unattributable_lane_inspection_is_undetermined()

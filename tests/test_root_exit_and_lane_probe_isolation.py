@@ -1,12 +1,14 @@
 """Offline lifecycle and lane isolation regressions; every process/runner is fixtured."""
 import logging
 import os
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psutil
 from spendguard import codex_exec, gate, lane_registry, lanes, reliability
+from spendguard.manage.token_operations import process_group_reaper
 
 ISOLATION_FAILURE_REASON = "offline runner unavailable"
 ISOLATION_STOP_REASON = "offline deliberate stop"
@@ -22,14 +24,14 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
         child.communicate.return_value = ("", "")
         child.poll.return_value = child.returncode
         with patch.object(codex_exec, "_codex_stdio_reap_policy", return_value=([], set())), \
-                patch.object(codex_exec.subprocess, "Popen", return_value=child), \
+                patch.object(process_group_reaper, "spawn_recorded_lane_process", return_value=child), \
                 patch.object(psutil, "Process", return_value=root), \
                 patch.object(codex_exec, "_reap_captured_codex_stdio"), \
                 patch.object(codex_exec.threading, "Thread") as tracker, \
                 patch.object(logging.getLogger(codex_exec.__name__), "handle") as logs:
             tracker.side_effect = lambda **kw: SimpleNamespace(start=lambda: kw["target"](*kw["args"]), join=lambda: None)
             result = codex_exec._run_cold_codex_with_reaper(
-                [], timeout=ISOLATION_TEST_TIMEOUT, env={}, cwd=None)
+                [sys.executable], timeout=ISOLATION_TEST_TIMEOUT, env={}, cwd=None)
         self.assertEqual(result.returncode, child.returncode)
         return [call.args[0] for call in logs.call_args_list]
 

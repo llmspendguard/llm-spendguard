@@ -195,10 +195,8 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
                 commands = command_reader()
                 matches = {pid: name for pid, row in rows.items() for name, argv in commands.items()
                            if not row.get("argv_error") and configured_mcp_argv_matches(argv, row["argv"])}
-                unreadable = {pid for pid, row in rows.items() if row.get("argv_error")}
-                configured_pids = set(matches) | unreadable
+                configured_pids = set(matches)
                 section_roots = [(pid, name, False) for pid, name in matches.items()]
-                section_roots.extend((pid, "unidentified (argv unreadable)", False) for pid in unreadable)
             else:
                 sweep_stale_lane_group_records(rows)
                 matches = {}
@@ -213,7 +211,7 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
             sections.append({"name": section_name, "status": "unavailable", "error": str(exc)})
         else:
             if sections is not None:
-                sections.append({"name": section_name, "status": "ok"})
+                sections.append({"name": section_name, "status": "ok", **({"unattributed_ppid1_count": 0} if section_name == "lane_orphans" else {})})
     if peer_probe is probe_mcp_stdin_peer:
         peer_probe = make_mcp_stdin_peer_probe()
         recheck_peer_probe = probe_mcp_stdin_peer
@@ -231,6 +229,8 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
                           lane_classifier(pid, rows, members) if is_lane
                           else classify_mcp_owner_tree(pid, rows, peer_probe))
         if classification is None:
+            if is_lane and sections is not None:
+                next(section for section in sections if section["name"] == section_name)["unattributed_ppid1_count"] += 1
             continue
         verdict, owner_alive, session_alive, evidence = classification
         candidate = {"server": name, "root_pid": pid, "pgid": row["pgid"], "member_pids": sorted(members),
@@ -241,7 +241,9 @@ def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_proce
             latest = snapshot_reader()
             fresh = latest.get(pid)
             latest_protected = protected_reader()
-            if (fresh != row or pid in latest_protected or pid in ancestry
+            if (fresh is None or {key: value for key, value in fresh.items() if key != "rss"}
+                    != {key: value for key, value in row.items() if key != "rss"}
+                    or pid in latest_protected or pid in ancestry
                     or (candidate_guard is not None and not candidate_guard(pid))):
                 candidate["evidence"] += "; changed or protected before signalling"
             else:

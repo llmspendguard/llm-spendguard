@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 from spendguard import codex_exec as ce
+from spendguard.manage.token_operations import process_group_reaper
 
 REAPER_TEST_COMMAND = sys.executable
 REAPER_TEST_ARGS = ("-m", "fixture_stdio_server")
@@ -112,7 +113,7 @@ with tempfile.TemporaryDirectory() as config_home:
     with patch.dict(os.environ, {"CODEX_HOME": config_home}), \
             patch.object(ce, "_bin", return_value=REAPER_TEST_COMMAND), \
             patch.object(ce, "_plugin_disable_flags", return_value=[]), \
-            patch.object(ce.subprocess, "Popen", side_effect=partial(reaper_fixture_spawn, child, REAPER_TEST_ANSWER)), \
+            patch.object(process_group_reaper, "spawn_recorded_lane_process", side_effect=partial(reaper_fixture_spawn, child, REAPER_TEST_ANSWER)), \
             patch.object(psutil, "Process", return_value=root), \
             patch.object(ce, "_reap_captured_codex_stdio", side_effect=RuntimeError("offline cleanup fault")) as cleanup:
         with tempfile.TemporaryDirectory() as output_home:

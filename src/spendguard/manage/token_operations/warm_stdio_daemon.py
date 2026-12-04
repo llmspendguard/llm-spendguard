@@ -611,7 +611,9 @@ class _WarmStdioJsonRpcDaemon:
             self._reference_warm_stderr_archive(warm_stderr_archive)
             try:
                 spawn_started = time.monotonic()
-                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
+                from .process_group_reaper import spawn_recorded_lane_process
+                p = spawn_recorded_lane_process(cmd, lane=self._LANE_LABEL, workdir=_SAFE_CWD,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
                                  bufsize=0, cwd=_SAFE_CWD,
                                  start_new_session=hasattr(os, "killpg") and hasattr(os, "getpgid"),
                                  env={**config.lane_exec_env(launcher), **self._environment_overrides,

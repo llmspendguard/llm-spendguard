@@ -68,8 +68,23 @@ def test_mcp_snapshot_preserves_kernel_argv_and_reports_unreadable():
     result = scan_configured_mcp_orphans(snapshot_reader=lambda: rows, protected_reader=set,
         command_reader=lambda: {"fixture": expected}, peer_probe=lambda *_: (True, "peer"),
         lane_classifier=lambda *_: None)
-    unreadable = next(item for item in result if item["root_pid"] == TEST_CHILD)
-    assert unreadable["verdict"] == "UNDETERMINED" and "AccessDenied" in unreadable["evidence"]
+    assert all(item["root_pid"] != TEST_CHILD for item in result)
+
+
+def test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes():
+    original = _owner_snapshot_row(TEST_ROOT, TEST_INIT, TEST_ROOT, TEST_ROOT)
+    for changed_field, should_signal in (("rss", True), ("pgid", False), ("argv", False)):
+        changed = dict(original)
+        changed[changed_field] = {"rss": original["rss"] + 1, "pgid": TEST_CHILD,
+                                  "argv": ["different"]}[changed_field]
+        snapshots = iter(({TEST_ROOT: original}, {TEST_ROOT: original}, {TEST_ROOT: changed}))
+        with patch("spendguard.manage.token_operations.mcp_orphan_inventory.reap_process_group_bounded",
+                   return_value=True) as signal:
+            result = scan_configured_mcp_orphans(execute=True, snapshot_reader=lambda snapshots=snapshots: next(snapshots),
+                protected_reader=set, command_reader=dict,
+                lane_classifier=lambda *_: ("LEAKED", False, False, "owner gone"))
+        assert result[0]["killed"] is should_signal, (changed_field, result)
+        assert signal.called is should_signal
 
 
 if __name__ == "__main__":
@@ -78,4 +93,5 @@ if __name__ == "__main__":
     test_mcp_live_session_prevents_reaping_even_if_peer_is_gone()
     test_mcp_inventory_never_signals_live_and_reaps_proven_leak()
     test_mcp_snapshot_preserves_kernel_argv_and_reports_unreadable()
+    test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes()
     print("OK test_mcp_orphan_owner_snapshot")
