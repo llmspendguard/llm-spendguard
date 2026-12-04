@@ -20,6 +20,7 @@ _mcp_next_deadletter_drain_at = 0.0
 _mcp_deadletter_worker = None
 _mcp_deadletter_schedule_lock = threading.Lock()
 MCP_DEADLETTER_WORKER_NAME = "spendguard-mcp-deadletters"
+MCP_LEDGER_AUXILIARY_SUFFIXES = ("-wal", "-shm")
 
 
 def _reset_mcp_deadletter_scheduler_in_child():
@@ -126,19 +127,41 @@ def enforce_mcp_descriptor_headroom(fraction):
             f"MCP descriptor pressure persists after pool recycle: open={after} soft={soft}")
 
 
-def attest_mcp_process_descriptors(pid, ledger_path=None):
+def report_mcp_owned_ledger_descriptors(ledger_path):
+    """Report an empty owned set only when no ledger-family descriptors are open.
+
+    The sqlite3 API does not expose the writer connection's descriptor. Until an
+    owner-bound descriptor source is available, an open handle is unreviewed.
+    """
+    ledger_path = Path(ledger_path).resolve()
+    family = {ledger_path, *(Path(str(ledger_path) + suffix) for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES)}
+    if any(Path(entry.path).resolve() in family for entry in psutil.Process().open_files()):
+        return None
+    return []
+
+
+def attest_mcp_process_descriptors(pid, ledger_path=None, soft_limit=None, owned_fds=None):
     """Inspect the actual daemon, failing closed on unreadable or leaked ledger handles."""
     try:
         target, fraction, _interval = mcp_descriptor_policy()
+        if soft_limit == resource.RLIM_INFINITY:
+            soft_limit = target
+        if soft_limit is None or soft_limit <= 0:
+            raise ValueError("daemon descriptor soft limit unavailable")
         process = psutil.Process(pid)
         ledger_path = Path(config.db_path() if ledger_path is None else ledger_path).resolve()
+        if not isinstance(owned_fds, list) or any(type(fd) is not int or fd < 0 for fd in owned_fds):
+            return {"fd_ok": None, "reason": "daemon did not report a valid owned descriptor set"}
+        if len(owned_fds) != len(set(owned_fds)):
+            return {"fd_ok": None, "reason": "daemon reported duplicate owned descriptors"}
+        family_paths = {ledger_path, *(Path(str(ledger_path) + suffix) for suffix in MCP_LEDGER_AUXILIARY_SUFFIXES)}
         ledger_handles = [entry.fd for entry in process.open_files()
-                          if Path(entry.path).resolve() == ledger_path]
+                          if Path(entry.path).resolve() in family_paths]
         descriptor_count = process.num_fds()
-        # Request-owned ledger handles must be closed when an idle probe finishes.
-        okay = not ledger_handles and descriptor_count < target * fraction
+        okay = (set(ledger_handles) == set(owned_fds)
+                and descriptor_count < soft_limit * fraction)
         return {"fd_ok": okay, "descriptor_count": descriptor_count,
-                "ledger_handles": ledger_handles, "ledger_path": str(ledger_path),
+                "ledger_handles": ledger_handles, "owned_fds": owned_fds, "ledger_path": str(ledger_path),
                 "reason": None if okay else "ledger handles remain open or descriptor headroom exhausted"}
     except Exception as exc:
         return {"fd_ok": False, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}

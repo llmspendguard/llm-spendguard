@@ -4,6 +4,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
+- Compare API wheel RECORD contents and fail closed on unreported MCP ledger descriptor ownership.
+
 ## [0.16.46] — 2026-12-04
 
 - Start Codex pool recovery threads under the pool lock before publishing them to readers.

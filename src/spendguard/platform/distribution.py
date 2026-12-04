@@ -13,12 +13,15 @@ import math
 import os
 from pathlib import Path
 import contextlib
+import csv
+import io
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import config, consumer_audit, fleet, release, setup
@@ -73,7 +76,7 @@ DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY = "owner_psutil_version"
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys
 preloaded = 'spendguard' in sys.modules
 import spendguard
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from spendguard import release
 enforcing = False
 error = None
@@ -85,6 +88,7 @@ except Exception as exc:
 identity = release.served_sha() or {}
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
  metadata_version=version('llm-spendguard'),sha=identity.get('sha'),
+ installed_record=distribution('llm-spendguard').read_text('RECORD'),
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
 '''
 
@@ -607,6 +611,37 @@ def distribution_wheel_interpreter_on_target(probe, target):
                 and probe.get("metadata_version") == target["version"])
 
 
+def compare_distribution_wheel_record(probe, target):
+    """Compare the wheel's RECORD entries with those retained by the installer.
+
+    Installers add entries to RECORD, so hashing its raw bytes is not portable.
+    The wheel's own rows must all match; installer-added rows are immaterial.
+    """
+    record = probe.get("installed_record")
+    wheels = cached_distribution_wheels(target["version"])
+    if not record or len(wheels) != 1:
+        return False, "UNREVIEWED: installed RECORD or unique target wheel unavailable"
+    try:
+        with zipfile.ZipFile(wheels[0]) as wheel:
+            records = [name for name in wheel.namelist() if name.endswith('.dist-info/RECORD')]
+            if len(records) != 1:
+                raise ValueError("wheel does not contain exactly one RECORD")
+            wheel_rows = list(csv.reader(io.StringIO(wheel.read(records[0]).decode('utf-8'))))
+        installed_rows = list(csv.reader(io.StringIO(record)))
+        if any(len(row) != 3 for row in wheel_rows + installed_rows):
+            raise ValueError("malformed RECORD row")
+        installed = {row[0]: tuple(row[1:]) for row in installed_rows}
+        if len(installed) != len(installed_rows) or len({row[0] for row in wheel_rows}) != len(wheel_rows):
+            raise ValueError("duplicate RECORD path")
+        wheel_entries = {row[0]: tuple(row[1:]) for row in wheel_rows}
+        actual = {path: installed.get(path) for path in wheel_entries}
+        expected_digest = hashlib.sha256(json.dumps(wheel_entries, sort_keys=True).encode()).digest()
+        actual_digest = hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).digest()
+        return (True, None) if actual_digest == expected_digest else (False, "installed RECORD differs from target wheel")
+    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, KeyError, csv.Error) as exc:
+        return False, f"UNREVIEWED: wheel RECORD comparison failed: {exc}"
+
+
 def distribution_install_attestation(install, probe, target, *, dev_venv=False):
     """Return install-kind-aware target status and a stable machine reason."""
     from . import manifest
@@ -744,14 +779,32 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
             action = "would-restart"
         python = candidate.get("python_executable")
         probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
-        on_version = (candidate.get("served_sha") == target["sha"] and candidate.get("version") == target["version"]
-                      and distribution_interpreter_on_target(probe, target))
+        if candidate.get("served_sha") is None and python:
+            try:
+                install = inspect_distribution_install(python, policy)
+                from . import manifest
+                record_matches, record_reason = compare_distribution_wheel_record(probe, target)
+                wheel_on_target = (install.get("install_kind") == manifest.MANIFEST_WHEEL_KIND
+                                   and distribution_install_attestation(install, probe, target)[0]
+                                   and probe.get("sha") is None and record_matches)
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                install = {"error": str(exc)}
+                record_reason = None
+                wheel_on_target = False
+        else:
+            install = None
+            record_reason = None
+            wheel_on_target = False
+        on_version = (candidate.get("version") == target["version"] and
+                      (wheel_on_target or (candidate.get("served_sha") == target["sha"]
+                                           and distribution_interpreter_on_target(probe, target))))
         identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
         healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
                        and candidate.get("gate_enforcing") is True
                        and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
-        reason = "required API consumer restart could not be requested" if not restart_ok else None
+        reason = ("required API consumer restart could not be requested" if not restart_ok else
+                  f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
         rows.append(distribution_surface_row(surface, "api", on_version, healthy, action=action, reason=reason,
                                              registration=candidate, probe=probe, restart=restarted))
     return rows
@@ -955,7 +1008,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
-            "summary": {"converged": len(rows) - len(stragglers), "total": len(rows), "stragglers": stragglers},
+            "summary": {"converged": sum(not row["straggler_reason"] and row["kind"] != "declared-non-probeable"
+                                         for row in rows), "total": len(rows), "stragglers": stragglers},
             "exit_code": int(bool(stragglers) or not rows)}
 
 
