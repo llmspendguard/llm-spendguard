@@ -13,6 +13,11 @@ from functools import lru_cache, partialmethod
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from spendguard.store.configuration.ledger_descriptor_ownership import (
+    snapshot_ledger_family_descriptors, bind_created_ledger_descriptors,
+    release_bound_ledger_descriptors, serialize_ledger_descriptor_setup,
+)
+
 from spendguard.store.configuration.config_store import (
     DEFAULT_SPENDGUARD_HOME,
     HOME,
@@ -165,6 +170,7 @@ LEDGER_READ_BUSY_TIMEOUT_MS = 100
 LEDGER_REQUEST_DISCONNECT_POLL_S = float(os.getenv("SPENDGUARD_LEDGER_REQUEST_DISCONNECT_POLL_S", "0.05"))
 LEDGER_JOURNAL_LIMIT_BYTES = 64 * 1024 * 1024
 LEDGER_HOME_IDENTITY_CACHE_SIZE = 1
+LEDGER_DESCRIPTOR_INITIALIZATION_PRAGMA = "PRAGMA schema_version"
 
 
 class LedgerHomeIsolationError(BaseException):
@@ -433,8 +439,9 @@ class _CountedLedgerConnection(sqlite3.Connection):
             return  # inherited handles never acquire an inherited lock
         # Idle expiry owns this lock through rollback AND callback restoration.
         # Closing between those steps invalidates its still-live native handle.
-        with self._ledger_request_step_lock:
+        with serialize_ledger_descriptor_setup(None), self._ledger_request_step_lock:
             super().close()
+            release_bound_ledger_descriptors(self)
         with generation.lock:
             if not self._ledger_released:
                 self._ledger_released = True
@@ -450,7 +457,9 @@ class _CountedLedgerConnection(sqlite3.Connection):
         if self._ledger_released:
             return
         try:
-            _close(self)
+            with serialize_ledger_descriptor_setup(None):
+                _close(self)
+                release_bound_ledger_descriptors(self)
         except _error:
             pass
         finally:
@@ -509,24 +518,32 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
         options.setdefault("check_same_thread", False)
-        c = sqlite3.connect(path, timeout=timeout,
-                            factory=_CountedLedgerConnection, **options)
-        from spendguard.content_compression import ledger_text_factory
-        c.text_factory = ledger_text_factory
-        c._ledger_home_path = path
-        c._ledger_opened_path_identity = opened_path_identity
-        c._ledger_request_step_lock = threading.RLock()
-        c._ledger_generation = generation
-        c._ledger_released = False
-        with generation.lock:
-            generation.pending_count -= 1
-            reservation_pending = False
-            generation.live_count += 1
+        with serialize_ledger_descriptor_setup(deadline_at):
+            descriptors_before = snapshot_ledger_family_descriptors(path)
+            c = sqlite3.connect(path, timeout=timeout,
+                                factory=_CountedLedgerConnection, **options)
+            from spendguard.content_compression import ledger_text_factory
+            c.text_factory = ledger_text_factory
+            c._ledger_home_path = path
+            c._ledger_opened_path_identity = opened_path_identity
+            c._ledger_request_step_lock = threading.RLock()
+            c._ledger_generation = generation
+            c._ledger_released = False
+            with generation.lock:
+                generation.pending_count -= 1
+                reservation_pending = False
+                generation.live_count += 1
+            try:
+                if tune:
+                    initialize_ledger_native_pragmas(c)
+                with contextlib.closing(sqlite3.Connection.execute(c, LEDGER_DESCRIPTOR_INITIALIZATION_PRAGMA)) as descriptor_cursor:
+                    descriptor_cursor.fetchone()
+                bind_created_ledger_descriptors(c, path, descriptors_before)
+            except BaseException:
+                c.close()
+                raise
         try:
-            if tune:
-                tune_ledger_connection(c, ceiling=ceiling)
-            else:
-                budget_ledger_connection_memory(c, ceiling=ceiling)
+            budget_ledger_connection_memory(c, ceiling=ceiling)
         except BaseException:
             c.close()
             raise
@@ -583,6 +600,13 @@ def tune_ledger_connection(c, ceiling=None):
         forever: measured spend.db-wal at 1.3GB, 2026-10-08. This caps it; a periodic wal_checkpoint(TRUNCATE) drains it.
     All per-CONNECTION except WAL + journal_size_limit (file-persistent), so tuning one subsystem's connection never
     disturbs another's on the same file. Required tuning failures propagate; an untuned owner cannot serve writes."""
+    initialize_ledger_native_pragmas(c)
+    budget_ledger_connection_memory(c, ceiling=ceiling)
+    return c
+
+
+def initialize_ledger_native_pragmas(c):
+    """Apply native setup that can create WAL/SHM descriptors under capture."""
     with acquire_ledger_writer_deadline_lock(_LEDGER_JOURNAL_MODE_LOCK):
         with contextlib.closing(c.execute("PRAGMA journal_mode")) as journal_cursor:
             journal_mode = journal_cursor.fetchone()[0]
@@ -593,9 +617,6 @@ def tune_ledger_connection(c, ceiling=None):
                    f"journal_size_limit={LEDGER_JOURNAL_LIMIT_BYTES}",
                    f"wal_autocheckpoint={ledger_wal_autocheckpoint_pages()}"):
         c.execute("PRAGMA " + pragma).close()
-    budget_ledger_connection_memory(c, ceiling=ceiling)
-    return c
-
 
 # ── shared ledger connection POOL — ONE implementation for every subsystem that opens the base sqlite ───────────────
 # config.db_path() is a SINGLE file opened by ~8 subsystems (budget/calls/callio/bulkgate/learn/semcache/lane_queue…).

@@ -25,8 +25,8 @@ def exercise_distribution_foreign_home_ledger_binding():
         daemon_ledger = root / "daemon" / "spend.db"
         target = {"version": LEDGER_BINDING_VERSION, "sha": LEDGER_BINDING_SHA}
         status = {"pid": LEDGER_BINDING_PID, "imported_version": LEDGER_BINDING_VERSION,
-                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger),
-                  "gate_enforcing": True,
+                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger), "owned_ledger_fds": [],
+                  "gate_enforcing": True, "descriptor_soft_limit": LEDGER_BINDING_LIMIT,
                   "served": {"sha": LEDGER_BINDING_SHA, "dirty": False}}
         with patch.object(distribution.release, "release_status", return_value={}), patch.object(
                 mcp_fd_lifecycle.config, "db_path", return_value=str(daemon_ledger)):
@@ -39,7 +39,8 @@ def exercise_distribution_foreign_home_ledger_binding():
                 assert mcp_server._tool_version({})["gate_enforcing"] is False
         consumer = {"pid": LEDGER_BINDING_PID,
                     "supervision_ref": distribution_daemon.MCP_HTTP_LAUNCHD_LABEL}
-        files = [SimpleNamespace(path=str(daemon_ledger), fd=LEDGER_BINDING_FD)]
+        files = [SimpleNamespace(path=str(daemon_ledger), fd=LEDGER_BINDING_FD),
+                 SimpleNamespace(path=str(daemon_ledger), fd=LEDGER_BINDING_FD + 1)]
         process = SimpleNamespace(open_files=lambda: files, num_fds=lambda: LEDGER_BINDING_COUNT)
 
         def answer_ledger_binding_rpc(endpoint, method, params, timeout):
@@ -76,8 +77,8 @@ def exercise_distribution_foreign_home_ledger_binding():
             assert_foreign_home_ledger_is_red()
             original = mcp_fd_lifecycle.attest_mcp_process_descriptors
 
-            def restore_checker_default_ledger(pid, ledger_path=None):
-                return original(pid, ledger_path=str(checker_ledger))
+            def restore_checker_default_ledger(pid, ledger_path=None, soft_limit=None, owned_fds=None):
+                return original(pid, ledger_path=str(checker_ledger), soft_limit=soft_limit, owned_fds=owned_fds)
 
             with patch.object(mcp_fd_lifecycle, "attest_mcp_process_descriptors", side_effect=restore_checker_default_ledger):
                 try:

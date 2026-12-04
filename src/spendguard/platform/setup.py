@@ -880,9 +880,14 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
       --user [--python <interp>]  write a PATH-INJECTING usercustomize into that interpreter's user site —
                                NO pip, so it works on PEP668 'externally-managed' pythons (Homebrew/system).
     Closes the system-python bypass. `--uninstall` removes the hook."""
+    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed)
+
+
+def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
+                              python=None, prefer_installed=False):
+    """Install and verify the gate using an explicitly selected source path."""
     import subprocess
     from pathlib import Path
-    inject_src = _pkg_src()
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
     if cross:
         target = python or __import__("sys").executable

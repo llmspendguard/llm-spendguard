@@ -288,6 +288,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
             distribution, "attest_distribution_host", return_value=healthy_host):
         result = distribution.distribute_fleet()
     assert result["exit_code"] == 0, result
+    assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
+                                 "stragglers": [], "retired_dead": 0, "unreviewed": [],
+                                 "declared_non_probeable": 0}
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True

@@ -120,13 +120,15 @@ def test_distribution_discovery_subguards_removal():
 
 
 def test_distribution_descriptor_pressure_guard_removal():
-    with distribution_daemon_guard_fixture() as (_, rejects), patch.object(
+    with distribution_daemon_guard_fixture() as (state, rejects), patch.object(
             mcp_fd_lifecycle, "attest_mcp_process_descriptors", wraps=REMAINING_DESCRIPTOR_ATTESTOR), patch.object(
             mcp_fd_lifecycle, "mcp_descriptor_policy", return_value=(REMAINING_GUARD_LIMIT, REMAINING_GUARD_FRACTION, GUARD_REMOVAL_TIMEOUT)), patch.object(
             mcp_fd_lifecycle.psutil, "Process", return_value=SimpleNamespace(
                 open_files=lambda: [], num_fds=lambda: REMAINING_GUARD_LIMIT)):
+        state["status"]["descriptor_soft_limit"] = REMAINING_GUARD_LIMIT
+        state["status"]["owned_ledger_fds"] = []
         mutant = compile_distribution_guard_removal(REMAINING_DESCRIPTOR_ATTESTOR, (
-            ('descriptor_count < target * fraction', 'True'),))
+            ('descriptor_count < soft_limit * fraction', 'True'),))
         require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "attest_mcp_process_descriptors", mutant)
 
 

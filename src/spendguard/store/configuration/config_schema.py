@@ -69,6 +69,8 @@ SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("user_site_runtime_root", str(config.HOME / "distribution-user-runtimes"), "str",
+           "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
           ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
            "Restorable audit and artifacts retired from interpreter user sites."),
           ("probe_cache_dirname", "distribution-probe-cache", "str",

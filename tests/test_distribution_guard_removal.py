@@ -3,6 +3,7 @@ import contextlib
 import copy
 import inspect
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from spendguard import distribution as guard_api
 from spendguard import distribution_daemon as guard_daemon
@@ -135,7 +136,7 @@ def distribution_daemon_guard_fixture():
                 "supervision_ref": guard_daemon.MCP_HTTP_LAUNCHD_LABEL}
     status = {"pid": GUARD_REMOVAL_PID, "imported_version": GUARD_REMOVAL_VERSION,
               "metadata_version": GUARD_REMOVAL_VERSION, "ledger_path": GUARD_REMOVAL_LEDGER,
-              "gate_enforcing": True, "served": {"sha": GUARD_REMOVAL_SHA, "dirty": False}}
+              "gate_enforcing": True, "descriptor_soft_limit": GUARD_REMOVAL_PID, "served": {"sha": GUARD_REMOVAL_SHA, "dirty": False}}
     state = {"consumers": [consumer], "status": status,
              "identity": guard_daemon.fleet._FLEET_PID_VERIFIED_LIVE,
              "restart": {"verified": True, "loaded_sha": GUARD_REMOVAL_SHA,
@@ -166,10 +167,11 @@ def distribution_daemon_guard_fixture():
 
 
 def exercise_distribution_daemon_pid_match_guard_removal():
-    with distribution_daemon_guard_fixture() as (state, rejects):
+    with distribution_daemon_guard_fixture() as (state, rejects), patch.object(
+            guard_daemon.psutil, "Process", return_value=SimpleNamespace(create_time=lambda: GUARD_REMOVAL_CREATED)):
         state["status"]["pid"] = GUARD_REMOVAL_PID + 1
         mutant = compile_distribution_guard_removal(guard_daemon.prove_distribution_mcp_daemon, (
-            ('if not pid or (consumer.get("pid") is not None and pid != consumer["pid"]):', 'if False:'),))
+            ('if not pid or (replaced and not verify_distribution_mcp_handoff(consumer, pid, endpoint, settings)):', 'if False:'),))
         require_distribution_guard_mutant_killed(rejects, guard_daemon, "prove_distribution_mcp_daemon", mutant)
 
 
@@ -187,7 +189,7 @@ def exercise_distribution_daemon_no_owner_guard_removal():
         state["consumers"] = []
         state["status"]["pid"] = None
         mutant = compile_distribution_guard_removal(guard_daemon.prove_distribution_mcp_daemon, (
-            ('if not pid or (consumer.get("pid") is not None and pid != consumer["pid"]):', 'if False:'),))
+            ('if not pid or (replaced and not verify_distribution_mcp_handoff(consumer, pid, endpoint, settings)):', 'if False:'),))
         require_distribution_guard_mutant_killed(rejects, guard_daemon, "prove_distribution_mcp_daemon", mutant)
 
 

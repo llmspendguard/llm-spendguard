@@ -1,4 +1,9 @@
 """Offline test for the gate — NO network, NO API calls. Stubs the real create methods."""
+from _script_checks import require_script_core_sdk_packages
+
+TEST_GATE_CORE_SDK_PACKAGES = ('openai', 'anthropic')
+require_script_core_sdk_packages(TEST_GATE_CORE_SDK_PACKAGES)
+
 import os, sys, io, json, tempfile
 
 # Isolate the test's data dir so it never pollutes the real ~/.spendguard (gate/realtime logs,

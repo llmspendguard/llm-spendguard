@@ -8,6 +8,8 @@ from typing import TypedDict
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+import psutil
+
 from .. import config, fleet, mcp_fd_lifecycle
 from .launchd_labels import MCP_HTTP_LAUNCHD_LABEL, MCP_STDIO_LAUNCHD_LABEL
 
@@ -109,7 +111,7 @@ def inspect_live_mcp_service(settings=None):
                       and fleet.launchd_consumer_label_loaded(row.get("supervision_ref")) is True]
         label = registered[0] if registered else labels[0]
         owned = label == MCP_HTTP_LAUNCHD_LABEL
-        return {"label_used": label, "package_owned": owned, "listener_present": True,
+        return {"label_used": label, "package_owned": owned, "listener_present": True, "listener_pid": pid,
                 "reason": "package-owned MCP service" if owned else "installed MCP service is not package-owned"}
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         return {"label_used": None, "package_owned": None, "reason": f"MCP service ownership unproven: {exc}"}
@@ -175,6 +177,19 @@ def restart_and_verify_live_mcp(*, intended_sha, timeout_s=MCP_RESTART_TIMEOUT_D
         time.sleep(min(MCP_RESTART_POLL_INTERVAL_S, remaining))
 
 
+def verify_distribution_mcp_handoff(consumer, pid, endpoint, settings):
+    """Bind a replacement responder to the same launchd owner and listening socket."""
+    label = consumer.get("supervision_ref") or consumer.get("launchd_label")
+    if label != MCP_HTTP_LAUNCHD_LABEL:
+        return False
+    old_identity = fleet._classify_fleet_pid_identity(
+        consumer.get("pid"), consumer.get("pid_create_time"), consumer.get("pid_psutil_version"))
+    if old_identity != fleet._FLEET_PID_GONE:
+        return False
+    service = inspect_live_mcp_service({**settings, "mcp_endpoint": endpoint})
+    return service.get("label_used") == label and service.get("listener_pid") == pid
+
+
 def prove_distribution_mcp_daemon(consumer, target, settings):
     """Require live protocol, version, frozen SHA, process identity and descriptor proofs."""
     row = {"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),
@@ -192,9 +207,11 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
             raise ValueError(f"live version tool failed: {reply}")
         status = reply["structuredContent"]
         pid = status.get("pid")
-        if not pid or (consumer.get("pid") is not None and pid != consumer["pid"]):
+        replaced = bool(pid and consumer.get("pid") is not None and pid != consumer["pid"])
+        if not pid or (replaced and not verify_distribution_mcp_handoff(consumer, pid, endpoint, settings)):
             raise ValueError("live MCP responder PID does not match enumerated daemon")
-        identity = fleet._classify_fleet_pid_identity(pid, consumer.get("pid_create_time"), consumer.get("pid_psutil_version"))
+        created = psutil.Process(pid).create_time() if replaced else consumer.get("pid_create_time")
+        identity = fleet._classify_fleet_pid_identity(pid, created, consumer.get("pid_psutil_version"))
         if identity != fleet._FLEET_PID_VERIFIED_LIVE:
             raise ValueError("daemon process identity cannot be proven")
         expected_version = target.get("version")
@@ -211,14 +228,16 @@ def prove_distribution_mcp_daemon(consumer, target, settings):
         ledger_path = status.get("ledger_path")
         if not isinstance(ledger_path, str) or not ledger_path or not os.path.isabs(ledger_path):
             raise ValueError("live MCP daemon ledger path is unavailable or not absolute")
-        descriptors = mcp_fd_lifecycle.attest_mcp_process_descriptors(pid, ledger_path=ledger_path)
+        descriptors = mcp_fd_lifecycle.attest_mcp_process_descriptors(
+            pid, ledger_path=ledger_path, soft_limit=status.get("descriptor_soft_limit"),
+            owned_fds=status.get("owned_ledger_fds"))
         row["fd_ok"] = descriptors["fd_ok"]
         if not row["fd_ok"]:
             reasons.append(descriptors.get("reason") or "daemon descriptor proof failed")
         gate_enforcing = status.get("gate_enforcing") is True
         if not gate_enforcing:
             reasons.append("live MCP daemon gate enforcement is unproven")
-        row["healthy"] = bool(row["fd_ok"] and gate_enforcing)
+        row["healthy"] = (None if row["fd_ok"] is None else bool(row["fd_ok"] and gate_enforcing))
         row["evidence"] = {"initialize": initialize, "version": status, "descriptors": descriptors}
     except Exception as exc:
         reasons.append(f"live MCP proof failed: {type(exc).__name__}: {exc}")
@@ -250,6 +269,15 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
     if not check and not dry_run:
         verification = restart_and_verify_live_mcp(intended_sha=target["sha"], settings=policy)
     for consumer in consumers:
+        # stdio is a client-owned channel, not an independently addressable server.
+        # Its declared transport must remain visible without claiming a live proof.
+        if (not consumer.get("endpoint") and
+                consumer.get("supervision_ref") == MCP_STDIO_LAUNCHD_LABEL):
+            rows.append({"surface": consumer.get("surface", f"mcp-process:{consumer.get('pid')}"),
+                         "kind": "declared-non-probeable", "on_version": None, "healthy": None,
+                         "fd_ok": None, "action_taken": "none", "straggler_reason": None,
+                         "evidence": {"transport": "stdio", "reason": "client-owned transport has no independent endpoint"}})
+            continue
         action = "none"
         restart_evidence = None
         restart_ok = True

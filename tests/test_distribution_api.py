@@ -2,6 +2,9 @@
 import ast
 import copy
 import inspect
+import tempfile
+import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 from spendguard import distribution as distribution_api
@@ -14,6 +17,8 @@ API_FIXTURE_SHA = "api-fixture-current-sha"
 API_FIXTURE_OLD = "api-fixture-old"
 API_FIXTURE_PYTHON = "/fixture/api/python"
 API_FIXTURE_OWNER = "fixture.api.owner"
+API_FIXTURE_RECORD_PATH = "fixture.dist-info/RECORD"
+API_FIXTURE_RECORD = "fixture.py,sha256=fixture,1\nfixture.dist-info/RECORD,,\n"
 
 
 def exercise_distribution_api_red_green():
@@ -72,5 +77,44 @@ def exercise_distribution_api_red_green():
     print("[OK] API frozen SHA, metadata, identity and dirty red→restart→green; removed checks break red; dead/MCP excluded")
 
 
+def exercise_distribution_wheel_consumer_identity():
+    """A wheel-backed importer has a frozen version, but intentionally no Git SHA."""
+    from spendguard.platform import manifest
+    target = {"version": API_FIXTURE_VERSION, "sha": API_FIXTURE_SHA}
+    consumer = {"pid": API_FIXTURE_PID, "pid_create_time": API_FIXTURE_CREATED,
+                "served_sha": None, "version": API_FIXTURE_VERSION, "dirty": False,
+                "gate_enforcing": True, "identity_verified": True,
+                "liveness": fleet._FLEET_PID_VERIFIED_LIVE, "python_executable": API_FIXTURE_PYTHON}
+    probe = {"confirmed": True, "version": API_FIXTURE_VERSION, "metadata_version": API_FIXTURE_VERSION,
+             "sha": None, "dirty": True, "gate_enforcing": True}
+    install = {"install_kind": manifest.MANIFEST_WHEEL_KIND, "wheel_version": API_FIXTURE_VERSION}
+    with tempfile.TemporaryDirectory() as root, \
+         patch.object(fleet, "running_consumers", return_value=[consumer]), \
+         patch.object(fleet, "_classify_fleet_pid_identity", return_value=fleet._FLEET_PID_VERIFIED_LIVE), \
+         patch.object(distribution_api, "probe_distribution_interpreter", return_value=probe), \
+         patch.object(distribution_api, "inspect_distribution_install", return_value=install):
+        wheel = Path(root) / "fixture.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr(API_FIXTURE_RECORD_PATH, API_FIXTURE_RECORD)
+        probe["installed_record"] = API_FIXTURE_RECORD + "fixture.dist-info/INSTALLER,sha256=installer,1\n"
+        with patch.object(distribution_api, "cached_distribution_wheels", return_value=[wheel]):
+            assert not distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
+            probe["installed_record"] = API_FIXTURE_RECORD.replace("sha256=fixture", "sha256=different")
+            assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"] == "installed RECORD differs from target wheel"
+            probe["installed_record"] = None
+            assert "UNREVIEWED" in distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
+            probe["installed_record"] = API_FIXTURE_RECORD
+        consumer["version"] = API_FIXTURE_OLD
+        assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
+        consumer["version"] = API_FIXTURE_VERSION
+        install["install_kind"] = manifest.MANIFEST_EDITABLE_KIND
+        assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
+        install["install_kind"] = manifest.MANIFEST_WHEEL_KIND
+        probe["metadata_version"] = API_FIXTURE_OLD
+        assert distribution_api.attest_distribution_api_consumers(target, check=True, settings={})[0]["straggler_reason"]
+    print("[OK] wheel consumer version and installed wheel identity required")
+
+
 if __name__ == "__main__":
     exercise_distribution_api_red_green()
+    exercise_distribution_wheel_consumer_identity()

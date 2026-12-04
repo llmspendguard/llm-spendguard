@@ -29,7 +29,7 @@ def verify_distribution_base_python_routing(externally_managed=True):
              mock.patch.object(distribution, 'attest_distribution_daemons', return_value=[]), \
              mock.patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host')), \
              mock.patch.object(distribution, 'prepare_distribution_checkout', return_value=root), \
-             mock.patch.object(distribution, 'ensure_distribution_wheel'), \
+             mock.patch.object(distribution, 'ensure_distribution_wheel', return_value=root / 'selected.whl'), \
              mock.patch.object(distribution.fleet, '_refresh_editable_install') as pip, \
              mock.patch.object(distribution.setup, 'install_hook', return_value=0) as arm, \
              mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
@@ -47,10 +47,15 @@ def verify_distribution_base_python_routing(externally_managed=True):
             assert stale.read_text() == 'old'
             distribution.distribute_fleet(settings={})
             user_site.quarantine_distribution_user_artifacts.assert_called_once()
-            arm.assert_called_once_with(user=True, python=python, install_pkg=False)
             if externally_managed:
+                arm.assert_not_called()
+                user_site.install_selected_distribution_user_hook.assert_called_once_with(
+                    python, root / 'selected.whl', target['version'], str(root / 'quarantine'),
+                    distribution.setup._install_hook_source_path)
                 pip.assert_not_called()
             else:
+                user_site.install_selected_distribution_user_hook.assert_not_called()
+                arm.assert_called_once_with(user=True, python=python, install_pkg=False)
                 pip.assert_called_once()
     print('distribution base-python routing: PASS')
 

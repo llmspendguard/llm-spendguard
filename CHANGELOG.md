@@ -4,11 +4,15 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- MCP ledger descriptor health now reports connection-bound open-time provenance, including SQLite-retained shared handles, and rejects unowned DB-family handles.
+
 - Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
 - Guard manifest probes against startup-hook inventory pollution and assert the expected retirement count in summary coverage.
 - Plan and quarantine RECORD-owned user-site artifacts before convergence; route externally managed base interpreters through the user hook without pip.
 
 - Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
+- Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
+- Compare API wheel RECORD contents and fail closed on unreported MCP ledger descriptor ownership.
 
 ## [0.16.46] — 2026-12-04
 
