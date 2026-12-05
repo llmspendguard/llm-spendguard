@@ -253,6 +253,7 @@ set_ledger_connection_accessors(
 
 # Cached provider verdicts older than this are reported as stale.
 LEAK_CACHE_STALE_AFTER_SECONDS = 24 * 60 * 60
+QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
 
 
 # Shared budget for individual Git identity probes.

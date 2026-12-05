@@ -62,7 +62,8 @@ def assess_lane_queue_maintenance_readiness(*, context, database_path=None, reta
         "queue_freelist_ratio_limit", lane_queue.QUEUE_FREELIST_RATIO_LIMIT_DEFAULT))
     terminal_limit = int(old_terminal_limit if old_terminal_limit is not None else lane_queue._qcfg(
         "queue_old_terminal_limit", lane_queue.QUEUE_OLD_TERMINAL_LIMIT_DEFAULT))
-    cutoff = lane_queue._iso(lane_queue._utcnow() - datetime.timedelta(days=retain))
+    cutoff = lane_queue._iso(lane_queue._utcnow() - datetime.timedelta(
+        days=retain, seconds=config.QUEUE_MANAGE_LAUNCHD_INTERVAL_S))
     queue_uri = queue_path.expanduser().resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(queue_uri, uri=True) as connection:
         page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
@@ -74,7 +75,8 @@ def assess_lane_queue_maintenance_readiness(*, context, database_path=None, reta
     freelist_ratio = (freelist_count / page_count) if page_count else 0.0
     evidence = (f"path={queue_path}; bytes={file_size}/{size_limit}; "
                 f"freelist_ratio={freelist_ratio:.6f}/{ratio_limit}; "
-                f"old_terminal={old_terminal_count}/{terminal_limit}; retain_days={retain}",)
+                f"old_terminal={old_terminal_count}/{terminal_limit}; retain_days={retain}; "
+                f"maintenance_interval_s={config.QUEUE_MANAGE_LAUNCHD_INTERVAL_S}",)
     breached = file_size > size_limit or freelist_ratio > ratio_limit or old_terminal_count > terminal_limit
     return CapabilityReadinessEvidence("FAIL" if breached else "PASS",
                                        "Lane queue maintenance thresholds breached" if breached

@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Retry audited user-site backup retention on every apply and account for the scheduled queue maintenance interval in readiness.
+
 - Fail closed on unreviewed fleet inventory, preserve venv remediation paths, and bound audited user-site backup retention.
 
 - Finalize verified user-site convergence, bound suite and installation waits, and harden fleet and ledger diagnostics.

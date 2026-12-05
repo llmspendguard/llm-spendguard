@@ -1,5 +1,6 @@
 """Unknown readiness evidence must stay unknown and keep the readiness exit red."""
 import ast
+import datetime
 from contextlib import chdir, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
@@ -128,6 +129,29 @@ def test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(tmp_path)
     assert assess_lane_queue_maintenance_readiness(**arguments).status == "PASS"
 
 
+def verify_queue_readiness_respects_maintenance_cadence():
+    from spendguard import fleet, lane_queue
+
+    now = lane_queue._utcnow()
+    cadence = datetime.timedelta(seconds=fleet.QUEUE_MANAGE_LAUNCHD_INTERVAL_S)
+    with tempfile.TemporaryDirectory() as directory:
+        database_path = Path(directory) / "queue.db"
+        with sqlite3.connect(database_path) as connection:
+            connection.execute("CREATE TABLE lane_queue(state TEXT,terminal_ts TEXT,created_ts TEXT)")
+            within = lane_queue._iso(now - datetime.timedelta(days=QUEUE_FIXTURE_RETAIN_DAYS) - cadence / 2)
+            connection.execute("INSERT INTO lane_queue VALUES('done',?,?)", (within, within))
+        arguments = dict(context={}, database_path=database_path, retain_days=QUEUE_FIXTURE_RETAIN_DAYS,
+                         size_limit_bytes=QUEUE_FIXTURE_SIZE_LIMIT, freelist_ratio_limit=QUEUE_FIXTURE_FREELIST_LIMIT,
+                         old_terminal_limit=QUEUE_FIXTURE_TERMINAL_LIMIT)
+        with patch.object(lane_queue, "_utcnow", return_value=now):
+            assert assess_lane_queue_maintenance_readiness(**arguments).status == "PASS"
+            overdue = lane_queue._iso(now - datetime.timedelta(days=QUEUE_FIXTURE_RETAIN_DAYS) - cadence * 2)
+            with sqlite3.connect(database_path) as connection:
+                connection.execute("UPDATE lane_queue SET terminal_ts=?,created_ts=?", (overdue, overdue))
+            assert assess_lane_queue_maintenance_readiness(**arguments).status == "FAIL"
+    print("[OK] queue readiness allows one maintenance cadence and detects stalled purge")
+
+
 def verify_readiness_has_no_root_package_import():
     """Provenance must not introduce a cross-context root-package import."""
     source = Path(readiness.__file__).read_text(encoding="utf-8")
@@ -143,6 +167,7 @@ if __name__ == '__main__':
     verify_capability_readiness_is_fail_closed()
     verify_readiness_provenance_guard()
     verify_readiness_has_no_root_package_import()
+    verify_queue_readiness_respects_maintenance_cadence()
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary_path = Path(temporary_directory)
         test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(temporary_path)

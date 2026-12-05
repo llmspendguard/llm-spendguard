@@ -216,7 +216,7 @@ def commit_distribution_user_quarantine(quarantine):
 
 
 def prune_committed_distribution_user_backups(quarantine, retention_count):
-    """Audit and prune older committed backups for the locked user site."""
+    """Audit and prune older committed or verified-restored backups for the site."""
     if retention_count < 1:
         raise ValueError('user-site backup retention count must be positive')
     newest = Path(quarantine)
@@ -226,7 +226,7 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
     committed = []
     for audit in newest.parent.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
         state = json.loads(audit.read_text())
-        if state.get('state') == 'committed' and Path(state['site']).resolve() == site:
+        if (state.get('state') == 'committed' or state.get('restored') is True) and Path(state['site']).resolve() == site:
             committed.append(audit.parent)
     older = sorted((path for path in committed if path != newest),
                    key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
@@ -237,6 +237,21 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         shutil.rmtree(backup)
         event['state'] = 'deleted'
         write_distribution_restore_audit(newest_audit, newest_state)
+
+
+def prune_distribution_user_site_backups(site, quarantine_root, retention_count):
+    """Enforce retention using the newest restorable backup as the audit anchor."""
+    if retention_count < 1:
+        raise ValueError('user-site backup retention count must be positive')
+    eligible = []
+    for audit in Path(quarantine_root).expanduser().glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        state = json.loads(audit.read_text())
+        if ((state.get('state') == 'committed' or state.get('restored') is True)
+                and Path(state['site']).resolve() == Path(site).resolve()):
+            eligible.append(audit.parent)
+    if eligible:
+        newest = max(eligible, key=lambda path: (path.stat().st_mtime_ns, path.name))
+        prune_committed_distribution_user_backups(newest, retention_count)
 
 def restore_distribution_snapshot_entries(state, quarantine, site, audit):
     """Replay each persisted snapshot entry, preserving conflicting replacements."""

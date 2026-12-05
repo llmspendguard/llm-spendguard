@@ -152,6 +152,163 @@ def guard_distribution_committed_backup_retention():
         assert len(audit['pruned_backups']) == len(committed) - retained_count
         assert all(event['state'] == 'deleted' for event in audit['pruned_backups'])
 
+def guard_distribution_healthy_apply_retries_retention(mode):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        retained_count = 1
+        for _ in range(retained_count + 2):
+            backup = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            distribution_user_site.commit_distribution_user_quarantine(backup)
+        target = {'version': 'fixture', 'sha': 'fixture'}
+        proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+        plan = {'site': str(site), 'externally_managed': False}
+        args = ('fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
+                {'install_timeout_s': 1}, 'checkout')
+        prune = distribution_user_site.prune_distribution_user_site_backups
+        calls = []
+
+        def fail_retention_then_retry(*prune_args):
+            calls.append(True)
+            if mode == 'persistent' or (mode == 'retry' and len(calls) == 1):
+                raise OSError('retention unavailable')
+            return prune(*prune_args)
+
+        with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: retained_count if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+                mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
+                mock.patch.object(distribution_user_site, 'prune_distribution_user_site_backups', side_effect=fail_retention_then_retry):
+            first = distribution.converge_editable_dev_venv_after_live_probe(*args)
+            if mode != 'interrupted':
+                assert first[1] and 'retention' in first[1].lower()
+            second = distribution.converge_editable_dev_venv_after_live_probe(*args)
+            if mode == 'persistent':
+                assert second[1] and 'retention' in second[1].lower()
+            else:
+                assert second[1] is None
+                assert len(list(quarantine_root.iterdir())) == retained_count
+
+
+def guard_distribution_restored_backup_retention():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        retained_count = 2
+        backups = []
+        for _ in range(retained_count + 3):
+            backup = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            distribution_user_site.restore_quarantined_distribution_user_artifacts(backup)
+            backups.append(backup)
+        pending = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, retained_count)
+        assert pending.exists(), 'unverified restore must survive'
+        assert backups[-1].exists(), 'newest restorable backup must survive'
+        assert sum(backup.exists() for backup in backups) == retained_count
+        audit = json.loads((backups[-1] / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())
+        assert len(audit['pruned_backups']) == len(backups) - retained_count
+        assert all(event['state'] == 'deleted' for event in audit['pruned_backups'])
+
+
+
+def pause_distribution_after_commit_before_prune(site, quarantine_root, persisted, pause_pipe):
+    target = {'version': 'fixture', 'sha': 'fixture'}
+    proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
+             'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+    plan = {'site': str(site), 'externally_managed': False}
+    original_commit = distribution_user_site.commit_distribution_user_quarantine
+
+    def commit_then_pause(quarantine):
+        original_commit(quarantine)
+        persisted.set()
+        pause_pipe.recv()
+        raise AssertionError('apply resumed without process termination')
+
+    with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+            mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', return_value=[]), \
+            mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+            mock.patch.object(distribution_user_site, 'commit_distribution_user_quarantine', side_effect=commit_then_pause), \
+            mock.patch.object(distribution, 'probe_distribution_interpreter', side_effect=[{}, proof, proof]), \
+            mock.patch.object(distribution.fleet, '_refresh_editable_install'), \
+            mock.patch.object(distribution.setup, 'install_hook', return_value=0):
+        distribution.converge_editable_dev_venv_after_live_probe(
+            'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
+            {'install_timeout_s': 1}, 'checkout')
+
+
+def guard_distribution_killed_after_commit_recovers_retention():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        previous = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.commit_distribution_user_quarantine(previous)
+        context = multiprocessing.get_context('spawn')
+        persisted = context.Event()
+        pause_reader, pause_writer = context.Pipe(duplex=False)
+        process = context.Process(target=pause_distribution_after_commit_before_prune,
+                                  args=(site, quarantine_root, persisted, pause_reader))
+        process.start()
+        try:
+            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'commit did not complete before timeout'
+            process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert process.exitcode is not None and process.exitcode != 0
+        finally:
+            if process.is_alive():
+                process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            pause_reader.close()
+            pause_writer.close()
+        assert len(list(quarantine_root.iterdir())) == 2
+        target = {'version': 'fixture', 'sha': 'fixture'}
+        proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+        plan = {'site': str(site), 'externally_managed': False}
+        with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 1 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+                mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof):
+            result = distribution.converge_editable_dev_venv_after_live_probe(
+                'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
+                {'install_timeout_s': 1}, 'checkout')
+        assert result[1] is None
+        assert len(list(quarantine_root.iterdir())) == 1
+
+
+def guard_distribution_repeated_failed_applies_retain_verified_snapshots():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        metadata = site / 'llm_spendguard-old.dist-info'
+        metadata.mkdir()
+        (metadata / 'METADATA').write_text('Name: llm-spendguard\n')
+        (metadata / 'RECORD').write_text('')
+        quarantine_root = root / 'quarantine'
+        retained_count = 2
+        target = {'version': 'fixture', 'sha': 'fixture'}
+        plan = {'site': str(site), 'externally_managed': False}
+        with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: retained_count if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine_root)), \
+                mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', return_value=[metadata]), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+                mock.patch.object(distribution, 'probe_distribution_interpreter', return_value={}), \
+                mock.patch.object(distribution.fleet, '_refresh_editable_install', side_effect=RuntimeError('fixture install failure')):
+            for _ in range(retained_count + 3):
+                result = distribution.converge_editable_dev_venv_after_live_probe(
+                    'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
+                    {'install_timeout_s': 1}, 'checkout')
+                assert result[1] and 'prior installation restored' in result[1], result
+                assert (metadata / 'METADATA').read_text() == 'Name: llm-spendguard\n'
+                assert len(list(quarantine_root.iterdir())) <= retained_count
+        audits = [json.loads((path / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())
+                  for path in quarantine_root.iterdir()]
+        assert all(audit.get('restored') is True and audit['snapshot'] for audit in audits)
+        assert any(event['state'] == 'deleted' for audit in audits for event in audit.get('pruned_backups', []))
+
+
 def pause_distribution_restore_after_persisted_removal(quarantine, persisted, pause_pipe):
     original_write = distribution_user_site.write_distribution_restore_audit
 
@@ -212,7 +369,12 @@ def guard_distribution_process_kill_restore_resume():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('backup_retention', guard_distribution_committed_backup_retention, ()),
+    cases = [('kill_after_commit_retention', guard_distribution_killed_after_commit_recovers_retention, ()),
+             ('failed_applies_retention', guard_distribution_repeated_failed_applies_retain_verified_snapshots, ()),
+             ('restored_backup_retention', guard_distribution_restored_backup_retention, ()),
+             *((f'healthy_retention_{mode}', guard_distribution_healthy_apply_retries_retention, (mode,))
+               for mode in ('retry', 'interrupted', 'persistent')),
+             ('backup_retention', guard_distribution_committed_backup_retention, ()),
              ('success_idempotent', guard_distribution_success_commit_and_idempotent_apply, ()),
              ('committed_backup', guard_committed_distribution_backup_is_never_resumed, ()),
              ('doctor_pending_exit', guard_doctor_pending_restore_exit_code, ()),

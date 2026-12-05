@@ -119,10 +119,16 @@ ck("failed install registration routes stderr and exception detail to doctor",
 fleet.register_enforcing_interpreter()
 
 # ── 0b. host discovery reconciles CLI shebang identity against the persistent registry ──
-fake_cli_root = pathlib.Path(tempfile.mkdtemp(prefix="sg-discovery-"))
+discovery_temp = tempfile.TemporaryDirectory(prefix="sg-discovery-")
+discovery_root = pathlib.Path(discovery_temp.name)
+discovery_target = discovery_root / "target"
+discovery_target.mkdir()
+fake_cli_root = discovery_root / "alias"
+fake_cli_root.symlink_to(discovery_target, target_is_directory=True)
 fake_python = fake_cli_root / "python"
 fake_cli = fake_cli_root / "spendguard"
 fake_python.write_text("")
+ck("discovery fixture preserves an unresolved symlink", fake_python.absolute() != fake_python.resolve())
 fake_cli.write_text(f"#!{fake_python}\n")
 discovered = fleet.discover_host_spendguard_installations(cli_paths=[fake_cli], pipx_document={})
 escape_audit = fleet.reconcile_registered_host_installations(discovered)
@@ -158,7 +164,7 @@ ck("deregister is an idempotent no-op for an absent interpreter",
 escaped_after_deregistration = fleet.reconcile_registered_host_installations(discovered)
 ck("a still-discoverable gated interpreter reappears as an escape after explicit deregistration",
    not escaped_after_deregistration["complete"]
-   and escaped_after_deregistration["escapes"][0]["python_executable"] == str(fake_python.resolve()))
+   and escaped_after_deregistration["escapes"][0]["python_executable"] == str(fake_python.absolute()))
 
 original_reconcile = fleet.reconcile_registered_host_installations
 original_install_hook = setup.install_hook
@@ -171,7 +177,7 @@ finally:
     fleet.reconcile_registered_host_installations = original_reconcile
     setup.install_hook = original_install_hook
 ck("gate-host apply consumes every discovered registration escape",
-   gate_host_rc == 0 and applied_interpreters == [str(fake_python.resolve())])
+   gate_host_rc == 0 and applied_interpreters == [str(fake_python.absolute())])
 
 # control the served commit of THIS process + the green pointer
 release.served_sha = lambda: {"sha": "AAAAAAA", "short": "AAAAAAA", "dirty": False, "describe": "AAAAAAA"}

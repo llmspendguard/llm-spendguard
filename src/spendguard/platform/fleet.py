@@ -31,6 +31,7 @@ import threading
 from contextlib import closing
 
 from .. import config
+from ..config import QUEUE_MANAGE_LAUNCHD_INTERVAL_S
 from spendguard.platform import platform_accessors
 from . import host_scheduler_boundary as host_scheduler
 
@@ -45,7 +46,6 @@ ORPHAN_REAP_LAUNCHD_INTERVAL_S = 900
 ORPHAN_REAP_LOG_BASENAME = "codex-orphan-reap.log"
 ORPHAN_REAP_BOUNDED_LOG_FLAG = "--bounded-log"
 QUEUE_MANAGE_LAUNCHD_LABEL = "com.spendguard.queue-manage"
-QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
 QUEUE_MANAGE_LOG_BASENAME = "queue-manage.log"
 QUEUE_MANAGE_BOUNDED_LOG_FLAG = "--bounded-log"
 LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL = "com.spendguard.lane-leak-tripwire"

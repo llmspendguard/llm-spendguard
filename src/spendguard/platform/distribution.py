@@ -861,6 +861,12 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 committed = distribution_user_site.has_committed_distribution_user_backup(
                     user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
                 if (not artifacts or committed) and distribution_interpreter_on_target(live_probe, target) and live_probe.get("gate_enforcing"):
+                    try:
+                        distribution_user_site.prune_distribution_user_site_backups(
+                            user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                            int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                    except Exception as exc:
+                        raise RuntimeError(f"backup retention failed: {exc}") from exc
                     return DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION, None, live_probe, moved
                 # Validate and stage the selected runtime before removing the old installation.
                 distribution_user_site.prepare_selected_distribution_user_runtime(
@@ -895,8 +901,8 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                     raise RuntimeError(f"user-site convergence verification failed: {verified}")
                 distribution_user_site.commit_distribution_user_quarantine(quarantine)
                 committed_quarantine = True
-                distribution_user_site.prune_committed_distribution_user_backups(
-                    quarantine, int(distribution_config_value(
+                distribution_user_site.prune_distribution_user_site_backups(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING), int(distribution_config_value(
                         distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
         except BaseException as exc:
             failure = exc
@@ -910,7 +916,14 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                     except BaseException as restore_exc:
                         error = f"convergence failed: {failure}; restoration failed: {restore_exc}"
                     else:
-                        error = f"convergence failed: {failure}; prior installation restored"
+                        try:
+                            distribution_user_site.prune_distribution_user_site_backups(
+                                user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                                int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                        except Exception as prune_exc:
+                            error = f"convergence failed: {failure}; prior installation restored; backup retention failed: {prune_exc}"
+                        else:
+                            error = f"convergence failed: {failure}; prior installation restored"
                 else:
                     error = f"convergence failed: {failure}"
         if failure is not None and not isinstance(failure, Exception):
