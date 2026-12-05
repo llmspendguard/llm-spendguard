@@ -1229,7 +1229,7 @@
           },
           "src/spendguard/store/configuration/ledger_connection.py": {
             "max_cc": 17,
-            "mi": 15.391259902974916
+            "mi": 15.12216838634354
           },
           "src/spendguard/store/configuration/provider_keys.py": {
             "max_cc": 16,
@@ -1417,7 +1417,8 @@
     "reviewed_distribution_convergence_integration_v6": "Bracket daemon descriptor sampling; extract descriptor controls, transient ledger accounting, and daemon consumer handling; add user-site convergence. Small residual MI changes reflect ledger rollup, configuration and import snapshot additions.",
     "reviewed_distribution_convergence_v7_resolved_ledger_paths": "v7 resolves the configured ledger path before deriving its -wal/-shm siblings in mcp_descriptor_controls.py so descriptor sampling compares real paths on both sides (symlinked tmp/ledger dirs counted 0 fds before). Adds one resolve call; max_cc unchanged at 14; MI 42.31 -> 42.15 (-0.16). Necessary correctness code, reviewed by the orchestrator 2026-12-04.",
     "reviewed_distribution_convergence_v9_accounting_and_provenance": "Necessary provenance header; GC/fork-safe transient accounting; high-water tracking; deferred-close bound.",
-    "reviewed_user_site_transactional_recovery": "User-site recovery adds audited conflict quarantine and shared locking; maximum cyclomatic complexity decreased and maintainability index fell by less than one point."
+    "reviewed_user_site_transactional_recovery": "User-site recovery adds audited conflict quarantine and shared locking; maximum cyclomatic complexity decreased and maintainability index fell by less than one point.",
+    "reviewed_distribution_convergence_v10_lock_separation": "The separate accounting lock and deferred finalizer decrement preserve lock ordering and nonblocking finalizers; decomposition did not recover the maintainability index."
   },
   "dead_allowlist": [
     {

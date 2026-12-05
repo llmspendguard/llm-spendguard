@@ -18,15 +18,18 @@ _RAW_LEDGER_GENERATION = object()
 _PENDING_TRANSIENT_RELEASES = deque()
 
 
+def _apply_transient_ledger_release(generation, path):
+    if generation is _RAW_LEDGER_GENERATION:
+        _RAW_LEDGER_CONNECTIONS[path] -= 1
+        _apply_ledger_combined_delta(path, -1)
+        if not _RAW_LEDGER_CONNECTIONS[path]:
+            del _RAW_LEDGER_CONNECTIONS[path]
+
+
 def _drain_transient_ledger_releases():
     """Drain deferred callbacks while holding the leaf-only accounting lock."""
     while _PENDING_TRANSIENT_RELEASES:
-        generation, path = _PENDING_TRANSIENT_RELEASES.popleft()
-        if generation is _RAW_LEDGER_GENERATION:
-            _RAW_LEDGER_CONNECTIONS[path] -= 1
-            _apply_ledger_combined_delta(path, -1)
-            if not _RAW_LEDGER_CONNECTIONS[path]:
-                del _RAW_LEDGER_CONNECTIONS[path]
+        _apply_transient_ledger_release(*_PENDING_TRANSIENT_RELEASES.popleft())
 
 
 def _apply_ledger_combined_delta(path, delta):
