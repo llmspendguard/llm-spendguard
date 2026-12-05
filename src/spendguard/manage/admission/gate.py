@@ -2617,6 +2617,16 @@ def _report_doctor_consumer_registry_audit(_code_v):
     return _consumer_install_drift_found
 
 
+def _report_doctor_pending_user_site_restores():
+    """Report unreviewed rollback journals without mutating the user site."""
+    try:
+        from spendguard.platform import platform_accessors as _platform_accessors
+        for row in _platform_accessors.resolve_review_distribution_pending_restores(resume=False):
+            print(f"  user-site : 🔴 UNREVIEWED — {row['surface']}: {row['straggler_reason']}")
+    except Exception as error:
+        print(f"  user-site : 🔴 UNREVIEWED — restoration audit unavailable: {error}")
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -2662,6 +2672,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
             _consumer_install_drift_found = _report_doctor_consumer_registry_audit(_code_v)
+            _report_doctor_pending_user_site_restores()
         install(register_interpreter=cmd != "doctor")
         enforcing = _enforcement_armed()
         startup_gate_active = True

@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Resume interrupted user-site restores, quarantine conflicting artifacts, and serialize user-site writers across homes.
+
 - Restore architecture gates by removing the readiness root import and decomposing readiness and doctor checks; refresh capability reference.
 
 - Scope ledger descriptor accounting to its database, repair transient lifecycle accounting, and include checkout provenance in selfcheck.

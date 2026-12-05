@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 
 USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 
@@ -21,18 +22,39 @@ USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 
 
+_USER_SITE_THREAD_LOCKS = {}
+_USER_SITE_THREAD_LOCKS_GUARD = threading.Lock()
+_USER_SITE_LOCK_DEPTH = threading.local()
+_USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
+
+
 @contextlib.contextmanager
-def lock_distribution_user_site_processes(site, quarantine_root):
-    """Serialize all processes mutating the same resolved user-site directory."""
-    root = Path(quarantine_root).expanduser()
+def lock_distribution_user_site_processes(site, quarantine_root=None):
+    """Serialize all writers to a resolved user site, including nested calls."""
+    del quarantine_root  # Kept for compatibility with existing callers.
+    root = Path(site).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest()
-    with (root / f'user-site-{key}.lock').open('a') as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with _USER_SITE_THREAD_LOCKS_GUARD:
+        thread_lock = _USER_SITE_THREAD_LOCKS.setdefault(root, threading.RLock())
+    with thread_lock:
+        depths = getattr(_USER_SITE_LOCK_DEPTH, 'sites', None)
+        if depths is None:
+            depths = _USER_SITE_LOCK_DEPTH.sites = {}
+        if depths.get(root, 0):
+            depths[root] += 1
+            try:
+                yield
+            finally:
+                depths[root] -= 1
+            return
+        with (root / _USER_SITE_LOCK_FILENAME).open('a') as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            depths[root] = 1
+            try:
+                yield
+            finally:
+                del depths[root]
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def probe_distribution_user_site(python, timeout):
@@ -116,13 +138,48 @@ def snapshot_distribution_candidate_paths(site, artifacts):
     for path in site.iterdir():
         if path.name == 'spendguard' and path.is_dir() and not path.is_symlink():
             candidates.extend(member for member in path.rglob('*')
-                              if (member.is_file() or member.is_symlink()) and member not in owned)
+                              if (member.is_file() or member.is_symlink()
+                                  or (member.is_dir() and not any(member.iterdir())))
+                              and member not in owned)
+        elif path.name == 'spendguard' and path.is_symlink():
+            candidates.append(path)
         elif (path.name.startswith('__editable__.llm_spendguard-')
               or path.name.startswith('__editable___llm_spendguard_')
               or (path.name.startswith('llm_spendguard-') and path.name.endswith('.dist-info'))):
             if path not in owned:
                 candidates.append(path)
     return sorted(candidates)
+
+
+def distribution_user_owned_roots(site):
+    """Enumerate fixed-format names belonging to the distribution and its hook."""
+    site = Path(site)
+    if not site.is_dir():
+        return []
+    return sorted(path for path in site.iterdir() if (
+        path.name in ('spendguard', 'usercustomize.py')
+        or path.name.startswith('__editable__.llm_spendguard-')
+        or path.name.startswith('__editable___llm_spendguard_')
+        or (path.name.startswith('llm_spendguard-') and path.name.endswith('.dist-info'))))
+
+
+def quarantine_distribution_restore_conflict(path, quarantine, state, audit):
+    """Move a conflicting artifact aside with a durable intent before mutation."""
+    relative = str(path.relative_to(Path(state['site'])))
+    conflicts = state.setdefault('restore_conflicts', [])
+    entry = next((item for item in conflicts if item['original'] == str(path)
+                   and not item.get('moved')), None)
+    if entry is None:
+        entry = {'original': str(path), 'relative': relative,
+                 'backup': str(Path('restore-conflicts') / str(len(conflicts)) / relative)}
+        conflicts.append(entry)
+        write_distribution_restore_audit(audit, state)
+    backup = quarantine / entry['backup']
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() or path.is_symlink():
+        shutil.move(str(path), str(backup))
+    entry['moved'] = True
+    write_distribution_restore_audit(audit, state)
 
 
 def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
@@ -146,7 +203,7 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         else:
             shutil.copy2(path, backup, follow_symlinks=False)
         entries.append({'original': str(path), 'relative': str(path.relative_to(site)), 'copied': True})
-    snapshot = snapshot_distribution_artifact_tree([*artifacts, *candidates, hook], Path(site))
+    snapshot = snapshot_distribution_artifact_tree(distribution_user_owned_roots(site), Path(site))
     site_listing = sorted(path.name for path in Path(site).iterdir()) if Path(site).exists() else []
     state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
              'site_listing': site_listing,
@@ -178,18 +235,16 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
     if state.get('restored'):
         return
     site = Path(state['site'])
-    # Only records belonging to the replacement distribution authorize removal.
+    # Move the entire current owned namespace aside before replaying the snapshot.
+    # The intent list is persisted before any move so a killed restore can resume.
     if not state.get('replacement_removed'):
         if 'replacement_paths' not in state:
-            replacement = recorded_distribution_user_artifacts(site) if remove_replacement else []
-            state['replacement_paths'] = [str(path) for path in reversed(replacement)]
+            state['replacement_paths'] = ([str(path) for path in distribution_user_owned_roots(site)]
+                                          if remove_replacement else [])
             write_distribution_restore_audit(audit, state)
         while state['replacement_paths']:
             path = Path(state['replacement_paths'][0])
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            elif path.exists() or path.is_symlink():
-                path.unlink()
+            quarantine_distribution_restore_conflict(path, quarantine, state, audit)
             state['replacement_paths'].pop(0)
             write_distribution_restore_audit(audit, state)
         state['replacement_removed'] = True
@@ -217,6 +272,8 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
             shutil.copytree(source, staging, symlinks=True)
         else:
             shutil.copy2(source, staging, follow_symlinks=False)
+        if destination.exists() or destination.is_symlink():
+            quarantine_distribution_restore_conflict(destination, quarantine, state, audit)
         staging.replace(destination)
         entry['restored'] = True
         write_distribution_restore_audit(audit, state)
@@ -227,9 +284,8 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
         staging.replace(hook)
     elif hook.exists() or hook.is_symlink():
         hook.unlink()
-    roots = recorded_distribution_user_artifacts(site)
-    roots.extend(Path(path) for path in state['snapshot_roots'])
-    roots.append(hook)
+    roots = distribution_user_owned_roots(site)
+    # Older audits recorded only RECORD-owned paths rather than whole root trees.
     if snapshot_distribution_artifact_tree(roots, site) != state.get('snapshot'):
         raise RuntimeError('user-site restoration snapshot verification failed')
     state['restored'] = True

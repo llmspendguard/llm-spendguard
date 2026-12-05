@@ -80,6 +80,7 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
         replacements = [
             (distribution, "resolve_distribution_target", {"return_value": target}),
             (distribution, "distribution_policy", {"return_value": WHEEL_FIXTURE_POLICY}),
+            (distribution, "review_distribution_pending_restores", {"return_value": []}),
             (distribution.config, "_cfg_get", {"return_value": EDITABLE_POOL_FIXTURE_WORKERS}),
             (distribution.consumer_audit, "audit_consumer_workspaces",
              {"return_value": {"consumers": [], "pruned_at_depth": []}}),

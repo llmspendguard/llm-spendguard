@@ -885,6 +885,25 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
 
 def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
                               python=None, prefer_installed=False):
+    """Serialize user-site hook writes with distribution transactions."""
+    if not (user or python):
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+    import subprocess
+    import sys
+    from .distribution_user_site import lock_distribution_user_site_processes
+    target = python or sys.executable
+    try:
+        site = subprocess.run([target, '-S', '-c', 'import site;print(site.getusersitepackages())'],
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except Exception as exc:
+        print(f"  ✗ couldn't resolve {target}'s user site: {exc}")
+        return 1
+    with lock_distribution_user_site_processes(site):
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+
+
+def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
+                                     python=None, prefer_installed=False):
     """Install and verify the gate using an explicitly selected source path."""
     import subprocess
     from pathlib import Path

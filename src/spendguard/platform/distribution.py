@@ -38,6 +38,7 @@ attest_distribution_daemons = _platform_accessors.resolve_attest_distribution_da
 is_distribution_mcp_consumer = _platform_accessors.resolve_is_distribution_mcp_consumer
 
 
+DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE = "writer_version_mismatch"
 DISTRIBUTION_CONFIG_SECTION = "distribute"
 DISTRIBUTION_PROBE_TIMEOUT_S = consumer_audit.CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS
 DISTRIBUTION_INSTALL_TIMEOUT_S = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
@@ -498,8 +499,9 @@ def distribution_manifest_cache_status(persisted_manifest, roots, audit_settings
     from . import manifest
     writer = persisted_manifest.get("writer_version")
     status = {"writer_version": writer, "timestamp": persisted_manifest.get("last_verified_at"),
-              "authoritative": False, "reason": None}
+              "authoritative": False, "reason": None, "reason_code": None}
     if writer != SPENDGUARD_WRITER_VERSION:
+        status["reason_code"] = DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE
         status["reason"] = "writer version mismatch; stale, re-enumerate"
         return status
     try:
@@ -923,7 +925,7 @@ def discover_distribution_inventory(check, roots, audit_settings, rows):
             }
         else:
             inventory = setup.discover_distribution_interpreters(roots=roots, settings=audit_settings)
-            if persisted_manifest is not None and manifest_cache and "writer version mismatch" in manifest_cache["reason"]:
+            if persisted_manifest is not None and manifest_cache and manifest_cache["reason_code"] == DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE:
                 rows.append(distribution_surface_row(
                     "surface-manifest", "enumeration", reason=manifest_cache["reason"]))
     except Exception as exc:
@@ -964,14 +966,50 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                                              arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
 
 
+def review_distribution_pending_restores(*, resume):
+    """Report every unfinished quarantine audit, optionally resuming it under the site lock."""
+    try:
+        root = Path(distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING)).expanduser()
+    except (TypeError, ValueError, OSError) as exc:
+        return [distribution_surface_row(distribution_user_site.USER_SITE_QUARANTINE_SETTING, "enumeration",
+                                         reason=f"user-site restoration audit unavailable: {exc}")]
+    rows = []
+    if not root.exists():
+        return rows
+    for audit in sorted(root.glob(f"*/{distribution_user_site.USER_SITE_AUDIT_FILENAME}")):
+        try:
+            state = json.loads(audit.read_text())
+            if state.get("restored"):
+                continue
+            if resume:
+                with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):
+                    distribution_user_site.restore_quarantined_distribution_user_artifacts(audit.parent)
+                state = json.loads(audit.read_text())
+                if state.get("restored"):
+                    continue
+            reason = "incomplete user-site restoration"
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            reason = f"user-site restoration unavailable: {exc}"
+        rows.append(distribution_surface_row(str(audit), "enumeration", reason=reason))
+    return rows
+
+
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
+    if not check and not dry_run and pending_restores:
+        return {"target": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
+                "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
+                "summary": {"converged": 0, "total": len(pending_restores),
+                            "coverage_denominator": len(pending_restores), "stragglers": [],
+                            "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
+                            "declared_non_probeable": 0}, "exit_code": 1}
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
         fleet.registered_interpreters(retire=True)
         fleet.running_consumers(prune=True)
-    rows = []
+    rows = pending_restores
     target = None
     audit_pruning = []
     manifest_cache = None
@@ -1162,3 +1200,4 @@ _platform_accessors.set_mark_distribution_ephemeral_dir_resolver(
 from . import platform_accessors as _distribution_platform_accessors
 
 _distribution_platform_accessors.set_distribution_probe_environment_resolver(distribution_probe_environment)
+_distribution_platform_accessors.set_review_distribution_pending_restores_resolver(review_distribution_pending_restores)
