@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve set-ID permissions on publish: the destination mode is restored after the write (a non-root write or group change clears set-ID bits).
+
 - Harden shared publication against descriptor swaps and preserve destination group ownership.
 
 

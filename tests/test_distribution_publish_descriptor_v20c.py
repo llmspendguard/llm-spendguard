@@ -2,6 +2,7 @@
 import errno
 import multiprocessing
 import os
+import stat
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from spendguard.platform import distribution_user_site as site
 
 PUBLISH_EVENT_TIMEOUT_SECONDS = 5
+PUBLISH_SETGID_MODE = 0o2755
 
 
 def exercise_distribution_fifo_swap_child(root, result, finished):
@@ -58,6 +60,48 @@ def exercise_distribution_fifo_descriptor_guard():
                 process.join()
 
 
+def exercise_distribution_publish_setgid_guard():
+    with tempfile.TemporaryDirectory() as root:
+        target = Path(root) / 'destination'
+        target.write_text('original')
+        target.chmod(PUBLISH_SETGID_MODE)
+        if stat.S_IMODE(target.stat().st_mode) != PUBLISH_SETGID_MODE:
+            print('distribution setgid guard: SKIP (filesystem refused fixture setgid mode)')
+        else:
+            site.publish_distribution_private_text(target, 'updated')
+            assert stat.S_IMODE(target.stat().st_mode) == PUBLISH_SETGID_MODE
+        original_gid = target.stat().st_gid
+        real_fstat = os.fstat
+        real_fchmod = os.fchmod
+        real_lstat = Path.lstat
+        simulated_mode = [0]
+
+        def capture_setgid_publish_mode(descriptor, mode):
+            simulated_mode[0] = mode
+            real_fchmod(descriptor, mode)
+
+        def setgid_destination_snapshot(path):
+            values = list(real_lstat(path))
+            values[0] = stat.S_IFREG | PUBLISH_SETGID_MODE
+            return os.stat_result(values)
+
+        def differing_setgid_temporary_gid(descriptor):
+            values = list(real_fstat(descriptor))
+            values[5] = original_gid + 1
+            return os.stat_result(values)
+
+        def clear_setgid_on_group_change(descriptor, uid, gid):
+            simulated_mode[0] &= ~stat.S_ISGID
+            real_fchmod(descriptor, simulated_mode[0])
+
+        with patch.object(Path, 'lstat', autospec=True, side_effect=setgid_destination_snapshot), \
+             patch.object(site.os, 'fstat', side_effect=differing_setgid_temporary_gid), \
+             patch.object(site.os, 'fchmod', side_effect=capture_setgid_publish_mode), \
+             patch.object(site.os, 'fchown', side_effect=clear_setgid_on_group_change):
+            site.publish_distribution_private_text(target, 'updated')
+        assert simulated_mode[0] == PUBLISH_SETGID_MODE
+
+
 def exercise_distribution_publish_group_guard():
     with tempfile.TemporaryDirectory() as root:
         target = Path(root) / 'destination'
@@ -91,6 +135,7 @@ def exercise_distribution_publish_group_guard():
 
 
 if __name__ == '__main__':
+    exercise_distribution_publish_setgid_guard()
     exercise_distribution_fifo_descriptor_guard()
     exercise_distribution_publish_group_guard()
     print('distribution descriptor and group guards: PASS')

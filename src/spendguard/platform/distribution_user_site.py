@@ -163,7 +163,6 @@ def publish_distribution_private_text(path, content):
     try:
         with os.fdopen(descriptor, 'w') as handle:
             if destination is not None:
-                os.fchmod(handle.fileno(), stat.S_IMODE(destination.st_mode))
                 if os.fstat(handle.fileno()).st_gid != destination.st_gid:
                     try:
                         os.fchown(handle.fileno(), -1, destination.st_gid)
@@ -174,6 +173,9 @@ def publish_distribution_private_text(path, content):
                         return
             handle.write(content)
             handle.flush()
+            # Restore the mode AFTER the write: a non-root write (and a group change) clears set-ID bits.
+            if destination is not None:
+                os.fchmod(handle.fileno(), stat.S_IMODE(destination.st_mode))
             os.fsync(handle.fileno())
         os.replace(temporary, path)
         directory = os.open(path.parent, os.O_RDONLY)
