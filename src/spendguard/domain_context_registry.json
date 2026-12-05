@@ -572,6 +572,7 @@
         "analyze.measurement.measurement_accessors",
         "analyze.measurement.measurement_resolver_bootstrap",
         "analyze.measurement.bakeoff",
+        "analyze.measurement.usage_bank",
         "analyze.measurement.compare",
         "analyze.measurement.experiment",
         "analyze.measurement.equivalence",
