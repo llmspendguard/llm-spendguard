@@ -357,7 +357,7 @@
           },
           "src/spendguard/domain_legacy_path_shim.py": {
             "max_cc": 6,
-            "mi": 41.66662944278332
+            "mi": 38.635601888477204
           },
           "src/spendguard/egress/__init__.py": {
             "max_cc": 0,
@@ -1435,6 +1435,7 @@
     "reviewed_distribution_convergence_v16_restore_conflicts_and_staging_visibility": "Retain user-owned restore conflicts and identify pre-audit staging sites for read-only lock checks; measured maintainability decrease does not increase max cyclomatic complexity.",
     "reviewed_distribution_convergence_v19_quarantine_root_ownership": "Reviewed MI decrease from adding a configuration accessor for quarantine root ownership; maximum cyclomatic complexity does not increase.",
     "reviewed_pr374_cli_launch_detection_module": "New module platform/cli_launch_context_detection.py: CLI-launch detection moved out of spendguard/__init__.py (which failed the MI ratchet) and extended with the runpy branch so python -m spendguard read-only commands do not register the interpreter (PR #374 ungated-CI fix). Measured, reviewed.",
+    "reviewed_legacy_module_execution_loader": "Legacy alias execution requires a loader get_code implementation and explicit missing-loader failure; maximum cyclomatic complexity does not increase.",
     "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity."
   },
   "dead_allowlist": [
