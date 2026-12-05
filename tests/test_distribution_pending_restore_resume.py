@@ -1,6 +1,7 @@
 """Interrupted user-site rollback is reported read-only and resumed before apply."""
 import contextlib
 import io
+import multiprocessing
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -8,11 +9,17 @@ from unittest import mock
 from spendguard.platform import distribution, distribution_user_site
 from spendguard.manage.admission import gate
 
+RESTORE_PROCESS_WAIT_SECONDS = 10
 
-def guard_pending_distribution_restore_resume():
-    with mock.patch.object(distribution, 'distribution_config_value', return_value=object()):
+
+def guard_pending_invalid_configuration():
+    with mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
+            mock.patch.object(distribution, 'distribution_config_value', return_value=object()):
         invalid = distribution.distribute_fleet()
         assert invalid['summary']['unreviewed'] and invalid['exit_code'] != 0
+
+
+def guard_pending_distribution_restore_resume(mode):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         site = root / 'site'
@@ -43,26 +50,99 @@ def guard_pending_distribution_restore_resume():
                 raise AssertionError('restore did not interrupt')
         interrupted = {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
         with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
-            for kwargs in ({'check': True}, {'dry_run': True}):
+            if mode in ('check', 'dry_run'):
                 with mock.patch.object(distribution, 'resolve_distribution_target', side_effect=RuntimeError('stop')):
-                    result = distribution.distribute_fleet(**kwargs)
+                    result = distribution.distribute_fleet(**{mode: True})
                 assert str(quarantine / 'audit.json') in result['summary']['unreviewed']
                 assert interrupted == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                gate._report_doctor_pending_user_site_restores()
-            assert 'UNREVIEWED' in output.getvalue() and str(quarantine) in output.getvalue()
-            assert interrupted == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
-            with mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
-                    mock.patch.object(distribution.fleet, 'registered_interpreters'), \
-                    mock.patch.object(distribution.fleet, 'running_consumers'), \
-                    mock.patch.object(distribution, 'resolve_distribution_target', side_effect=RuntimeError('stop')):
-                distribution.distribute_fleet()
-            assert distribution.review_distribution_pending_restores(resume=False) == []
+            elif mode == 'doctor':
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    gate._report_doctor_pending_user_site_restores()
+                assert 'UNREVIEWED' in output.getvalue() and str(quarantine) in output.getvalue()
+                assert interrupted == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
+            else:
+                with mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
+                        mock.patch.object(distribution.fleet, 'registered_interpreters'), \
+                        mock.patch.object(distribution.fleet, 'running_consumers'), \
+                        mock.patch.object(distribution, 'resolve_distribution_target', side_effect=RuntimeError('stop')):
+                    distribution.distribute_fleet()
+                assert distribution.review_distribution_pending_restores(resume=False) == [], 'pending restore was not resumed'
+                after = distribution_user_site.snapshot_distribution_artifact_tree([metadata, hook], site)
+                assert before == after, 'resumed restore did not recover original artifacts'
+
+
+
+def pause_distribution_restore_after_persisted_removal(quarantine, persisted, pause_pipe):
+    original_write = distribution_user_site.write_distribution_restore_audit
+
+    def persist_then_pause(audit, state):
+        original_write(audit, state)
+        if state.get('replacement_removed'):
+            persisted.set()
+            pause_pipe.recv()
+            raise AssertionError('restore resumed without process termination')
+
+    with mock.patch.object(distribution_user_site, 'write_distribution_restore_audit', side_effect=persist_then_pause):
+        distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+
+
+def guard_distribution_process_kill_restore_resume():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        metadata = site / 'llm_spendguard-old.dist-info'
+        metadata.mkdir()
+        (metadata / 'METADATA').write_text('Name: llm-spendguard\n')
+        (metadata / 'RECORD').write_text('')
+        hook = site / 'usercustomize.py'
+        hook.write_bytes(b'original hook')
+        before = distribution_user_site.snapshot_distribution_artifact_tree([metadata, hook], site)
+        quarantine_root = root / 'quarantine'
+        quarantine = distribution_user_site.quarantine_distribution_user_artifacts(site, [metadata], quarantine_root)
+        hook.write_bytes(b'replacement hook')
+        context = multiprocessing.get_context('spawn')
+        persisted = context.Event()
+        pause_reader, pause_writer = context.Pipe(duplex=False)
+        process = context.Process(target=pause_distribution_restore_after_persisted_removal,
+                                  args=(quarantine, persisted, pause_reader))
+        process.start()
+        try:
+            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'restore did not persist removal before timeout'
+            process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert not process.is_alive(), 'restore process did not terminate'
+            assert process.exitcode != 0, 'restore process exited without interruption'
+        finally:
+            if process.is_alive():
+                process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            pause_reader.close()
+            pause_writer.close()
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)), \
+                mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
+                mock.patch.object(distribution.fleet, 'registered_interpreters'), \
+                mock.patch.object(distribution.fleet, 'running_consumers'), \
+                mock.patch.object(distribution, 'resolve_distribution_target', side_effect=RuntimeError('stop')):
+            distribution.distribute_fleet()
+            assert distribution.review_distribution_pending_restores(resume=False) == [], 'killed restore was not resumed'
         after = distribution_user_site.snapshot_distribution_artifact_tree([metadata, hook], site)
-        assert before == after
+        assert before == after, 'resumed restore did not recover original artifacts'
 
 
 if __name__ == '__main__':
-    guard_pending_distribution_restore_resume()
-    print('pending distribution restore resume: PASS')
+    failures = []
+    cases = [('invalid_configuration', guard_pending_invalid_configuration, ()),
+             ('process_kill_resume', guard_distribution_process_kill_restore_resume, ())]
+    cases.extend((mode, guard_pending_distribution_restore_resume, (mode,))
+                 for mode in ('check', 'dry_run', 'doctor', 'resume'))
+    for name, guard, arguments in cases:
+        try:
+            guard(*arguments)
+        except Exception as error:
+            failures.append(name)
+            print(f'[FAIL] {name}: {type(error).__name__}: {error}')
+        else:
+            print(f'[OK] {name}')
+    raise SystemExit(bool(failures))

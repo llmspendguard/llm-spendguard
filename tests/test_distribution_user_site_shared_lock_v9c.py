@@ -22,6 +22,7 @@ def _exercise_shared_user_site_lock(site, home, entered, release):
 def test_user_site_lock_is_shared_across_homes():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
+        (root / 'site').mkdir()
         context = multiprocessing.get_context('spawn')
         entered_first, entered_second, release = (context.Event() for _ in range(3))
         first = context.Process(target=_exercise_shared_user_site_lock,
@@ -45,5 +46,13 @@ def test_user_site_lock_is_shared_across_homes():
 
 
 if __name__ == '__main__':
-    test_user_site_lock_is_shared_across_homes()
-    print('shared user-site lock: PASS')
+    failures = []
+    for guard in (test_user_site_lock_is_shared_across_homes,):
+        try:
+            guard()
+        except Exception as error:
+            failures.append(guard.__name__)
+            print(f'[FAIL] {guard.__name__}: {type(error).__name__}: {error}')
+        else:
+            print(f'[OK] {guard.__name__}')
+    raise SystemExit(bool(failures))
