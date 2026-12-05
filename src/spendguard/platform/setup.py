@@ -523,6 +523,22 @@ def _probe(interp):
 _DISTRIBUTION_SCAN_DIRECTORY_BUDGET_DEFAULT = 65536
 
 
+def classify_distribution_interpreter_structure(python, venv=None):
+    """Classify a candidate by venv configuration, retaining venv executable identity."""
+    from pathlib import Path
+    from .. import consumer_audit
+
+    candidate = Path(python).expanduser().absolute()
+    venv_path = Path(venv).expanduser().absolute().resolve() if venv else candidate.parent.parent.resolve()
+    if not (venv_path / consumer_audit.CONSUMER_AUDIT_VENV_CONFIGURATION_NAME).is_file():
+        return {"python": str(candidate.resolve()), "venv": None, "kind": "framework-python"}
+    executable_paths = (*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS,
+                        consumer_audit.CONSUMER_AUDIT_WINDOWS_EXECUTABLE_PATH)
+    executable = next((venv_path.joinpath(*parts) for parts in executable_paths
+                       if venv_path.joinpath(*parts).is_file()), candidate)
+    return {"python": str(executable), "venv": str(venv_path), "kind": "venv"}
+
+
 def discover_distribution_interpreters(roots=None, settings=None, extra=None):
     """Union configured on-disk venvs, host installs and registrations by real identity.
 
@@ -539,17 +555,10 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
     candidates, gaps = {}, []
 
     def retain_distribution_interpreter(python, venv=None, kind="framework-python"):
-        executable = Path(python).expanduser().absolute().resolve()
-        venv_path = Path(venv).expanduser().absolute().resolve() if venv else None
-        if venv_path is None and (executable.parent.parent /
-                                 consumer_audit.CONSUMER_AUDIT_VENV_CONFIGURATION_NAME).is_file():
-            venv_path = executable.parent.parent
-        if venv_path is not None:
-            executable_paths = (*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS,
-                                consumer_audit.CONSUMER_AUDIT_WINDOWS_EXECUTABLE_PATH)
-            executable = next((venv_path.joinpath(*parts) for parts in executable_paths
-                               if venv_path.joinpath(*parts).is_file()), executable)
-            kind = "venv"
+        classified = classify_distribution_interpreter_structure(python, venv)
+        executable = Path(classified["python"])
+        venv_path = Path(classified["venv"]) if classified["venv"] else None
+        kind = classified["kind"]
         if consumer_audit._consumer_path_is_exempt(None, venv_path or executable, exemptions):
             return
         if not executable.is_file():
