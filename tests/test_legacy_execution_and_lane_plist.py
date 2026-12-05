@@ -20,21 +20,30 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     environment = os.environ.copy()
     environment["HOME"] = str(isolated_home)
     environment["SPENDGUARD_HOME"] = str(isolated_home / "spendguard")
-    executable_directory = isolated_home / "bin"
-    executable_directory.mkdir()
-    launchctl = executable_directory / "launchctl"
-    launchctl.write_text("#!/bin/sh\nexit 0\n")
-    launchctl.chmod(0o755)
-    environment["PATH"] = os.pathsep.join((str(executable_directory), environment["PATH"]))
+    plist_path = isolated_home / f"{LANE_DRAIN_LAUNCHD_LABEL}.plist"
+    environment["SPENDGUARD_LANE_RENDER_PLIST"] = str(plist_path)
+    environment["VIRTUAL_ENV"] = str(Path(sys.executable).parent.parent)
+    # Defense in depth: if render-only mode ever regresses, the installer must still never reach the real launchd
+    # domain (launchctl ignores HOME, so a temp plist with the production label would replace the real agent).
+    launchctl_sentinel = isolated_home / "launchctl_was_called"
+    fake_launchctl_directory = isolated_home / "bin"
+    fake_launchctl_directory.mkdir()
+    fake_launchctl = fake_launchctl_directory / "launchctl"
+    fake_launchctl.write_text(f"#!/bin/sh\ntouch '{launchctl_sentinel}'\nexit 0\n")
+    fake_launchctl.chmod(0o755)
+    environment["PATH"] = os.pathsep.join((str(fake_launchctl_directory), environment["PATH"]))
     execution = subprocess.run(
         [sys.executable, MODULE_SWITCH, LEGACY_CLI_MODULE, "--help"],
         env=environment, capture_output=True, text=True, check=False,
     )
-    subprocess.run([str(LANE_INSTALLER)], env=environment, check=True, capture_output=True, text=True)
-    plist_path = isolated_home / "Library" / "LaunchAgents" / f"{LANE_DRAIN_LAUNCHD_LABEL}.plist"
+    rendered = subprocess.run([str(LANE_INSTALLER)], env=environment, capture_output=True, text=True)
+    assert rendered.returncode == 0, rendered.stderr
+    assert not (isolated_home / "Library").exists()
+    assert not launchctl_sentinel.exists(), "render-only installer must not contact launchd"
     with plist_path.open("rb") as plist_file:
         arguments = plistlib.load(plist_file)["ProgramArguments"]
     assert arguments[1:3] == [MODULE_SWITCH, CURRENT_CLI_MODULE], arguments
+    assert Path(arguments[0]) == Path(sys.executable), arguments
     assert execution.returncode == 0, execution.stderr
     assert execution.stdout
 
