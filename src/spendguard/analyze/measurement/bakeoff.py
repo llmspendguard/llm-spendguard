@@ -64,6 +64,18 @@ def _task_sample_key(task):
     return txt + "\n\x00images\x00\n" + "\n".join(str(i) for i in imgs)
 
 
+def decode_retained_request_schema(encoded_schema):
+    """Decode the complete schema stored by live or batch capture."""
+    if not encoded_schema:
+        return None
+    decoded = json.loads(encoded_schema) if isinstance(encoded_schema, str) else encoded_schema
+    if isinstance(decoded, dict) and decoded.get("type") == "json_schema":
+        return decoded["json_schema"]["schema"]
+    if isinstance(decoded, dict) and decoded.get("type") == "json_object":
+        return {"type": "object"}
+    return decoded
+
+
 def _sample_prompts(intent, n, include_shape=False):
     """Up to `n` DISTINCT real prompts recorded for this intent (the tasks to replay on the candidates). Returns
     [] ONLY when the intent genuinely has no recorded prompts — the caller must then pass prompts explicitly (a
@@ -89,13 +101,7 @@ def _sample_prompts(intent, n, include_shape=False):
     # it must never silently turn a strict-output task into an unconstrained prompt.
     replay_tasks = []
     for prompt, system, schema, max_tokens, effort in rows:
-        decoded_schema = json.loads(schema) if schema else None
-        # Batch recovery stores OpenAI's response_format envelope; live capture stores the
-        # JSON Schema itself. Parse the envelope rather than treating it as the schema.
-        if isinstance(decoded_schema, dict) and decoded_schema.get("type") == "json_schema":
-            decoded_schema = decoded_schema["json_schema"]["schema"]
-        elif isinstance(decoded_schema, dict) and decoded_schema.get("type") == "json_object":
-            decoded_schema = {"type": "object"}
+        decoded_schema = decode_retained_request_schema(schema)
         replay_tasks.append(dict(prompt=prompt, system=system or None, schema=decoded_schema,
                                  max_tokens=max_tokens or None, effort=effort))
     return replay_tasks

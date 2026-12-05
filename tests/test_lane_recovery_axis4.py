@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 KEYS = {"metered_only", "_skip_lane", "shed"}
 # Exact reviewed edges: file, enclosing function, callee, paid-routing expressions.
 REVIEWED = {
+    ("usage_bank.py", "execute_usage_bank_metered", "adapters.call", "metered_only=True"): "explicit estimated paid provider reliability replay",
     ("reliability.py", "_probe_metered_one", "_execution_accessors.resolve_call", "metered_only=True"): "explicit paid health probe",
     ("storm_submit.py", "_run_governed_realtime", "_execution_accessors.resolve_call", "metered_only=True"): "explicit paid storm",
     ("vendor_call.py", "call", "dispatch.admit", "shed=False"): "no saturation-to-paid bypass",
