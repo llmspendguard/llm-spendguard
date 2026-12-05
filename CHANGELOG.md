@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Restore architecture gates by removing the readiness root import and decomposing readiness and doctor checks; refresh capability reference.
+
 - Scope ledger descriptor accounting to its database, repair transient lifecycle accounting, and include checkout provenance in selfcheck.
 
 - Keep doctor and fleet inventory reads non-mutating, report stale registrations, and verify retirement volume identity.

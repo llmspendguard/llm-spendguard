@@ -5,12 +5,12 @@ Gate implementations return evidence, not a truthy placeholder or inferred pass.
 """
 from dataclasses import asdict, dataclass
 from importlib import import_module
+from importlib.util import find_spec
 from importlib.resources import files
 import json
 import subprocess
 import sys
 
-import spendguard
 from pathlib import Path
 from typing import Any, Literal
 
@@ -68,7 +68,7 @@ def collect_readiness_provenance(repo_root):
     root = Path(repo_root).expanduser().resolve()
     provenance = {"repo_root": str(root), "commit": None, "dirty": None,
                   "executable": sys.executable, "python_version": sys.version,
-                  "spendguard_file": str(Path(spendguard.__file__).resolve())}
+                  "spendguard_file": str(Path(find_spec("spendguard").origin).resolve())}
     try:
         provenance["commit"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.PIPE).strip()
@@ -94,6 +94,28 @@ def readiness_provenance_outcome(provenance, expect_commit):
     return None
 
 
+def evaluate_readiness_manifest_item(item, context):
+    """Run and validate one declared readiness gate."""
+    if item.gate is None:
+        result = CapabilityReadinessEvidence("UNREVIEWED", item.reason or "No gate has been reviewed.")
+    else:
+        try:
+            module_name, function_name = item.gate.split(":", 1)
+            gate_function = getattr(import_module(module_name), function_name)
+            result = gate_function(context=context, **item.arguments)
+            if not isinstance(result, CapabilityReadinessEvidence):
+                raise TypeError("Readiness gates must return typed evidence")
+            if result.status not in READINESS_REPORT_STATES:
+                raise ValueError(f"Invalid readiness status: {result.status}")
+            if result.status == "PASS" and not result.evidence:
+                raise ValueError("PASS requires explicit gate evidence")
+        except (ImportError, FileNotFoundError) as error:
+            result = CapabilityReadinessEvidence("UNREVIEWED", f"Gate unavailable: {type(error).__name__}: {error}")
+        except Exception as error:
+            result = CapabilityReadinessEvidence("FAIL", f"Gate failed: {type(error).__name__}: {error}")
+    return result
+
+
 def assess_capability_readiness(*, repo_root=None, environment_report=None, expect_commit=None):
     """Run every declared gate; unavailable evidence remains explicitly UNREVIEWED."""
     revision, items = load_capability_readiness_manifest()
@@ -105,23 +127,7 @@ def assess_capability_readiness(*, repo_root=None, environment_report=None, expe
     provenance_outcome = readiness_provenance_outcome(provenance, expect_commit)
     outcomes = [provenance_outcome] if provenance_outcome else []
     for item in items:
-        if item.gate is None:
-            result = CapabilityReadinessEvidence("UNREVIEWED", item.reason or "No gate has been reviewed.")
-        else:
-            try:
-                module_name, function_name = item.gate.split(":", 1)
-                gate_function = getattr(import_module(module_name), function_name)
-                result = gate_function(context=context, **item.arguments)
-                if not isinstance(result, CapabilityReadinessEvidence):
-                    raise TypeError("Readiness gates must return typed evidence")
-                if result.status not in READINESS_REPORT_STATES:
-                    raise ValueError(f"Invalid readiness status: {result.status}")
-                if result.status == "PASS" and not result.evidence:
-                    raise ValueError("PASS requires explicit gate evidence")
-            except (ImportError, FileNotFoundError) as error:
-                result = CapabilityReadinessEvidence("UNREVIEWED", f"Gate unavailable: {type(error).__name__}: {error}")
-            except Exception as error:
-                result = CapabilityReadinessEvidence("FAIL", f"Gate failed: {type(error).__name__}: {error}")
+        result = evaluate_readiness_manifest_item(item, context)
         outcomes.append(CapabilityReadinessOutcome(item.id, item.description, result.status, result.detail, result.evidence))
     covered = sum(outcome.status != "UNREVIEWED" for outcome in outcomes)
     passed = sum(outcome.status == "PASS" for outcome in outcomes)

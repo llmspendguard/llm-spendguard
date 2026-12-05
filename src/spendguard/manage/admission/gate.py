@@ -2586,6 +2586,37 @@ def validate_advisor():
 ALLOW_UNPRICED_ADVISOR_ENV = "SPENDGUARD_ALLOW_UNPRICED_ADVISOR"
 
 
+def _report_doctor_consumer_registry_audit(_code_v):
+    """Report fleet installation drift and return whether it binds doctor."""
+    _consumer_install_drift_found = False
+    try:
+        from spendguard.platform import platform_accessors as _platform_accessors
+        _consumer_drift = _platform_accessors.resolve_consumer_install_drift()
+        _consumer_install_drift_found = bool(_consumer_drift)
+        for _drift in _consumer_drift:
+            _skew = (f"running source v{_code_v}, install pinned v{_drift.get('metadata_version')}"
+                     if _drift.get("metadata_version") else _drift.get("error", "install state unknown"))
+            print(f"  fleet consumer (registered, may differ from this interpreter): 🔴 {_drift.get('venv')} — {_skew}; "
+                  f"fix: `{_drift.get('remediation')}`")
+        _registry_audit = _platform_accessors.resolve_reconcile_registered_host_installations()
+        for _escape in _registry_audit["escapes"]:
+            _consumer_install_drift_found = True
+            print(f"  registry  : 🔴 REGISTRATION ESCAPE {_escape.get('python_executable')} "
+                  f"(discovered via {_escape.get('source')}); fix: `{_escape.get('remediation')}`")
+        for _registry_gap in _registry_audit.get("gaps", ()):
+            # Clear but non-blocking: an unverifiable inventory source (e.g. pipx not installed) is a
+            # named gap we surface honestly, but a small/benign unavailability must not stop work by
+            # binding doctor's exit. Only a genuine registration drift (an escape, above) binds.
+            print(f"  registry  : 🔴 UNVERIFIABLE {_registry_gap.get('source')} inventory — "
+                  f"{_registry_gap.get('reason')}")
+        if _registry_audit["complete"]:
+            print(f"  registry  : 🟢 complete across {len(_registry_audit['discovered'])} "
+                  "discovered host installation(s)")
+    except Exception as _consumer_audit_error:
+        print(f"  consumer  : ? install audit failed: {_consumer_audit_error}")
+    return _consumer_install_drift_found
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -2630,31 +2661,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         elif _code_v:
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
-            try:
-                from spendguard.platform import platform_accessors as _platform_accessors
-                _consumer_drift = _platform_accessors.resolve_consumer_install_drift()
-                _consumer_install_drift_found = bool(_consumer_drift)
-                for _drift in _consumer_drift:
-                    _skew = (f"running source v{_code_v}, install pinned v{_drift.get('metadata_version')}"
-                             if _drift.get("metadata_version") else _drift.get("error", "install state unknown"))
-                    print(f"  fleet consumer (registered, may differ from this interpreter): 🔴 {_drift.get('venv')} — {_skew}; "
-                          f"fix: `{_drift.get('remediation')}`")
-                _registry_audit = _platform_accessors.resolve_reconcile_registered_host_installations()
-                for _escape in _registry_audit["escapes"]:
-                    _consumer_install_drift_found = True
-                    print(f"  registry  : 🔴 REGISTRATION ESCAPE {_escape.get('python_executable')} "
-                          f"(discovered via {_escape.get('source')}); fix: `{_escape.get('remediation')}`")
-                for _registry_gap in _registry_audit.get("gaps", ()):
-                    # Clear but non-blocking: an unverifiable inventory source (e.g. pipx not installed) is a
-                    # named gap we surface honestly, but a small/benign unavailability must not stop work by
-                    # binding doctor's exit. Only a genuine registration drift (an escape, above) binds.
-                    print(f"  registry  : 🔴 UNVERIFIABLE {_registry_gap.get('source')} inventory — "
-                          f"{_registry_gap.get('reason')}")
-                if _registry_audit["complete"]:
-                    print(f"  registry  : 🟢 complete across {len(_registry_audit['discovered'])} "
-                          "discovered host installation(s)")
-            except Exception as _consumer_audit_error:
-                print(f"  consumer  : ? install audit failed: {_consumer_audit_error}")
+            _consumer_install_drift_found = _report_doctor_consumer_registry_audit(_code_v)
         install(register_interpreter=cmd != "doctor")
         enforcing = _enforcement_armed()
         startup_gate_active = True

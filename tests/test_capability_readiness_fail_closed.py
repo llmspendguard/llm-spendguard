@@ -1,4 +1,5 @@
 """Unknown readiness evidence must stay unknown and keep the readiness exit red."""
+import ast
 from contextlib import chdir, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
@@ -122,9 +123,21 @@ def test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(tmp_path)
     assert assess_lane_queue_maintenance_readiness(**arguments).status == "PASS"
 
 
+def verify_readiness_has_no_root_package_import():
+    """Provenance must not introduce a cross-context root-package import."""
+    source = Path(readiness.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    assert not any(
+        isinstance(node, ast.Import) and any(alias.name == "spendguard" for alias in node.names)
+        for node in ast.walk(tree)
+    )
+    print("[OK] readiness has no root-package import")
+
+
 if __name__ == '__main__':
     verify_capability_readiness_is_fail_closed()
     verify_readiness_provenance_guard()
+    verify_readiness_has_no_root_package_import()
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary_path = Path(temporary_directory)
         test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(temporary_path)
