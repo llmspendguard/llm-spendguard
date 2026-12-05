@@ -48,7 +48,10 @@ def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=
 def assess_lane_queue_maintenance_readiness(*, context, database_path=None, retain_days=None,
                                             size_limit_bytes=None, freelist_ratio_limit=None,
                                             old_terminal_limit=None):
-    """Fail readiness when the queue file or its retained terminal population breaches policy."""
+    """Fail readiness when the queue file or its retained terminal population breaches policy.
+
+    This attests maintenance consequences, not purge liveness; an idle queue may pass.
+    """
     from ... import config, lane_queue
     queue_path = Path(database_path) if database_path is not None else Path(config.lane_queue_db_path())
     if not queue_path.is_file():

@@ -412,11 +412,71 @@ def pause_distribution_quarantine_after_mkdir(site, quarantine_root, persisted, 
         path = original_mkdtemp(*args, **kwargs)
         persisted.set()
         pause_pipe.recv()
-        return path
+        raise SystemExit()
 
     with distribution_user_site.lock_distribution_user_site_processes(site, quarantine_root):
         with mock.patch.object(distribution_user_site.tempfile, 'mkdtemp', side_effect=mkdir_then_pause):
             distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+
+
+def guard_distribution_live_staging_check_and_abandonment():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        context = multiprocessing.get_context('spawn')
+        persisted = context.Event()
+        pause_reader, pause_writer = context.Pipe(duplex=False)
+        process = context.Process(target=pause_distribution_quarantine_after_mkdir,
+                                  args=(site, quarantine_root, persisted, pause_reader))
+        process.start()
+        try:
+            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'staging was not created'
+            staging = next(path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink())
+            before = {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)
+                      for path in quarantine_root.rglob('*')}
+            with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)), \
+                    mock.patch.object(distribution, 'resolve_distribution_target', side_effect=RuntimeError('stop')):
+                live = distribution.distribute_fleet(check=True)
+                assert str(staging) not in str(live['summary']['unreviewed'])
+                assert before == {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)
+                                  for path in quarantine_root.rglob('*')}
+                pause_writer.send(None)
+                process.join(RESTORE_PROCESS_WAIT_SECONDS)
+                assert process.exitcode == 0 and staging.exists()
+                abandoned = distribution.distribute_fleet(check=True)
+                assert str(staging) in str(abandoned['summary']['unreviewed'])
+                assert abandoned['exit_code'] != 0
+        finally:
+            if process.is_alive():
+                process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            pause_reader.close()
+            pause_writer.close()
+
+
+def guard_distribution_staging_published_during_inspection():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        published = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        staging = published.with_name(distribution_user_site.USER_SITE_STAGING_PREFIX + published.name.removeprefix(distribution_user_site.USER_SITE_FINAL_PREFIX))
+        published.rename(staging)
+        original_read_text = Path.read_text
+
+        def publish_on_inspection(path, *args, **kwargs):
+            if path == staging / distribution_user_site.USER_SITE_AUDIT_FILENAME:
+                staging.rename(published)
+            return original_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)), \
+                mock.patch.object(Path, 'read_text', publish_on_inspection):
+            rows = distribution.review_distribution_pending_restores(resume=False)
+        assert str(staging) not in str(rows), rows
+        assert str(published / distribution_user_site.USER_SITE_AUDIT_FILENAME) in str(rows), rows
 
 
 def guard_distribution_killed_before_first_quarantine_audit():
@@ -538,7 +598,9 @@ def guard_distribution_snapshot_audit_failure_is_named():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('empty_restore_conflicts_retention', guard_distribution_empty_restore_conflicts_allow_retention, ()),
+    cases = [('live_staging_check', guard_distribution_live_staging_check_and_abandonment, ()),
+             ('staging_published_during_inspection', guard_distribution_staging_published_during_inspection, ()),
+             ('empty_restore_conflicts_retention', guard_distribution_empty_restore_conflicts_allow_retention, ()),
              ('restore_conflicts_retention', guard_distribution_restore_conflicts_survive_retention, ()),
              ('removal_audit_survives', guard_distribution_removal_audit_survives_prune, ()),
              ('kill_before_quarantine_audit', guard_distribution_killed_before_first_quarantine_audit, ()),

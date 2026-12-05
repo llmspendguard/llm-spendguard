@@ -1014,7 +1014,8 @@ def review_distribution_pending_restores(*, resume):
     rows = []
     if not root.exists():
         return rows
-    for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
+    directories = sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
+    for directory in directories:
         if directory.name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
             if not resume:
                 site = None
@@ -1040,6 +1041,13 @@ def review_distribution_pending_restores(*, resume):
                     age = max(0, datetime.now(timezone.utc).timestamp() - directory.stat().st_mtime)
                     reason = (f'abandoned user-site staging: site {site}; age {age:.0f} seconds' if site else
                               f'user-site staging inspection gap: site unknown; age {age:.0f} seconds')
+                except FileNotFoundError as exc:
+                    if not directory.exists():
+                        published = directory.with_name(distribution_user_site.USER_SITE_FINAL_PREFIX + directory.name.removeprefix(distribution_user_site.USER_SITE_STAGING_PREFIX))
+                        if published.is_dir() and published not in directories:
+                            directories.append(published)
+                        continue
+                    reason = f'user-site staging inspection gap: site {site or "unknown"}; {exc}'
                 except (OSError, ValueError, TypeError) as exc:
                     reason = f'user-site staging inspection gap: site {site or "unknown"}; {exc}'
                 rows.append(distribution_surface_row(str(directory), 'enumeration', reason=reason))
