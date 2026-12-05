@@ -4,6 +4,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Harden shared publication against descriptor swaps and preserve destination group ownership.
+
+
 - Preserve destination permissions and ownership when publishing distribution hooks and state.
 
 - Prevent symlink-following writes in private quarantine journals and restore audits.

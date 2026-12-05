@@ -127,6 +127,25 @@ def snapshot_distribution_artifact_tree(paths, site):
     return snapshot
 
 
+def write_distribution_validated_in_place(path, content, destination):
+    """Write only to the regular inode observed before opening."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        raise RuntimeError(f'distribution publish ownership gap: {path}: {error}') from error
+    with os.fdopen(descriptor, 'w') as handle:
+        opened = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or
+                (opened.st_dev, opened.st_ino) != (destination.st_dev, destination.st_ino)):
+            raise RuntimeError(f'distribution publish descriptor identity gap: {path}')
+        flags = fcntl.fcntl(handle.fileno(), fcntl.F_GETFL)
+        fcntl.fcntl(handle.fileno(), fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
+        os.ftruncate(handle.fileno(), 0)
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def publish_distribution_private_text(path, content):
     """Publish text while preserving existing ownership and permissions."""
     try:
@@ -136,15 +155,7 @@ def publish_distribution_private_text(path, content):
     if destination is not None and not stat.S_ISREG(destination.st_mode):
         raise RuntimeError(f'distribution publish non-regular destination gap: {path}')
     if destination is not None and destination.st_uid != os.geteuid():
-        # In-place writing is not atomic, but replacing would change ownership.
-        try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
-        except OSError as error:
-            raise RuntimeError(f'distribution publish ownership gap: {path}: {error}') from error
-        with os.fdopen(descriptor, 'w') as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
+        write_distribution_validated_in_place(path, content, destination)
         return
     # Exclusive creation lets the kernel apply umask without changing it.
     temporary = path.parent / f'.{path.name}-{uuid.uuid4().hex}'
@@ -153,6 +164,14 @@ def publish_distribution_private_text(path, content):
         with os.fdopen(descriptor, 'w') as handle:
             if destination is not None:
                 os.fchmod(handle.fileno(), stat.S_IMODE(destination.st_mode))
+                if os.fstat(handle.fileno()).st_gid != destination.st_gid:
+                    try:
+                        os.fchown(handle.fileno(), -1, destination.st_gid)
+                    except OSError as error:
+                        if error.errno != errno.EPERM:
+                            raise
+                        write_distribution_validated_in_place(path, content, destination)
+                        return
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
