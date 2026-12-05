@@ -4,6 +4,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve foreign distribution artifacts, restore snapshots exactly, and bound locked user-site probes.
+- Isolate wheel builds and validate ownership before replacing local suite timing evidence.
+
 - Restore user-site snapshots through exclusive, audited temporary directories and preserve unrelated staging paths.
 
 - Preserve restore conflicts during backup retention and report abandoned user-site staging directories.

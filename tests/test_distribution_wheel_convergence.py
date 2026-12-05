@@ -186,6 +186,9 @@ def test_distribution_unreadable_worktree_metadata_is_unknown(tmp_path):
 def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     target = wheel_fixture_target(tmp_path)
     wheel_name = f"llm_spendguard-{WHEEL_FIXTURE_VERSION}-py3-none-any.whl"
+    preserved = tmp_path / distribution.DISTRIBUTION_BUILD_DIRECTORY_NAME / "foreign"
+    preserved.parent.mkdir()
+    preserved.write_bytes(b"foreign build evidence")
     convergence_project_manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
     (tmp_path / convergence_project_manifest.name).write_bytes(convergence_project_manifest.read_bytes())
     convergence_build_requirements = tomllib.loads(convergence_project_manifest.read_text())["build-system"]["requires"]
@@ -209,10 +212,12 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
         first = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
         second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
     assert first == second
+    assert preserved.read_bytes() == b"foreign build evidence"
     assert [invocation.args[0][1:] for invocation in builder.call_args_list] == [
         list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND),
         convergence_backend_install,
-        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent), str(tmp_path)],
+        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent),
+         builder.call_args_list[-1].args[0][-1]],
     ]
 
     wrong_target = {**target, "version": WHEEL_FIXTURE_OLD_VERSION}

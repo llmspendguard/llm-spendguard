@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import csv
+import ctypes
+import errno
 import hashlib
 from email.parser import Parser
 import json
@@ -9,7 +11,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import struct
+import sys
 import tempfile
+import time
+import uuid
 
 USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 
@@ -20,11 +26,22 @@ USER_SITE_STAGING_PREFIX = '.user-site-staging-'
 USER_SITE_IDENTITY_PREFIX = '.user-site-identity-'
 USER_SITE_FINAL_PREFIX = 'user-site-'
 USER_SITE_REMOVAL_AUDIT_FILENAME = 'removal-audit.jsonl'
+USER_SITE_INTENT_JOURNAL_FILENAME = 'staging-intents.jsonl'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
 USER_SITE_RESTORE_PAYLOAD_NAME = 'payload'
+USER_SITE_OWNERSHIP_MARKER = '.spendguard-ownership.json'
+USER_SITE_CONFLICT_PREFIX = 'conflict-'
+USER_SITE_RENAME_EXCL = 0x00000004
+USER_SITE_RENAME_NOREPLACE = 1
+USER_SITE_AT_FDCWD = -100
+USER_SITE_STATX_BTIME = 0x0800
+USER_SITE_STATX_NOFOLLOW = 0x0100
+USER_SITE_STATX_BUFFER_BYTES = 256
+USER_SITE_STATX_BTIME_OFFSET = 80
+USER_SITE_NANOSECONDS_PER_SECOND = 1_000_000_000
 
 
 _USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
@@ -151,19 +168,51 @@ def quarantine_distribution_restore_conflict(path, quarantine, state, audit):
     """Move a conflicting artifact aside with a durable intent before mutation."""
     relative = str(path.relative_to(Path(state['site'])))
     conflicts = state.setdefault('restore_conflicts', [])
-    entry = next((item for item in conflicts if item['original'] == str(path)
-                   and not item.get('moved')), None)
-    if entry is None:
-        entry = {'original': str(path), 'relative': relative,
-                 'backup': str(Path('restore-conflicts') / str(len(conflicts)) / relative)}
-        conflicts.append(entry)
-        write_distribution_restore_audit(audit, state)
-    backup = quarantine / entry['backup']
-    backup.parent.mkdir(parents=True, exist_ok=True)
+    conflict_root = quarantine / 'restore-conflicts'
+    conflict_root.mkdir(exist_ok=True)
+    container = Path(tempfile.mkdtemp(prefix=USER_SITE_CONFLICT_PREFIX, dir=conflict_root))
+    backup = container / path.name
+    entry = {'original': str(path), 'relative': relative,
+             'backup': str(backup.relative_to(quarantine))}
+    conflicts.append(entry)
+    write_distribution_restore_audit(audit, state)
     if path.exists() or path.is_symlink():
-        shutil.move(str(path), str(backup))
+        publish_distribution_restore_exclusive(path, backup)
     entry['moved'] = True
     write_distribution_restore_audit(audit, state)
+
+
+def append_distribution_staging_intent(root, event):
+    """Durably append staging lifecycle evidence before changing the staging path."""
+    with (root / USER_SITE_INTENT_JOURNAL_FILENAME).open('a') as handle:
+        handle.write(json.dumps(event) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def active_distribution_staging_intents(root):
+    """Replay the durable intent journal without discarding malformed evidence."""
+    journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
+    active = {}
+    if journal.exists():
+        for line in journal.read_text().splitlines():
+            event = json.loads(line)
+            if event['event'] == 'intent':
+                active[event['path']] = event
+            elif event['event'] == 'retired':
+                active.pop(event['path'], None)
+            else:
+                raise ValueError('unknown staging intent journal event')
+    return active
+
+
+def retire_distribution_staging_intent(root, path):
+    append_distribution_staging_intent(root, {'event': 'retired', 'path': str(path)})
 
 
 def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
@@ -177,14 +226,32 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     except FileExistsError:
         if not identity.is_symlink() or identity.resolve() != Path(site).resolve():
             raise RuntimeError(f'user-site identity mismatch: {identity}')
-    staging = Path(tempfile.mkdtemp(prefix=USER_SITE_STAGING_PREFIX + site_key + '-', dir=root))
+    staging = root / (USER_SITE_STAGING_PREFIX + site_key + '-' + uuid.uuid4().hex)
+    intent = {'event': 'intent', 'path': str(staging), 'site': str(Path(site).resolve()),
+              'attempt': staging.name, 'created_at': time.time()}
+    append_distribution_staging_intent(root, intent)
+    try:
+        os.mkdir(staging)
+    except FileExistsError as exc:
+        retire_distribution_staging_intent(root, staging)
+        raise RuntimeError(f'user-site staging destination exists gap: {staging}') from exc
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
     quarantine = staging.with_name(USER_SITE_FINAL_PREFIX + staging.name.removeprefix(USER_SITE_STAGING_PREFIX))
+    marker = {'attempt': staging.name, 'site': str(Path(site).resolve())}
+    with (staging / USER_SITE_OWNERSHIP_MARKER).open('x') as marker_file:
+        marker_file.write(json.dumps(marker))
+        marker_file.flush()
+        os.fsync(marker_file.fileno())
     entries = []
     audit = staging / USER_SITE_AUDIT_FILENAME
     hook = Path(site) / 'usercustomize.py'
     hook_backup = quarantine / 'hook-snapshot'
     hook_exists = hook.is_file() or hook.is_symlink()
-    state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
+    state = {'site': str(site), 'ownership': marker, 'entries': entries, 'hook_exists': hook_exists,
              'restored': False, 'state': 'snapshotting'}
     try:
         write_distribution_restore_audit(audit, state)
@@ -193,6 +260,12 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
             shutil.rmtree(staging)
         except OSError as cleanup_exc:
             raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}; cleanup gap: {cleanup_exc}') from exc
+        descriptor = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        retire_distribution_staging_intent(root, staging)
         raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}') from exc
     staging.rename(quarantine)
     descriptor = os.open(root, os.O_RDONLY)
@@ -200,6 +273,7 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+    retire_distribution_staging_intent(root, staging)
     audit = quarantine / USER_SITE_AUDIT_FILENAME
     if hook_exists:
         shutil.copy2(hook, hook_backup, follow_symlinks=False)
@@ -302,6 +376,39 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         raise RuntimeError('restore conflicts awaiting operator review: ' + ', '.join(conflict_gaps))
 
 
+def distribution_staging_birth_time(directory):
+    """Return immutable creation time, or fail closed when the filesystem cannot prove it."""
+    stat = directory.stat(follow_symlinks=False)
+    if hasattr(stat, 'st_birthtime'):
+        return stat.st_birthtime
+    if sys.platform != 'linux':
+        return None
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, 'statx'):
+        return None
+    buffer = ctypes.create_string_buffer(USER_SITE_STATX_BUFFER_BYTES)
+    result = libc.statx(USER_SITE_AT_FDCWD, os.fsencode(directory), USER_SITE_STATX_NOFOLLOW,
+                        USER_SITE_STATX_BTIME, buffer)
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(directory))
+    if not struct.unpack_from('=I', buffer.raw)[0] & USER_SITE_STATX_BTIME:
+        return None
+    seconds, nanoseconds = struct.unpack_from('=qI', buffer.raw, USER_SITE_STATX_BTIME_OFFSET)
+    return seconds + nanoseconds / USER_SITE_NANOSECONDS_PER_SECOND
+
+
+def valid_distribution_staging_ownership(directory, audit, site):
+    """Require the creation marker and durable attempt audit to agree."""
+    try:
+        marker = json.loads((directory / USER_SITE_OWNERSHIP_MARKER).read_text())
+        staged_state = json.loads(audit.read_text())
+        return (marker == staged_state.get('ownership') and marker.get('attempt') == directory.name
+                and marker.get('site') == str(Path(site).resolve()))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def prune_distribution_user_site_backups(site, quarantine_root, retention_count):
     """Enforce retention using the newest restorable backup as the audit anchor."""
     if retention_count < 1:
@@ -311,12 +418,28 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
     if not root.exists():
         return
     gaps = []
+    intents = active_distribution_staging_intents(root)
     staging_prefix = USER_SITE_STAGING_PREFIX + hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest() + '-'
     for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
         audit = directory / USER_SITE_AUDIT_FILENAME
         if directory.name.startswith(staging_prefix):
+            intent = intents.get(str(directory))
+            birth_time = distribution_staging_birth_time(directory) if intent is not None else None
+            intent_valid = (intent is not None and birth_time is not None and intent['site'] == str(Path(site).resolve())
+                            and intent['attempt'] == directory.name
+                            and birth_time >= intent['created_at'])
+            if not (valid_distribution_staging_ownership(directory, audit, site) or intent_valid):
+                gaps.append(f'{directory}: staging ownership gap')
+                continue
             record_distribution_quarantine_removal(directory, 'staging', 'incomplete pre-publication snapshot')
             shutil.rmtree(directory)
+            descriptor = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            if intent is not None:
+                retire_distribution_staging_intent(root, directory)
             continue
         if directory.name.startswith(USER_SITE_STAGING_PREFIX):
             continue
@@ -334,6 +457,9 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
             shutil.rmtree(directory)
         elif state.get('state') == 'committed' or state.get('restored') is True:
             eligible.append(directory)
+    for path, intent in intents.items():
+        if intent['site'] == str(Path(site).resolve()) and not Path(path).exists():
+            retire_distribution_staging_intent(root, path)
     if eligible:
         newest = max(eligible, key=lambda path: (path.stat().st_mtime_ns, path.name))
         prune_committed_distribution_user_backups(newest, retention_count)
@@ -391,9 +517,34 @@ def stage_distribution_restore_payload(source, destination, state, audit):
     return payload, entry
 
 
+def publish_distribution_restore_exclusive(source, destination):
+    """Atomically publish only when the destination does not exist, including directories."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    source_bytes, destination_bytes = os.fsencode(source), os.fsencode(destination)
+    if hasattr(libc, 'renamex_np'):
+        result = libc.renamex_np(source_bytes, destination_bytes, USER_SITE_RENAME_EXCL)
+    elif hasattr(libc, 'renameat2'):
+        result = libc.renameat2(USER_SITE_AT_FDCWD, source_bytes, USER_SITE_AT_FDCWD,
+                                destination_bytes, USER_SITE_RENAME_NOREPLACE)
+    elif not source.is_dir() or source.is_symlink():
+        try:
+            os.link(source, destination, follow_symlinks=False)
+        except FileExistsError as exc:
+            raise RuntimeError(f'user-site publication destination conflict gap: {destination}') from exc
+        source.unlink()
+        return
+    else:
+        raise RuntimeError('user-site exclusive publication unavailable gap')
+    if result:
+        error = ctypes.get_errno()
+        if error == errno.EEXIST:
+            raise RuntimeError(f'user-site publication destination conflict gap: {destination}')
+        raise OSError(error, os.strerror(error), str(destination))
+
+
 def finish_distribution_restore_temporary(payload, destination, entry, state, audit):
     """Publish the staged object atomically and retire its audited container."""
-    payload.replace(destination)
+    publish_distribution_restore_exclusive(payload, destination)
     directory = payload.parent
     entry['identity'] = identify_distribution_restore_temporary_tree(directory)
     write_distribution_restore_audit(audit, state)
@@ -426,6 +577,22 @@ def restore_distribution_snapshot_entries(state, quarantine, site, audit):
         write_distribution_restore_audit(audit, state)
 
 
+def restore_distribution_user_hook(state, quarantine, site, audit):
+    """Restore the hook only when it differs from its snapshot."""
+    hook = site / 'usercustomize.py'
+    hook_backup = quarantine / 'hook-snapshot'
+    hook_matches = (hook.is_symlink() and hook_backup.is_symlink() and hook.readlink() == hook_backup.readlink()) or (
+        hook.is_file() and not hook.is_symlink() and hook_backup.is_file() and not hook_backup.is_symlink()
+        and hook.read_bytes() == hook_backup.read_bytes())
+    if state.get('hook_exists') and not hook_matches:
+        staging, temporary = stage_distribution_restore_payload(quarantine / 'hook-snapshot', hook, state, audit)
+        if hook.exists() or hook.is_symlink():
+            quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
+        finish_distribution_restore_temporary(staging, hook, temporary, state, audit)
+    elif not state.get('hook_exists') and (hook.exists() or hook.is_symlink()):
+        quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
+
+
 def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replacement=True):
     """Restore the snapshot and retire only replacement paths proven by RECORD."""
     quarantine = Path(quarantine)
@@ -454,14 +621,7 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
         state['replacement_removed'] = True
         write_distribution_restore_audit(audit, state)
     restore_distribution_snapshot_entries(state, quarantine, site, audit)
-    hook = site / 'usercustomize.py'
-    if state.get('hook_exists'):
-        staging, temporary = stage_distribution_restore_payload(quarantine / 'hook-snapshot', hook, state, audit)
-        if hook.exists() or hook.is_symlink():
-            quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
-        finish_distribution_restore_temporary(staging, hook, temporary, state, audit)
-    elif hook.exists() or hook.is_symlink():
-        quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
+    restore_distribution_user_hook(state, quarantine, site, audit)
     roots = distribution_user_owned_roots(site)
     # Older audits recorded only RECORD-owned paths rather than whole root trees.
     if snapshot_distribution_artifact_tree(roots, site) != state.get('snapshot'):

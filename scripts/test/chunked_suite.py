@@ -63,6 +63,7 @@ DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
 LOCAL_DURATION_CACHE = os.path.join(REPO, ".test_durations.local.json")
 DEFAULT_CHUNK_COUNT = 6
 SLOWEST_FILE_COUNT = 10
+CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
 
 
@@ -83,6 +84,46 @@ def _chunked_atomic_json(path, payload):
         if temporary and os.path.exists(temporary):
             os.unlink(temporary)
 
+
+
+def _chunked_write_owned_duration_cache(path, payload):
+    """Leave foreign or malformed cache files untouched and report the gap."""
+    payload = dict(payload, owner=CHUNKED_DURATION_CACHE_OWNER)
+    identity = None
+    try:
+        with open(path) as stream:
+            identity = os.fstat(stream.fileno())
+            existing = json.load(stream)
+        if not isinstance(existing, dict) or existing.get("owner") != CHUNKED_DURATION_CACHE_OWNER:
+            raise ValueError("ownership marker missing")
+        if existing.get("schema_version") != GATE_SHARD_SCHEMA_VERSION:
+            raise ValueError("unsupported schema")
+        _chunked_manifest_payload(existing.get("durations"), GATE_SHARD_MINIMUM_COUNT)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, GateShardEvidenceError) as exc:
+        print(f"WARNING duration_cache_ownership_gap: {path}: {exc}", file=sys.stderr)
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False) as stream:
+            temporary = stream.name
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        if identity is None:
+            os.link(temporary, path)
+        else:
+            current = os.stat(path, follow_symlinks=False)
+            if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns
+            ):
+                raise ValueError("cache identity changed")
+            os.replace(temporary, path)
+    except (OSError, ValueError) as exc:
+        print(f"WARNING duration_cache_ownership_gap: {path}: {exc}", file=sys.stderr)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
 
 def _chunked_promote_cache(files, shard_count):
     with open(LOCAL_DURATION_CACHE) as stream:
@@ -367,7 +408,7 @@ def main(argv=None):
         if total_run != len(files) or set(durations) != expected:
             raise GateShardEvidenceError("full suite timing inventory is incomplete")
         _chunked_manifest_payload(durations, GATE_SHARD_MINIMUM_COUNT)
-        _chunked_atomic_json(LOCAL_DURATION_CACHE, {
+        _chunked_write_owned_duration_cache(LOCAL_DURATION_CACHE, {
             "schema_version": GATE_SHARD_SCHEMA_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "coverage": os.environ.get("SPENDGUARD_COVERAGE") == "1",

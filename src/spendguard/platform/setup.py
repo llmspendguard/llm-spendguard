@@ -912,18 +912,44 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return 1
 
 
+def _run_user_site_locked_probe(command, *, check=False):
+    """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
+    import signal
+    import subprocess
+    timeout = config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS)
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             start_new_session=True)
+    try:
+        stdout, stderr = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if child.stdout:
+                child.stdout.close()
+            if child.stderr:
+                child.stderr.close()
+        raise TimeoutError(f"user_site_locked_probe_timeout: {command[0]} exceeded {timeout}s") from None
+    result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
+
+
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
                                      python=None, prefer_installed=False):
     """Install and verify the gate using an explicitly selected source path."""
-    import subprocess
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
     if cross:
         target = python or __import__("sys").executable
         try:
-            sp = subprocess.run([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
-                                 "print(site.getusersitepackages())"], capture_output=True, text=True, check=True,
-                              timeout=_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
+            sp = _run_user_site_locked_probe([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
+                                              "print(site.getusersitepackages())"], check=True).stdout.strip()
         except Exception as e:
             print(f"  ✗ couldn't resolve {target}'s user site: {e}"); return 1
         hook = os.path.join(sp, "usercustomize.py")
@@ -1016,10 +1042,14 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         return 1
     # ensure setup is actually USABLE, not just installed: keys must resolve in this interpreter (the repo-move
     # break was silent because nothing checked this). Reconcile/report are dead without them.
-    kk = subprocess.run([target, "-c", "from spendguard import config as c;"
+    try:
+        kk = _run_user_site_locked_probe([target, "-c", "from spendguard import config as c;"
                          "print('  keys: openai='+('ok' if c.api_key('OPENAI_API_KEY') else 'MISSING')+"
                          "', anthropic='+('ok' if c.api_key('ANTHROPIC_API_KEY') else 'MISSING'))"],
-                        capture_output=True, text=True)
+                        )
+    except TimeoutError as exc:
+        print(f"  ✗ {exc}")
+        return 1
     print(kk.stdout.strip() or ("  keys: (check failed) " + kk.stderr.strip()[-120:]))
     if "patched" in sdk_gate_states.values():
         print("  that interpreter is now gated (kill switch: GATE_DISABLE=1 or `spendguard off`).")

@@ -76,6 +76,14 @@ def verify_chunked_parallel_evidence():
             cache.write_text(json.dumps(evidence))
             assert runner.main(promote) == 1
             cache.unlink()
+            foreign_bytes = b"foreign duration data"
+            cache.write_bytes(foreign_bytes)
+            warning = io.StringIO()
+            with redirect_stderr(warning):
+                runner.main([])
+            assert cache.read_bytes() == foreign_bytes
+            assert "duration_cache_ownership_gap" in warning.getvalue()
+            cache.unlink()
             assert runner.main(promote) == 1
             with patch.object(runner, "_run_one", return_value=(0, "", "")):
                 assert runner.main([]) == runner.main(["--sequential"]) == 0

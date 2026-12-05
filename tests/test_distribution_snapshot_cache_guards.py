@@ -70,8 +70,13 @@ def guard_1_unchanged_snapshot_skips_bulk_copy_and_policy_touch_rebuilds(tmp_pat
         assert len(base_copies) == 1
         policy = home / distribution.config.CONFIG_JSON.name
         policy.write_text(json.dumps({"budget": {"backend": "sqlite"}, "changed_policy": True}))
-        distribution.ensure_distribution_probe_base()
-        assert len(base_copies) == 2
+        try:
+            distribution.ensure_distribution_probe_base()
+        except OSError as exc:
+            assert "stale distribution probe base requires review" in str(exc)
+        else:
+            raise AssertionError("stale cache was overwritten")
+        assert len(base_copies) == 1
 
 
 def guard_2_excludes_outputs_but_keeps_policy_and_consistent_ledger(tmp_path):
@@ -536,7 +541,62 @@ def test_guard_13_cold_legacy_embed_checkpoints_move_but_warm_ones_remain():
     )
 
 
+def test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        home = root / "home"
+        home.mkdir()
+        cache = root / "cache"
+        cache.mkdir()
+        (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).touch()
+        base = cache / "base"
+        base.mkdir()
+        foreign = base / "foreign"
+        foreign.write_bytes(b"foreign cache evidence")
+        with patch.object(distribution.config, "HOME", home), \
+             patch.object(distribution, "distribution_probe_cache_paths",
+                          return_value=(cache, base, cache / "record")):
+            try:
+                distribution.rebuild_or_reuse_distribution_probe_base()
+            except OSError as exc:
+                assert "unowned distribution probe base" in str(exc)
+            else:
+                raise AssertionError("unowned base accepted")
+            with patch.object(distribution, "ensure_distribution_probe_base",
+                              side_effect=AssertionError("cache mutation from observation")):
+                with distribution.distribution_probe_environment():
+                    pass
+        assert foreign.read_bytes() == b"foreign cache evidence"
+
+
+def test_distribution_probe_cache_foreign_creation_race_is_rejected():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cache = root / "cache"
+        base = cache / "base"
+        real_mkdir = Path.mkdir
+        def inject_foreign_cache_creation(path, *args, **kwargs):
+            if path == cache:
+                real_mkdir(path)
+                (path / "foreign").write_bytes(b"foreign")
+                raise FileExistsError(str(path))
+            return real_mkdir(path, *args, **kwargs)
+        with patch.object(distribution, "distribution_probe_cache_paths",
+                          return_value=(cache, base, cache / "record")), \
+             patch.object(Path, "mkdir", inject_foreign_cache_creation):
+            try:
+                distribution.rebuild_or_reuse_distribution_probe_base()
+            except OSError as exc:
+                assert "unowned distribution probe cache" in str(exc)
+            else:
+                raise AssertionError("foreign cache was adopted")
+        assert (cache / "foreign").read_bytes() == b"foreign"
+        assert not (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).exists()
+
+
 if __name__ == "__main__":
+    test_distribution_probe_cache_foreign_creation_race_is_rejected()
+    test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache()
     test_distribution_sibling_cache_namespaces_preserve_live_owners()
     test_guard_1_unchanged_snapshot_skips_bulk_copy_and_policy_touch_rebuilds()
     test_guard_2_excludes_outputs_but_keeps_policy_and_consistent_ledger()

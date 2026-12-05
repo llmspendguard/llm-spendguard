@@ -104,7 +104,7 @@ def guard_distribution_success_commit_and_idempotent_apply():
             args = ('fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
                     {'install_timeout_s': 1}, 'checkout')
             first = distribution.converge_editable_dev_venv_after_live_probe(*args)
-            assert first[1] is None and len([path for path in quarantine.iterdir() if not path.is_symlink()]) == 1
+            assert first[1] is None and len([path for path in quarantine.iterdir() if path.is_dir() and not path.is_symlink()]) == 1
             assert distribution.review_distribution_pending_restores(resume=False) == []
             before = list(quarantine.iterdir())
             second = distribution.converge_editable_dev_venv_after_live_probe(*args)
@@ -128,7 +128,7 @@ def guard_committed_distribution_backup_is_never_resumed():
             assert distribution.review_distribution_pending_restores(resume=True) == []
         distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
         assert replacement.read_text() == 'new' and not old.exists()
-        assert [path for path in quarantine_root.iterdir() if not path.is_symlink()] == [quarantine]
+        assert [path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()] == [quarantine]
 
 
 
@@ -406,16 +406,18 @@ def guard_distribution_snapshotting_retention_and_orphan_gap():
 
 
 def pause_distribution_quarantine_after_mkdir(site, quarantine_root, persisted, pause_pipe):
-    original_mkdtemp = distribution_user_site.tempfile.mkdtemp
+    original_mkdir = distribution_user_site.os.mkdir
 
     def mkdir_then_pause(*args, **kwargs):
-        path = original_mkdtemp(*args, **kwargs)
-        persisted.set()
-        pause_pipe.recv()
-        raise SystemExit()
+        path = original_mkdir(*args, **kwargs)
+        if Path(args[0]).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+            persisted.set()
+            pause_pipe.recv()
+            raise SystemExit()
+        return path
 
     with distribution_user_site.lock_distribution_user_site_processes(site, quarantine_root):
-        with mock.patch.object(distribution_user_site.tempfile, 'mkdtemp', side_effect=mkdir_then_pause):
+        with mock.patch.object(distribution_user_site.os, 'mkdir', side_effect=mkdir_then_pause):
             distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
 
 
@@ -521,8 +523,66 @@ def guard_distribution_killed_before_first_quarantine_audit():
             result = distribution.converge_editable_dev_venv_after_live_probe(
                 'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
                 {'install_timeout_s': 1}, 'checkout')
-            assert result[1] is None and not staging[0].exists()
+            assert result[1] is None and not staging[0].exists(), result
             assert distribution.review_distribution_pending_restores(resume=False) == []
+
+
+def guard_distribution_intent_before_mkdir_recovers():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        mkdir = distribution_user_site.os.mkdir
+
+        def interrupt_staging_mkdir(path, *args, **kwargs):
+            if Path(path).name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+                raise KeyboardInterrupt()
+            return mkdir(path, *args, **kwargs)
+
+        with mock.patch.object(distribution_user_site.os, 'mkdir', side_effect=interrupt_staging_mkdir):
+            try:
+                distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError('intent crash point was not reached')
+        assert distribution_user_site.active_distribution_staging_intents(quarantine_root)
+        distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, 1)
+        assert not distribution_user_site.active_distribution_staging_intents(quarantine_root)
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
+            assert distribution.review_distribution_pending_restores(resume=False) == []
+
+
+def guard_distribution_existing_staging_destination_is_untouched():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        quarantine_root.mkdir()
+        identifier = distribution_user_site.uuid.uuid4()
+        site_key = distribution_user_site.hashlib.sha256(str(site.resolve()).encode()).hexdigest()
+        existing = quarantine_root / (distribution_user_site.USER_SITE_STAGING_PREFIX + site_key + '-' + identifier.hex)
+        existing.mkdir()
+        payload = existing / 'payload'
+        payload.write_text('foreign')
+        with mock.patch.object(distribution_user_site.uuid, 'uuid4', return_value=identifier):
+            try:
+                distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            except RuntimeError as exc:
+                assert 'exists gap' in str(exc)
+            else:
+                raise AssertionError('existing staging path was accepted')
+        assert payload.read_text() == 'foreign'
+        assert not distribution_user_site.active_distribution_staging_intents(quarantine_root)
+        try:
+            distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, 1)
+        except RuntimeError as exc:
+            assert 'ownership gap' in str(exc)
+        else:
+            raise AssertionError('foreign staging path was accepted')
+        assert payload.read_text() == 'foreign'
 
 
 def guard_distribution_restore_conflicts_survive_retention():
@@ -542,7 +602,8 @@ def guard_distribution_restore_conflicts_survive_retention():
             assert 'restore conflicts awaiting operator review' in str(exc) and str(old) in str(exc)
         else:
             raise AssertionError('conflicts were not reported')
-        assert (old / 'restore-conflicts' / '0' / 'usercustomize.py').read_bytes() == b'current user content'
+        state = json.loads((old / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())
+        assert (old / state['restore_conflicts'][0]['backup']).read_bytes() == b'current user content'
 
 
 def guard_distribution_empty_restore_conflicts_allow_retention():
@@ -593,12 +654,14 @@ def guard_distribution_snapshot_audit_failure_is_named():
                 assert 'audit gap' in str(exc) and str(quarantine_root) in str(exc)
             else:
                 raise AssertionError('audit failure was not reported')
-        assert hook.read_text() == 'original' and not [path for path in quarantine_root.iterdir() if not path.is_symlink()]
+        assert hook.read_text() == 'original' and not [path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]
 
 
 if __name__ == '__main__':
     failures = []
-    cases = [('live_staging_check', guard_distribution_live_staging_check_and_abandonment, ()),
+    cases = [('intent_before_mkdir', guard_distribution_intent_before_mkdir_recovers, ()),
+             ('existing_staging_destination', guard_distribution_existing_staging_destination_is_untouched, ()),
+             ('live_staging_check', guard_distribution_live_staging_check_and_abandonment, ()),
              ('staging_published_during_inspection', guard_distribution_staging_published_during_inspection, ()),
              ('empty_restore_conflicts_retention', guard_distribution_empty_restore_conflicts_allow_retention, ()),
              ('restore_conflicts_retention', guard_distribution_restore_conflicts_survive_retention, ()),

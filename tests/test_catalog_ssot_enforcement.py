@@ -102,7 +102,7 @@ def test_catalog_ssot_distribution_wheel_excludes_stale_removed_leaf(tmp_path, m
             assert archive.read(str(backend_wheel.relative_to(checkout / source_directory))) == backend_wheel.read_bytes()
     assert catalog_source.read_bytes() == original_catalog
     assert not (catalog_source.parent / LEGACY_PRICE_FILENAME).exists()
-    assert all(not metadata.exists() for metadata in stale_metadata)
+    assert all(metadata.exists() for metadata in stale_metadata)
 
 
 def assert_catalog_source_structure(source_units):

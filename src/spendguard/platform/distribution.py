@@ -49,6 +49,7 @@ DISTRIBUTION_PYTHON_MODULE_SUFFIX = ".py"
 DISTRIBUTION_GIT_TREE_LIST_ARGUMENTS = ("ls-tree", "-r", "--name-only", "--full-tree")
 DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS = ("rev-parse", "--show-toplevel")
 DISTRIBUTION_WHEELS_DIRECTORY = "distribution-wheels"
+DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX = "spendguard-wheel-build-"
 DISTRIBUTION_EPHEMERAL_MARKER = ".spendguard-ephemeral"
 DISTRIBUTION_BUILD_TIMEOUT_SETTING = "install_timeout_s"
 DISTRIBUTION_MAX_WORKERS_SETTING = "max_install_workers"
@@ -194,15 +195,11 @@ def cached_distribution_wheels(version):
     return sorted(matches)
 
 
-def purge_stale_build_artifacts_in_checkout(checkout):
-    """Purge regenerable setuptools state so removed sources cannot reenter wheels."""
-    checkout = Path(checkout)
-    shutil.rmtree(checkout / DISTRIBUTION_BUILD_DIRECTORY_NAME, ignore_errors=True)
-    for metadata_root in (checkout, checkout / DISTRIBUTION_SOURCE_DIRECTORY_NAME):
-        if metadata_root.is_symlink():
-            continue
-        for metadata in metadata_root.glob(DISTRIBUTION_EGG_INFO_GLOB):
-            shutil.rmtree(metadata, ignore_errors=True)
+def ignore_distribution_checkout_build_artifacts(directory, names):
+    """Exclude generated build state from a disposable checkout copy."""
+    root = Path(directory)
+    return {name for name in names if name in (DISTRIBUTION_BUILD_DIRECTORY_NAME,
+            DISTRIBUTION_GIT_METADATA_NAME) or name.endswith(DISTRIBUTION_EGG_INFO_GLOB[1:])}
 
 
 def ensure_distribution_build_pip(settings):
@@ -231,10 +228,13 @@ def ensure_distribution_wheel(target, checkout, settings):
         raise FileNotFoundError(f"rollback wheel is not cached: {target['version']}")
     ensure_distribution_build_pip(settings)
     ensure_distribution_build_backend(checkout, settings)
-    purge_stale_build_artifacts_in_checkout(checkout)
-    command = [sys.executable, *DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(cache), str(checkout)]
-    completed = subprocess.run(command, capture_output=True, text=True,
-                               timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
+    with tempfile.TemporaryDirectory(prefix=DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX) as temporary_build:
+        isolated_checkout = Path(temporary_build) / Path(checkout).name
+        shutil.copytree(checkout, isolated_checkout,
+                        ignore=ignore_distribution_checkout_build_artifacts)
+        command = [sys.executable, *DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(cache), str(isolated_checkout)]
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
     if completed.returncode:
         raise RuntimeError((completed.stderr or completed.stdout or "wheel build failed").strip())
     built = cached_distribution_wheels(target["version"])
@@ -332,31 +332,38 @@ def rebuild_or_reuse_distribution_probe_base():
     """Reuse an unchanged cached policy snapshot or atomically rebuild it once."""
     source = Path(config.HOME)
     cache, base, record = distribution_probe_cache_paths()
-    mark_distribution_ephemeral_dir(cache)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cache.mkdir()
+    except FileExistsError:
+        if cache.is_symlink() or not (cache / DISTRIBUTION_EPHEMERAL_MARKER).is_file():
+            raise OSError(f"unowned distribution probe cache: {cache}") from None
+    else:
+        (cache / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
     sweep_stale_distribution_probe_base_builds(cache, base)
     fingerprint = distribution_snapshot_fingerprint(source)
     try:
         previous = json.loads(record.read_text())
     except (OSError, ValueError, TypeError):
         previous = {}
+    if base.is_symlink() or (base.exists() and not (base / DISTRIBUTION_EPHEMERAL_MARKER).is_file()):
+        raise OSError(f"unowned distribution probe base: {base}")
     if base.is_dir() and previous.get("fingerprint") == fingerprint:
-        mark_distribution_ephemeral_dir(base)
         write_distribution_probe_owner_marker(
             base / str(distribution_config_value("probe_temp_marker_name")))
         return base
-    build = cache / f"{base.name}.building-{os.getpid()}"
-    if build.exists():
-        shutil.rmtree(build)
-    build.mkdir()
+    if base.exists() or base.is_symlink():
+        raise OSError(f"stale distribution probe base requires review: {base}")
+    try:
+        base.mkdir()
+    except FileExistsError as exc:
+        raise OSError(f"distribution probe base appeared during creation: {base}") from exc
+    (base / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
     write_distribution_probe_owner_marker(
-        build / str(distribution_config_value("probe_temp_marker_name")))
+        base / str(distribution_config_value("probe_temp_marker_name")))
     if source.exists():
-        shutil.copytree(source, build, ignore=distribution_snapshot_ignored_entries,
+        shutil.copytree(source, base, ignore=distribution_snapshot_ignored_entries,
                         copy_function=copy_distribution_snapshot_entry, dirs_exist_ok=True)
-    mark_distribution_ephemeral_dir(build)
-    if base.exists():
-        shutil.rmtree(base)
-    build.replace(base)
     if config.update_json(record, lambda _previous: {"fingerprint": fingerprint}) is None:
         raise OSError("could not persist distribution probe snapshot fingerprint")
     return base
@@ -393,7 +400,10 @@ def sweep_distribution_probe_owner_candidates(candidates, marker):
     """Apply the recycle-safe owner proof uniformly to marked probe directories."""
     for candidate in candidates:
         marker_path = candidate / marker
-        if not candidate.is_dir() or not marker_path.is_file():
+        if not candidate.is_dir():
+            continue
+        if not marker_path.is_file():
+            DISTRIBUTION_SNAPSHOT_LOGGER.warning("unowned distribution probe directory: %s", candidate)
             continue
         try:
             owner = json.loads(marker_path.read_text())
@@ -444,17 +454,17 @@ def distribution_probe_environment(timeout_seconds=None):
     Keeping policy and gate-disable markers preserves their proof while
     confining those incidental writes to temporary storage for every probe.
     """
-    sweep_stale_distribution_probe_roots()
-    base = ensure_distribution_probe_base()
     prefix = str(distribution_config_value("probe_temp_prefix"))
     marker = str(distribution_config_value("probe_temp_marker_name"))
     with tempfile.TemporaryDirectory(prefix=prefix) as probe_state_directory:
         root = Path(probe_state_directory)
         write_distribution_probe_owner_marker(root / marker)
         snapshot = root / Path(config.HOME).name
-        clone_timeout = (distribution_policy()["probe_timeout_s"]
-                         if timeout_seconds is None else timeout_seconds)
-        clone_distribution_probe_base(base, snapshot, clone_timeout)
+        snapshot.mkdir()
+        source = Path(config.HOME)
+        if source.exists():
+            shutil.copytree(source, snapshot, ignore=distribution_snapshot_ignored_entries,
+                            copy_function=copy_distribution_snapshot_entry, dirs_exist_ok=True)
         distribution_snapshot_configured_ledgers(snapshot)
         environment = distribution_clean_environment()
         environment["SPENDGUARD_HOME"] = str(snapshot)
