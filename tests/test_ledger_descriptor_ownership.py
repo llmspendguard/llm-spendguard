@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import spendguard  # noqa: F401 -- initialize ledger accessors before the lazy interface import
 from spendguard.interface import mcp_fd_lifecycle as lifecycle
 from spendguard.store.configuration import ledger_connection as ledger
 

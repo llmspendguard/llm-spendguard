@@ -416,15 +416,21 @@ def _dispatch(argv=None):
         return 0
     # Read-only commands must reach inspection before gate hydration: even
     # gate installation registers this process in the persistent fleet database.
+    # A lazy CLI launch skips public-API hydration, so read-only paths wire the domain accessor
+    # resolvers they query (ledger, platform, ...) without installing the gate.
+    from .. import _wire_every_domain_accessor_resolver
     if cmd == "distribute":
         from ..distribution import distribute_command, parse_distribution_cli_arguments
         distribution_args = parse_distribution_cli_arguments(rest)
         if distribution_args.check or distribution_args.dry_run:
+            _wire_every_domain_accessor_resolver()
             return distribute_command(rest)
     if cmd == "doctor":
+        _wire_every_domain_accessor_resolver()
         return cli_core_status(rest, cmd, argv)
     if cmd == "fleet" and (not rest or rest == [registered_cli_option_token("fleet/--json")]
                            or rest[0] == "consumers"):
+        _wire_every_domain_accessor_resolver()
         return cli_core_fleet(rest, cmd, argv)
     from .. import _load_public_api_and_install_gate
     _load_public_api_and_install_gate()

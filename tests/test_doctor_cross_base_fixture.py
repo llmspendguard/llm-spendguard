@@ -9,15 +9,21 @@ from tempfile import TemporaryDirectory
 
 
 def guard_doctor_distinguishes_cross_base_consumer():
-    other_base = shutil.which("python3")
-    assert other_base, "a second base Python is required for this fixture"
-    base_probe = "import sys; print(sys.base_prefix)"
-    other_prefix = subprocess.check_output([other_base, "-c", base_probe], text=True).strip()
-    assert Path(other_prefix).resolve() != Path(sys.base_prefix).resolve(), "fixture requires distinct Python bases"
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
+        # Give a copy of this interpreter its own base while sharing its standard
+        # library. This works even when the runner has only one Python installed.
+        other_prefix = root / "other-base"
+        other_bin = other_prefix / "bin"
+        other_bin.mkdir(parents=True)
+        other_base = other_bin / Path(sys._base_executable).name
+        shutil.copy2(sys._base_executable, other_base)
+        (other_prefix / "lib").symlink_to(Path(sys.base_prefix) / "lib", target_is_directory=True)
+        base_probe = "import sys; print(sys.base_prefix)"
+        actual_prefix = subprocess.check_output([str(other_base), "-c", base_probe], text=True).strip()
+        assert Path(actual_prefix).resolve() == other_prefix.resolve(), "fixture failed to construct a distinct Python base"
         venv = root / "doctor-venv"
-        subprocess.run([other_base, "-m", "venv", str(venv)], check=True, capture_output=True, text=True)
+        subprocess.run([str(other_base), "-m", "venv", str(venv)], check=True, capture_output=True, text=True)
         doctor_python = venv.resolve() / "bin" / "python"
         env = os.environ.copy()
         env.update({"SPENDGUARD_HOME": str(root / "home"), "SPENDGUARD_TEST_ISOLATED": "1",
