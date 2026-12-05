@@ -225,7 +225,8 @@ def _run_one(path, runner_budget_scale):
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
         command = [sys.executable, "-X", "faulthandler", real]
-        process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
@@ -287,7 +288,7 @@ def main(argv=None):
     # A suite that passes but fails lint still fails the release; this catches it in seconds instead of at the tag.
     try:
         lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--no-cache", "src", "tests"], cwd=REPO,
-                              capture_output=True, text=True)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if lint.returncode == 0:
             print("[lint] ok: ruff check src tests", flush=True)
         else:
