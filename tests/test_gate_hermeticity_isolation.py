@@ -47,8 +47,9 @@ def verify_chunked_child_home_and_scheduler_roots():
         assert Path(environment["HOME"]).resolve() == scratch_home
         assert Path(environment["SPENDGUARD_HOME"]).resolve() == scratch_home
         assert Path(environment[HOST_SCHEDULER_REDIRECT_ENV]).resolve() == scratch_tmpdir
-    with patch.object(chunked_suite.subprocess, "run", return_value=SimpleNamespace(
-            returncode=HERMETICITY_SUCCESS_RETURN_CODE, stdout="", stderr="")) as child_process:
+    with patch.object(chunked_suite.subprocess, "Popen") as child_process:
+        child_process.return_value.communicate.return_value = ("", "")
+        child_process.return_value.returncode = HERMETICITY_SUCCESS_RETURN_CODE
         chunked_suite._run_one(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
     actual_environment = child_process.call_args.kwargs["env"]
     actual_root = Path(actual_environment["HOME"]).resolve()

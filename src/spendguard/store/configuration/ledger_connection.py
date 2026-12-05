@@ -9,13 +9,14 @@ import sys
 import threading
 import time
 import weakref
+from collections import deque
 from functools import lru_cache, partialmethod
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from spendguard.store.configuration.ledger_transient_connection import (
     count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
-    ledger_accounting_lock, ledger_combined_high_water, update_ledger_combined_count,
+    ledger_combined_high_water, update_ledger_combined_count,
 )
 
 from spendguard.store.configuration.config_store import (
@@ -242,7 +243,9 @@ class _LedgerAdmissionGeneration:
     """Process-owned synchronization and exactly-once admission accounting."""
 
     def __init__(self):
-        self.lock = ledger_accounting_lock()
+        # Global order: existing admission lock, then leaf-only accounting lock.
+        self.lock = threading.RLock()
+        self.deferred_releases = deque()
         self.reclamation_lock = threading.RLock()
         self.owner_pid = os.getpid()
         self.abandoned_inherited_count = 0
@@ -250,6 +253,16 @@ class _LedgerAdmissionGeneration:
         self.pending_count = 0
         self.path_counts = {}
         self.active_ceiling = None
+
+
+
+def _drain_deferred_managed_ledger_releases(generation):
+    """Apply finalizer releases under admission, then the leaf accounting lock."""
+    while generation.deferred_releases:
+        path = generation.deferred_releases.popleft()
+        generation.live_count -= 1
+        generation.path_counts[path] -= 1
+        update_ledger_combined_count(path, -1)
 
 
 _LEDGER_ADMISSION = _LedgerAdmissionGeneration()
@@ -327,6 +340,7 @@ def ledger_connection_count():
     count is retained as _LEDGER_ADMISSION.abandoned_inherited_count.
     """
     with _LEDGER_ADMISSION.lock:
+        _drain_deferred_managed_ledger_releases(_LEDGER_ADMISSION)
         return _LEDGER_ADMISSION.live_count
 
 
@@ -462,12 +476,11 @@ class _CountedLedgerConnection(sqlite3.Connection):
         except _error:
             pass
         finally:
-            with generation.lock:
-                if not self._ledger_released:
-                    self._ledger_released = True
-                    generation.live_count -= 1
-                    generation.path_counts[self._ledger_opened_path_identity] -= 1
-                    update_ledger_combined_count(self._ledger_opened_path_identity, -1)
+            if not self._ledger_released:
+                self._ledger_released = True
+                # Atomic append is safe even during a GC callback under admission.
+                generation.deferred_releases.append(self._ledger_opened_path_identity)
+
 
 
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
@@ -484,6 +497,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
         resolve_ledger_admission_deadline(deadline_at)
         raise TimeoutError("Ledger connection admission deadline exceeded")
     try:
+        _drain_deferred_managed_ledger_releases(generation)
         current = generation.live_count + generation.pending_count
         if current >= ceiling or (current and ceiling != _LEDGER_ADMISSION.active_ceiling):
             # sqlite statements can form cycles. Reclaim unreachable connections
@@ -499,6 +513,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                         gc.collect()
                 finally:
                     generation.lock.acquire()
+                _drain_deferred_managed_ledger_releases(generation)
             current = generation.live_count + generation.pending_count
         if current and ceiling != _LEDGER_ADMISSION.active_ceiling:
             raise LedgerConnectionLimitError(
@@ -692,6 +707,7 @@ def report_ledger_connection_counts(path=None):
     """Snapshot counts belonging to the resolved sampled ledger path."""
     ledger_path = Path(path or db_path()).expanduser().resolve()
     with _LEDGER_ADMISSION.lock:
+        _drain_deferred_managed_ledger_releases(_LEDGER_ADMISSION)
         managed = _LEDGER_ADMISSION.path_counts.get(ledger_path, 0)
         raw = count_transient_raw_ledger_connections(ledger_path)
         high_water = ledger_combined_high_water(ledger_path)

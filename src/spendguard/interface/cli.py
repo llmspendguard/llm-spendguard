@@ -423,6 +423,9 @@ def _dispatch(argv=None):
             return distribute_command(rest)
     if cmd == "doctor":
         return cli_core_status(rest, cmd, argv)
+    if cmd == "fleet" and (not rest or rest == [registered_cli_option_token("fleet/--json")]
+                           or rest[0] == "consumers"):
+        return cli_core_fleet(rest, cmd, argv)
     from .. import _load_public_api_and_install_gate
     _load_public_api_and_install_gate()
     # ensure the gate is installed for this process so the advisor's OWN LLM calls (optimize/experiment/

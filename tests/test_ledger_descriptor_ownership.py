@@ -76,14 +76,14 @@ if __name__ == '__main__':
 
 
 def exercise_ledger_close_lock_footprint():
-    """The explicit close uses only its existing request and admission locks."""
+    """Explicit close uses existing locks; finalization acquires none."""
     import ast
     import inspect
     import textwrap
 
     connection_type = ledger._CountedLedgerConnection
     for method, expected in ((connection_type.close, {'_ledger_request_step_lock', 'lock'}),
-                             (connection_type.__del__, {'lock'})):
+                             (connection_type.__del__, set())):
         tree = ast.parse(textwrap.dedent(inspect.getsource(method)))
         locks = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
                  and (node.attr.endswith('_lock') or node.attr == 'lock')}

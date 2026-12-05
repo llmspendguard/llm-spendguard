@@ -47,6 +47,10 @@ def test_fleet_cli_and_mcp_preserve_registry():
             process = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
             assert process.stdout.readline().strip() == "ready"
+            # Force the missing-interpreter case: CLI gate hydration used to
+            # register it after the barrier, changing a separate registry row.
+            with sqlite3.connect(registry) as connection:
+                connection.execute("DELETE FROM registered_interpreters")
             before = snapshot_fleet_excluding_invoker_presence(registry, process.pid)
             stdout, stderr = process.communicate("continue\n")
             assert process.returncode == 0, (command, stdout, stderr)
@@ -54,7 +58,7 @@ def test_fleet_cli_and_mcp_preserve_registry():
                 assert "result" in json.loads(stdout)
             after = snapshot_fleet_excluding_invoker_presence(registry, process.pid)
             if after != before:
-                differences.append("MCP" if child_script == FLEET_READONLY_CHILD_SCRIPT else "CLI")
+                differences.append(("MCP" if child_script == FLEET_READONLY_CHILD_SCRIPT else "CLI", before, after))
         assert not differences, f"fleet transports changed registry: {differences}"
 
 
