@@ -329,7 +329,7 @@ def distribution_snapshot_fingerprint(source):
 
 
 def adopt_legacy_distribution_probe_cache(cache):
-    """Adopt an unmarked legacy cache only within a private, owned root."""
+    """Adopt a legacy cache under distribution_user_site's ownership threat model."""
     root = Path(str(distribution_config_value("probe_cache_root"))).expanduser().resolve()
     try:
         cache_info = cache.lstat()

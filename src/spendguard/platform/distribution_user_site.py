@@ -1,9 +1,17 @@
-"""Record-backed retirement of obsolete user-site installations."""
+"""Record-backed retirement of obsolete user-site installations.
+
+Ownership threat model: defend against other users and accidental collisions in
+shared locations. Spendguard's private home and a current-uid-owned probe-cache
+namespace that is not group- or world-writable are trusted. Deliberate forgery
+by the same uid inside those namespaces is outside the model; legacy state
+there may be adopted by owner, mode, and containment.
+"""
 from __future__ import annotations
 
 import csv
 import ctypes
 import errno
+import fcntl
 import hashlib
 from email.parser import Parser
 import json
@@ -118,14 +126,37 @@ def snapshot_distribution_artifact_tree(paths, site):
     return snapshot
 
 
+def publish_distribution_private_text(path, content):
+    """Atomically publish private state using a unique temporary file."""
+    descriptor, temporary = tempfile.mkstemp(prefix=f'.{path.name}-', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w') as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def append_distribution_private_text(path, content):
+    """Serialize private audit updates and reject symlinked destinations."""
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if path.is_symlink():
+            raise RuntimeError(f'private audit symlink ownership gap: {path}')
+        existing = path.read_text() if path.exists() else ''
+        publish_distribution_private_text(path, existing + content)
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
 def write_distribution_restore_audit(audit, state):
     """Publish each recovery transition atomically so interrupted restores resume."""
-    staging = audit.with_suffix('.tmp')
-    with staging.open('w') as handle:
-        handle.write(json.dumps(state, indent=2))
-        handle.flush()
-        os.fsync(handle.fileno())
-    staging.replace(audit)
+    publish_distribution_private_text(audit, json.dumps(state, indent=2))
     descriptor = os.open(audit.parent, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -267,13 +298,8 @@ def adopt_distribution_quarantine_audits(root, root_id):
         events = [json.loads(line) for line in journal.read_text().splitlines()]
         for event in events:
             event.setdefault('root_id', root_id)
-        temporary = journal.with_suffix('.tmp')
-        with temporary.open('w') as handle:
-            for event in events:
-                handle.write(json.dumps(event) + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary.replace(journal)
+        publish_distribution_private_text(
+            journal, ''.join(json.dumps(event) + '\n' for event in events))
 
 
 def verify_distribution_quarantine_audits(root, root_id):
@@ -295,10 +321,8 @@ def verify_distribution_quarantine_audits(root, root_id):
 def append_distribution_staging_intent(root, event):
     """Durably append staging lifecycle evidence before changing the staging path."""
     event['root_id'] = verify_distribution_quarantine_root(root)
-    with (root / USER_SITE_INTENT_JOURNAL_FILENAME).open('a') as handle:
-        handle.write(json.dumps(event) + '\n')
-        handle.flush()
-        os.fsync(handle.fileno())
+    append_distribution_private_text(root / USER_SITE_INTENT_JOURNAL_FILENAME,
+                                     json.dumps(event) + '\n')
     descriptor = os.open(root, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -438,10 +462,8 @@ def record_distribution_quarantine_removal(directory, state, reason):
     """Persist removal intent outside the directory before deleting it."""
     root = directory.parent
     audit = root / USER_SITE_REMOVAL_AUDIT_FILENAME
-    with audit.open('a') as handle:
-        handle.write(json.dumps({'path': str(directory), 'state': state, 'reason': reason}) + '\n')
-        handle.flush()
-        os.fsync(handle.fileno())
+    append_distribution_private_text(
+        audit, json.dumps({'path': str(directory), 'state': state, 'reason': reason}) + '\n')
     descriptor = os.open(root, os.O_RDONLY)
     try:
         os.fsync(descriptor)

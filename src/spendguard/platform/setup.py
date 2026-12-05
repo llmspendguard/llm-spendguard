@@ -974,6 +974,9 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
             else:
                 print(f"  (no spendguard hook at {owned_hook})")
         return 1 if refused else 0
+    if Path(hook).is_symlink():
+        print(f"  ✗ {hook} is a symlink; refusing to overwrite it.")
+        return 1
     if os.path.exists(hook) and not (
             _reads(hook) == _LEGACY_SITECUSTOMIZE_BODY or any(
                 marker in _reads(hook) for marker in (_SENTINEL, _PTH_SENTINEL))):
@@ -982,7 +985,8 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
 
     if cross:                                       # path-injected — no pip (PEP668-safe)
         body = _sitecustomize_hook_source(inject_src=inject_src, prefer_installed=prefer_installed)
-        open(hook, "w").write(body)
+        from .distribution_user_site import publish_distribution_private_text
+        publish_distribution_private_text(Path(hook), body)
     else:
         pkg_root = str(Path(__file__).resolve().parents[3])
         from .manifest import MANIFEST_EDITABLE_KIND, inspect_current_interpreter_install_kind
@@ -993,16 +997,20 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
                 refresh_consumer_editable_package(target, pkg_root, timeout=None)
             except RuntimeError as exc:
                 print("  ✗ pip install failed:\n" + str(exc)); return 1
-        open(hook, "w").write(_sitecustomize_hook_source(
+        from .distribution_user_site import publish_distribution_private_text
+        publish_distribution_private_text(Path(hook), _sitecustomize_hook_source(
             inject_src=inject_src, prefer_installed=prefer_installed))
 
     print(f"  ✓ hook → {hook}")
     if not cross:
+        if pth_hook.is_symlink():
+            print(f"  ✗ {pth_hook} is a symlink; refusing to overwrite it.")
+            return 1
         if os.path.exists(pth_hook) and not any(
                 marker in _reads(pth_hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
             print(f"  ✗ {pth_hook} is not ours; refusing to overwrite it.")
             return 1
-        pth_hook.write_text(_gate_hook_for_checkout_src(
+        publish_distribution_private_text(pth_hook, _gate_hook_for_checkout_src(
             inject_src, prefer_installed=prefer_installed))
         print(f"  ✓ shadow-proof hook → {pth_hook}")
     active = _startup_gate_active(target)
@@ -1774,7 +1782,9 @@ def lock_distribution_user_site_processes(site, quarantine_root=None, *, timeout
             finally:
                 depths[root] -= 1
             return
-        with (root / _USER_SITE_LOCK_FILENAME).open('a') as handle:
+        lock_descriptor = os.open(root / _USER_SITE_LOCK_FILENAME,
+                                  os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(lock_descriptor, 'r') as handle:
             acquire_distribution_site_file_lock(handle, root, deadline)
             depths[root] = 1
             try:
