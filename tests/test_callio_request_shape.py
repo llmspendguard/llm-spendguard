@@ -16,7 +16,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-reqshape-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import inspect, json                                     # noqa: E402
+import json                                     # noqa: E402
 
 from spendguard import callio, config                    # noqa: E402
 
@@ -48,11 +48,63 @@ row2 = c.execute("SELECT system, req_max_tokens FROM call_io WHERE custom_id='ci
 check("a row captured before the shape existed is BACKFILLED, not left blank",
       row2 and row2[0] == "sys-later" and row2[1] == 32, str(row2))
 
-src = inspect.getsource(callio.fetch_openai)
-check("fetch_openai extracts the system message, not just the last message",
-      '"system"' in src and "role" in src, "msgs[-1] alone keeps the question and drops the instructions")
-check("fetch_openai extracts the output contract", "response_format" in src)
-check("fetch_openai extracts the request's max_tokens", "max_tokens" in src)
+class _StreamingResponse:
+    def __init__(self, lines):
+        self._lines = lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def iter_lines(self):
+        return iter(self._lines)
+
+
+class _Files:
+    def __init__(self, payloads):
+        self._payloads = payloads
+        self.with_streaming_response = self
+
+    def content(self, file_id):
+        return _StreamingResponse(self._payloads[file_id])
+
+
+class _Batches:
+    @staticmethod
+    def retrieve(_batch_id):
+        return type("Batch", (), {"output_file_id": "out", "input_file_id": "in"})()
+
+
+request_body = {
+    "model": "gpt-5.5",
+    "messages": [
+        {"role": "system", "content": "Answer with exactly YES or NO."},
+        {"role": "user", "content": "is X a Y?"},
+    ],
+    "response_format": SCHEMA,
+    "max_tokens": 16,
+}
+output_line = json.dumps({
+    "custom_id": "cid_wire",
+    "response": {"body": {"choices": [{"message": {"content": "NO"}, "finish_reason": "stop"}],
+                          "usage": {"completion_tokens": 4}}},
+})
+input_line = json.dumps({"custom_id": "cid_wire", "body": request_body})
+fake_client = type("Client", (), {
+    "batches": _Batches(),
+    "files": _Files({"out": [output_line], "in": [input_line]}),
+})()
+added, error = callio.fetch_openai(fake_client, "batch_wire", "wire", "gpt-5.5", 10, 1)
+wire_row = c.execute(
+    "SELECT prompt,system,req_schema,req_max_tokens FROM call_io WHERE custom_id='cid_wire'"
+).fetchone()
+check("fetch_openai records one sampled request without error", added == 1 and error is None)
+check("fetch_openai keeps the system role and the question, dropping neither",
+      wire_row and wire_row[0] == "is X a Y?" and wire_row[1] == "Answer with exactly YES or NO.", str(wire_row))
+check("fetch_openai extracts the output contract", wire_row and json.loads(wire_row[2]) == SCHEMA, str(wire_row))
+check("fetch_openai extracts the request's max_tokens", wire_row and wire_row[3] == 16, str(wire_row))
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_callio_request_shape: {failures} failure(s)")
 sys.exit(1 if failures else 0)

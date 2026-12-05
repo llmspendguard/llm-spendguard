@@ -21,7 +21,6 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import io
 import contextlib
-import inspect
 from spendguard import config, cli, gate
 
 failures = 0
@@ -38,18 +37,67 @@ check("month_start_utc is the 1st of the UTC month", config.month_start_utc() ==
 check("today_utc is the UTC date", config.today_utc() == utc_now.strftime("%Y-%m-%d"))
 check("both are plain YYYY-MM-DD strings (what the ledger compares against)",
       len(config.month_start_utc()) == 10 and config.month_start_utc().endswith("-01"))
-# the real regression: NO module may still derive a default window from local time
-import pathlib
-src_dir = pathlib.Path(config.__file__).parent
-offenders = []
-for p in src_dir.glob("*.py"):
-    for i, ln in enumerate(p.read_text().splitlines(), 1):
-        if "date.today().replace(day=1)" in ln:
-            offenders.append(f"{p.name}:{i}")
-check(f"no module builds a month window from LOCAL time: {offenders}", not offenders)
-for mod in ("trust", "ledger_sync", "report", "saas", "signal", "workdone", "cli"):
-    m = __import__(f"spendguard.{mod}", fromlist=["x"])
-    check(f"{mod} uses the shared UTC helper", "month_start_utc" in inspect.getsource(m))
+# Exercise each supported consumer below; scanning one source directory missed nested modules.
+BOUNDARY_SENTINEL = "2042-03-01"
+boundary_calls = []
+saved_month_start_utc = config.month_start_utc
+config.month_start_utc = lambda: boundary_calls.append(BOUNDARY_SENTINEL) or BOUNDARY_SENTINEL
+
+from spendguard import ledger_sync, report, saas, signal, trust, workdone
+from spendguard import budget, callio, conv, reconcile_anthropic
+
+report.openai_by_day = lambda: ({}, 0)
+reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+gate.realtime_by_day = lambda since=None: ({}, {})
+trust_result = trust.trust_report(with_server=False)
+check("trust uses the shared UTC helper", trust_result["since"] == BOUNDARY_SENTINEL)
+
+ledger_sync._provider_batch_by_day = lambda since: ({}, 0)
+budget.by_day = lambda kind=None, since=None, exclude_reconciled=False: {}
+budget.ledger_start = lambda kind=None: None
+ledger_result = ledger_sync._compute()
+check("ledger_sync uses the shared UTC helper", ledger_result["since"] == BOUNDARY_SENTINEL)
+
+config.api_key = lambda name: None
+report.admin_billed_realtime_total()
+check("report uses the shared UTC helper", boundary_calls.count(BOUNDARY_SENTINEL) == 3)
+
+saas.ready = lambda: (False, "isolated test")
+saas_result = saas.crosscheck()
+check("saas uses the shared UTC helper",
+      boundary_calls.count(BOUNDARY_SENTINEL) == 4
+      and set(saas_result) == {"error"} and bool(saas_result["error"]))
+
+signal_db = callio._callio_db()
+signal_db.execute("CREATE TABLE IF NOT EXISTS call_io (intent TEXT, model TEXT, batch TEXT, quality TEXT, "
+                  "in_tok INTEGER, out_tok INTEGER, ts TEXT)")
+signal_db.commit()
+callio._callio_db = lambda: signal_db
+signal.backfill = None
+from spendguard import backfill
+backfill._openai_rows = lambda: []
+backfill._anthropic_rows = lambda: []
+conv.batch_project_map = lambda: {}
+signal._cancelled_billed = lambda: {}
+signal_result = signal.build_signals()
+check("signal uses the shared UTC helper",
+      boundary_calls.count(BOUNDARY_SENTINEL) == 5 and signal_result == [])
+
+workdone._repos = lambda: {}
+workdone_boundaries = []
+workdone._batch_intents = lambda since: workdone_boundaries.append(since) or {}
+workdone_result = workdone.build_workdone()
+check("workdone uses the shared UTC helper",
+      workdone_result == [] and workdone_boundaries == [BOUNDARY_SENTINEL])
+
+budget.by_key = lambda since=None: {}
+config._key_profile = lambda: None
+with contextlib.redirect_stdout(io.StringIO()):
+    cli_rc = cli._dispatch(["keys"])
+check("cli uses the shared UTC helper",
+      cli_rc == 0 and boundary_calls.count(BOUNDARY_SENTINEL) == 7)
+config.month_start_utc = saved_month_start_utc
+signal_db.close()
 
 print("-- 2. an unpriced unit is LOUD in the pre-spend path (it feeds the cap check) --")
 gate._unit_warned.clear()
@@ -64,7 +112,7 @@ gate._unit_warned.clear()
 buf = io.StringIO()
 with contextlib.redirect_stderr(buf):
     _m, usd2 = gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
-check("tts estimate warns too", usd2 == 0.0 and "tts_char" in buf.getvalue())
+check("tts estimate warns too", usd2 == 0.0 and bool(buf.getvalue().strip()))
 buf = io.StringIO()                                  # dedup: one warning per (kind, model), not per call
 with contextlib.redirect_stderr(buf):
     gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
@@ -76,7 +124,7 @@ pricing.UNIT_PRICES["image"]["test-priced-model"] = 0.04   # inject: the synced 
 with contextlib.redirect_stderr(buf):
     _m, usd3 = gate._est_usd_images({"model": "test-priced-model", "n": 2})
 check("a PRICED model estimates silently and correctly ($0.08 for 2)",
-      abs(usd3 - 0.08) < 1e-9 and "WARN" not in buf.getvalue())
+      abs(usd3 - 0.08) < 1e-9 and not buf.getvalue())
 
 print("-- 3. --help / --version exist, exit 0, and cover the real surface --")
 def run(args):

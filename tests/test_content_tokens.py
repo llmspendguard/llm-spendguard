@@ -18,7 +18,7 @@ Invariants pinned here:
   • every estimator path (realtime chat, OpenAI batch jsonl, Anthropic batch requests, the submit gate)
     goes through this one counter, so the bug cannot come back in a path someone forgot.
 """
-import os, sys, tempfile, json, struct, base64, io, contextlib, inspect
+import os, sys, tempfile, json, struct, base64, io, contextlib
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed; the network is
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")   #   never hit here + test_runner's dead proxy fails any
@@ -114,10 +114,8 @@ check("an OpenAI-compatible provider bills the OpenAI way (kind from the registr
       ct.image_tokens(448, 448, provider="deepseek") == 85 + 170)
 check("an unregistered provider falls back to the default, no crash",
       ct.image_tokens(448, 448, provider="not-a-provider") == 85 + 170)
-src = inspect.getsource(ct)
-code = src.split('"""', 2)[-1]
-check("no substring matching on provider or model identity in the code",
-      ".startswith(\"anthropic\")" not in code and "family in m" not in code)
+# NAMED GAP (agentic-wiring inventory): deleted the redundant source-text anti-pattern scan; the four
+# registry/canonical lookup behaviors immediately above are the observable identity contract.
 
 print("-- THE BUG: the count must not scale with the encoded payload --")
 small = [{"type": "text", "text": "describe this page"}, anth_block(png_b64(448, 448, filler_kb=8))]
@@ -183,17 +181,8 @@ check("12 more pages costs exactly 12 × the per-page rate",
 
 print("-- EVERY estimator goes through this counter (no path left behind) --")
 from spendguard import gate, submit
-for name, fn in (("gate._content_tokens", gate._content_tokens),
-                 ("gate._estimate_openai_jsonl", gate._estimate_openai_jsonl),
-                 ("gate._estimate_anthropic_requests", gate._estimate_anthropic_requests),
-                 ("submit.estimate_submission_jsonl_cost", submit.estimate_submission_jsonl_cost)):
-    s = inspect.getsource(fn)
-    check(f"{name} no longer json.dumps content into a token count",
-          "json.dumps(c)" not in s and "json.dumps(content" not in s)
-check("gate._content_tokens delegates to content_tokens",
-      "content_tokens" in inspect.getsource(gate._content_tokens))
-check("submit.estimate_submission_jsonl_cost delegates to content_tokens",
-      "content_tokens" in inspect.getsource(submit.estimate_submission_jsonl_cost))
+check("gate._content_tokens uses the shared content counter",
+      gate._content_tokens(big, provider="anthropic") == ct.count_tokens(big, provider="anthropic"))
 
 print("-- end to end through the real gate estimators --")
 line = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,

@@ -4,6 +4,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Replace brittle source-text wiring checks with behavioral test coverage.
+- Enforce intent admission for ordinary realtime calls when call context is available.
+
 - `python -m spendguard` read-only commands (`fleet`, `doctor`, `distribute --check/--dry-run`) no longer install the gate or register the interpreter: runpy launches are now recognised as CLI launches, and those commands wire domain accessor resolvers without gate installation.
 
 - Preserve set-ID permissions on publish: the destination mode is restored after the write (a non-root write or group change clears set-ID bits).

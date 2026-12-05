@@ -71,12 +71,25 @@ def test_countable_excludes_the_right_rows_on_spend_events():
 def test_spent_since_uses_the_one_definition():
     import ast
     import inspect
-    src = inspect.getsource(budget.spent_since)
+    from unittest.mock import patch
     # spent_since is repointed onto the money-of-record (spend_events): it delegates to spent_dec, which applies
     # the SINGLE countable filter SpendLedger._COUNTABLE. The one-definition invariant is preserved, relocated
     # from the countable_charges view to _COUNTABLE — still no hand-built marker/exclusion list in the reader.
+    delegation_calls = []
+
+    class CountableSpendLedgerProbe:
+        def spent_dec(self, *, since=None, where=None, deadline_s=None):
+            delegation_calls.append((since, where, deadline_s))
+            return "7.25"
+
+    probe_day = "2099-01-02"
+    probe_project = "countable-spend-probe"
+    probe_deadline = 3.0
+    with patch.object(budget, "_ledger", return_value=CountableSpendLedgerProbe()):
+        delegated_total = budget.spent_since(probe_day, project=probe_project, deadline_s=probe_deadline)
     check("spent_since delegates to spend_events' spent_dec (the one _COUNTABLE), not a hand-built list",
-          "spent_dec" in src and "_MARKER_MODELS" not in src)
+          delegated_total == 7.25
+          and delegation_calls == [(probe_day, {"project_primary": probe_project}, None)], str(delegation_calls))
     # And that ONE definition is defined exactly once — counted from the PARSED module (AST assignments to the
     # name), not a substring scan that reformatting or a comment could fool.
     from spendguard import ledger as _L

@@ -49,10 +49,44 @@ record_script_check(fails, "line names the source + says verify-vs-provider",
    all("ANOMALY" in ln and "provider totals" in ln for ln in out))
 
 # ── wiring guard: the daily report actually runs the check ──
-import inspect
-from spendguard import report
-src = inspect.getsource(report.generate_report)
-record_script_check(fails, "report.generate_report wired through anomaly.lines", "anomaly" in src and "anomaly check could not run" in src)
+import contextlib
+import datetime
+import io
+from types import SimpleNamespace
+from unittest.mock import patch
+from spendguard import budget, calibrate, gate, learn, ledger_sync, realized, report, review
+
+_today = datetime.datetime.now(datetime.timezone.utc).date()
+_report_history = {(_today - datetime.timedelta(days=offset)).isoformat(): 10.0 for offset in range(1, 9)}
+_report_history[_today.isoformat()] = 100.0
+report._fetch_sources_concurrently = lambda month_start: (_report_history, 0, {}, {}, {}, None)
+gate.realtime_by_day = lambda since=None: ({}, {})
+ledger_sync._compute = lambda since=None: {"leak": 0.0}
+ledger_sync.leak_line = lambda since=None: ""
+budget.meta_spent_since = lambda since: 0.0
+realized.sync_to_guarded = lambda: {"synced_usd": 0.0, "intents": 0}
+review.auto_fresh = lambda: {"ran": False}
+calibrate.pair = lambda: {"paired": 0}
+calibrate.push_shared = lambda: {"accepted": 0}
+calibrate.fetch_shared = lambda: {"cells": 0}
+learn.insights = lambda min_conf=0.7: []
+_report_out = io.StringIO()
+with patch.object(anomaly, "lines", wraps=anomaly.lines) as _anomaly_lines_spy:
+    with contextlib.redirect_stdout(_report_out):
+        _report_rc = report.generate_report(SimpleNamespace(alert_threshold=None))
+record_script_check(fails, "report.generate_report emits anomaly lines for anomalous data",
+   _report_rc == 0 and _anomaly_lines_spy.call_count == 1
+   and "ANOMALY" in _report_out.getvalue())
+_real_anomaly_lines = anomaly.lines
+anomaly.lines = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("anomaly unavailable"))
+try:
+    _fallback_out = io.StringIO()
+    with contextlib.redirect_stdout(_fallback_out):
+        _fallback_rc = report.generate_report(SimpleNamespace(alert_threshold=None))
+finally:
+    anomaly.lines = _real_anomaly_lines
+record_script_check(fails, "report.generate_report degrades explicitly when anomaly checking fails",
+   _fallback_rc == 0 and "anomaly check could not run" in _fallback_out.getvalue())
 
 print(("[OK]" if not fails else "[FAIL]") + " anomaly: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

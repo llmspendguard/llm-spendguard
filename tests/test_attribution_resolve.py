@@ -58,14 +58,26 @@ def test_resolve_unmatched_is_none_not_misattributed(monkeypatch):
     assert r["source"] == "none" and r["org"] == "" and r["evidenced"] is False
 
 
-def test_guard_reconstruction_feeders_use_resolve_not_session_classification():
+def test_guard_reconstruction_feeders_use_resolve_not_session_classification(monkeypatch):
     """GUARD (anti-amnesia): the realtime/remote/GPU feeders must attribute via the unified resolve(), NEVER the coarse
     session_classification — the exact bug that mis-attributed lmm -> llm-spendguard. resolve() may use it as a
     last-resort fallback inside conv.py; the spend feeders in resources.py may not call it directly."""
-    from spendguard import resources
-    src = open(resources.__file__).read()
-    assert "session_classification(" not in src, \
-        "a reconstruction feeder calls session_classification() directly — route attribution through conv.resolve()"
+    from spendguard import adapters, config, expected_output, pricing, resources
+    resolved = []
+    monkeypatch.setattr(resources, "_gpu_session_excerpts", lambda max_sessions=None: [("session", "evidence")])
+    monkeypatch.setattr(resources, "_gpu_project_hints", lambda: {})
+    monkeypatch.setattr(config, "advisor_judge_model", lambda: "provider:model")
+    monkeypatch.setattr(expected_output, "expect", lambda model, sig=None: (64, "measured"))
+    monkeypatch.setattr(pricing, "realtime_cost", lambda model, in_tokens, out_tokens: 0.01)
+    monkeypatch.setattr(adapters, "call", lambda *args, **kwargs: {
+        "text": '{"instances":[{"id":"123456","confidence":90,"label":"work"}]}'})
+    monkeypatch.setattr(conv, "resolve", lambda evidence: resolved.append(evidence) or {
+        "org": "org", "team": "team", "project": "project"})
+    monkeypatch.setattr(conv, "session_classification", lambda sid: (_ for _ in ()).throw(
+        AssertionError("resources called the coarse session classifier")))
+    result = resources.discover_agentic(run=True)
+    assert resolved == [{"conv_id": "session", "label": "work"}]
+    assert result["instances"][0]["project"] == "project"
 
 
 def test_resolve_cwd_prior_maps_repo_to_org_not_untagged(monkeypatch):

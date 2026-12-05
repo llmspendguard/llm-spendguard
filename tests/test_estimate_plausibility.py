@@ -23,8 +23,9 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-plaus-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import io, contextlib, json, pathlib
-from spendguard import gate, budget, pricing, receipt, config
+import io, contextlib, json, pathlib, datetime
+from unittest.mock import patch
+from spendguard import gate, budget, pricing, receipt, config, sync
 
 from functools import partial
 from _script_checks import record_script_check
@@ -35,19 +36,15 @@ check = partial(record_script_check, failures, coerce_condition=True, record_bef
 # The rail reads limits from the synced price cache; seed one so the test never depends on a network fetch.
 MODEL, LIMIT = "test-model-1m", 1_000_000
 pathlib.Path(config.HOME).mkdir(parents=True, exist_ok=True)
-pathlib.Path(config.HOME, "litellm_prices.json").write_text(json.dumps(
-    {"models": {}, "providers": {}, "unit_models": {},
-     "context": {MODEL: {"max_input_tokens": LIMIT, "max_output_tokens": 128_000}}}))
+_upstream = {MODEL: {"max_input_tokens": LIMIT}}
+with patch.object(sync.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(_upstream).encode())), \
+     patch.object(sync, "_validate", return_value=(True, [])):
+    sync.sync()
 pricing.CONTEXT_LIMITS = pricing._load_context()
 
 print("-- the limits ride along with the prices (same upstream file), and are read back --")
-check("max_input_tokens resolves from the synced cache", pricing.max_input_tokens(MODEL) == LIMIT)
+check("synced cache preserves context fields for max_input_tokens", pricing.max_input_tokens(MODEL) == LIMIT)
 check("an unknown model returns None, not a default", pricing.max_input_tokens("no-such-model") is None)
-from spendguard import sync
-import inspect
-check("sync passes the context fields through to the cache",
-      "max_input_tokens" in inspect.getsource(sync) and '"context"' in inspect.getsource(sync))
-
 print("-- the rail, on the REAL numbers from the corrupted row --")
 bad, facts = gate._implausible_estimate(MODEL, 48_110_544, 10)       # 4.8M per request vs a 1M window
 check("fires on 48,110,544 over 10 requests", bad is True)
@@ -123,25 +120,43 @@ check("listing is READ-ONLY — it reports, it does not tag anything",
 print("-- EVERY cost aggregator excludes quarantine (the exclusion must not depend on remembering) --")
 # The first pass fixed spent_since and by_provider_day and MISSED by_day (the leak check) and by_dims (the
 # SaaS push payload) — so the leak view still counted the invented $54.51, and the org dashboard would have
-# received it. One reader that forgets is the whole bug back. This scans the module instead of trusting a list.
-import re as _re
-bsrc = pathlib.Path(inspect.getfile(budget)).read_text()
-_fns = _re.split(r"\ndef ", bsrc)
-missing = []
-for blk in _fns:
-    name = blk.split("(")[0].strip()
-    if "SUM(cost)" not in blk or "FROM charges" not in blk:
+# received it. One reader that forgets is the whole bug back, so exercise every public cost aggregation shape.
+_aggregator_cases = (
+    (budget.by_provider_day, {"kind": "batch"}),
+    (budget.gate_by_project_day, {"kind": "batch"}),
+    (budget.gate_batch_cells, {}),
+    (budget.by_key, {}),
+    (budget.by_dims, {}),
+    (budget.by_day, {"kind": "batch"}),
+)
+_leaking_aggregators = []
+_aggregator_gaps = []
+for _f, _kw in _aggregator_cases:
+    try:
+        _pending_values = [_f(**_kw)]
+    except Exception as _e:
+        _aggregator_gaps.append(f"{_f.__name__}: {_e!r}")
         continue
-    if name in ("quarantined_since", "suspect_batches", "meta_spent_since"):
-        continue                      # these are ABOUT quarantined/meta rows, or scoped to kind='meta'
-    if "QUARANTINE_CONV" not in blk:
-        missing.append(name)
-check("no cost aggregator sums charges without excluding quarantine", not missing, f"missing in: {missing}")
+    while _pending_values:
+        _value = _pending_values.pop()
+        if isinstance(_value, dict):
+            _pending_values.extend(_value.values())
+        elif isinstance(_value, (list, tuple, set)):
+            _pending_values.extend(_value)
+        else:
+            try:
+                _is_quarantined_amount = round(_value, 2) == 54.51
+            except (TypeError, ValueError):
+                _is_quarantined_amount = False
+            if _is_quarantined_amount:
+                _leaking_aggregators.append(_f.__name__)
+                break
+check("no cost aggregator includes the quarantined $54.51",
+      not _leaking_aggregators and not _aggregator_gaps,
+      f"leaked: {_leaking_aggregators}; gaps: {_aggregator_gaps}")
 
 print("-- and the aggregators still RUN (a placeholder/arg mismatch is a silent SQL error) --")
-for _f, _kw in ((budget.by_provider_day, {"kind": "batch"}), (budget.gate_by_project_day, {"kind": "batch"}),
-                (budget.gate_batch_cells, {}), (budget.by_key, {}), (budget.by_dims, {}),
-                (budget.by_day, {"kind": "batch"})):
+for _f, _kw in _aggregator_cases:
     try:
         _f(**_kw)
         ok = True
@@ -153,17 +168,27 @@ print("-- the leak check alarms in BOTH directions (it only ever watched one) --
 # A ledger that alarms on missing money but never on invented money reports a clean bill while claiming 2×
 # what the provider billed. That is precisely how the impossible $54.51 went unnoticed for three days.
 from spendguard import ledger_sync
-csrc = inspect.getsource(ledger_sync)
-check("_compute measures overhang, not just leak", "overhang" in inspect.getsource(ledger_sync._compute))
-check("the same materiality applies both ways (no softer bar for over-counting)",
-      "material = max(2.0, 0.03 * post_p)" in csrc)
-lr = inspect.getsource(ledger_sync._render_leak_line)
-check("the one-line status can report over-coverage", "ABOVE provider" in lr)
+_orig_provider_days = ledger_sync._provider_batch_by_day
+_orig_by_day = budget.by_day
+_orig_ledger_start = budget.ledger_start
+ledger_sync._provider_batch_by_day = lambda since: ({DAY: 100.0}, 0)
+budget.by_day = lambda kind=None, since=None, exclude_reconciled=False: (
+    {DAY: 150.0} if kind == "batch" else {})
+budget.ledger_start = lambda kind=None: DAY
+try:
+    computed_over = ledger_sync._compute(DAY)
+finally:
+    ledger_sync._provider_batch_by_day = _orig_provider_days
+    budget.by_day = _orig_by_day
+    budget.ledger_start = _orig_ledger_start
+check("_compute measures overhang, not just leak",
+      computed_over["overhang"] == 50.0 and computed_over["leak"] == 0.0)
 # and it is arithmetic, not opinion: overhang = accounted − provider, floored at zero
 over = ledger_sync._compute.__doc__ is not None
 c_over = {"post_p": 100.0, "post_l": 150.0, "leak": 0.0, "overhang": 50.0, "coverage": 150.0,
           "capture_rate": 100.0, "cutoff": "2026-08-01", "pre_ledger": 0.0}
 line = ledger_sync._render_leak_line(c_over)
+check("the one-line status can report over-coverage", "ABOVE provider" in line)
 check("a 150%-accounted ledger does NOT read as '✓ no material leak'", "✓" not in line, line)
 check("…it names the amount above provider truth", "$50.00" in line, line)
 c_ok = dict(c_over, post_l=100.0, overhang=0.0, coverage=100.0)
@@ -171,22 +196,75 @@ check("a matching ledger still reads clean", "✓" in ledger_sync._render_leak_l
 
 print("-- realtime is cross-checked WITHOUT an admin key (real use must never need one) --")
 from spendguard import ledger_sync as _ls
-_lsrc = inspect.getsource(_ls.realtime_check)
-check("the comparator is the gate's OWN log, not a provider admin API",
-      "RT_LOG" in _lsrc and "admin" not in _lsrc.lower().replace("no admin", "").replace("admin key", ""))
-check("it measures BOTH directions", "over" in _lsrc and "under" in _lsrc)
-c = _ls.realtime_check(100.0, since="2000-01-01")
+from spendguard import workdone as _workdone
+_prior_day = (datetime.date.fromisoformat(DAY) - datetime.timedelta(days=1)).isoformat()
+pathlib.Path(config.RT_LOG).write_text(
+    json.dumps({"day": _prior_day, "cost": 50.0}) + "\n"
+    + json.dumps({"day": DAY, "cost": 100.0}) + "\n")
+c = _ls.realtime_check(125.0, since=DAY)
+check("the comparator is the gate's OWN log and needs no provider admin key",
+      c["log"] == 100.0 and c["over"] == 25.0)
 check("a ledger above its own log reports the overhang",
-      c["log"] is None or c["over"] >= 0)
-c2 = {"recorded": 10.0, "log": 100.0}
+      c["over"] == 25.0 and c["under"] == 0.0)
+c_under = _ls.realtime_check(75.0, since=DAY)
+check("it measures BOTH directions", c_under["under"] == 25.0 and c_under["over"] == 0.0)
+# NAMED-GAP DELETION (agentic_wiring_inventory.md): docstring text was redundant with this window check.
+c2 = _ls.realtime_check(100.0, since=DAY)
 check("windows must match — a month of ledger vs an all-time log is the wolf-crying bug",
-      "MUST match" in inspect.getdoc(_ls.realtime_check) or "same window" in _lsrc)
+      c2["log"] == 100.0 and c2["over"] == 0.0 and c2["under"] == 0.0
+      and c2["excluded_log_rows"]["out_of_window"] == 1)
 
 print("-- a day whose number is a spread ARTIFACT is not labelled as a finding --")
-_dsrc = inspect.getsource(_ls.sync)
-check("days carrying backfill are named not-comparable", "backfill spread across days" in _dsrc)
+_orig_provider_days = _ls._provider_batch_by_day
+_orig_by_day = budget.by_day
+_orig_ledger_start = budget.ledger_start
+_orig_rollup_workdone = _workdone.rollup_workdone
+_workdone.rollup_workdone = lambda since=None, by=None: []
+_ls._provider_batch_by_day = lambda since: ({"2026-08-01": 100.0, "2026-08-02": 100.0,
+                                              "2026-08-03": 100.0}, 0)
+def _status_days(kind=None, since=None, exclude_reconciled=False):
+    if kind != "batch":
+        return {}
+    if exclude_reconciled:
+        return {"2026-08-01": 100.0, "2026-08-02": 50.0, "2026-08-03": 120.0}
+    return {"2026-08-01": 120.0, "2026-08-02": 50.0, "2026-08-03": 120.0}
+budget.by_day = _status_days
+budget.ledger_start = lambda kind=None: "2026-08-01"
+try:
+    status_output = io.StringIO()
+    with contextlib.redirect_stdout(status_output):
+        _ls.sync("2026-08-01")
+finally:
+    _ls._provider_batch_by_day = _orig_provider_days
+    budget.by_day = _orig_by_day
+    budget.ledger_start = _orig_ledger_start
+status_text = status_output.getvalue()
+check("days carrying backfill are named not-comparable", "backfill spread across days" in status_text)
 check("…and only stand-alone days get an over/under verdict",
-      '"under-covered"' in _dsrc and '"over-covered"' in _dsrc and "spread = " in _dsrc)
+      "under-covered" in status_text and "over-covered" in status_text)
+
+def _materiality_output(accounted):
+    original_provider = _ls._provider_batch_by_day
+    original_by_day = budget.by_day
+    original_start = budget.ledger_start
+    _ls._provider_batch_by_day = lambda since: ({DAY: 100.0}, 0)
+    budget.by_day = lambda kind=None, since=None, exclude_reconciled=False: (
+        {DAY: accounted} if kind == "batch" else {})
+    budget.ledger_start = lambda kind=None: DAY
+    try:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            _ls.sync(DAY)
+        return output.getvalue()
+    finally:
+        _ls._provider_batch_by_day = original_provider
+        budget.by_day = original_by_day
+        budget.ledger_start = original_start
+
+check("the same materiality applies both ways (no softer bar for over-counting)",
+      "⚠ OVER-COVERED" not in _materiality_output(103.0)
+      and "⚠ OVER-COVERED" in _materiality_output(103.01))
+_workdone.rollup_workdone = _orig_rollup_workdone
 print("-- EMBEDDINGS: a batch bills the SUM but the window bounds each ITEM (the batched-embedding bug) --")
 # WHAT WENT WRONG: client.embeddings.create(model=…, input=[…1000 strings…]) bills the SUM of the list, but
 # every embeddings model's context window (8,191) applies PER ITEM. The rail computed per_req = sum/1_request,

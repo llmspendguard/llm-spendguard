@@ -8,6 +8,7 @@ being measured. Offline: adapters.deadline_for is stubbed; build_payload only re
 import os
 import sys
 import tempfile
+from unittest.mock import mock_open, patch
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="spendguard-paneldl-"))
@@ -50,6 +51,20 @@ try:
     ck("the advisor is asked with the real payload size (in_chars), not a guess",
        all(c[2] == len(payload) for c in _calls))
 
+    from spendguard import lane_balance
+    delegated = []
+    def _fake_bulk_delegate(tasks, intent, **kwargs):
+        delegated.append((tasks, intent, kwargs))
+        return [{"model": task["model"], "text": "review"} for task in tasks]
+
+    with patch.object(PR, "build_payload", return_value=payload), \
+            patch.object(lane_balance, "bulk_delegate", side_effect=_fake_bulk_delegate), \
+            patch.object(PR.os, "makedirs"), patch("builtins.open", mock_open()):
+        panel_run = PR.run_panel(
+            models=["anthropic:claude-opus-4-8", "moonshot:kimi-k3", "zai:glm-5.3"])
+    ck("run_panel forwards the measured slowest-model deadline to the batch",
+       panel_run["deadline_s"] == 1800.0 and delegated[0][2]["deadline_s"] == 1800.0)
+
     # a model the advisor can't measure (unknown) must fall back to the NAMED default, never a silent 0/None
     _calls.clear()
     secs_unknown, basis_unknown = PR.resolve_panel_deadline(["no:such-model"], payload)
@@ -67,15 +82,6 @@ try:
     os.environ.pop("SPENDGUARD_CONFORMANCE_DEADLINE_S", None)
 finally:
     adapters.deadline_for = _real
-
-# ── anti-amnesia: the exact hardcode that caused the incident cannot return ──
-print("-- no hardcoded deadline (the regression) --")
-_src = open(os.path.join(os.path.dirname(__file__), "..", "scripts", "integration", "conformance",
-                         "panel_review.py")).read()
-ck("run_panel no longer hardcodes deadline_s=180", "deadline_s=180" not in _src.replace(" ", ""))
-ck("the batch deadline is passed through the resolved variable, not a literal",
-   "deadline_s=deadline_s" in _src.replace(" ", ""))
-ck("the sizing goes through the single measured home (adapters.deadline_for)", "adapters.deadline_for" in _src)
 
 print(f"\n{'[FAIL]' if _fails else 'OK'} test_panel_deadline_measured: {len(_fails)} failure(s)")
 sys.exit(1 if _fails else 0)

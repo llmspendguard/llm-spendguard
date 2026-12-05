@@ -10,6 +10,7 @@
 Offline: calibrate is stubbed; no network, no model calls.
 """
 import os, sys, tempfile
+from unittest.mock import patch
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-estsig-")
@@ -74,12 +75,43 @@ check("falls back to the ceiling, SAYING it's a ceiling", "$16.20" in line2 and 
 check("no invented 'likely' number when nothing is learned", "likely" not in line2)
 
 print("-- the CAP compares the REALISTIC estimate; the ceiling is enforced by a SEPARATE worst-case guard --")
-import inspect
-src = inspect.getsource(gate._decide)
-check("cap comparison uses est['cost'] (the realistic estimate, not the ceiling)", 'if est["cost"] <= cap' in src)
-_doc = gate._decide.__doc__ or ""
-check("the docstring says the cap compares the REALISTIC estimate, not the ceiling", "REALISTIC" in _doc)
-check("…and names the SEPARATE worst-case guard that enforces the ceiling", "_worst_case_check" in _doc)
+_orig_cap = gate._cap
+_orig_calibrate = gate._calibrate_est
+_orig_log = gate._log
+_orig_receipt = gate._submit_receipt
+_decisions = []
+gate._cap = lambda: 1.0
+gate._calibrate_est = lambda est: None
+gate._log = lambda row: _decisions.append(row)
+gate._submit_receipt = lambda est: None
+try:
+    under_realistic_cap = dict(EST, cost=0.60, worst_case_cost=16.20)
+    gate._decide(under_realistic_cap)
+    realistic_allowed = bool(_decisions and _decisions[-1].get("decision") == "under_cap")
+except gate.SpendGateRefused:
+    realistic_allowed = False
+finally:
+    gate._cap = _orig_cap
+    gate._calibrate_est = _orig_calibrate
+    gate._log = _orig_log
+    gate._submit_receipt = _orig_receipt
+check("cap comparison uses est['cost'] (the realistic estimate, not the ceiling)", realistic_allowed)
+with patch.object(gate, "_meta_gate", return_value=False), \
+        patch.object(gate, "_batch1_check"), patch.object(gate, "_bulkgate_check"), \
+        patch.object(gate, "_budget_check"), patch.object(gate, "_decide"), \
+        patch.object(gate, "_allow", return_value=False), \
+        patch.object(gate, "_worst_case_cap", return_value=1.0), \
+        patch.object(gate, "_log") as worst_case_log:
+    try:
+        gate._decide_and_account(under_realistic_cap)
+    except gate.SpendGateRefused:
+        worst_case_refused = True
+    else:
+        worst_case_refused = False
+check("separate worst-case guard refuses an over-ceiling batch", worst_case_refused)
+check("the refusal records the worst-case decision",
+      worst_case_log.call_args is not None and
+      worst_case_log.call_args.args[0]["decision"] == "refused_worst_case")
 
 print("-- key-missing errors name keys.env (the file init CREATES), never the legacy .env --")
 import spendguard.reconcile_openai as ro, spendguard.reconcile_anthropic as ra

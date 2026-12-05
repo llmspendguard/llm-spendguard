@@ -18,7 +18,7 @@ os.environ["SPENDGUARD_LANE_BACKOFF_S"] = "0.001"
 os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"] = "0.12"
 os.environ["SPENDGUARD_LANE_QUEUE_POLL_S"] = "0.002"
 
-from spendguard import adapters, calls, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
+from spendguard import adapters, bulkgate, calls, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
 
 CHAOS_RECOVERY_POLICY = {"SPENDGUARD_AVOID_CLAUDE_LANE": "off"}
 CHAOS_RECOVERY_AUTH_STATUS = {"authed": True}
@@ -97,6 +97,7 @@ def run_lane_chaos_contract():
                 patch.object(adapters, "call", side_effect=lambda m, p, **kw: adapters._call_once(
                     m, p, max_tokens=32, no_metered_fallback=True)), \
                 patch.object(adapters.config, "api_key", return_value=None), \
+                patch.object(bulkgate, "check_realtime", return_value=None), \
                 patch.object(gate, "_rt_precheck", side_effect=observe_recovery_door):
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
                 results = list(pool.map(invoke_fault_caller, range(12)))

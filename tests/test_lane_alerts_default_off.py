@@ -59,10 +59,18 @@ finally:
     config._cfg_get = _orig
 
 print("-- the OPERATOR's durable lane-health surface is a DIFFERENT layer, not gated by this consumer flag --")
-import inspect   # noqa: E402
-_src = inspect.getsource(adapters._surface_lane_auth) + inspect.getsource(adapters._surface_lane_down)
-record_script_check(fails, "the surfacers still point the OPERATOR at note_lane_* / doctor (recorded regardless of the consumer flag)",
-   "note_lane_auth_down" in _src and ("doctor" in _src or "note_lane_down" in _src))
+from spendguard import reliability   # noqa: E402
+_noted = []
+_orig_note = reliability.note_lane_auth_down
+reliability.note_lane_auth_down = lambda lane, command: _noted.append((lane, command))
+try:
+    _flag[0] = "off"
+    _silent = _stderr_of(lambda: adapters._surface_confirmed_lane_logout(
+        "codex", {"authed": False, "cmd": "codex login"}))
+finally:
+    reliability.note_lane_auth_down = _orig_note
+record_script_check(fails, "confirmed logout stays silent with alerts off", _silent == "")
+record_script_check(fails, "confirmed logout is recorded for operator", _noted == [("codex", "codex login")])
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_lane_alerts_default_off: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

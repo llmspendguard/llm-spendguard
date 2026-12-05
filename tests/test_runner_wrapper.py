@@ -13,8 +13,11 @@ Offline: no network, no model calls; the child is a plain python -c.
 """
 import os, subprocess, sys, tempfile
 import atexit
+import contextlib
+import io
 import shutil
 import venv
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -37,15 +40,10 @@ boot = os.path.join(d, "sitecustomize.py")
 src = open(boot).read()
 check("bootstrap file written under SPENDGUARD_HOME (not site-packages)",
       os.path.isfile(boot) and os.environ["SPENDGUARD_HOME"] in boot)
-check("it installs the gate", "spendguard.install()" in src)
-check("it is fail-OPEN (a broken gate never stops the job)", "except Exception" in src)
-check("it chains to a host sitecustomize instead of shadowing it", "_host_sitecustomize" in src)
-check("no network/download anywhere in the bootstrap",
-      not any(w in src for w in ("urllib", "requests", "http", "curl", "pip install")))
 check("regenerating is idempotent", runner.bootstrap_dir() == d and open(boot).read() == src)
 open(boot, "w").write("# tampered\n")
 runner.bootstrap_dir()
-check("a tampered bootstrap is restored from source on next run", "spendguard.install()" in open(boot).read())
+check("a tampered bootstrap is restored from source on next run", open(boot).read() == src)
 
 print("-- env scoping: PYTHONPATH prepend, nothing global --")
 e = runner.child_env({"PATH": "/usr/bin", "PYTHONPATH": "/existing/path"})
@@ -77,6 +75,25 @@ wrapped = subprocess.run([_wrapper_python, "-c", PROBE], capture_output=True, te
 check("with the wrapper the gate is armed before user code", wrapped.stdout.strip() == "ARMED")
 check("the wrapper adds no stderr noise on a clean run", wrapped.stderr.strip() == "")
 
+broken_gate = tempfile.mkdtemp(prefix="broken-gate-")
+open(os.path.join(broken_gate, "spendguard.py"), "w").write("raise RuntimeError('broken gate')\n")
+fail_open_env = dict(_wrapper_probe_env)
+fail_open_env["PYTHONPATH"] = runner.bootstrap_dir() + os.pathsep + broken_gate
+fail_open = subprocess.run([_wrapper_python, "-c", "print('HOST-RAN')"], capture_output=True, text=True,
+                           env=fail_open_env)
+check("it is fail-OPEN (a broken gate never stops the job)",
+      fail_open.returncode == 0 and "HOST-RAN" in fail_open.stdout)
+
+network_attempts = []
+def _record_network(*args, **kwargs):
+    network_attempts.append((args, kwargs))
+    raise AssertionError("bootstrap attempted network access")
+
+with patch("socket.socket.connect", _record_network), patch("socket.create_connection", _record_network), \
+        patch("urllib.request.urlopen", _record_network):
+    exec(compile(open(boot).read(), boot, "exec"), {"__file__": boot, "__name__": "sitecustomize_probe"})
+check("no network/download occurs while executing the bootstrap", not network_attempts)
+
 print("-- the child's own sitecustomize still runs (we chain, never shadow) --")
 host = tempfile.mkdtemp(prefix="host-site-")
 open(os.path.join(host, "sitecustomize.py"), "w").write("print('HOST-SITECUSTOMIZE-RAN')\n")
@@ -95,16 +112,9 @@ check("missing binary → 127 (shell convention), not a traceback",
 
 print("-- the CLI exposes it, and a missing prerequisite is ONE clean line (not a traceback) --")
 from spendguard import cli
-import inspect
 from _script_checks import cli_dispatch_preserves_owner_call
 check("`spendguard run` is dispatched",
       cli_dispatch_preserves_owner_call("run", "spendguard.runner:main", "rest"))
-check("main() wraps dispatch and catches RuntimeError (the KeyMissing base)",
-      "except RuntimeError" in inspect.getsource(cli.main) and "_dispatch" in inspect.getsource(cli.main))
-check("main() survives a broken pipe (`spendguard report | head`)",
-      "BrokenPipeError" in inspect.getsource(cli.main))
-
-
 def _boom(argv=None):
     raise RuntimeError("OPENAI_API_KEY not found (set it in the environment, or add it to /x/keys.env)")
 
@@ -117,8 +127,14 @@ finally:
     cli._dispatch = _real
 check("a missing key exits 1 cleanly rather than raising", rc == 1)
 
+cli._dispatch = lambda argv=None: (_ for _ in ()).throw(BrokenPipeError())
+try:
+    rc = cli.main(["report"])
+finally:
+    cli._dispatch = _real
+check("main() survives a broken pipe (`spendguard report | head`)", rc == 0)
+
 print("-- a missing command names the one this host DOES have (macOS has no bare `python`) --")
-import io, contextlib
 from spendguard import runner as _rn
 buf = io.StringIO()
 with contextlib.redirect_stderr(buf):
@@ -128,8 +144,12 @@ check("exits 127 (the shell's own 'not found' code), never 0", rc == 127)
 if not shutil.which("python"):
     check("it suggests python3 rather than dead-ending", "python3" in err and "try:" in err)
     check("the suggestion carries the user's own args through", "job.py" in err)
+with patch.object(_rn.os, "execvpe", side_effect=OSError("probe stop")) as exec_probe, \
+        contextlib.redirect_stderr(io.StringIO()):
+    exec_rc = _rn.main(["requested-binary", "job.py"])
 check("but it NEVER substitutes a binary the user didn't name (suggestion only)",
-      "execvpe(argv[0]" in inspect.getsource(_rn.main))
+      exec_rc == 126 and exec_probe.call_args.args[:2] ==
+      ("requested-binary", ["requested-binary", "job.py"]))
 check("a genuinely unknown command gets no invented suggestion",
       _rn._near_miss("zzz-not-a-real-command") is None)
 

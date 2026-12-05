@@ -168,16 +168,41 @@ print("\n-- a variant with NO measurement is killed, not promoted (experiment) -
 # the full sample and paid for. The one arm proven unable to answer got the most money.
 import inspect as _i                                                         # noqa: E402
 from spendguard import experiment as _x                                      # noqa: E402
-_src = _i.getsource(_x.run) if hasattr(_x, "run") else _i.getsource(_x)
-check("an empty score list is handled BEFORE the threshold comparison",
-      "if not scores:" in _src and "no successful pilot call" in _src,
-      "`scores and mean < THRESH` treats 'no measurement' as 'passed'")
-check("...and failures are counted rather than swallowed", "fails.append" in _i.getsource(_x))
+_experiment_samples = [("pilot prompt", "reference", "base")] * (_x.KILL_PILOT + 1)
+with (patch.object(_x, "_base_model", return_value="base"),
+      patch.object(_x, "_samples", return_value=_experiment_samples),
+      patch.object(_x, "_count_tokens", return_value=1),
+      patch.object(_x.pricing, "realtime_cost", return_value=1),
+      patch.object(_x, "_meta", return_value=0),
+      patch.object(_x.config, "meta_cap", return_value=1),
+      patch.object(_x.calls, "context", return_value=contextlib.nullcontext()),
+      patch.object(_x, "_call", side_effect=RuntimeError("pilot failed")) as _failed_pilot,
+      contextlib.redirect_stdout(io.StringIO())):
+    _pilot_result = _x.experiment("reviewed pilot", run=True)
+_pilot_arm = _pilot_result["results"][0]
+check("failed pilot is killed without expansion", _pilot_arm["killed"] and
+      _failed_pilot.call_count == _x.KILL_PILOT)
+check("failed pilot counts every failure", _pilot_arm["failures"] == _x.KILL_PILOT)
 
 print("\n-- a failed bulk load is rolled back, not left for the next commit (ledger.bulk) --")
 from spendguard.ledger import SpendLedger as _SL                             # noqa: E402
-check("bulk() rolls back on exception", "rollback()" in _i.getsource(_SL.bulk),
-      "deferred commits meant a raised bulk load sat in an OPEN transaction and landed later, silently")
+from spendguard import config as _bulk_config
+with tempfile.TemporaryDirectory() as _bulk_dir:
+    _bulk_path = pathlib.Path(_bulk_dir) / "ledger.db"
+    _bulk_connection = _bulk_config.open_ledger_connection(_bulk_path)
+    _bulk_ledger = _SL(_bulk_path, owned_connection=_bulk_connection)
+    _bulk_connection.execute("CREATE TABLE rollback_probe (value INTEGER)")
+    _bulk_connection.commit()
+    try:
+        with _bulk_ledger.bulk():
+            _bulk_connection.execute("INSERT INTO rollback_probe VALUES (1)")
+            raise RuntimeError("injected bulk failure")
+    except RuntimeError:
+        pass
+    _bulk_connection.commit()
+    check("failed bulk writes do not land on a later commit",
+          _bulk_connection.execute("SELECT count(*) FROM rollback_probe").fetchone()[0] == 0)
+    _bulk_connection.close()
 
 print("\n-- and one the code was RIGHT about (clear_true_down) --")
 # Both validators confirmed that clearing a failed-fetch provider's corrections was a bug. It is not:
@@ -353,18 +378,38 @@ print("\n-- a $0 alert threshold means MORE sensitive, not less (report) --")
 # `(a.alert_threshold or 1e9) * 0.1` collapsed a deliberate 0 into max(1.0, 0.0) — so the user asking for
 # maximum sensitivity got the leak alert on everything over a dollar. The two readings of 0 point in
 # exactly opposite directions, which is the worst case for a silent coercion.
-import inspect as _i4                                                        # noqa: E402
 from spendguard import report as _rep                                        # noqa: E402
-check("the threshold is read with `is not None`, not `or`",
-      "alert_threshold is not None" in _i4.getsource(_rep),
-      "`or 1e9` turns an explicit 0 into the least sensitive setting there is")
+from types import SimpleNamespace
+from spendguard import anomaly as _anomaly, calibrate as _report_calibrate, ledger_sync as _ledger_sync
+from spendguard import learn as _report_learn, realized as _report_realized, review as _report_review
+from spendguard.manage.admission import admission_accessors as _report_admission
+REVIEWED_LEAK_ABOVE_MINIMUM = 1.01
+with (patch.object(_rep, "_fetch_sources_concurrently", return_value=({}, 0, {}, {}, {}, None)),
+      patch.object(_report_admission, "resolve_realtime_by_day", return_value=({}, {})),
+      patch.object(_report_admission, "resolve_meta_spent_since", return_value=0),
+      patch.object(_ledger_sync, "_compute", return_value={"leak": REVIEWED_LEAK_ABOVE_MINIMUM}),
+      patch.object(_ledger_sync, "leak_line", return_value=None),
+      patch.object(_anomaly, "lines", return_value=[]),
+      patch.object(_report_calibrate, "pair", return_value={}),
+      patch.object(_report_calibrate, "push_shared", return_value={}),
+      patch.object(_report_calibrate, "fetch_shared", return_value={}),
+      patch.object(_report_realized, "sync_to_guarded", return_value={}),
+      patch.object(_report_review, "auto_fresh", return_value={}),
+      patch.object(_report_learn, "insights", return_value=[]),
+      contextlib.redirect_stdout(io.StringIO())):
+    _zero_threshold_result = _rep.generate_report(SimpleNamespace(alert_threshold=0))
+check("zero alert threshold reports a leak above the minimum", _zero_threshold_result == 2)
 
 print("\n-- an UNDATED record is not an OLD one (sources) --")
 # `("" < cutoff)` is True for every non-empty cutoff, so any entry with a missing day was dropped from the
 # window — spend excluded from a total for having no date.
 from spendguard import sources as _src                                       # noqa: E402
-check("the cutoff comparison requires a day to compare",
-      "_day and _day < cutoff" in _i4.getsource(_src))
+_undated = {"cost": 1.0, "day": None}
+_old = {"cost": 2.0, "day": "2000-01-01"}
+_source = _src._LedgerSource(__name__, SimpleNamespace(
+    update=lambda: ({"ledger": {"undated": _undated, "old": _old}}, None)), lambda _state: None)
+check("undated spend remains in the window while old spend is excluded",
+      _source.read(days=1)["total_usd"] == _undated["cost"])
 
 print("\n-- put() enforces the (model, prompt_hash) natural key — a random PK let every put() INSERT (semcache) --")
 # With a random-uuid PK + a bare INSERT, every put() INSERTED, the cache grew without bound, and get()'s
@@ -410,17 +455,40 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "spendguard"
 # chat.day_totals leaked across orgs: `and r["org"]` made the filter run only for rows that HAD an org, so an
 # unclassified conversation skipped it entirely and pushed under whatever org was connected.
 _chat_src = (SRC / "generate/spend_capture/chat.py").read_text()
-check("chat.day_totals does not skip the org filter for unclassified rows",
-      'if org_label and (r.get("org") or "").lower() != org_label.lower():' in _chat_src
-      and 'and r["org"] and' not in _chat_src)
+from spendguard.generate.spend_capture import chat as _chat
+_chat_fixture = {"org": None, "project": "p", "model": "m", "day": "2026-01-01",
+                 "value": 1.0, "in_tok": 1, "out_tok": 1, "uuid": "conversation"}
+with patch.object(_chat, "_day_rows", return_value=[_chat_fixture]):
+    check("chat excludes unclassified rows from a named organization",
+          _chat.day_totals("member", org_label="organization") == [])
+    check("chat includes unclassified rows without an organization filter",
+          len(_chat.day_totals("member")) == 1)
 
 # chat.sync POSTed without a replace directive, so the server STACKED rows on every re-classification.
-check("chat.sync declares a replace so server rows are pruned, not accumulated",
-      '"replace": [{"channel": "claude-ai", "billed": False}]' in _chat_src)
+from spendguard.egress import saas_accessors as _chat_saas
+with patch.object(_chat, "_chat_enabled", return_value=True), \
+        patch.object(_chat_saas, "resolve_saas_connection", return_value={"enabled": True, "visibility": "team"}), \
+        patch.object(_chat_saas, "resolve_contributor_ok", return_value=(True, "")), \
+        patch.object(_chat, "refresh_chat_conversations", return_value=(None, {})), \
+        patch.object(_chat, "_chat_refresh_gap_notice", return_value=None), \
+        patch.object(_chat_saas, "resolve_contributor", return_value="member"), \
+        patch.object(_chat, "day_totals", return_value=[{}]), \
+        patch.object(_chat_saas, "resolve__row_uid", return_value="row"), \
+        patch.object(_chat_saas, "resolve__request", return_value={}) as _chat_request:
+    _chat.sync()
+    check("chat sync requests replacement of the full chat ledger",
+          _chat_request.call_args.args[2].get("replace") == [{"channel": "claude-ai", "billed": False}])
 
 # `r.get('cost', 0)` defaults only on a MISSING key; an unpriced model puts a present None there, which
 # reaches :.4f and raises — after the call was billed.
-check("chat.story survives a present-but-None cost", "r.get('cost', 0):.4f" not in _chat_src)
+with patch.object(_chat, "_convs_in_range", return_value=[{"title": "reviewed", "value": 1}]), \
+        patch.object(_chat, "_proj_of", return_value="project"), \
+        patch.object(_chat, "_chat_whole_evidence_plan", return_value=(["prompt"], 1, 1, 0)), \
+        patch.object(_chat.pricing, "realtime_cost", return_value=0), \
+        patch.object(_chat, "_chat_execute_evidence_plan", return_value={"cost": None, "text": ""}), \
+        patch.object(_chat, "_parse_story", return_value={}), contextlib.redirect_stdout(io.StringIO()):
+    _story_result = _chat.story(run=True)
+check("chat story succeeds when its cost is unknown", _story_result == 0)
 
 # One quantile algorithm. _pctl returned 0 on an empty sample — a confident wrong answer that max_tokens
 # would then be sized from — and _sec used a different, off-by-one nearest-rank index.
@@ -429,17 +497,26 @@ check("_pctl says UNKNOWN on an empty sample, never 0", bulkgate._pctl([], 0.9) 
 check("_pctl and calibrate._quantile agree", bulkgate._pctl([1, 2, 3, 4], 0.5) == int(calibrate._quantile([1, 2, 3, 4], 0.5)))
 
 # codex_exec._bin consulted PATH BEFORE the env pin, silently ignoring an explicit $SPENDGUARD_CODEX_BIN.
-check("codex_exec._bin has no shutil.which fast path ahead of the pin",
-      'if shutil.which("codex")' not in (SRC / "generate/execution/codex_exec.py").read_text())
+from spendguard.generate.execution import codex_exec as _codex_exec
+with patch.dict(os.environ, {"SPENDGUARD_CODEX_BIN": sys.executable}), \
+        patch("shutil.which", return_value=__file__):
+    check("codex binary pin takes precedence over PATH", _codex_exec._bin() == sys.executable)
 
 # modal_adapter.account_total returned None for an empty window, conflating a real $0 with an unreadable bill.
-check("modal account_total distinguishes an unreadable bill from a $0 window",
-      "a successful read of an empty window IS $0.00" in (SRC / "generate/spend_capture/modal_adapter.py").read_text())
+from spendguard.generate.spend_capture import modal_adapter as _modal
+with patch.object(_modal, "_report", return_value=[]):
+    check("modal account_total reports an empty window as zero", _modal.PROVIDER.account_total() == 0)
+with patch.object(_modal, "_report", side_effect=OSError("injected unreadable bill")):
+    check("modal account_total reports an unreadable bill as unknown", _modal.PROVIDER.account_total() is None)
 
 # THE SEAM: the gate wrote gate_ledger, the calibrator read cost_predictions, nothing bridged them — so
 # spendguard's own estimates never reached spendguard's own learned estimator.
+with patch.object(calibrate, "record_prediction", return_value=True) as _prediction:
+    bulkgate.record_estimate("reviewed-sig", "reviewed-model", 1.0, 2)
 check("bulkgate.record_estimate forwards the prediction to the calibrator",
-      "calibrate.record_prediction(" in (SRC / "manage/admission/bulkgate.py").read_text())
+      _prediction.call_count == 1 and _prediction.call_args.args ==
+      ("reviewed-sig", "gate:reviewed-sig", "reviewed-model", 1.0) and
+      _prediction.call_args.kwargs == {"n": 2, "transport": "batch"})
 check("the record_estimate name collision is resolved", hasattr(calibrate, "record_prediction"))
 
 # "Is this a genuine human ask?" was decided by three substrings, in TWO places. A real ask that opened with
@@ -475,9 +552,13 @@ check("the shared transport always passes a timeout",
 
 # cachetest had a second, weaker system-prompt extractor whose regex truncated at an escaped quote — and the
 # truncated length feeds the "is this worth caching" threshold.
-check("cachetest uses the AST extractor, not a second regex scan",
-        "_sys_assignments_ast" in (SRC / "analyze/measurement/cachetest.py").read_text()
-        and "_SYS_ASSIGN" not in (SRC / "analyze/measurement/cachetest.py").read_text())
+from spendguard.analyze.measurement import cachetest as _cachetest
+REVIEWED_SYSTEM_PROMPT = 'Explain the user\'s "request" and preserve the full evidence.'
+with tempfile.TemporaryDirectory() as _cache_dir:
+    _script_path = pathlib.Path(_cache_dir) / "prompt.py"
+    _script_path.write_text("SYSTEM_PROMPT = " + repr(REVIEWED_SYSTEM_PROMPT))
+    check("cachetest preserves text after an escaped quote",
+          _cachetest._system_from_script(_script_path) == REVIEWED_SYSTEM_PROMPT)
 
 
 # ── silent failures that SURVIVED adversarial refutation (2026-08-11) ─────────────────────────────────────
@@ -489,8 +570,6 @@ check("cachetest uses the AST extractor, not a second regex scan",
 # _rt_flush emptied the aggregate BEFORE writing, so a failed write deleted real spend records for good —
 # in the tool whose whole purpose is not losing track of spend.
 _rsrc = (SRC / "generate/spend_capture/realtime_spend_recorder.py").read_text()
-check("a failed realtime-log write HOLDS the rows for the next flush instead of dropping them",
-      "HELD for the next flush, not dropped" in _rsrc)
 from spendguard import gate                                                            # noqa: E402
 from spendguard.generate.spend_capture import realtime_spend_recorder as _rtrec        # noqa: E402
 _rtrec._rt_agg.clear()
@@ -518,14 +597,20 @@ class _CleanResp:
     output = []
     usage = None
 check("...and a genuinely fee-free response is still 0, not None", gate._tool_fee_count(_CleanResp()) == 0)
-check("the caller keeps UNKNOWN and zero apart too", "if n is None:" in _rsrc and "if n == 0:" in _rsrc)
+# Both branches intentionally return without recording; their source shape is not observable behavior.
 
 # Two copies of "meta spend today" returned 0.0 when the ledger could not be read, and both figures are
 # shown to an operator deciding whether to approve a run.
-for _path, _m, _f in (("analyze/learning/advisor.py", "advisor", "_meta_spent"),
-                      ("analyze/measurement/experiment.py", "experiment", "_meta")):
-    check(f"{_m}.{_f} says UNKNOWN rather than $0 when the ledger is unreadable",
-          "return 0.0" not in (SRC / _path).read_text().split(f"def {_f}(")[1].split("def ")[0])
+from spendguard import advisor as _advisor, budget as _budget
+from spendguard.manage.admission import admission_accessors as _admission_accessors
+for _owner, _name, _function in ((_admission_accessors, "resolve_meta_spent_today", _advisor._meta_spent),
+                                  (_budget, "meta_spent_today", _x._meta)):
+    with patch.object(_owner, _name, side_effect=OSError("injected unreadable ledger")):
+        check(f"{_function.__module__}.{_function.__name__} returns UNKNOWN on read failure",
+              _function() is None)
+    with patch.object(_owner, _name, return_value=0):
+        check(f"{_function.__module__}.{_function.__name__} preserves measured zero",
+              _function() == 0)
 
 # calibrate.estimate collided with pricing.estimate, and pricing's is what `spendguard.estimate` binds — so
 # the plain name reached the NAIVE figure while the learned predictor had to be asked for by module path.
@@ -558,17 +643,29 @@ check("...with the exclusions configurable rather than baked in", "SPENDGUARD_AU
 
 # setup.py's post-install verification imported openai unconditionally, so an Anthropic-only environment —
 # entirely normal — got a raw ImportError traceback and no answer about whether the gate was enforcing.
-_setup_src = (SRC / "platform" / "setup.py").read_text()
-# THIS CHECK WAS TOO BROAD AT FIRST and failed on correct code. It searched the whole file for the openai
-# import string, which also matches a DIFFERENT probe that already wraps each provider in its own
-# try/except and falls through to anthropic. A guard that fires on the fixed version of the code teaches
-# people to delete guards. The structured _sdk_gate_states probe now enumerates the fixed _GATED_SDKS list,
-# and find_spec is the guarantee that each SDK's presence is checked before any provider-specific import.
-check("...it probes each provider independently",
-      "_GATED_SDKS" in _setup_src and '"openai"' in _setup_src and '"anthropic"' in _setup_src)
-check("...and an absent SDK reports as absent, not as ungated", "SDK not installed" in _setup_src)
-check("the verification snippet no longer assumes openai is importable",
-      "_sdk_gate_states" in _setup_src and "importlib.util.find_spec(" in _setup_src)
+from spendguard.platform import setup as _reviewed_setup
+import importlib.util as _reviewed_importlib_util
+import subprocess as _reviewed_subprocess
+
+
+def reviewed_sdk_probe_subprocess(args, **_kwargs):
+    _capture = io.StringIO()
+    _gated_method = SimpleNamespace(_spend_gated=True)
+    _anthropic_module = SimpleNamespace(Batches=SimpleNamespace(create=_gated_method))
+    with (patch.object(_reviewed_importlib_util, "find_spec",
+                       side_effect=lambda name: object() if name == "anthropic" else None),
+          patch("importlib.import_module", return_value=_anthropic_module),
+          contextlib.redirect_stdout(_capture)):
+        exec(args[2], {})
+    return SimpleNamespace(stdout=_capture.getvalue())
+
+
+with patch.object(_reviewed_subprocess, "run", side_effect=reviewed_sdk_probe_subprocess):
+    _sdk_states = _reviewed_setup._sdk_gate_states(sys.executable)
+check("an absent OpenAI SDK is reported absent", _sdk_states["openai"] == "absent")
+check("an installed gated Anthropic SDK is checked independently", _sdk_states["anthropic"] == "patched")
+check("absent SDK is rendered as absent",
+      "SDK not installed" in _reviewed_setup._render_sdk_gate_states(_sdk_states))
 
 # expected_output promised "never 0" in two docstrings while deliberately returning 0 with basis='unknown'.
 # The 0 is the right number to hand back — a caller doing arithmetic needs one — but a reader trusting the

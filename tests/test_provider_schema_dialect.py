@@ -28,11 +28,15 @@ CONTRACT = {"type": "object", "required": ["issues"],
 
 
 def test_our_private_keyword_never_reaches_any_provider():
-    for kind in ("anthropic", "openai", "compat"):
-        blob = json.dumps(json_schema_request(kind, CONTRACT))
-        assert "nonempty" not in blob, (
-            f"{kind}: `nonempty` is a spendguard concept checked against the RESPONSE. Sending it as if it "
-            f"were JSON Schema is what produced a 400 and two invented shapes.")
+    requests = {kind: json_schema_request(kind, CONTRACT) for kind in ("anthropic", "openai", "compat")}
+    schemas = [requests["anthropic"]["tools"][0]["input_schema"],
+               requests["openai"]["response_format"]["json_schema"]["schema"],
+               json.loads(requests["compat"]["_schema_prompt"].splitlines()[-1])]
+    for schema in schemas:
+        item = schema["properties"]["issues"]["items"]
+        assert "nonempty" not in item
+        assert item["properties"] == CONTRACT["properties"]["issues"]["items"]["properties"]
+
 
 
 def test_openai_strict_mode_rules_are_applied_recursively():
@@ -52,20 +56,20 @@ def test_compat_endpoints_are_TOLD_the_shape_not_just_told_to_use_json():
     req = json_schema_request("compat", CONTRACT)
     assert req["response_format"] == {"type": "json_object"}
     assert "_schema_prompt" in req, "a compat endpoint's only channel for the shape is the prompt"
-    assert "issues" in req["_schema_prompt"], "the actual schema must be in it, not a vague instruction"
+    assert json.loads(req["_schema_prompt"].splitlines()[-1]) == json_schema_request("anthropic", CONTRACT)["tools"][0]["input_schema"]
 
 
 def test_the_schema_prompt_is_never_sent_as_an_api_parameter():
     """It is ours. Passing it through to the SDK would be an unknown kwarg and a 400."""
-    import inspect
-    from spendguard import adapters
-    # THE REQUEST BUILDER MOVED. `adapters.call` is now the guarded entry point (input-size check +
-    # truncation retry) and `_call_once` builds and sends the request. These checks are about the
-    # request, so they read the builder. Reading `call` here would inspect the guard wrapper and
-    # pass vacuously — a source-reading test silently detaches from its subject when code moves.
-    src = inspect.getsource(adapters._call_once)
-    assert '_schema_prompt' in src and 'pop(' in src, \
-        "adapters.call must POP _schema_prompt and fold it into the system message"
+    from wire_recorder import record
+
+    sent, result, request_count = record("moonshot", "schema-dialect-probe", schema=CONTRACT,
+                                         metered_only=True, no_substitution=True)
+    assert request_count == 1 and result.get("error") is None, result.get("error")
+    assert "_schema_prompt" not in sent, "the private prompt key reached the provider wire"
+    system_messages = [m.get("content", "") for m in sent.get("messages", []) if m.get("role") == "system"]
+    assert system_messages and json.loads(system_messages[0].splitlines()[-1]) == \
+        json_schema_request("anthropic", CONTRACT)["tools"][0]["input_schema"]
 
 
 if __name__ == "__main__":

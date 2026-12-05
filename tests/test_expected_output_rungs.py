@@ -10,6 +10,10 @@ The rungs are ordered measured-before-ceiling on purpose:
     learned (this class x model)  ->  model-history (this model, all classes)  ->  caller-cap  ->  model-max
 A ceiling is a BOUND. An expectation is a MEASUREMENT. Two numbers, two jobs.
 """
+import sqlite3
+from contextlib import contextmanager
+from unittest.mock import patch
+
 from spendguard import bulkgate, expected_output, pricing
 
 
@@ -31,9 +35,13 @@ def test_a_model_with_measured_history_is_not_estimated_at_its_ceiling():
 def test_the_class_measurement_still_wins_over_the_model_measurement():
     """A distribution for THIS class is strictly better evidence than the model's average across all classes.
     Adding the broader rung must not demote the narrower one."""
-    src = __import__("inspect").getsource(expected_output.expect)
-    assert src.index("resolve_bulk_maxtokens(sig)") < src.index("resolve_bulk_model_outputs(model)"), \
-        "the sig-level measurement must be consulted before the model-level one"
+    from spendguard.analyze.cost_estimation import cost_estimation_accessors
+    measured_class = {"n": expected_output.MIN_OBS, "p90": 29}
+    measured_model = {"n": expected_output.MIN_OBS, "p90": 109}
+    with patch.object(cost_estimation_accessors, "resolve_bulk_maxtokens", return_value=measured_class), \
+         patch.object(cost_estimation_accessors, "resolve_bulk_model_outputs", return_value=measured_model):
+        tokens, basis = expected_output.expect("behavioral-rung-model", sig="behavioral-rung-signature")
+    assert (tokens, basis) == (measured_class["p90"], "learned")
 
 
 def test_a_callers_cap_still_bounds_every_measured_answer():
@@ -45,8 +53,22 @@ def test_a_callers_cap_still_bounds_every_measured_answer():
 def test_model_outputs_excludes_truncated_samples():
     """A truncated response was cut AT its cap, so it measures the cap, not the work. Same censoring as
     maxtokens() — otherwise the more a model truncated, the lower its expectation would go."""
-    src = __import__("inspect").getsource(bulkgate.model_outputs)
-    assert "if not r[1]" in src, "model_outputs must drop truncated rows before taking percentiles"
+    model = "behavioral-censoring-model"
+    gate_calls_db = sqlite3.connect(":memory:")
+    gate_calls_db.execute("CREATE TABLE gate_calls(sig TEXT, model TEXT, out_tok INTEGER, truncated INTEGER)")
+    gate_calls_db.executemany(
+        "INSERT INTO gate_calls(sig, model, out_tok, truncated) VALUES(?,?,?,?)",
+        [("clean-class", model, out_tok, 0) for out_tok in (11, 13, 17, 19, 23) for _ in range(4)]
+        + [("cut-class", model, 1000, 1)],
+    )
+    @contextmanager
+    def isolated_gate_calls(*args):
+        yield gate_calls_db
+
+    with patch.object(bulkgate.config, "ledger_op", side_effect=isolated_gate_calls):
+        observed = bulkgate.model_outputs(model)
+    assert observed["n"] == expected_output.MIN_OBS and observed["p99"] < 1000, (
+        f"truncated sample contaminated model percentiles: {observed}")
 
 
 if __name__ == "__main__":

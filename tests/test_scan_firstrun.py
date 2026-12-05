@@ -12,6 +12,7 @@ Invariants pinned here (they are the promises printed on the command's first lin
   • it presents the EXISTING readers rather than re-implementing transcript parsing.
 """
 import os, sys, tempfile
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -55,12 +56,14 @@ check("no key/network is claimed anywhere in the header",
 check("it points at the NEXT step (gate a metered run)", "spendguard run --" in out)
 
 print("-- an empty machine gets guidance, never a crash or a fake headline --")
-empty = scan.render({"Claude Code": {"sessions": 0, "days": [], "total_usd": 0.0, "projects": {}, "models": {},
+from spendguard import sources as scan_sources
+with patch.object(scan_sources, "discover_sources", return_value={"providers": [], "venvs": [], "ungated": []}) as discover_empty:
+    empty = scan.render({"Claude Code": {"sessions": 0, "days": [], "total_usd": 0.0, "projects": {}, "models": {},
                                      "error": None},
                      "Codex": {"sessions": 0, "days": [], "total_usd": 0.0, "projects": {}, "models": {}, "error": None}})
+check("empty scan invokes source discovery", discover_empty.call_count == 1)
 check("says no transcripts were found", "No agent transcripts found" in empty)
-check("does NOT dead-end — falls back to the sources discovery",
-      "providers with a key" in empty or "spendguard sources" in empty)
+
 check("no invented TOTAL on an empty machine", "TOTAL est value" not in empty)
 check("offers the API path instead", "reconcile all" in empty)
 
@@ -79,21 +82,38 @@ check("overflow row present for >8 projects", "more" in o)
 check("total still equals the sum of ALL projects ($55)", "$55.00" in o)
 
 print("-- collect(): reads the EXISTING transcript readers, no re-implementation --")
-import inspect
-csrc = inspect.getsource(scan.collect)
-# scan now goes through the transcript PORT, which delegates to those same readers — so a third-party
-# tool appears here with no scan-side change (see tests/test_sources_port.py).
-check("delegates to the transcript PORT (not its own parsing)",
-      "sources" in csrc and "transcript_sources" in csrc)
 from spendguard import sources as _srcmod
-check("and the port delegates to the existing readers", "claudecode" in inspect.getsource(_srcmod)
-      and "codex" in inspect.getsource(_srcmod))
-check("no direct transcript globbing in scan (that lives in the readers)",
-      "glob" not in inspect.getsource(scan) and "*.jsonl" not in inspect.getsource(scan))
-check("no network primitives anywhere in the module",
-      not any(w in inspect.getsource(scan) for w in ("urllib", "requests", "http", "socket")))
-check("no LLM/adapters call (attribution here is the transcript's own project, not the classifier)",
-      "adapters" not in inspect.getsource(scan) and "advisor" not in inspect.getsource(scan))
+
+class _ThirdPartyTranscriptSource:
+    NAME = "Third-party recorder"
+
+    def read(self, days=None):
+        return {"sessions": 1, "days": ["2026-07-09"], "total_usd": 2.0,
+                "projects": {}, "models": {}}
+
+
+with patch.object(_srcmod, "transcript_sources", return_value=(("third-party", _ThirdPartyTranscriptSource()),)):
+    collected = scan.collect()
+check("delegates to the transcript PORT (a registered third-party source appears without scan changes)",
+      collected["Third-party recorder"]["sessions"] == 1)
+
+_srcmod._register_builtins()
+registered_names = {name for name, _factory in _srcmod._SOURCES.items()}
+check("and the port registers the existing Claude Code and Codex readers",
+      {"claude-code", "codex"} <= registered_names)
+
+def _forbidden_scan_dependency(*args, **kwargs):
+    raise AssertionError("scan crossed an offline/local-only dependency boundary")
+
+
+with patch("glob.glob", side_effect=_forbidden_scan_dependency), \
+        patch("socket.create_connection", side_effect=_forbidden_scan_dependency), \
+        patch("urllib.request.urlopen", side_effect=_forbidden_scan_dependency), \
+        patch("spendguard.adapters.call", side_effect=_forbidden_scan_dependency), \
+        patch.object(_srcmod, "transcript_sources", return_value=()):
+    isolated_collection = scan.collect()
+check("scan does not glob transcripts, use network primitives, or call an LLM directly",
+      isolated_collection == {})
 
 print("-- it runs on a cold, empty home without a key and exits 0 --")
 for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):

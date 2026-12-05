@@ -33,7 +33,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-contract-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import io, contextlib, inspect
+import builtins, contextlib, inspect, io, socket, sqlite3, urllib.request
+from unittest.mock import patch
 from spendguard import output_contract as oc, bulkgate
 
 failures = 0
@@ -180,9 +181,12 @@ check("different data → different signature", a != b)
 check("same data → same signature", a == oc.data_signature(["page1", "page2"]))
 check("no data → empty, not a hash of nothing", oc.data_signature([]) == "")
 check("the raw data never appears in the signature", "page1" not in a)
-src = inspect.getsource(oc)
-check("the module stores nothing and reaches nowhere",
-      not any(w in src for w in ("urllib", "requests", "socket", "sqlite3", "open(")))
+with patch.object(builtins, "open", side_effect=AssertionError("output_contract attempted file I/O")), \
+     patch.object(socket, "socket", side_effect=AssertionError("output_contract attempted network I/O")), \
+     patch.object(sqlite3, "connect", side_effect=AssertionError("output_contract attempted database I/O")), \
+     patch.object(urllib.request, "urlopen", side_effect=AssertionError("output_contract attempted URL I/O")):
+    pure_result = oc.check_items_against_contract([GOOD], KEYS)
+check("the module stores nothing and reaches nowhere", pure_result.clean)
 
 print("-- THE FIX: no contract and no verifier is UNVERIFIED, not verified --")
 SIG = "test-sig-1"
@@ -251,11 +255,23 @@ check("fenced-only output is not verified", st["verified"] is False)
 check("the salvage count is recorded", st["salvaged"] == 3)
 
 print("-- gated_batch carries the same discipline --")
-gsrc = inspect.getsource(bulkgate.gated_batch)
-check("its .test takes a contract", "contract=None" in gsrc)
-check("its .run asserts the SAME contract it was tested with", "_contract" in gsrc)
-check("legacy verify_fn still works (no forced migration)",
-      "verify_fn" in inspect.getsource(bulkgate.test_job))
+SIG4 = "test-sig-4"
+with bulkgate.gated_batch(SIG4, "test-model") as job:
+    job_test_signature = inspect.signature(job.test)
+    check("its .test takes a contract", job_test_signature.parameters["contract"].default is None)
+    job.note_estimate(10.0, 500)
+    job.test(3, lambda n: [GOOD] * n, contract=KEYS, items=["a", "b", "c"])
+    job._contract = KEYS + ["diagnosis"]
+    try:
+        job.gated_submit(500, 10.0, lambda: "submitted")
+        changed_contract_blocked = False
+    except bulkgate.GateBlocked:
+        changed_contract_blocked = True
+check("its .run asserts the SAME contract it was tested with", changed_contract_blocked)
+verify_calls = []
+bulkgate.test_job("verify-fn-sig", lambda n: [GOOD] * n, n=1,
+                  verify_fn=lambda output: verify_calls.append(output) or True)
+check("legacy verify_fn still works (no forced migration)", len(verify_calls) == 1 and verify_calls[0] == [GOOD])
 
 print("-- REALTIME gets the same check (a loop cannot be gated: the money goes call by call) --")
 from spendguard import calls

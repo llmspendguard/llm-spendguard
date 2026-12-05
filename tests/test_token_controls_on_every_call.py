@@ -17,12 +17,14 @@ really just truncated. Opt-in safety is absent exactly when it matters. So both 
 `adapters.call` — the one function every LLM call in this package and every probe already goes through —
 and this file fails if either of them can be bypassed.
 """
-import inspect
 import os
 import sys
 import tempfile
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp()      # never touch the real one
+if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-token-controls-")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 failures = []
@@ -37,17 +39,36 @@ def check(label, ok, extra=""):
 from spendguard import adapters                                                        # noqa: E402
 
 print("-- the guards are on the DEFAULT path, not an opt-in sibling --")
-src = inspect.getsource(adapters.call)
-check("adapters.call routes through the guard by default", "_call_guarded" in src)
-check("...and only skips it when explicitly told to", "_no_guard" in src)
+_route_seen = []
+_orig_guard, _orig_once = adapters._call_guarded, adapters._call_once
+adapters._call_guarded = lambda *a, **k: (_route_seen.append("guard") or {"text": "guarded"})
+adapters._call_once = lambda *a, **k: (_route_seen.append("raw") or {"text": "raw"})
+try:
+    _default_result = adapters.call("fake:route-probe", "payload")
+    _unguarded_result = adapters.call("fake:route-probe", "payload", max_tokens=8, _no_guard=True)
+finally:
+    adapters._call_guarded, adapters._call_once = _orig_guard, _orig_once
+check("adapters.call routes through the guard by default",
+      _default_result.get("text") == "guarded" and _route_seen[0] == "guard", str(_route_seen))
+check("...and only skips it when explicitly told to",
+      _unguarded_result.get("text") == "raw" and _route_seen[-1] == "raw", str(_route_seen))
 check("call_complete is the SAME object, not a second way to call",
       adapters.call_complete is adapters.call)
 
 # The OUTPUT and INPUT guards live INSIDE _call_guarded (not an opt-in sibling). Their BEHAVIOUR is proven below rather
 # than by fragile source-substring checks; the one structural invariant worth pinning is that the input guard runs
 # BEFORE the request is sent.
-guard = inspect.getsource(adapters._call_guarded)
-check("the INPUT guard runs before anything is sent", guard.index("_input_fits") < guard.index("while True"))
+_order = []
+_orig_once, _orig_fits = adapters._call_once, adapters._input_fits
+adapters._input_fits = lambda *a, **k: (_order.append("input") or (True, "fits"))
+adapters._call_once = lambda *a, **k: (_order.append("send") or {
+    "provider": "fake", "model": "order-probe", "text": "ok", "in_tok": 1, "out_tok": 1,
+    "latency": 0.0, "cost": 0.0, "finish_reason": "stop", "error": None})
+try:
+    adapters._call_guarded("fake:order-probe", "payload")
+finally:
+    adapters._call_once, adapters._input_fits = _orig_once, _orig_fits
+check("the INPUT guard runs before anything is sent", _order[:2] == ["input", "send"], str(_order))
 
 print("\n-- truncation cannot be read as a short answer; the caller's cap is IGNORED (offline, no network) --")
 _calls = {"n": 0, "budgets": []}
@@ -100,14 +121,25 @@ check("...and returns a non-empty reason rather than passing silently", bool((wh
 
 # THE BUG THIS TEST WAS WRITTEN AFTER: input_limit returns the whole RECORD, `int(record)` raised TypeError,
 # and the except reported "check unavailable" and PASSED — the guard silently checked nothing.
-fits = inspect.getsource(adapters._input_fits)
-check("the record's max_chars is read, not the record itself", 'rec.get("max_chars")' in fits)
-check("a failing input check WARNS instead of passing silently", "warn_once" in fits)
+vendor_call.record_input_limit("fake", "limit-change-probe", 200, "test", source="guard")
+small_limit_ok, _ = adapters._input_fits("fake:limit-change-probe", "x" * 500, None)
+vendor_call.record_input_limit("fake", "limit-change-probe", 1000, "test", source="guard")
+large_limit_ok, _ = adapters._input_fits("fake:limit-change-probe", "x" * 500, None)
+check("the record's max_chars changes the fit verdict", small_limit_ok is False and large_limit_ok is True)
+
+_warnings = []
+_orig_input_limit, _orig_warn = vendor_call.input_limit, adapters.config.warn_once
+vendor_call.input_limit = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("probe failure"))
+adapters.config.warn_once = _warnings.append
+try:
+    warning_path_ok, warning_detail = adapters._input_fits("fake:warning-probe", "payload", None)
+finally:
+    vendor_call.input_limit, adapters.config.warn_once = _orig_input_limit, _orig_warn
+check("a failing input check WARNS instead of passing silently",
+      warning_path_ok is True and len(_warnings) == 1, warning_detail)
 
 print("\n-- INPUT is bounded by the model's WINDOW (pricing.max_input_tokens), the real per-model max --")
 from spendguard import pricing                                                         # noqa: E402
-# source-structure contract (same kind of check as the two above): the guard wires the model's window accessor.
-check("the input guard consults the model's WINDOW, not only a measured char ceiling", "max_input_tokens" in fits)
 _orig_win = pricing.max_input_tokens
 try:
     pricing.max_input_tokens = lambda m: 1000              # pretend THIS model's input window is 1000 tokens
@@ -119,6 +151,8 @@ try:
     pricing.max_input_tokens = lambda m: 1_000_000
     okC, _c = adapters._input_fits("fake:windowed", "word " * 4000, None)
     check("...and the IDENTICAL payload PASSES under a large window (the window is the bound, nothing else)", okC is True, _c)
+    check("the input guard consults the model's WINDOW, not only a measured char ceiling",
+          okB is False and okC is True)
 finally:
     pricing.max_input_tokens = _orig_win
 
