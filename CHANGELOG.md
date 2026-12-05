@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve restore conflicts during backup retention and report abandoned user-site staging directories.
+
 - Audit incomplete user-site snapshots before copying, prune them under the site lock, and report legacy quarantine gaps.
 
 - Retry audited user-site backup retention on every apply and account for the scheduled queue maintenance interval in readiness.

@@ -17,6 +17,7 @@ USER_SITE_PROBE = "import json,site,sysconfig;print(json.dumps({'site':site.getu
 EXTERNALLY_MANAGED_MARKER = 'EXTERNALLY-MANAGED'
 USER_SITE_AUDIT_FILENAME = 'audit.json'
 USER_SITE_STAGING_PREFIX = '.user-site-staging-'
+USER_SITE_IDENTITY_PREFIX = '.user-site-identity-'
 USER_SITE_FINAL_PREFIX = 'user-site-'
 USER_SITE_REMOVAL_AUDIT_FILENAME = 'removal-audit.jsonl'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
@@ -168,6 +169,12 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     root = Path(quarantine_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     site_key = hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest()
+    identity = root / (USER_SITE_IDENTITY_PREFIX + site_key)
+    try:
+        identity.symlink_to(Path(site).resolve(), target_is_directory=True)
+    except FileExistsError:
+        if not identity.is_symlink() or identity.resolve() != Path(site).resolve():
+            raise RuntimeError(f'user-site identity mismatch: {identity}')
     staging = Path(tempfile.mkdtemp(prefix=USER_SITE_STAGING_PREFIX + site_key + '-', dir=root))
     quarantine = staging.with_name(USER_SITE_FINAL_PREFIX + staging.name.removeprefix(USER_SITE_STAGING_PREFIX))
     entries = []
@@ -275,7 +282,12 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
             committed.append(audit.parent)
     older = sorted((path for path in committed if path != newest),
                    key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+    conflict_gaps = []
     for backup in older[retention_count - 1:]:
+        conflicts = backup / 'restore-conflicts'
+        if conflicts.is_symlink() or (conflicts.exists() and (not conflicts.is_dir() or any(conflicts.iterdir()))):
+            conflict_gaps.append(str(conflicts))
+            continue
         event = {'backup': str(backup), 'state': 'pending'}
         newest_state.setdefault('pruned_backups', []).append(event)
         write_distribution_restore_audit(newest_audit, newest_state)
@@ -284,6 +296,8 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         shutil.rmtree(backup)
         event['state'] = 'deleted'
         write_distribution_restore_audit(newest_audit, newest_state)
+    if conflict_gaps:
+        raise RuntimeError('restore conflicts awaiting operator review: ' + ', '.join(conflict_gaps))
 
 
 def prune_distribution_user_site_backups(site, quarantine_root, retention_count):

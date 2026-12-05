@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import contextlib
 import csv
+import fcntl
 import io
 import shutil
 import stat
@@ -1015,6 +1016,33 @@ def review_distribution_pending_restores(*, resume):
         return rows
     for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
         if directory.name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+            if not resume:
+                site = None
+                audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
+                try:
+                    if audit.exists():
+                        site = json.loads(audit.read_text()).get('site')
+                    else:
+                        key = directory.name.removeprefix(distribution_user_site.USER_SITE_STAGING_PREFIX).split('-', 1)[0]
+                        identity = root / (distribution_user_site.USER_SITE_IDENTITY_PREFIX + key)
+                        if identity.is_symlink():
+                            candidate = identity.resolve()
+                            if hashlib.sha256(str(candidate).encode()).hexdigest() == key:
+                                site = str(candidate)
+                    if site:
+                        lock = Path(site) / setup._USER_SITE_LOCK_FILENAME
+                        with lock.open('rb') as handle:
+                            try:
+                                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                continue
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    age = max(0, datetime.now(timezone.utc).timestamp() - directory.stat().st_mtime)
+                    reason = (f'abandoned user-site staging: site {site}; age {age:.0f} seconds' if site else
+                              f'user-site staging inspection gap: site unknown; age {age:.0f} seconds')
+                except (OSError, ValueError, TypeError) as exc:
+                    reason = f'user-site staging inspection gap: site {site or "unknown"}; {exc}'
+                rows.append(distribution_surface_row(str(directory), 'enumeration', reason=reason))
             continue
         audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
         if not audit.exists():
