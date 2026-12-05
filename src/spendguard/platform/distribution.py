@@ -773,6 +773,10 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
     before = fleet.running_consumers(prune=False)
     rows = []
     for consumer in before:
+        if consumer.get("classification") == "UNREVIEWED":
+            rows.append(distribution_surface_row(consumer.get("inventory_surface", "consumer registry"),
+                                                 "enumeration", reason=consumer.get("error")))
+            continue
         if (is_distribution_mcp_consumer(consumer)
                 or consumer.get("liveness") == fleet._FLEET_PID_GONE):
             continue  # daemon helper owns live MCP proof
@@ -1006,11 +1010,12 @@ def review_distribution_pending_restores(*, resume):
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    if not check and not dry_run:
+        from .host_scheduler_boundary import require_host_installation_consistency
+        require_host_installation_consistency(sys.executable)
     pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
     if not check and not dry_run and not pending_restores:
         try:
-            from .host_scheduler_boundary import require_host_installation_consistency
-            require_host_installation_consistency(sys.executable)
             fleet.registered_interpreters(retire=True)
             for consumer in fleet.running_consumers(prune=True):
                 if consumer.get("classification") == "UNREVIEWED":

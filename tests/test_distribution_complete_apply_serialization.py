@@ -23,6 +23,7 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
     policy = {'probe_timeout_s': APPLY_EVENT_WAIT_SECONDS, 'install_timeout_s': APPLY_EVENT_WAIT_SECONDS}
     original_lock = distribution.distribution_user_site.lock_distribution_user_site_processes
     original_config = distribution.distribution_config_value
+    installed = False
 
     def observe_lock(site_path, quarantine_root):
         if name == 'second':
@@ -36,9 +37,17 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
             raise RuntimeError('first apply was not released')
 
     def install_hook(*args):
+        nonlocal installed
+        installed = True
         (site / 'usercustomize.py').write_text(name)
         events.put((name, 'end'))
         return 0
+
+    def probe_fixture(*args):
+        if installed:
+            return {'confirmed': True, 'gate_enforcing': True, 'version': target['version'],
+                    'metadata_version': target['version'], 'sha': target['sha'], 'dirty': False}
+        return {'confirmed': False, 'gate_enforcing': False}
 
     def resolve_config(key):
         if key in (distribution.distribution_user_site.USER_SITE_QUARANTINE_SETTING,
@@ -55,7 +64,7 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
         patch(distribution.consumer_audit, 'audit_consumer_workspaces', return_value={'consumers': [], 'pruned_at_depth': []})
         patch(distribution, 'discover_distribution_inventory', return_value=({'interpreters': [{'python': python, 'kind': 'framework-python'}], 'gaps': []}, None))
         patch(distribution, 'inspect_distribution_install', return_value={})
-        patch(distribution, 'probe_distribution_interpreter', return_value={'confirmed': False, 'gate_enforcing': False})
+        patch(distribution, 'probe_distribution_interpreter', side_effect=probe_fixture)
         patch(distribution, 'attest_distribution_api_consumers', return_value=[])
         patch(distribution, 'attest_distribution_daemons', return_value=[])
         patch(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host'))

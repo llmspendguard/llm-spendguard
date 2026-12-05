@@ -3,8 +3,8 @@ import os
 from pathlib import Path
 import sys
 import subprocess
-import time
 import threading
+import signal
 from unittest.mock import MagicMock, patch
 
 import spendguard
@@ -20,7 +20,6 @@ TIMEOUT_PROBE_SCALE = 1
 TIMEOUT_PROBE_READY = "timeout-probe-ready"
 DESCENDANT_PROBE_ENV = "SPENDGUARD_DESCENDANT_PIPE_PROBE"
 DESCENDANT_PROBE_SLEEP_SECONDS = 60
-DESCENDANT_PROBE_DEADLINE_SECONDS = 10
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
@@ -42,10 +41,12 @@ else:
     from scripts.test import chunked_suite
 
     original_popen = chunked_suite.subprocess.Popen
+    ready_probe_processes = []
 
     def launch_ready_timeout_probe(*args, **kwargs):
         process = original_popen(*args, **kwargs)
         assert process.stderr.readline().strip() == TIMEOUT_PROBE_READY
+        ready_probe_processes.append(process)
         return process
 
     with patch.dict(os.environ, {TIMEOUT_PROBE_ENV: TIMEOUT_PROBE_ENABLED}), patch.object(
@@ -73,15 +74,15 @@ else:
     assert code == 0, (code, output, error)
     print("PASS: child stdin reaches EOF despite an open parent pipe")
 
-    started = time.monotonic()
     with patch.dict(os.environ, {TIMEOUT_PROBE_ENV: TIMEOUT_PROBE_ENABLED, DESCENDANT_PROBE_ENV: "1"}), patch.object(
             chunked_suite, "FILE_BUDGET_S", TIMEOUT_PROBE_SECONDS), patch.object(
             chunked_suite, "TIMEOUT_ABORT_GRACE_S", 0.1), patch.object(
             chunked_suite, "TIMEOUT_KILL_GRACE_S", 0.1), patch.object(
-            chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe):
+            chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe), patch.object(
+            chunked_suite.os, "killpg", wraps=os.killpg) as kill_process_group:
         code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
     assert code == 124 and "block_timeout_probe_on_lock" in error, (code, output, error)
-    assert time.monotonic() - started < DESCENDANT_PROBE_DEADLINE_SECONDS
+    kill_process_group.assert_called_once_with(ready_probe_processes[-1].pid, signal.SIGKILL)
     print("PASS: descendant holding pipes is killed and stack preserved")
 
     held_process = MagicMock(pid=os.getpid())

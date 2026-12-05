@@ -28,12 +28,14 @@ def prove_automatic_installation_context_refusal():
                 else:
                     raise AssertionError("consumer auto-arm accepted foreign home")
                 install.assert_not_called()
-            try:
-                distribution.distribute_fleet()
-            except host_scheduler_boundary.HostSchedulerMutationRefused as exc:
-                assert "non-canonical" in str(exc)
-            else:
-                raise AssertionError("distribution accepted foreign home")
+            with patch.object(distribution, "review_distribution_pending_restores") as review:
+                try:
+                    distribution.distribute_fleet()
+                except host_scheduler_boundary.HostSchedulerMutationRefused as exc:
+                    assert "non-canonical" in str(exc)
+                else:
+                    raise AssertionError("distribution accepted foreign home")
+                review.assert_not_called()
     with patch.object(host_scheduler_boundary, "canonical_spendguard_home", return_value=True), \
             patch.object(host_scheduler_boundary.subprocess, "run") as probe:
         probe.return_value.stdout = temporary

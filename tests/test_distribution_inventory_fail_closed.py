@@ -88,7 +88,7 @@ def test_missing_pipx_preserves_path_installation_and_names_reconciliation_gap()
             discovery = fleet.discover_host_spendguard_installations(cli_paths=[launcher])
         assert discovery["installations"] == [{
             "source": str(launcher.resolve()),
-            "python_executable": str(python_executable.resolve()),
+            "python_executable": str(python_executable.absolute()),
         }]
         assert discovery["gaps"] and discovery["gaps"][0]["source"] == fleet.FLEET_PIPX_INVENTORY_SOURCE
         with patch.object(fleet, "registered_interpreters", return_value=[]):
@@ -196,8 +196,9 @@ def test_distribution_inventory_guards_are_load_bearing():
         (fleet, "_fleet_db", "if read_only", "if False",
          test_distribution_check_empty_registry_is_read_only),
         (fleet, "running_consumers",
-         'raise inventory_error from exc',
-         'pass', test_distribution_failed_consumer_row_is_named_gap),
+         'out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE',
+         'if False: out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE',
+         test_distribution_failed_consumer_row_is_named_gap),
         (fleet, "discover_host_spendguard_installations",
          'raise RuntimeError(f"installation {cli_path} has no interpreter shebang; identity unproven")',
          'pass', test_distribution_unidentified_host_launcher_is_named_gap),

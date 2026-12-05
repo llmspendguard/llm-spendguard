@@ -736,6 +736,7 @@ def running_consumers(prune=False, include_gone=False):
         out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
                     "stale": None, "classification": "UNREVIEWED", "role": CONSUMER_ROLE_DAEMON,
                     "python_executable": None, "supervision_mode": None, "supervision_ref": None,
+                    "inventory_surface": inventory_surface,
                     "error": f"{inventory_surface} enumeration failed: {exc}"})
     return out
 
