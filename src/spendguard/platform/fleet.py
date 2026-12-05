@@ -278,13 +278,15 @@ def _fleet_db(read_only=False):
         {CONSUMER_SUPERVISION_MODE_COLUMN} TEXT, {CONSUMER_SUPERVISION_REF_COLUMN} TEXT)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {_INTERPRETER_REGISTRATION_TABLE}(
         python_executable TEXT PRIMARY KEY, venv_root TEXT NOT NULL, code_version TEXT,
-        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, venv_device INTEGER)""")
+        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, venv_device INTEGER, venv_fsid TEXT)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {FLEET_RETIREMENT_TABLE}(
         retired_ts TEXT NOT NULL, inventory TEXT NOT NULL, identity TEXT NOT NULL,
         reason TEXT NOT NULL, evidence TEXT NOT NULL)""")
     interpreter_columns = {row[1] for row in c.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
     if "venv_device" not in interpreter_columns:
         c.execute(f"ALTER TABLE {_INTERPRETER_REGISTRATION_TABLE} ADD COLUMN venv_device INTEGER")
+    if "venv_fsid" not in interpreter_columns:
+        c.execute(f"ALTER TABLE {_INTERPRETER_REGISTRATION_TABLE} ADD COLUMN venv_fsid TEXT")
     # Existing registries predate install-refresh metadata. Keep migration additive so every consumer can continue
     # registering while a newer spendguard gradually rolls through the fleet.
     columns = {row[1] for row in c.execute("PRAGMA table_info(consumers)").fetchall()}
@@ -325,13 +327,13 @@ def register_enforcing_interpreter():
             with connection:
                 connection.execute(
                     f"INSERT INTO {_INTERPRETER_REGISTRATION_TABLE}"
-                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,venv_device) "
-                    "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
+                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,venv_device,venv_fsid) "
+                    "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
                     "venv_root=excluded.venv_root,code_version=excluded.code_version,"
                     "metadata_version=excluded.metadata_version,catalog_verified=excluded.catalog_verified,"
-                    "last_seen=excluded.last_seen,venv_device=excluded.venv_device",
+                    "last_seen=excluded.last_seen,venv_device=excluded.venv_device,venv_fsid=excluded.venv_fsid",
                     (python_executable, str(pathlib.Path(sys.prefix).resolve()), _version.__version__,
-                     metadata_version, pricing.PRICING_VERIFIED, now, now, pathlib.Path(sys.prefix).stat().st_dev))
+                     metadata_version, pricing.PRICING_VERIFIED, now, now, pathlib.Path(sys.prefix).stat().st_dev, str(os.statvfs(sys.prefix).f_fsid)))
         _registration_failure = None
         return True
     except Exception as exc:
@@ -353,8 +355,17 @@ def record_enforcing_interpreter_registration_failure(exception=None, captured_s
 
 def enforcing_interpreter_registration_status():
     """Doctor-facing invariant status; a failed mandatory registration is never silently forgotten."""
-    return {"registered": _registration_failure is None, "error": _registration_failure,
-            "python_executable": str(pathlib.Path(sys.executable).resolve())}
+    executable = str(pathlib.Path(sys.executable).resolve())
+    try:
+        with closing(_fleet_db(read_only=True)) as connection:
+            present = connection.execute(
+                f"SELECT 1 FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
+                (executable,)).fetchone() is not None
+        return {"registered": present and not _registration_failure, "error": _registration_failure, "python_executable": executable}
+    except Exception as exc:
+        return {"registered": False, "error": "; ".join(filter(None, (_registration_failure, str(exc)))),
+                "python_executable": executable}
+
 
 
 def _fleet_interpreter_path_is_missing(entry):
@@ -367,6 +378,7 @@ def _fleet_interpreter_path_is_missing(entry):
         while True:
             try:
                 device = ancestor.stat().st_dev
+                fsid = str(os.statvfs(ancestor).f_fsid)
                 break
             except FileNotFoundError:
                 if ancestor == ancestor.parent:
@@ -375,14 +387,10 @@ def _fleet_interpreter_path_is_missing(entry):
             except OSError:
                 return False
         recorded_device = entry.get("venv_device")
-        return recorded_device is not None and device == recorded_device
+        return (recorded_device is not None and device == recorded_device
+                and entry.get("venv_fsid") is not None and fsid == entry["venv_fsid"])
     except OSError:
         return False
-    # A present venv, including a dangling interpreter symlink, is not proof of deletion.
-    try:
-        pathlib.Path(entry["python_executable"]).lstat()
-    except OSError:
-        pass
     return False
 
 
@@ -396,11 +404,12 @@ def registered_interpreters(repo_root=None, retire=False):
     with closing(_fleet_db(read_only=True)) as connection:
         columns = {row[1] for row in connection.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
         device_column = "venv_device" if "venv_device" in columns else "NULL"
+        fsid_column = "venv_fsid" if "venv_fsid" in columns else "NULL"
         rows = connection.execute(
-            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,{device_column} "
+            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,{device_column},{fsid_column} "
             f"FROM {_INTERPRETER_REGISTRATION_TABLE} ORDER BY python_executable").fetchall()
     keys = ("python_executable", "venv_root", "code_version", "metadata_version", "catalog_verified",
-            "first_seen", "last_seen", "venv_device")
+            "first_seen", "last_seen", "venv_device", "venv_fsid")
     inventory = [dict(zip(keys, row)) for row in rows]
     active, missing = [], []
     for entry in inventory:
@@ -652,7 +661,7 @@ def fleet_retired_identity_count(inventory):
                                   (inventory,)).fetchone()[0]
 
 
-def running_consumers(prune=False):
+def running_consumers(prune=False, include_gone=False):
     """The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
     from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
     from the registry only when explicitly requested. `stale` is None when it cannot be told (no green pointer, or a consumer with no
@@ -680,7 +689,7 @@ def running_consumers(prune=False):
                 identity_state = _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version)
                 if identity_state == _FLEET_PID_GONE:
                     gone.append((pid, recorded_create_time, inventory_row))
-                    if prune:
+                    if not include_gone:
                         continue
                 identity_verified = identity_state == _FLEET_PID_VERIFIED_LIVE
                 if not identity_verified or not green_sha or not sha:
@@ -888,8 +897,9 @@ def _refresh_editable_install(python_executable, repo_root, timeout=_CONSUMER_ED
 def _consumer_install_state(python_executable, repo_root, source_version,
                             timeout=_CONSUMER_INSTALL_PROBE_TIMEOUT_S):
     """Resolve one interpreter's package provenance without importing it into this process."""
-    result = subprocess.run([str(python_executable), "-c", _CONSUMER_INSTALL_PROBE],
-                            capture_output=True, text=True, timeout=timeout)
+    with platform_accessors.resolve_distribution_probe_environment(timeout) as environment:
+        result = subprocess.run([str(python_executable), "-c", _CONSUMER_INSTALL_PROBE],
+                                capture_output=True, text=True, timeout=timeout, env=environment)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "install probe failed").strip())
     details = json.loads(result.stdout)
@@ -936,7 +946,7 @@ def consumer_install_drift():
     checkout_available = (repo_root / "pyproject.toml").is_file()
     drift = []
     try:
-        with closing(_fleet_db()) as connection:
+        with closing(_fleet_db(read_only=True)) as connection:
             consumers = connection.execute(
                 "SELECT DISTINCT venv_root,python_executable FROM consumers WHERE venv_root IS NOT NULL "
                 "AND venv_root != '' ORDER BY venv_root").fetchall()
@@ -1133,7 +1143,9 @@ def verify_and_refresh_registered_interpreters(apply=False):
 
 def fleet_summary():
     """One dict for `spendguard fleet` / doctor, including any identity-verification gap. $0."""
-    procs = running_consumers()
+    inventory = running_consumers(include_gone=True)
+    procs = [row for row in inventory if row["liveness"] != _FLEET_PID_GONE]
+    gone_count = len(inventory) - len(procs)
     g = platform_accessors.resolve_green_pointer() or {}
     retired = fleet_retired_identity_count(CONSUMER_TABLE_NAME)
     return {"green": g.get("short") or g.get("sha"), "n": len(procs),
@@ -1141,7 +1153,7 @@ def fleet_summary():
             "unverifiable": sum(1 for p in procs if not p.get("identity_verified")),
             "converged": sum(1 for p in procs if p.get("stale") is False),
             "real_stragglers": sum(1 for p in procs if p.get("stale") is True),
-            "retired_dead": retired,
+            "retired_dead": retired, "stale_rows_awaiting_prune": gone_count,
             "unreviewed": sum(1 for p in procs if p.get("stale") is None), "consumers": procs}
 
 

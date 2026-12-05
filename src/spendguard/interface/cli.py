@@ -731,7 +731,7 @@ def cli_core_fleet(rest, cmd, argv):
         if registered_cli_option_token('fleet/--json') in rest:
             print(_json.dumps(summ, indent=2, default=str))
             return 0
-        print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE")
+        print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE; {summ['stale_rows_awaiting_prune']} stale rows awaiting prune")
         for c in summ["consumers"]:
             tag = "STALE" if c.get("stale") else ("?" if c.get("stale") is None else "ok")
             print(f"  [{tag:<5}] pid {c['pid']:<7} v{c.get('version')} @{c.get('served_short') or '—'}"

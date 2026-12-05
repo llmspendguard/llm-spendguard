@@ -2686,11 +2686,14 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         try:
             from spendguard.platform import platform_accessors as _platform_accessors
             _registration_status = _platform_accessors.resolve_enforcing_interpreter_registration_status()
-            if _registration_status["registered"]:
+            if _registration_status["registered"] is True:
                 print("  registry  : 🟢 enforcing interpreter registered for fleet management")
+            elif _registration_status["registered"] is None:
+                print(f"  registry  : 🔴 UNREVIEWED — registry unreadable: {_registration_status['error']}")
+                _consumer_install_drift_found = True
             else:
-                print(f"  registry  : 🔴 enforcing-but-UNREGISTERED — {_registration_status['error']}; "
-                      "fix fleet DB permissions/lock, then rerun `spendguard doctor`")
+                print(f"  registry  : 🔴 enforcing-but-UNREGISTERED — {_registration_status['error'] or 'not registered'}; "
+                      "register with `spendguard install-hook --venv <v>` / `--user`")
                 _consumer_install_drift_found = True
         except Exception as _registration_status_error:
             print(f"  registry  : 🔴 enforcing-but-UNREGISTERED — status unavailable: "

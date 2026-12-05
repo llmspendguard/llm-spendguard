@@ -38,8 +38,8 @@ def test_missing_registered_interpreter_is_audited():
     missing_python = str(missing_root / "bin" / "python")
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         connection.execute(
-            "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen,venv_device) VALUES(?,?,?,?,?)",
-            (missing_python, str(missing_root), IDENTITY_TIME, IDENTITY_TIME, config.HOME.stat().st_dev),
+            "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen,venv_device,venv_fsid) VALUES(?,?,?,?,?,?)",
+            (missing_python, str(missing_root), IDENTITY_TIME, IDENTITY_TIME, config.HOME.stat().st_dev, str(os.statvfs(config.HOME).f_fsid)),
         )
     assert missing_python in {row["python_executable"] for row in fleet.registered_interpreters()}
     with sqlite3.connect(config.HOME / "fleet.db") as connection:

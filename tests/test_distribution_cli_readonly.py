@@ -13,6 +13,11 @@ CLI_READONLY_SOURCE = Path(os.environ.get("CLI_READONLY_SOURCE", CLI_READONLY_RE
 CLI_READONLY_COMMANDS = (("distribute", "--check", "--json"),
                          ("distribute", "--dry-run", "--json"), ("doctor",))
 CLI_READONLY_TRACE_HOOK = '''import os, sys
+if sys.argv[0] == "-c":
+    with open(os.environ["CLI_READONLY_PROBE_TRACE"], "a") as probe_trace:
+        probe_trace.write("probe\\n")
+    import spendguard
+    spendguard.install()
 
 def trace_registry_entry(frame, event, arg):
     if event == "call" and frame.f_code.co_name == "registered_interpreters" and frame.f_globals.get("__name__") == "spendguard.platform.fleet":
@@ -51,7 +56,8 @@ def exercise_distribution_cli_state_snapshot():
         environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(state),
                            PYTHONPATH=str(CLI_READONLY_SOURCE), PYTHONDONTWRITEBYTECODE="1",
                            SPENDGUARD_NO_AUTOINSTALL="1", SPENDGUARD_TEST_ISOLATED="1",
-                           SPENDGUARD_TEST_CLI_OFFLINE="1", CLI_READONLY_TRACE=str(trace))
+                           SPENDGUARD_TEST_CLI_OFFLINE="1", CLI_READONLY_TRACE=str(trace),
+                           CLI_READONLY_PROBE_TRACE=str(root / "probe-trace"))
         initialize = subprocess.run(
             [str(python), "-B", "-c", "from spendguard.platform import fleet; fleet._fleet_db().close()"],
             env=environment, capture_output=True, text=True, check=False)
@@ -65,9 +71,15 @@ def exercise_distribution_cli_state_snapshot():
                 "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
                 [(str(python), str(interpreter), "fixture", "fixture"),
                  (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture")])
+        with sqlite3.connect(registry) as connection:
+            connection.execute("INSERT INTO consumers(pid,venv_root,python_executable) VALUES(?,?,?)",
+                               (os.getppid(), str(interpreter / "other-identity"), str(python)))
+        with sqlite3.connect(registry) as connection:
+            connection.execute("DROP TABLE fleet_retirement_audit")
         assert python.is_file() and missing_root.parent.is_dir() and not missing_root.exists()
         before = snapshot_cli_registry_rows(registry)
         for command in CLI_READONLY_COMMANDS:
+            (root / "probe-trace").unlink(missing_ok=True)
             trace.unlink(missing_ok=True)
             expected = "reconcile_registered_host_installations" if command == ("doctor",) else "discover_distribution_interpreters"
             environment["CLI_READONLY_EXPECTED"] = expected
@@ -76,6 +88,8 @@ def exercise_distribution_cli_state_snapshot():
             assert result.stdout.strip(), (command, result.returncode, result.stderr)
             calls = trace.read_text().splitlines() if trace.exists() else []
             assert any(expected in call.split(",") for call in calls), (command, calls, result.stdout, result.stderr)
+            if command == ("doctor",):
+                assert (root / "probe-trace").exists(), "doctor did not launch the consumer probe"
             after = snapshot_cli_registry_rows(registry)
             assert after == before, (command, before, after)
         normal = subprocess.run([str(python), "-B", "-c", "import spendguard; spendguard.install()"],

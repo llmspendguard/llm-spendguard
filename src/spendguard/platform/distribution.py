@@ -970,6 +970,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
         fleet.registered_interpreters(retire=True)
+        fleet.running_consumers(prune=True)
     rows = []
     target = None
     audit_pruning = []
@@ -1156,3 +1157,8 @@ def distribute_command(argv=None):
 _platform_accessors.set_mark_distribution_ephemeral_dir_resolver(
     lambda *args, **kwargs: mark_distribution_ephemeral_dir(*args, **kwargs)
 )
+
+
+from . import platform_accessors as _distribution_platform_accessors
+
+_distribution_platform_accessors.set_distribution_probe_environment_resolver(distribution_probe_environment)

@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Keep doctor and fleet inventory reads non-mutating, report stale registrations, and verify retirement volume identity.
+
 - Bracket MCP ledger descriptor samples with fresh daemon connection counts and measure SQLite WAL descriptor ownership.
 
 - Restore user-site snapshots after failed convergence; keep fleet status reads free of retirement writes and retain interpreters whose volume availability is unproven.

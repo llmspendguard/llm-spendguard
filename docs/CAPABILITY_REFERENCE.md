@@ -173,7 +173,7 @@ Each absence below carries the registry's reviewed reason.
 | C147 | Read effective spendguard configuration | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
 | C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
 | C149 | Deregister one interpreter from the serving fleet | fleet | spendguard.fleet.deregister_interpreter(python_executable) | ABSENT (DELIBERATE): Interpreter deregistration belongs to host fleet lifecycle ownership. | [spendguard.fleet:deregister_interpreter](#core-28c5e1c4cb6e8e2bf76f2c4d1e5c3b5ed56904cd9e3a9e77c6d29df0da0d1f63) |
-| C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=True) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
+| C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=False) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
 | C151 | Inspect or restart selected supervised consumers | fleet | spendguard.fleet.restart_stale(apply=False, consumer_id=None, all_supervised=False) | ABSENT (DELIBERATE): Restarting supervised consumers belongs to external host process supervision. | [spendguard.fleet:restart_stale](#core-09b69dcbd2f4b678c431485c83c989e895508d30bbc61146b4a152dd8f0d04d9) |
 | C152 | Stop one supervised consumer | fleet | spendguard.fleet.stop_supervised_consumer(consumer_id, apply=False) | ABSENT (DELIBERATE): Stopping supervised consumers belongs to external host process supervision. | [spendguard.fleet:stop_supervised_consumer](#core-8eeae857b1177d8b3c25e670f78964984534875106c330ced5eb9b845f29421c) |
 | C153 | Read fleet freshness and release alignment | fleet | spendguard.fleet.fleet_summary() | capability_fleet__5_fleet_fleet_summary | [spendguard.fleet:fleet_summary](#core-cd1911edba24790145b56a748ab1b86d73a60a24125b3e29adc009fd900562cc) |
@@ -4659,14 +4659,11 @@ Returns: `Any`
 
 Source: `src/spendguard/fleet.py:544`
 
-The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
-from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
-from the registry (default). `stale` is None when it cannot be told (no green pointer, or a consumer with no
-served_sha — a pinned, non-git install — in which case `version` is the only signal). $0, never raises.
+List live registered consumers. The prune parameter defaults to False; setting it to True explicitly mutates the registry by pruning dead rows. A consumer’s stale field describes deployment drift and can be None when unknown.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| prune | Any | no | True | Source parameter prune at src/spendguard/fleet.py:544; see complete callable contract. |
+| prune | Any | no | False | Explicit mutating opt-in: prune dead consumer rows; defaults to False (read-only). |
 
 Returns: `Any`
 
