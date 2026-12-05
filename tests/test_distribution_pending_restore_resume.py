@@ -188,7 +188,7 @@ def guard_distribution_healthy_apply_retries_retention(mode):
                 assert second[1] and 'retention' in second[1].lower()
             else:
                 assert second[1] is None
-                assert len(list(quarantine_root.iterdir())) == retained_count
+                assert len([path for path in quarantine_root.iterdir() if path.is_dir()]) == retained_count
 
 
 def guard_distribution_restored_backup_retention():
@@ -264,7 +264,7 @@ def guard_distribution_killed_after_commit_recovers_retention():
             process.join(RESTORE_PROCESS_WAIT_SECONDS)
             pause_reader.close()
             pause_writer.close()
-        assert len(list(quarantine_root.iterdir())) == 2
+        assert len([path for path in quarantine_root.iterdir() if path.is_dir()]) == 2
         target = {'version': 'fixture', 'sha': 'fixture'}
         proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
                  'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
@@ -275,7 +275,7 @@ def guard_distribution_killed_after_commit_recovers_retention():
                 'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
                 {'install_timeout_s': 1}, 'checkout')
         assert result[1] is None
-        assert len(list(quarantine_root.iterdir())) == 1
+        assert len([path for path in quarantine_root.iterdir() if path.is_dir()]) == 1
 
 
 def guard_distribution_repeated_failed_applies_retain_verified_snapshots():
@@ -302,9 +302,9 @@ def guard_distribution_repeated_failed_applies_retain_verified_snapshots():
                     {'install_timeout_s': 1}, 'checkout')
                 assert result[1] and 'prior installation restored' in result[1], result
                 assert (metadata / 'METADATA').read_text() == 'Name: llm-spendguard\n'
-                assert len(list(quarantine_root.iterdir())) <= retained_count
+                assert len([path for path in quarantine_root.iterdir() if path.is_dir()]) <= retained_count
         audits = [json.loads((path / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())
-                  for path in quarantine_root.iterdir()]
+                  for path in quarantine_root.iterdir() if path.is_dir()]
         assert all(audit.get('restored') is True and audit['snapshot'] for audit in audits)
         assert any(event['state'] == 'deleted' for audit in audits for event in audit.get('pruned_backups', []))
 
@@ -384,11 +384,11 @@ def guard_distribution_snapshotting_retention_and_orphan_gap():
                     pass
                 else:
                     raise AssertionError('copy did not fail')
-            snapshot = next(quarantine_root.iterdir())
+            snapshot = next(path for path in quarantine_root.iterdir() if path.is_dir())
             assert json.loads((snapshot / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())['state'] == 'snapshotting'
             assert hook.read_text() == 'original'
             distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, retained_count)
-            assert not list(quarantine_root.iterdir())
+            assert not [path for path in quarantine_root.iterdir() if path.is_dir()]
         orphan = quarantine_root / 'legacy'
         orphan.mkdir()
         (orphan / 'payload').write_text('legacy')
@@ -401,6 +401,66 @@ def guard_distribution_snapshotting_retention_and_orphan_gap():
         assert orphan.exists()
         with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
             assert str(orphan) in str(distribution.review_distribution_pending_restores(resume=False))
+
+
+def pause_distribution_quarantine_after_mkdir(site, quarantine_root, persisted, pause_pipe):
+    original_mkdtemp = distribution_user_site.tempfile.mkdtemp
+
+    def mkdir_then_pause(*args, **kwargs):
+        path = original_mkdtemp(*args, **kwargs)
+        persisted.set()
+        pause_pipe.recv()
+        return path
+
+    with mock.patch.object(distribution_user_site.tempfile, 'mkdtemp', side_effect=mkdir_then_pause):
+        distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+
+
+def guard_distribution_killed_before_first_quarantine_audit():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        context = multiprocessing.get_context('spawn')
+        persisted = context.Event()
+        pause_reader, pause_writer = context.Pipe(duplex=False)
+        process = context.Process(target=pause_distribution_quarantine_after_mkdir,
+                                  args=(site, quarantine_root, persisted, pause_reader))
+        process.start()
+        try:
+            assert persisted.wait(RESTORE_PROCESS_WAIT_SECONDS), 'mkdir did not complete before timeout'
+            process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            assert process.exitcode is not None and process.exitcode != 0
+        finally:
+            if process.is_alive():
+                process.terminate()
+            process.join(RESTORE_PROCESS_WAIT_SECONDS)
+            pause_reader.close()
+            pause_writer.close()
+        staging = list(quarantine_root.iterdir())
+        assert len(staging) == 1 and not (staging[0] / distribution_user_site.USER_SITE_AUDIT_FILENAME).exists()
+        distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, 1)
+        assert not staging[0].exists()
+
+
+def guard_distribution_removal_audit_survives_prune():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        old = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.commit_distribution_user_quarantine(old)
+        newest = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.commit_distribution_user_quarantine(newest)
+        distribution_user_site.prune_committed_distribution_user_backups(newest, 1)
+        assert not old.exists()
+        sink = quarantine_root / distribution_user_site.USER_SITE_REMOVAL_AUDIT_FILENAME
+        events = [json.loads(line) for line in sink.read_text().splitlines()]
+        assert any(event['path'] == str(old) and event['state'] == 'committed' and event['reason']
+                   for event in events)
 
 
 def guard_distribution_snapshot_audit_failure_is_named():
@@ -423,7 +483,9 @@ def guard_distribution_snapshot_audit_failure_is_named():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('snapshotting_retention', guard_distribution_snapshotting_retention_and_orphan_gap, ()),
+    cases = [('removal_audit_survives', guard_distribution_removal_audit_survives_prune, ()),
+             ('kill_before_quarantine_audit', guard_distribution_killed_before_first_quarantine_audit, ()),
+             ('snapshotting_retention', guard_distribution_snapshotting_retention_and_orphan_gap, ()),
              ('snapshot_audit_failure', guard_distribution_snapshot_audit_failure_is_named, ()),
              ('kill_after_commit_retention', guard_distribution_killed_after_commit_recovers_retention, ()),
              ('failed_applies_retention', guard_distribution_repeated_failed_applies_retain_verified_snapshots, ()),

@@ -112,6 +112,7 @@ def verify_selected_runtime_real_base_startup():
             target = {'sha': 'fixture', 'version': version, 'green_version': version, 'checkout': str(root)}
             inventory = {'interpreters': [{'python': str(interpreter), 'kind': 'framework-python'}], 'gaps': []}
             audit = {'consumers': [], 'pruned_at_depth': []}
+            original_distribution_config_value = distribution.distribution_config_value
             with mock.patch.object(distribution, 'resolve_distribution_target', return_value=target), \
                  mock.patch.object(distribution, 'distribution_policy', return_value={
                      'probe_timeout_s': SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S,
@@ -127,7 +128,7 @@ def verify_selected_runtime_real_base_startup():
                  mock.patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel), \
                  mock.patch.object(distribution.fleet, '_refresh_editable_install', side_effect=RuntimeError('injected install failure')), \
                  mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
-                 mock.patch.object(distribution, 'distribution_config_value', return_value=str(root / 'state')), \
+                 mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: str(root / 'state') if key == distribution_user_site.USER_SITE_QUARANTINE_SETTING else original_distribution_config_value(key)), \
                  mock.patch.object(distribution_user_site, 'probe_distribution_user_site', return_value={
                      'site': str(site), 'externally_managed': False}):
                 result = distribution.distribute_fleet(settings={})

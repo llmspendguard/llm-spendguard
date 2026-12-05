@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 from unittest import mock
 
-from spendguard.platform import distribution
+from spendguard.platform import distribution, distribution_user_site
 
 
 def verify_distribution_base_python_routing(externally_managed=True, fail_install=False):
@@ -19,6 +19,7 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
         inventory = {'interpreters': [{'python': python, 'kind': 'framework-python'}], 'gaps': []}
         audit = {'consumers': [], 'pruned_at_depth': []}
         probe = {'confirmed': False, 'gate_enforcing': False}
+        original_distribution_config_value = distribution.distribution_config_value
         with mock.patch.object(distribution, 'resolve_distribution_target', return_value=target), \
              mock.patch.object(distribution, 'distribution_policy', return_value={'probe_timeout_s': 5, 'install_timeout_s': 5}), \
              mock.patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit), \
@@ -34,7 +35,10 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
              mock.patch.object(distribution.setup, 'install_hook', return_value=0) as arm, \
              mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
              mock.patch.object(distribution, 'distribution_user_site', create=True) as user_site, \
-             mock.patch.object(distribution, 'distribution_config_value', return_value=str(root / 'quarantine')):
+             mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: str(root / 'quarantine') if key in (distribution_user_site.USER_SITE_QUARANTINE_SETTING, distribution_user_site.USER_SITE_RUNTIME_SETTING) else original_distribution_config_value(key)):
+            user_site.USER_SITE_QUARANTINE_SETTING = distribution_user_site.USER_SITE_QUARANTINE_SETTING
+            user_site.USER_SITE_BACKUP_RETENTION_SETTING = distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING
+            user_site.USER_SITE_RUNTIME_SETTING = distribution_user_site.USER_SITE_RUNTIME_SETTING
             user_site.lock_distribution_user_site_processes.return_value = __import__('contextlib').nullcontext()
             user_site.probe_distribution_user_site.return_value = plan
             user_site.recorded_distribution_user_artifacts.return_value = [stale]
@@ -48,10 +52,10 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
             assert stale.read_text() == 'old'
             if fail_install:
                 pip.side_effect = RuntimeError('injected install failure')
-            distribution.distribute_fleet(settings={})
+            result = distribution.distribute_fleet(settings={})
             if fail_install:
                 user_site.restore_quarantined_distribution_user_artifacts.assert_called_once()
-            user_site.quarantine_distribution_user_artifacts.assert_called_once()
+            assert user_site.quarantine_distribution_user_artifacts.call_count == 1, result
             if externally_managed:
                 arm.assert_not_called()
                 user_site.install_selected_distribution_user_hook.assert_called_once_with(

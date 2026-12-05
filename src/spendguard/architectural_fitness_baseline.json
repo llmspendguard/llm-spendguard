@@ -1321,7 +1321,7 @@
           },
           "src/spendguard/platform/distribution_user_site.py": {
             "max_cc": 23,
-            "mi": 4.699935118423692
+            "mi": 0.021652664114373575
           },
           "src/spendguard/store/configuration/ledger_transient_connection.py": {
             "max_cc": 3,
@@ -1422,7 +1422,8 @@
     "reviewed_user_site_commit_recovery": "Verified atomic commit state and crash recovery require additional branches; maximum cyclomatic complexity decreased from 27 to 23 and maintainability decreased by less than one point.",
     "reviewed_daemon_inventory_failure": "Fail-closed daemon inventory reporting adds a branch; maximum cyclomatic complexity improves from 23 to 22 and maintainability falls by less than one point.",
     "reviewed_distribution_convergence_v13_inventory_gap_handling": "Record measured maintainability changes from required inventory-gap propagation, audited per-site backup retention, and its configuration declaration after function decomposition; cyclomatic ceilings do not increase.",
-    "reviewed_distribution_convergence_v14_retention_enforcement": "Audited retention must enumerate verified restored snapshots across the site and preserve an audit anchor; this adds necessary branching to the existing user-site retention module."
+    "reviewed_distribution_convergence_v14_retention_enforcement": "Audited retention must enumerate verified restored snapshots across the site and preserve an audit anchor; this adds necessary branching to the existing user-site retention module.",
+    "reviewed_distribution_convergence_v15_quarantine_lifecycle": "Quarantine publication and durable removal auditing add necessary lifecycle logic; maximum cyclomatic complexity is unchanged."
   },
   "dead_allowlist": [
     {

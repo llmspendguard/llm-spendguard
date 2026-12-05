@@ -1014,6 +1014,8 @@ def review_distribution_pending_restores(*, resume):
     if not root.exists():
         return rows
     for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
+        if directory.name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+            continue
         audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
         if not audit.exists():
             try:

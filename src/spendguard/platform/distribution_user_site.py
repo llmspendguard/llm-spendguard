@@ -16,6 +16,9 @@ USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 USER_SITE_PROBE = "import json,site,sysconfig;print(json.dumps({'site':site.getusersitepackages(),'stdlib':sysconfig.get_path('stdlib')}))"
 EXTERNALLY_MANAGED_MARKER = 'EXTERNALLY-MANAGED'
 USER_SITE_AUDIT_FILENAME = 'audit.json'
+USER_SITE_STAGING_PREFIX = '.user-site-staging-'
+USER_SITE_FINAL_PREFIX = 'user-site-'
+USER_SITE_REMOVAL_AUDIT_FILENAME = 'removal-audit.jsonl'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
@@ -164,9 +167,11 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     """Move proven artifacts to a restorable, audited directory; never delete them."""
     root = Path(quarantine_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
-    quarantine = Path(tempfile.mkdtemp(prefix='user-site-', dir=root))
+    site_key = hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest()
+    staging = Path(tempfile.mkdtemp(prefix=USER_SITE_STAGING_PREFIX + site_key + '-', dir=root))
+    quarantine = staging.with_name(USER_SITE_FINAL_PREFIX + staging.name.removeprefix(USER_SITE_STAGING_PREFIX))
     entries = []
-    audit = quarantine / USER_SITE_AUDIT_FILENAME
+    audit = staging / USER_SITE_AUDIT_FILENAME
     hook = Path(site) / 'usercustomize.py'
     hook_backup = quarantine / 'hook-snapshot'
     hook_exists = hook.is_file() or hook.is_symlink()
@@ -176,10 +181,17 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         write_distribution_restore_audit(audit, state)
     except Exception as exc:
         try:
-            shutil.rmtree(quarantine)
+            shutil.rmtree(staging)
         except OSError as cleanup_exc:
             raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}; cleanup gap: {cleanup_exc}') from exc
         raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}') from exc
+    staging.rename(quarantine)
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    audit = quarantine / USER_SITE_AUDIT_FILENAME
     if hook_exists:
         shutil.copy2(hook, hook_backup, follow_symlinks=False)
     candidates = snapshot_distribution_candidate_paths(Path(site), artifacts)
@@ -233,6 +245,21 @@ def commit_distribution_user_quarantine(quarantine):
 
 
 
+def record_distribution_quarantine_removal(directory, state, reason):
+    """Persist removal intent outside the directory before deleting it."""
+    root = directory.parent
+    audit = root / USER_SITE_REMOVAL_AUDIT_FILENAME
+    with audit.open('a') as handle:
+        handle.write(json.dumps({'path': str(directory), 'state': state, 'reason': reason}) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def prune_committed_distribution_user_backups(quarantine, retention_count):
     """Audit and prune older committed or verified-restored backups for the site."""
     if retention_count < 1:
@@ -252,6 +279,8 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         event = {'backup': str(backup), 'state': 'pending'}
         newest_state.setdefault('pruned_backups', []).append(event)
         write_distribution_restore_audit(newest_audit, newest_state)
+        backup_state = json.loads((backup / USER_SITE_AUDIT_FILENAME).read_text())
+        record_distribution_quarantine_removal(backup, backup_state.get('state'), 'retention limit')
         shutil.rmtree(backup)
         event['state'] = 'deleted'
         write_distribution_restore_audit(newest_audit, newest_state)
@@ -266,8 +295,15 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
     if not root.exists():
         return
     gaps = []
+    staging_prefix = USER_SITE_STAGING_PREFIX + hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest() + '-'
     for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
         audit = directory / USER_SITE_AUDIT_FILENAME
+        if directory.name.startswith(staging_prefix):
+            record_distribution_quarantine_removal(directory, 'staging', 'incomplete pre-publication snapshot')
+            shutil.rmtree(directory)
+            continue
+        if directory.name.startswith(USER_SITE_STAGING_PREFIX):
+            continue
         if not audit.exists():
             size = sum(path.lstat().st_size for path in directory.rglob('*') if path.is_file() or path.is_symlink())
             gaps.append(f'{directory}: {size} bytes; not proven unused')
@@ -278,6 +314,7 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
         if state.get('state') == 'snapshotting':
             state['retention'] = 'removal-pending: incomplete snapshot; originals untouched'
             write_distribution_restore_audit(audit, state)
+            record_distribution_quarantine_removal(directory, state['state'], 'incomplete snapshot; originals untouched')
             shutil.rmtree(directory)
         elif state.get('state') == 'committed' or state.get('restored') is True:
             eligible.append(directory)
