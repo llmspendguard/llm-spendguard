@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Scope ledger descriptor accounting to its database, repair transient lifecycle accounting, and include checkout provenance in selfcheck.
+
 - Keep doctor and fleet inventory reads non-mutating, report stale registrations, and verify retirement volume identity.
 
 - Bracket MCP ledger descriptor samples with fresh daemon connection counts and measure SQLite WAL descriptor ownership.

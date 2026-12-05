@@ -57,6 +57,36 @@ def test_sqlite_wal_descriptor_constants():
             assert psutil_count == expected, (count, psutil_count, expected)
 
 
+def test_sqlite_wal_deferred_close_descriptors():
+    """A read lock retains one database fd for each simultaneously closed handle."""
+    with tempfile.TemporaryDirectory() as directory:
+        ledger_path = Path(directory) / SQLITE_MEASUREMENT_LEDGER_NAME
+        reader = sqlite3.connect(ledger_path)
+        connections = []
+        try:
+            reader.execute("PRAGMA journal_mode=WAL")
+            reader.execute("CREATE TABLE measurement (value INTEGER)")
+            reader.commit()
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM measurement").fetchall()
+            for _ in SQLITE_MEASUREMENT_CONNECTION_COUNTS:
+                connection = sqlite3.connect(ledger_path)
+                connection.execute("SELECT * FROM measurement").fetchall()
+                connections.append(connection)
+            for connection in connections:
+                connection.close()
+            psutil_count, fd_count = measure_sqlite_wal_descriptor_views(ledger_path)
+            expected = PER_CONNECTION_LEDGER_FDS + SHARED_LEDGER_FDS + len(connections)
+            assert fd_count == expected, (fd_count, expected)
+            assert psutil_count == expected, (psutil_count, expected)
+            print(f"deferred-close descriptors: {fd_count - PER_CONNECTION_LEDGER_FDS - SHARED_LEDGER_FDS}")
+        finally:
+            for connection in connections:
+                connection.close()
+            reader.close()
+
+
 if __name__ == "__main__":
     test_sqlite_wal_descriptor_constants()
+    test_sqlite_wal_deferred_close_descriptors()
     print("SQLite WAL descriptor measurement passed")

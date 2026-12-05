@@ -1,5 +1,5 @@
 """Unknown readiness evidence must stay unknown and keep the readiness exit red."""
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 from pathlib import Path
@@ -42,6 +42,31 @@ def verify_capability_readiness_is_fail_closed():
         with redirect_stdout(output):
             assert readiness.run_capability_selfcheck() != readiness.READINESS_SUCCESS_EXIT
         assert 'FAIL' in output.getvalue()
+
+
+def verify_readiness_provenance_guard():
+    """A different checkout cannot borrow this interpreter's readiness result."""
+    item = readiness.CapabilityReadinessItem(
+        id="provenance-fixture", description="fixture", gate=None, arguments={}, reason="fixture")
+    with tempfile.TemporaryDirectory() as other_checkout, patch.object(
+            readiness, "load_capability_readiness_manifest", return_value=(1, (item,))):
+        with chdir(other_checkout):
+            report = readiness.assess_capability_readiness()
+        assert report["ready"] is False
+        assert report["items"][0]["status"] == "UNREVIEWED"
+        assert readiness.capability_selfcheck_exit_code(report, ("provenance", "provenance-fixture")) != 0
+        expected_fields = {"repo_root", "commit", "dirty", "executable", "python_version", "spendguard_file"}
+        assert expected_fields <= report["provenance"].keys()
+        rendered = readiness.render_capability_readiness_report(report)
+        assert all(field in rendered for field in expected_fields)
+        output = StringIO()
+        with redirect_stdout(output):
+            readiness.run_capability_selfcheck(repo_root=other_checkout, json_output=True)
+        assert expected_fields <= json.loads(output.getvalue())["provenance"].keys()
+    with patch.object(readiness, "load_capability_readiness_manifest", return_value=(1, (item,))):
+        report = readiness.assess_capability_readiness(expect_commit="different-commit")
+        assert report["items"][0]["status"] == "FAIL"
+    print("[OK] provenance mismatch, fields, and expected commit")
 
 
 def test_environment_parity_manifest_and_report_outcomes(tmp_path):
@@ -99,6 +124,7 @@ def test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(tmp_path)
 
 if __name__ == '__main__':
     verify_capability_readiness_is_fail_closed()
+    verify_readiness_provenance_guard()
     with tempfile.TemporaryDirectory() as temporary_directory:
         temporary_path = Path(temporary_directory)
         test_lane_queue_maintenance_readiness_fails_and_passes_on_fixtures(temporary_path)

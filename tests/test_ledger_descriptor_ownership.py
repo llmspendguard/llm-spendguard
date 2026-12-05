@@ -33,10 +33,10 @@ def exercise_raw_ledger_admission_independence():
         path = Path(directory) / 'ledger.db'
         connection = ledger.open_transient_raw_ledger_connection(path)
         try:
-            before = ledger.report_ledger_connection_counts()
+            before = ledger.report_ledger_connection_counts(path)
             other = ledger.open_ledger_maintenance_connection(path, read_only=False)
             try:
-                after = ledger.report_ledger_connection_counts()
+                after = ledger.report_ledger_connection_counts(path)
                 assert after['live_managed_connections'] == before['live_managed_connections']
                 assert after['transient_raw_ledger_connections'] == before['transient_raw_ledger_connections'] + 1
             finally:
@@ -45,8 +45,30 @@ def exercise_raw_ledger_admission_independence():
             connection.close()
 
 
+def exercise_foreign_database_pool_does_not_mask_ledger_leak():
+    with tempfile.TemporaryDirectory() as directory:
+        ledger_path = Path(directory) / 'ledger.db'
+        queue_path = Path(directory) / 'queue.db'
+        queue = ledger.open_ledger_connection(queue_path)
+        leaked = ledger.open_ledger_connection(ledger_path)
+        try:
+            counts = ledger.report_ledger_connection_counts(ledger_path)
+            assert counts['live_managed_connections'] == 1, counts
+            process = SimpleNamespace(open_files=lambda: [SimpleNamespace(path=str(ledger_path), fd=i)
+                                                         for i in range(4)], num_fds=lambda: 9)
+            with patch.object(lifecycle.psutil, 'Process', return_value=process), \
+                    patch.object(lifecycle.config, '_cfg_get', side_effect=lambda section, key, default: (
+                        SAMPLE_COUNT if key == 'ledger_fd_samples' else 0)):
+                result = lifecycle.attest_mcp_process_descriptors(os.getpid(), ledger_path, SOFT_LIMIT, lambda: counts)
+            assert result['fd_ok'] is False, result
+        finally:
+            leaked.close()
+            queue.close()
+
+
 if __name__ == '__main__':
     exercise_sampled_ledger_invariant()
+    exercise_foreign_database_pool_does_not_mask_ledger_leak()
     exercise_raw_ledger_admission_independence()
     print('sampled ledger invariant guards passed')
 

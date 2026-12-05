@@ -1,42 +1,70 @@
 """Accounting for unpooled SQLite maintenance connections."""
 
+import os
 import sqlite3
 import threading
+import weakref
 from functools import partialmethod
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 
 _RAW_LEDGER_COUNT_LOCK = threading.Lock()
-_RAW_LEDGER_CONNECTIONS = 0
+_RAW_LEDGER_CONNECTIONS = {}
+_RAW_LEDGER_GENERATION = object()
+
+
+def _release_transient_raw_ledger_count(generation, path):
+    global _RAW_LEDGER_CONNECTIONS
+    with _RAW_LEDGER_COUNT_LOCK:
+        if generation is _RAW_LEDGER_GENERATION:
+            _RAW_LEDGER_CONNECTIONS[path] -= 1
+            if not _RAW_LEDGER_CONNECTIONS[path]:
+                del _RAW_LEDGER_CONNECTIONS[path]
+
+
+def _reset_transient_raw_ledger_after_fork():
+    global _RAW_LEDGER_COUNT_LOCK, _RAW_LEDGER_CONNECTIONS, _RAW_LEDGER_GENERATION
+    _RAW_LEDGER_COUNT_LOCK = threading.Lock()
+    _RAW_LEDGER_CONNECTIONS = {}
+    _RAW_LEDGER_GENERATION = object()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_reset_transient_raw_ledger_after_fork)
 
 
 class _TransientRawLedgerConnection(sqlite3.Connection):
     """Count raw maintenance handles without taking managed admission slots."""
 
     def _close_transient_raw_connection(self):
-        global _RAW_LEDGER_CONNECTIONS
-        if not getattr(self, "_raw_ledger_closed", False):
-            super().close()
-            with _RAW_LEDGER_COUNT_LOCK:
-                _RAW_LEDGER_CONNECTIONS -= 1
-            self._raw_ledger_closed = True
+        super().close()
+        self._raw_ledger_finalizer()
 
     close = partialmethod(_close_transient_raw_connection)
+
+
+def _resolve_transient_raw_ledger_path(target, *, uri=False):
+    target = os.fsdecode(target)
+    if uri and target.startswith("file:"):
+        target = unquote(urlsplit(target).path)
+    return Path(target).resolve()
 
 
 def open_transient_raw_ledger_connection(target, **options):
     """Open a counted raw SQLite connection for maintenance and rollup work."""
     global _RAW_LEDGER_CONNECTIONS
+    path = _resolve_transient_raw_ledger_path(target, uri=options.get("uri", False))
+    connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
     with _RAW_LEDGER_COUNT_LOCK:
-        _RAW_LEDGER_CONNECTIONS += 1
-    try:
-        return sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
-    except BaseException:
-        with _RAW_LEDGER_COUNT_LOCK:
-            _RAW_LEDGER_CONNECTIONS -= 1
-        raise
+        _RAW_LEDGER_CONNECTIONS[path] = _RAW_LEDGER_CONNECTIONS.get(path, 0) + 1
+        connection._raw_ledger_finalizer = weakref.finalize(
+            connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
+    return connection
 
 
-def count_transient_raw_ledger_connections():
+def count_transient_raw_ledger_connections(path=None):
     """Snapshot the number of unpooled raw ledger handles."""
     with _RAW_LEDGER_COUNT_LOCK:
-        return _RAW_LEDGER_CONNECTIONS
+        return (sum(_RAW_LEDGER_CONNECTIONS.values()) if path is None
+                else _RAW_LEDGER_CONNECTIONS.get(Path(path).resolve(), 0))

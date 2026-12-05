@@ -247,6 +247,7 @@ class _LedgerAdmissionGeneration:
         self.abandoned_inherited_count = 0
         self.live_count = 0
         self.pending_count = 0
+        self.path_counts = {}
         self.active_ceiling = None
 
 
@@ -443,6 +444,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
             if not self._ledger_released:
                 self._ledger_released = True
                 generation.live_count -= 1
+                generation.path_counts[self._ledger_opened_path_identity] -= 1
 
     def __del__(self, _close=sqlite3.Connection.close, _error=sqlite3.Error):
         generation = getattr(self, "_ledger_generation", None)
@@ -462,6 +464,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
                 if not self._ledger_released:
                     self._ledger_released = True
                     generation.live_count -= 1
+                    generation.path_counts[self._ledger_opened_path_identity] -= 1
 
 
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
@@ -502,6 +505,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
             raise LedgerConnectionLimitError(
                 f"Ledger connection ceiling {ceiling} reached: current live count {current}")
         generation.pending_count += 1
+        generation.path_counts[opened_path_identity] = generation.path_counts.get(opened_path_identity, 0) + 1
         generation.active_ceiling = ceiling
     finally:
         generation.lock.release()
@@ -539,6 +543,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
         if reservation_pending:
             with generation.lock:
                 generation.pending_count -= 1
+                generation.path_counts[opened_path_identity] -= 1
 
 
 _LEDGER_SCHEMA_LOCK = threading.RLock()
@@ -678,11 +683,12 @@ def managed_ledger_read_connection(path, *, timeout=LEDGER_CONNECT_TIMEOUT_S, de
             _LEDGER_READ_POOL_CONDITION.notify()
 
 
-def report_ledger_connection_counts():
-    """Snapshot current connection counts for a sampled descriptor invariant."""
+def report_ledger_connection_counts(path=None):
+    """Snapshot counts belonging to the resolved sampled ledger path."""
+    ledger_path = Path(path or db_path()).expanduser().resolve()
     with _LEDGER_ADMISSION.lock:
-        managed = _LEDGER_ADMISSION.live_count + _LEDGER_ADMISSION.pending_count
-    raw = count_transient_raw_ledger_connections()
+        managed = _LEDGER_ADMISSION.path_counts.get(ledger_path, 0)
+    raw = count_transient_raw_ledger_connections(ledger_path)
     return {"live_managed_connections": managed, "transient_raw_ledger_connections": raw}
 
 
@@ -692,8 +698,12 @@ def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, 
     mode = "ro" if read_only else "rw"
     connection = open_transient_raw_ledger_connection(f"{ledger.as_uri()}?mode={mode}", uri=True,
                                                       timeout=timeout, isolation_level=isolation_level)
-    from spendguard.content_compression import ledger_text_factory
-    connection.text_factory = ledger_text_factory
+    try:
+        from spendguard.content_compression import ledger_text_factory
+        connection.text_factory = ledger_text_factory
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 
