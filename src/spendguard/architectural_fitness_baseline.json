@@ -37,7 +37,7 @@
           },
           "src/spendguard/analyze/assurance/consumer_audit.py": {
             "max_cc": 42,
-            "mi": 7.636229703313761
+            "mi": 5.893489845622149
           },
           "src/spendguard/analyze/assurance/coverage.py": {
             "max_cc": 16,
@@ -849,7 +849,7 @@
           },
           "src/spendguard/platform/distribution_daemon.py": {
             "max_cc": 22,
-            "mi": 20.86495628387939
+            "mi": 20.101820562304546
           },
           "src/spendguard/platform/fleet.py": {
             "max_cc": 26,
@@ -949,7 +949,7 @@
           },
           "src/spendguard/store/configuration/config_schema.py": {
             "max_cc": 4,
-            "mi": 67.64259787217703
+            "mi": 67.62844829937225
           },
           "src/spendguard/store/configuration/ledger_connection_accessors.py": {
             "max_cc": 3,
@@ -1321,7 +1321,7 @@
           },
           "src/spendguard/platform/distribution_user_site.py": {
             "max_cc": 23,
-            "mi": 7.459021001254238
+            "mi": 6.308085721655567
           },
           "src/spendguard/store/configuration/ledger_transient_connection.py": {
             "max_cc": 3,
@@ -1420,7 +1420,8 @@
     "reviewed_user_site_transactional_recovery": "User-site recovery adds audited conflict quarantine and shared locking; maximum cyclomatic complexity decreased and maintainability index fell by less than one point.",
     "reviewed_distribution_convergence_v10_lock_separation": "The separate accounting lock and deferred finalizer decrement preserve lock ordering and nonblocking finalizers; decomposition did not recover the maintainability index.",
     "reviewed_user_site_commit_recovery": "Verified atomic commit state and crash recovery require additional branches; maximum cyclomatic complexity decreased from 27 to 23 and maintainability decreased by less than one point.",
-    "reviewed_daemon_inventory_failure": "Fail-closed daemon inventory reporting adds a branch; maximum cyclomatic complexity improves from 23 to 22 and maintainability falls by less than one point."
+    "reviewed_daemon_inventory_failure": "Fail-closed daemon inventory reporting adds a branch; maximum cyclomatic complexity improves from 23 to 22 and maintainability falls by less than one point.",
+    "reviewed_distribution_convergence_v13_inventory_gap_handling": "Record measured maintainability changes from required inventory-gap propagation, audited per-site backup retention, and its configuration declaration after function decomposition; cyclomatic ceilings do not increase."
   },
   "dead_allowlist": [
     {

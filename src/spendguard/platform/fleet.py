@@ -775,6 +775,12 @@ def launchd_consumer_label_loaded(label):
     return result.returncode == 0
 
 
+def fleet_restart_inventory_failures(inventory):
+    """Name every inventory gap that prohibits restarting any consumer."""
+    return [{"why": row.get("error"), "inventory_surface": row.get("inventory_surface")}
+            for row in inventory if row.get("classification") == "UNREVIEWED"]
+
+
 def restart_stale(apply=False, consumer_id=None, all_supervised=False):
     """Bring the fleet onto the green commit. For each STALE live consumer, resolve its launchd label; a
     launchd-MANAGED one is kickstarted (`launchctl kickstart -k` → it respawns onto the latest code). An unsupervised
@@ -790,7 +796,14 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
     except Exception:
         pass
     enabled = fleet_control_restarts_enabled()
-    for c in running_consumers(prune=apply):
+    inventory = running_consumers(prune=apply)
+    failed.extend(fleet_restart_inventory_failures(inventory))
+    if failed:
+        return {"restarted": restarted, FLEET_RESTART_CONFIRMED_KEY: confirmed,
+                FLEET_RESTART_REQUESTED_KEY: requested, FLEET_RESTART_FAILURE_KEY: failed,
+                "warn": warn, FLEET_RESTART_TRANSIENT_KEY: transient, "dry_run": not apply,
+                "disabled": apply and not enabled}
+    for c in inventory:
         if consumer_id is not None and str(c["pid"]) != str(consumer_id):
             continue
         if not c.get("identity_verified"):
@@ -848,7 +861,12 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
 
 def stop_supervised_consumer(consumer_id, apply=False):
     """Plan or boot out one identity-verified, explicitly launchd-supervised consumer."""
-    consumer = next((row for row in running_consumers(prune=False) if str(row["pid"]) == str(consumer_id)), None)
+    inventory = running_consumers(prune=False)
+    gap = next((row for row in inventory if row.get("classification") == "UNREVIEWED"), None)
+    if gap:
+        return {"ok": False, "consumer": consumer_id, "why": gap.get("error"),
+                "inventory_surface": gap.get("inventory_surface")}
+    consumer = next((row for row in inventory if str(row["pid"]) == str(consumer_id)), None)
     if consumer is None or not consumer.get("identity_verified"):
         return {"ok": False, "consumer": consumer_id, "why": "consumer identity is absent or not verified"}
     if not consumer.get("supervised"):
@@ -1059,8 +1077,9 @@ def reconcile_registered_host_installations(discovered=None):
         identity = (executable, fleet_interpreter_environment_root(executable_path))
         if identity in registered:
             continue
-        escapes.append({**installation, "python_executable": executable,
-                        "remediation": f"spendguard install-hook --user --python {executable}"})
+        unresolved_executable = str(executable_path)
+        escapes.append({**installation, "python_executable": unresolved_executable,
+                        "remediation": f"spendguard install-hook --user --python {unresolved_executable}"})
     return {"complete": not escapes and not gaps, "discovered": installations,
             "escapes": escapes, "gaps": gaps}
 
@@ -1172,7 +1191,8 @@ def fleet_summary():
         procs.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
                       "stale": None, "classification": "UNREVIEWED",
                       "error": f"fleet retirement audit enumeration failed: {exc}"})
-    return {"green": g.get("short") or g.get("sha"), "n": len(procs),
+    return {"green": g.get("short") or g.get("sha"),
+            "n": sum(1 for p in procs if p.get("classification") != "UNREVIEWED"),
             "stale": sum(1 for p in procs if p.get("stale")),
             "unverifiable": sum(1 for p in procs if not p.get("identity_verified")),
             "converged": sum(1 for p in procs if p.get("stale") is False),

@@ -250,6 +250,10 @@ def build_surface_manifest(*, roots=None, settings=None, now=None) -> dict:
         }
 
     for consumer in fleet.running_consumers(prune=False):
+        if consumer.get("classification") == "UNREVIEWED":
+            discovery["gaps"].append({"surface": consumer.get("inventory_surface"),
+                                      "reason": consumer.get("error")})
+            continue
         role = consumer.get("role")
         executable = consumer.get("python_executable")
         supervision_identity = consumer.get("supervision_ref")

@@ -411,7 +411,40 @@ def exercise_distribution_daemon_inventory_unreviewed():
     print("[OK] daemon inventory failure is a named unreviewed row")
 
 
+def exercise_live_mcp_inventory_gap_refuses_ownership():
+    label = daemon.MCP_HTTP_LAUNCHD_LABEL
+    responses = [SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\n", returncode=0, stderr=""),
+                 SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\t0\t{label}\n", returncode=0, stderr="")]
+    gap = {"classification": "UNREVIEWED", "inventory_surface": "fixture inventory", "error": "fixture failure"}
+    with patch.object(daemon.subprocess, "run", side_effect=responses), \
+         patch.object(daemon.fleet, "running_consumers", return_value=[gap]):
+        finding = daemon.inspect_live_mcp_service({"mcp_endpoint": "http://fixture.invalid:443/mcp"})
+    assert finding["package_owned"] is None
+    assert gap["inventory_surface"] in finding["reason"] and gap["error"] in finding["reason"]
+    print("[OK] MCP ownership refuses an unreviewed consumer inventory")
+
+
+def exercise_fleet_cli_inventory_gap_exit():
+    from spendguard.interface import cli
+    gap = {"pid": 0, "classification": "UNREVIEWED", "inventory_surface": "fixture inventory", "error": "fixture failure"}
+    summary = {"green": None, "n": 0, "stale": 0, "stale_rows_awaiting_prune": 0,
+               "unreviewed": 1, "consumers": [gap]}
+    with patch.object(daemon.fleet, "running_consumers", return_value=[gap]), \
+         patch.object(daemon.fleet, "fleet_summary", return_value=summary), \
+         patch.object(daemon.fleet, "restart_stale", return_value={daemon.fleet.FLEET_RESTART_FAILURE_KEY: [gap]}), \
+         patch("sys.stdout", new_callable=io.StringIO) as output:
+        assert cli.cli_core_fleet(["consumers"], "fleet", []) == 1
+        assert cli.cli_core_fleet(["consumers", "--json"], "fleet", []) == 1
+        assert cli.cli_core_fleet([], "fleet", []) == 1
+        assert gap["inventory_surface"] in output.getvalue() and "pid 0" not in output.getvalue()
+        assert cli.cli_core_fleet(["--json"], "fleet", []) == 1
+        assert cli.cli_core_fleet(["--restart"], "fleet", []) == 1
+    print("[OK] fleet CLI reports inventory gap and exits nonzero")
+
+
 if __name__ == "__main__":
+    exercise_fleet_cli_inventory_gap_exit()
+    exercise_live_mcp_inventory_gap_refuses_ownership()
     exercise_distribution_daemon_inventory_unreviewed()
     exercise_distribution_daemon_red_green()
     exercise_distribution_descriptor_external_process()

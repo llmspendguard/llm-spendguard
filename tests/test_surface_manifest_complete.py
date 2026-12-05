@@ -143,7 +143,19 @@ def test_surface_manifest_accounts_for_daemon_and_non_daemon_running_consumers()
         }]
 
 
+def test_surface_manifest_names_inventory_failure():
+    gap = {"classification": "UNREVIEWED", "inventory_surface": "fixture inventory", "error": "fixture failure"}
+    with tempfile.TemporaryDirectory() as temporary:
+        with patch.object(manifest.config, "HOME", Path(temporary)), \
+             patch.object(manifest.setup, "discover_distribution_interpreters", return_value={"interpreters": [], "gaps": []}), \
+             patch.object(manifest.fleet, "running_consumers", return_value=[gap]), \
+             patch.object(manifest.shutil, "which", return_value=None):
+            result = manifest.build_surface_manifest(settings={}, now=MANIFEST_FIXTURE_TIME)
+    assert {"surface": gap["inventory_surface"], "reason": gap["error"]} in result["gaps"]
+
+
 if __name__ == "__main__":
+    test_surface_manifest_names_inventory_failure()
     test_manifest_probe_ignores_unrelated_spendguard_pth_for_wheel_install()
     test_manifest_probe_recognizes_own_pep660_editable_metadata()
     test_surface_manifest_persists_complete_discovery_with_editable_and_wheel_kinds()

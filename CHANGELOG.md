@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Fail closed on unreviewed fleet inventory, preserve venv remediation paths, and bound audited user-site backup retention.
+
 - Finalize verified user-site convergence, bound suite and installation waits, and harden fleet and ledger diagnostics.
 
 - Resume interrupted user-site restores, quarantine conflicting artifacts, and serialize user-site writers across homes.

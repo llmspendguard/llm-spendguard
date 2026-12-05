@@ -17,6 +17,7 @@ EXTERNALLY_MANAGED_MARKER = 'EXTERNALLY-MANAGED'
 USER_SITE_AUDIT_FILENAME = 'audit.json'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
+USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 
 
 _USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
@@ -212,6 +213,30 @@ def commit_distribution_user_quarantine(quarantine):
     state['retention'] = 'retained-backup'
     write_distribution_restore_audit(audit, state)
 
+
+
+def prune_committed_distribution_user_backups(quarantine, retention_count):
+    """Audit and prune older committed backups for the locked user site."""
+    if retention_count < 1:
+        raise ValueError('user-site backup retention count must be positive')
+    newest = Path(quarantine)
+    newest_audit = newest / USER_SITE_AUDIT_FILENAME
+    newest_state = json.loads(newest_audit.read_text())
+    site = Path(newest_state['site']).resolve()
+    committed = []
+    for audit in newest.parent.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        state = json.loads(audit.read_text())
+        if state.get('state') == 'committed' and Path(state['site']).resolve() == site:
+            committed.append(audit.parent)
+    older = sorted((path for path in committed if path != newest),
+                   key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+    for backup in older[retention_count - 1:]:
+        event = {'backup': str(backup), 'state': 'pending'}
+        newest_state.setdefault('pruned_backups', []).append(event)
+        write_distribution_restore_audit(newest_audit, newest_state)
+        shutil.rmtree(backup)
+        event['state'] = 'deleted'
+        write_distribution_restore_audit(newest_audit, newest_state)
 
 def restore_distribution_snapshot_entries(state, quarantine, site, audit):
     """Replay each persisted snapshot entry, preserving conflicting replacements."""

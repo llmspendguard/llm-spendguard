@@ -1,6 +1,7 @@
 """Interrupted user-site rollback is reported read-only and resumed before apply."""
 import contextlib
 import io
+import json
 import multiprocessing
 import tempfile
 from pathlib import Path
@@ -94,7 +95,7 @@ def guard_distribution_success_commit_and_idempotent_apply():
         plan = {'site': str(site), 'externally_managed': False}
         def artifacts(_site):
             return [old] if old.exists() else []
-        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine)), \
+        with mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: 2 if key == distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING else str(quarantine)), \
                 mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', side_effect=artifacts), \
                 mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
                 mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
@@ -129,6 +130,27 @@ def guard_committed_distribution_backup_is_never_resumed():
         assert replacement.read_text() == 'new' and not old.exists()
         assert list(quarantine_root.iterdir()) == [quarantine]
 
+
+
+def guard_distribution_committed_backup_retention():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        quarantine_root = root / 'quarantine'
+        retained_count = 2
+        committed = []
+        for _ in range(retained_count + 2):
+            backup = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            distribution_user_site.commit_distribution_user_quarantine(backup)
+            committed.append(backup)
+        pending = distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+        distribution_user_site.prune_committed_distribution_user_backups(committed[-1], retained_count)
+        assert pending.exists() and committed[-1].exists()
+        assert sum(path.exists() for path in committed) == retained_count
+        audit = json.loads((committed[-1] / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())
+        assert len(audit['pruned_backups']) == len(committed) - retained_count
+        assert all(event['state'] == 'deleted' for event in audit['pruned_backups'])
 
 def pause_distribution_restore_after_persisted_removal(quarantine, persisted, pause_pipe):
     original_write = distribution_user_site.write_distribution_restore_audit
@@ -190,7 +212,8 @@ def guard_distribution_process_kill_restore_resume():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('success_idempotent', guard_distribution_success_commit_and_idempotent_apply, ()),
+    cases = [('backup_retention', guard_distribution_committed_backup_retention, ()),
+             ('success_idempotent', guard_distribution_success_commit_and_idempotent_apply, ()),
              ('committed_backup', guard_committed_distribution_backup_is_never_resumed, ()),
              ('doctor_pending_exit', guard_doctor_pending_restore_exit_code, ()),
              ('invalid_configuration', guard_pending_invalid_configuration, ()),

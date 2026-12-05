@@ -73,6 +73,8 @@ SETTINGS = [
            "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
           ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
            "Restorable audit and artifacts retired from interpreter user sites."),
+          ("user_site_backup_retention_count", 5, "int",
+           "Maximum committed user-site backups retained per site; pending restores are always preserved."),
           ("probe_cache_dirname", "distribution-probe-cache", "str",
            "Spendguard-home directory containing the content-addressed probe base snapshot."),
           ("probe_cache_root", str(Path(tempfile.gettempdir()) / "spendguard-distribution-probe-cache"), "str",

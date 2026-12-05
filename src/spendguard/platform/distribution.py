@@ -853,6 +853,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
     with process_lock:
         quarantine = None
         failure = None
+        committed_quarantine = False
         try:
             if user_plan:
                 artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
@@ -893,11 +894,17 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 if not distribution_interpreter_on_target(verified, target) or not verified.get("gate_enforcing"):
                     raise RuntimeError(f"user-site convergence verification failed: {verified}")
                 distribution_user_site.commit_distribution_user_quarantine(quarantine)
+                committed_quarantine = True
+                distribution_user_site.prune_committed_distribution_user_backups(
+                    quarantine, int(distribution_config_value(
+                        distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
         except BaseException as exc:
             failure = exc
         finally:
             if failure is not None:
-                if quarantine:
+                if committed_quarantine:
+                    error = f"convergence succeeded; backup retention failed: {failure}"
+                elif quarantine:
                     try:
                         distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
                     except BaseException as restore_exc:

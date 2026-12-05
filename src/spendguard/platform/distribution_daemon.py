@@ -85,6 +85,16 @@ def read_live_mcp_release_status(settings=None):
     return reply["structuredContent"]
 
 
+def inspect_registered_mcp_owner_inventory(pid, labels):
+    inventory = fleet.running_consumers(prune=False)
+    inventory_gap = next((row for row in inventory if row.get("classification") == "UNREVIEWED"), None)
+    if inventory_gap:
+        raise RuntimeError("{}: {}".format(inventory_gap.get("inventory_surface"), inventory_gap.get("error")))
+    return [row.get("supervision_ref") for row in inventory
+            if row.get("pid") == pid and row.get("supervision_ref") in labels
+            and fleet.launchd_consumer_label_loaded(row.get("supervision_ref")) is True]
+
+
 def inspect_live_mcp_service(settings=None):
     """Identify the launchd owner of the endpoint listener without changing its plist."""
     policy = distribution_daemon_settings(settings)
@@ -109,9 +119,7 @@ def inspect_live_mcp_service(settings=None):
                   if len(parts := line.split()) >= 3 and parts[0] == str(pid)]
         if len(labels) != 1:
             return {"label_used": None, "package_owned": None, "reason": "MCP listener has no unique launchd owner"}
-        registered = [row.get("supervision_ref") for row in fleet.running_consumers(prune=False)
-                      if row.get("pid") == pid and row.get("supervision_ref") in labels
-                      and fleet.launchd_consumer_label_loaded(row.get("supervision_ref")) is True]
+        registered = inspect_registered_mcp_owner_inventory(pid, labels)
         label = registered[0] if registered else labels[0]
         owned = label == MCP_HTTP_LAUNCHD_LABEL
         return {"label_used": label, "package_owned": owned, "listener_present": True, "listener_pid": pid,
@@ -280,7 +288,7 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
     inventory = fleet.running_consumers(prune=False)
     inventory_errors = [row for row in inventory if row.get("classification") == "UNREVIEWED"]
     if inventory_errors:
-        return [{"surface": "consumer registry", "kind": "daemon", "on_version": False,
+        return [{"surface": row.get("inventory_surface", "consumer registry"), "kind": "daemon", "on_version": False,
                  "healthy": False, "fd_ok": False, "action_taken": "none",
                  "straggler_reason": row.get("error", "consumer registry unreviewed"), "evidence": {}}
                 for row in inventory_errors]

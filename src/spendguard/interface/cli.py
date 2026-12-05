@@ -693,14 +693,17 @@ def cli_core_fleet(rest, cmd, argv):
             green_sha = (_release.green_pointer() or {}).get("sha") or "—"
             if registered_cli_option_token('fleet/--json') in rest:
                 print(_json.dumps(consumers, indent=2, default=str))
-                return 0
+                return 1 if any(row.get("classification") == "UNREVIEWED" for row in consumers) else 0
             for consumer in consumers:
+                if consumer.get("classification") == "UNREVIEWED":
+                    print("UNREVIEWED {}: {}".format(consumer.get("inventory_surface"), consumer.get("error")))
+                    continue
                 print(f"{consumer['pid']} identity={consumer.get('pid_create_time')} role={consumer.get('role')} "
                       f"supervision={consumer.get('supervision_mode') or 'none'} "
                       f"ref={consumer.get('supervision_ref') or '—'} served={consumer.get('served_sha') or '—'} "
                       f"green={green_sha} "
                       f"liveness={consumer.get('liveness')} classification={consumer.get('classification')}")
-            return 0
+            return 1 if any(row.get("classification") == "UNREVIEWED" for row in consumers) else 0
         if rest and rest[0] == "restart":
             selections = sum(flag in rest for flag in (registered_cli_option_token('fleet/--consumer'), registered_cli_option_token('fleet/--stale'), registered_cli_option_token('fleet/--all-supervised')))
             if selections != 1:
@@ -729,19 +732,22 @@ def cli_core_fleet(rest, cmd, argv):
         if registered_cli_option_token('fleet/--restart') in rest:
             res = _fleet.restart_stale(apply=registered_cli_option_token('fleet/--dry-run') not in rest)
             print(_json.dumps(res, indent=2))
-            return 0
+            return 1 if res.get(_fleet.FLEET_RESTART_FAILURE_KEY) else 0
         summ = _fleet.fleet_summary()
         if registered_cli_option_token('fleet/--json') in rest:
             print(_json.dumps(summ, indent=2, default=str))
-            return 0
+            return 1 if summ.get("unreviewed") else 0
         print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE; {summ['stale_rows_awaiting_prune']} stale rows awaiting prune")
         for c in summ["consumers"]:
+            if c.get("classification") == "UNREVIEWED":
+                print("  [UNREVIEWED] {}: {}".format(c.get("inventory_surface"), c.get("error")))
+                continue
             tag = "STALE" if c.get("stale") else ("?" if c.get("stale") is None else "ok")
             print(f"  [{tag:<5}] pid {c['pid']:<7} v{c.get('version')} @{c.get('served_short') or '—'}"
                   f"{' (dirty)' if c.get('dirty') else ''}  {str(c.get('cmdline'))[:60]}")
         if summ["stale"]:
             print("  → `spendguard fleet --restart` restarts the launchd-managed stale ones; others need a manual restart.")
-        return 0
+        return 1 if summ.get("unreviewed") else 0
 
 
 def cli_core_release(rest, cmd, argv):

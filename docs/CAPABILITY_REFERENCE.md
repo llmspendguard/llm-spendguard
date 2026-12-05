@@ -1284,7 +1284,7 @@ Takes no parameters.
 
 ### C150: List registered serving consumers
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet consumers; governing flags: see command inventory `fleet`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet consumers; governing flags: see command inventory `fleet`. The consumer inventory exits nonzero when inventory contains an unreviewed gap.
 
 Takes no parameters.
 
@@ -1302,7 +1302,7 @@ Takes no parameters.
 
 ### C153: Read fleet freshness and release alignment
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet; governing flags: see command inventory `fleet`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet; governing flags: see command inventory `fleet`. The fleet summary exits nonzero when inventory contains an unreviewed gap; otherwise it is informational.
 
 Takes no parameters.
 

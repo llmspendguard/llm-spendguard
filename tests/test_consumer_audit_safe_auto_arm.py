@@ -116,6 +116,19 @@ with patch("spendguard.platform.host_scheduler_boundary.require_host_installatio
     try:
         initial_probe = consumer_audit.probe_consumer_interpreter(fixable_venv / "bin" / "python")
         record_script_check(failure_count, "fixture starts NOT-ENFORCING", not initial_probe["gate_enforcing"])
+        consumer_audit._live_pids = original_live_pids
+        inventory_surface = "fixture-process-inventory"
+        inventory_gap = {"pid": 0, "classification": "UNREVIEWED", "inventory_surface": inventory_surface,
+                         "error": "fixture inventory failure"}
+        with patch("spendguard.platform.platform_accessors.resolve_running_consumers", return_value=[inventory_gap]), \
+                patch("spendguard.platform.platform_accessors.resolve_install_hook") as install_hook:
+            unreviewed = consumer_audit.audit_consumer_workspaces(FIXTURE_DEPLOYED_SHA, settings=settings)
+        record_script_check(failure_count, "unreviewed inventory blocks auto-arm and names its surface",
+                            unreviewed["exit_code"] != 0 and unreviewed["armed"] == 0
+                            and inventory_surface in unreviewed["consumers"][0]["hint"]
+                            and unreviewed["consumers"][0]["final_verdict"] == "UNREVIEWED"
+                            and not install_hook.called)
+        consumer_audit._live_pids = lambda _python: []
         first = consumer_audit.audit_consumer_workspaces(FIXTURE_DEPLOYED_SHA, settings=settings)
         fixable_row = first["consumers"][0]
         record_script_check(failure_count, "armed-fixable -> ENFORCING + zero", fixable_row["initial_verdict"] == "NOT-ENFORCING"
