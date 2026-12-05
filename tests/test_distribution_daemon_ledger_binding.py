@@ -25,7 +25,7 @@ def exercise_distribution_foreign_home_ledger_binding():
         daemon_ledger = root / "daemon" / "spend.db"
         target = {"version": LEDGER_BINDING_VERSION, "sha": LEDGER_BINDING_SHA}
         status = {"pid": LEDGER_BINDING_PID, "imported_version": LEDGER_BINDING_VERSION,
-                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger), "live_managed_connections": 0, "transient_raw_ledger_connections": 0,
+                  "metadata_version": LEDGER_BINDING_VERSION, "ledger_path": str(daemon_ledger), "live_managed_connections": 0, "transient_raw_ledger_connections": 0, "ledger_connection_high_water": 0,
                   "gate_enforcing": True, "descriptor_soft_limit": LEDGER_BINDING_LIMIT,
                   "served": {"sha": LEDGER_BINDING_SHA, "dirty": False}}
         with patch.object(distribution.release, "release_status", return_value={}), patch.object(

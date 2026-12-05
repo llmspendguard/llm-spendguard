@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from spendguard.store.configuration.ledger_transient_connection import (
     count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
+    ledger_accounting_lock, ledger_combined_high_water, update_ledger_combined_count,
 )
 
 from spendguard.store.configuration.config_store import (
@@ -241,7 +242,7 @@ class _LedgerAdmissionGeneration:
     """Process-owned synchronization and exactly-once admission accounting."""
 
     def __init__(self):
-        self.lock = threading.RLock()
+        self.lock = ledger_accounting_lock()
         self.reclamation_lock = threading.RLock()
         self.owner_pid = os.getpid()
         self.abandoned_inherited_count = 0
@@ -445,6 +446,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
                 self._ledger_released = True
                 generation.live_count -= 1
                 generation.path_counts[self._ledger_opened_path_identity] -= 1
+                update_ledger_combined_count(self._ledger_opened_path_identity, -1)
 
     def __del__(self, _close=sqlite3.Connection.close, _error=sqlite3.Error):
         generation = getattr(self, "_ledger_generation", None)
@@ -465,6 +467,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
                     self._ledger_released = True
                     generation.live_count -= 1
                     generation.path_counts[self._ledger_opened_path_identity] -= 1
+                    update_ledger_combined_count(self._ledger_opened_path_identity, -1)
 
 
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
@@ -506,6 +509,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 f"Ledger connection ceiling {ceiling} reached: current live count {current}")
         generation.pending_count += 1
         generation.path_counts[opened_path_identity] = generation.path_counts.get(opened_path_identity, 0) + 1
+        update_ledger_combined_count(opened_path_identity, 1)
         generation.active_ceiling = ceiling
     finally:
         generation.lock.release()
@@ -544,6 +548,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
             with generation.lock:
                 generation.pending_count -= 1
                 generation.path_counts[opened_path_identity] -= 1
+                update_ledger_combined_count(opened_path_identity, -1)
 
 
 _LEDGER_SCHEMA_LOCK = threading.RLock()
@@ -688,8 +693,10 @@ def report_ledger_connection_counts(path=None):
     ledger_path = Path(path or db_path()).expanduser().resolve()
     with _LEDGER_ADMISSION.lock:
         managed = _LEDGER_ADMISSION.path_counts.get(ledger_path, 0)
-    raw = count_transient_raw_ledger_connections(ledger_path)
-    return {"live_managed_connections": managed, "transient_raw_ledger_connections": raw}
+        raw = count_transient_raw_ledger_connections(ledger_path)
+        high_water = ledger_combined_high_water(ledger_path)
+    return {"live_managed_connections": managed, "transient_raw_ledger_connections": raw,
+            "ledger_connection_high_water": high_water}
 
 
 def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, isolation_level=None):

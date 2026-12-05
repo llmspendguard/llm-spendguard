@@ -16,13 +16,15 @@ def exercise_sampled_ledger_invariant():
     path = Path(tempfile.gettempdir()) / 'spendguard-ledger-sample.db'
     process = SimpleNamespace(open_files=lambda: [SimpleNamespace(path=str(path), fd=i) for i in range(3)],
                               num_fds=lambda: 9)
-    counts = {'live_managed_connections': 1, 'transient_raw_ledger_connections': 1}
+    counts = {'live_managed_connections': 1, 'transient_raw_ledger_connections': 1,
+              'ledger_connection_high_water': 2}
     with patch.object(lifecycle.psutil, 'Process', return_value=process), \
             patch.object(lifecycle, 'mcp_descriptor_policy', return_value=(SOFT_LIMIT, 0.75, 1)), \
             patch.object(lifecycle.config, '_cfg_get', side_effect=lambda section, key, default: (
                 SAMPLE_COUNT if key == 'ledger_fd_samples' else 0)):
         assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, lambda: counts)['fd_ok'] is True
         counts['transient_raw_ledger_connections'] = 0
+        counts['ledger_connection_high_water'] = 1
         process.open_files = lambda: [SimpleNamespace(path=str(path), fd=i) for i in range(4)]
         assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, lambda: counts)['fd_ok'] is False
         assert lifecycle.attest_mcp_process_descriptors(os.getpid(), path, SOFT_LIMIT, None)['fd_ok'] is None

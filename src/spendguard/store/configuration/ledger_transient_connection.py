@@ -9,9 +9,31 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
-_RAW_LEDGER_COUNT_LOCK = threading.Lock()
+_RAW_LEDGER_COUNT_LOCK = threading.RLock()
+_LEDGER_COMBINED_COUNTS = {}
+_LEDGER_HIGH_WATER = {}
 _RAW_LEDGER_CONNECTIONS = {}
 _RAW_LEDGER_GENERATION = object()
+
+
+def ledger_accounting_lock():
+    return _RAW_LEDGER_COUNT_LOCK
+
+
+def update_ledger_combined_count(path, delta):
+    with _RAW_LEDGER_COUNT_LOCK:
+        count = _LEDGER_COMBINED_COUNTS.get(path, 0) + delta
+        if count:
+            _LEDGER_COMBINED_COUNTS[path] = count
+            _LEDGER_HIGH_WATER[path] = max(_LEDGER_HIGH_WATER.get(path, 0), count)
+        else:
+            _LEDGER_COMBINED_COUNTS.pop(path, None)
+            _LEDGER_HIGH_WATER.pop(path, None)
+
+
+def ledger_combined_high_water(path):
+    with _RAW_LEDGER_COUNT_LOCK:
+        return _LEDGER_HIGH_WATER.get(path, 0)
 
 
 def _release_transient_raw_ledger_count(generation, path):
@@ -19,14 +41,18 @@ def _release_transient_raw_ledger_count(generation, path):
     with _RAW_LEDGER_COUNT_LOCK:
         if generation is _RAW_LEDGER_GENERATION:
             _RAW_LEDGER_CONNECTIONS[path] -= 1
+            update_ledger_combined_count(path, -1)
             if not _RAW_LEDGER_CONNECTIONS[path]:
                 del _RAW_LEDGER_CONNECTIONS[path]
 
 
 def _reset_transient_raw_ledger_after_fork():
     global _RAW_LEDGER_COUNT_LOCK, _RAW_LEDGER_CONNECTIONS, _RAW_LEDGER_GENERATION
-    _RAW_LEDGER_COUNT_LOCK = threading.Lock()
+    global _LEDGER_COMBINED_COUNTS, _LEDGER_HIGH_WATER
+    _RAW_LEDGER_COUNT_LOCK = threading.RLock()
     _RAW_LEDGER_CONNECTIONS = {}
+    _LEDGER_COMBINED_COUNTS = {}
+    _LEDGER_HIGH_WATER = {}
     _RAW_LEDGER_GENERATION = object()
 
 
@@ -58,6 +84,7 @@ def open_transient_raw_ledger_connection(target, **options):
     connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
     with _RAW_LEDGER_COUNT_LOCK:
         _RAW_LEDGER_CONNECTIONS[path] = _RAW_LEDGER_CONNECTIONS.get(path, 0) + 1
+        update_ledger_combined_count(path, 1)
         connection._raw_ledger_finalizer = weakref.finalize(
             connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
     return connection

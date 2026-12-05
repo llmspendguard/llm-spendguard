@@ -19,7 +19,9 @@ MCP_LEDGER_AUXILIARY_SUFFIXES = ("-wal", "-shm")
 # tests/test_sqlite_wal_descriptor_measurement.py measures 2 descriptors per WAL
 # connection and 1 shared descriptor (3, 5, 7 for 1, 2, 3 connections).
 PER_CONNECTION_LEDGER_FDS = 2
+DEFERRED_PER_CLOSED_LEDGER_FDS = 1  # tests/test_sqlite_wal_descriptor_measurement.py
 SHARED_LEDGER_FDS = 1
+MCP_LEDGER_HIGH_WATER_KEY = "ledger_connection_high_water"
 
 
 
@@ -30,6 +32,9 @@ def _read_mcp_descriptor_connection_counts(reader):
         counts = reader()
         if not isinstance(counts, dict) or any(
                 type(counts.get(key)) is not int or counts[key] < 0 for key in MCP_CONNECTION_COUNT_KEYS):
+            return None
+        high_water = counts.get(MCP_LEDGER_HIGH_WATER_KEY)
+        if (type(high_water) is not int or high_water < sum(counts[key] for key in MCP_CONNECTION_COUNT_KEYS)):
             return None
         return counts
     except Exception:
@@ -43,8 +48,10 @@ def _sample_mcp_descriptor_bracket(process, family_paths, reader):
     after = _read_mcp_descriptor_connection_counts(reader)
     if before is None or after is None:
         return observed, total, None
-    bound = PER_CONNECTION_LEDGER_FDS * sum(
-        max(before[key], after[key]) for key in MCP_CONNECTION_COUNT_KEYS) + SHARED_LEDGER_FDS
+    live = sum(max(before[key], after[key]) for key in MCP_CONNECTION_COUNT_KEYS)
+    high_water = max(before[MCP_LEDGER_HIGH_WATER_KEY], after[MCP_LEDGER_HIGH_WATER_KEY], live)
+    bound = (PER_CONNECTION_LEDGER_FDS * live + DEFERRED_PER_CLOSED_LEDGER_FDS * (high_water - live)
+             + SHARED_LEDGER_FDS)
     return observed, total, bound
 
 

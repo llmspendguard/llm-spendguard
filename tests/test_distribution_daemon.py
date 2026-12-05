@@ -143,7 +143,7 @@ def exercise_distribution_descriptor_external_process():
          patch.object(lifecycle.config, "db_path", return_value=DAEMON_FIXTURE_LEDGER_PATH), \
          patch.object(lifecycle, "mcp_descriptor_policy", return_value=(
              DAEMON_FIXTURE_SOFT_LIMIT, DAEMON_FIXTURE_FRACTION, 1.0)):
-        counts = {"live_managed_connections": 0, "transient_raw_ledger_connections": 0}
+        counts = {"live_managed_connections": 0, "transient_raw_ledger_connections": 0, "ledger_connection_high_water": 0}
         assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts_reader=lambda: counts)["fd_ok"]
         process.open_files = lambda: [SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD),
                                       SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD + 1)]
