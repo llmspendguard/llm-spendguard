@@ -91,7 +91,12 @@ def test_catalog_ssot_distribution_wheel_excludes_stale_removed_leaf(tmp_path, m
     monkeypatch.setenv("HTTPS_PROXY", CATALOG_DEAD_PROXY)
     monkeypatch.setenv("ALL_PROXY", CATALOG_DEAD_PROXY)
     monkeypatch.setenv("NO_PROXY", "")
-    target = {"version": distribution.SPENDGUARD_WRITER_VERSION}
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "add", source_directory, *CATALOG_WHEEL_PROJECT_FILES], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.name=fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+    sha = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    target = {"version": distribution.SPENDGUARD_WRITER_VERSION, "sha": sha}
     wheel = distribution.ensure_distribution_wheel(target, checkout, distribution.distribution_policy())
     with zipfile.ZipFile(wheel) as archive:
         assert f"{package_archive_path}/{LEGACY_PRICE_FILENAME}" not in archive.namelist()

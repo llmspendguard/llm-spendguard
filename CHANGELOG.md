@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Converge audited interpreters by structural identity, build wheels from the promoted commit, and preserve complete attestation reporting across transient failures.
+
 - `python -m spendguard` read-only commands (`fleet`, `doctor`, `distribute --check/--dry-run`) no longer install the gate or register the interpreter: runpy launches are now recognised as CLI launches, and those commands wire domain accessor resolvers without gate installation.
 
 - Preserve set-ID permissions on publish: the destination mode is restored after the write (a non-root write or group change clears set-ID bits).
