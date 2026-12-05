@@ -43,7 +43,7 @@ cat > "$PLIST" <<PLIST
   <key>ProgramArguments</key>
   <array>
     <string>$VENV_PY</string>
-    <string>-m</string><string>spendguard.cli</string>
+    <string>-m</string><string>spendguard.interface.cli</string>
     <string>lanes</string><string>--drain</string>
   </array>
   <key>RunAtLoad</key><false/>
