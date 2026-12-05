@@ -6,7 +6,7 @@ import time
 
 import psutil
 
-from .. import config
+from spendguard.store.configuration import get_config_value, recycle_idle_ledger_connections
 from pathlib import Path
 
 MCP_FD_SOFT_LIMIT_DEFAULT = 4096
@@ -59,7 +59,9 @@ def evaluate_mcp_descriptor_samples(process, ledger_path, reader, samples, spaci
         readings.append(_sample_mcp_descriptor_bracket(process, family_paths, reader))
     observed, total, bounds = map(list, zip(*readings, strict=True))
     valid = [(count, bound) for count, bound in zip(observed, bounds, strict=True) if bound is not None]
-    if not valid or (len(valid) != samples and all(count > bound for count, bound in valid)):
+    if valid and all(count > bound for count, bound in valid):
+        okay = False
+    elif len(valid) != samples:
         okay = None
     else:
         okay = any(count <= bound for count, bound in valid) and max(total) < soft_limit * fraction
@@ -75,9 +77,9 @@ class MCPDescriptorPressureError(RuntimeError):
 
 def mcp_descriptor_policy():
     """Read and validate operational policy before serving any requests."""
-    target = int(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_soft_limit", MCP_FD_SOFT_LIMIT_DEFAULT))
-    fraction = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_high_water_fraction", MCP_FD_HIGH_WATER_DEFAULT))
-    interval = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_poll_interval_s", MCP_FD_POLL_DEFAULT_S))
+    target = int(get_config_value(MCP_FD_CONFIG_SECTION, "fd_soft_limit", MCP_FD_SOFT_LIMIT_DEFAULT))
+    fraction = float(get_config_value(MCP_FD_CONFIG_SECTION, "fd_high_water_fraction", MCP_FD_HIGH_WATER_DEFAULT))
+    interval = float(get_config_value(MCP_FD_CONFIG_SECTION, "fd_poll_interval_s", MCP_FD_POLL_DEFAULT_S))
     if target <= 0 or not math.isfinite(fraction) or not 0 < fraction < 1:
         raise ValueError("invalid MCP descriptor limit or high-water fraction")
     if not math.isfinite(interval) or interval <= 0:
@@ -105,7 +107,7 @@ def enforce_mcp_descriptor_headroom(fraction):
     before = process.num_fds()
     if before < soft * fraction:
         return
-    config.recycle_idle_ledger_connections()
+    recycle_idle_ledger_connections()
     after = process.num_fds()
     MCP_FD_LOG.warning("MCP descriptor pressure: before=%s after=%s soft=%s", before, after, soft)
     if after >= soft * fraction:

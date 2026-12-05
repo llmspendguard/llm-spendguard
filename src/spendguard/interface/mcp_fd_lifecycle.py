@@ -1,5 +1,4 @@
 """Fail-closed descriptor lifecycle for the supervised HTTP daemon."""
-import logging
 import math
 import resource
 import threading
@@ -10,6 +9,8 @@ import psutil
 
 from .. import config
 from .mcp_descriptor_controls import (
+    MCP_FD_CONFIG_SECTION as MCP_FD_CONFIG_SECTION,
+    MCP_FD_LOG as MCP_FD_LOG,
     MCP_LEDGER_AUXILIARY_SUFFIXES as MCP_LEDGER_AUXILIARY_SUFFIXES,
     PER_CONNECTION_LEDGER_FDS as PER_CONNECTION_LEDGER_FDS,
     SHARED_LEDGER_FDS as SHARED_LEDGER_FDS,
@@ -21,8 +22,6 @@ from .mcp_descriptor_controls import (
 )
 
 MCP_DEADLETTER_DRAIN_DEFAULT_S = 60.0
-MCP_FD_CONFIG_SECTION = "mcp"
-MCP_FD_LOG = logging.getLogger(__name__)
 _mcp_next_deadletter_drain_at = 0.0
 _mcp_deadletter_worker = None
 _mcp_deadletter_schedule_lock = threading.Lock()

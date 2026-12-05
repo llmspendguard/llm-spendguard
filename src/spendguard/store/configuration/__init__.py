@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "get_config_value": "spendguard.store.configuration.config_accessors:get_config_value",
     "ConfigurationReadError": "spendguard.store.configuration.config:ConfigurationReadError",
     "IsolatedCliLaunchError": "spendguard.store.configuration.config:IsolatedCliLaunchError",
     "IsolatedSQLitePathError": "spendguard.store.configuration.config:IsolatedSQLitePathError",
