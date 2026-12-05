@@ -92,6 +92,20 @@ def exercise_ledger_close_lock_footprint():
                  and isinstance(node.func, ast.Attribute)}
         assert 'Thread' not in calls
     assert 'serialize_ledger_descriptor_setup' not in inspect.getsource(ledger.recycle_idle_ledger_connections)
+    from spendguard.store.configuration import ledger_transient_connection as transient
+
+    class RejectNewLedgerAccountingLock:
+        def __enter__(self):
+            raise AssertionError('managed open/close took raw ledger accounting lock')
+
+        def __exit__(self, *args):
+            pass
+
+    with tempfile.TemporaryDirectory() as directory:
+        with patch.object(transient, '_RAW_LEDGER_COUNT_LOCK', RejectNewLedgerAccountingLock()):
+            connection = ledger.open_ledger_connection(Path(directory) / 'footprint.db')
+            connection.close()
+
 
 
 def exercise_nested_raw_at_managed_ceiling():

@@ -1,9 +1,7 @@
 """Record-backed retirement of obsolete user-site installations."""
 from __future__ import annotations
 
-import contextlib
 import csv
-import fcntl
 import hashlib
 from email.parser import Parser
 import json
@@ -11,7 +9,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import threading
 
 USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 
@@ -22,39 +19,10 @@ USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 
 
-_USER_SITE_THREAD_LOCKS = {}
-_USER_SITE_THREAD_LOCKS_GUARD = threading.Lock()
-_USER_SITE_LOCK_DEPTH = threading.local()
 _USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
 
 
-@contextlib.contextmanager
-def lock_distribution_user_site_processes(site, quarantine_root=None):
-    """Serialize all writers to a resolved user site, including nested calls."""
-    del quarantine_root  # Kept for compatibility with existing callers.
-    root = Path(site).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    with _USER_SITE_THREAD_LOCKS_GUARD:
-        thread_lock = _USER_SITE_THREAD_LOCKS.setdefault(root, threading.RLock())
-    with thread_lock:
-        depths = getattr(_USER_SITE_LOCK_DEPTH, 'sites', None)
-        if depths is None:
-            depths = _USER_SITE_LOCK_DEPTH.sites = {}
-        if depths.get(root, 0):
-            depths[root] += 1
-            try:
-                yield
-            finally:
-                depths[root] -= 1
-            return
-        with (root / _USER_SITE_LOCK_FILENAME).open('a') as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            depths[root] = 1
-            try:
-                yield
-            finally:
-                del depths[root]
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+from .platform_accessors import resolve_lock_distribution_user_site_processes as lock_distribution_user_site_processes  # noqa: F401
 
 
 def probe_distribution_user_site(python, timeout):
@@ -207,7 +175,8 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     site_listing = sorted(path.name for path in Path(site).iterdir()) if Path(site).exists() else []
     state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
              'site_listing': site_listing,
-             'snapshot': snapshot, 'snapshot_roots': [str(path) for path in [*artifacts, *candidates]], 'restored': False}
+             'snapshot': snapshot, 'snapshot_roots': [str(path) for path in [*artifacts, *candidates]],
+             'restored': False, 'state': 'pending'}
     write_distribution_restore_audit(audit, state)
     completed = False
     try:
@@ -225,30 +194,27 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     return quarantine
 
 
-def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replacement=True):
-    """Restore the snapshot and retire only replacement paths proven by RECORD."""
-    quarantine = Path(quarantine)
-    audit = quarantine / USER_SITE_AUDIT_FILENAME
-    if not audit.exists():
-        return
+def has_committed_distribution_user_backup(site, quarantine_root):
+    """Identify a retained backup for this site without resuming it."""
+    root = Path(quarantine_root).expanduser()
+    for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        state = json.loads(audit.read_text())
+        if state.get('state') == 'committed' and Path(state['site']).resolve() == Path(site).resolve():
+            return True
+    return False
+
+
+def commit_distribution_user_quarantine(quarantine):
+    """Retain the verified prior installation as an explicitly committed backup."""
+    audit = Path(quarantine) / USER_SITE_AUDIT_FILENAME
     state = json.loads(audit.read_text())
-    if state.get('restored'):
-        return
-    site = Path(state['site'])
-    # Move the entire current owned namespace aside before replaying the snapshot.
-    # The intent list is persisted before any move so a killed restore can resume.
-    if not state.get('replacement_removed'):
-        if 'replacement_paths' not in state:
-            state['replacement_paths'] = ([str(path) for path in distribution_user_owned_roots(site)]
-                                          if remove_replacement else [])
-            write_distribution_restore_audit(audit, state)
-        while state['replacement_paths']:
-            path = Path(state['replacement_paths'][0])
-            quarantine_distribution_restore_conflict(path, quarantine, state, audit)
-            state['replacement_paths'].pop(0)
-            write_distribution_restore_audit(audit, state)
-        state['replacement_removed'] = True
-        write_distribution_restore_audit(audit, state)
+    state['state'] = 'committed'
+    state['retention'] = 'retained-backup'
+    write_distribution_restore_audit(audit, state)
+
+
+def restore_distribution_snapshot_entries(state, quarantine, site, audit):
+    """Replay each persisted snapshot entry, preserving conflicting replacements."""
     for entry in reversed(state['entries']):
         if entry.get('restored'):
             continue
@@ -277,6 +243,33 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
         staging.replace(destination)
         entry['restored'] = True
         write_distribution_restore_audit(audit, state)
+
+
+def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replacement=True):
+    """Restore the snapshot and retire only replacement paths proven by RECORD."""
+    quarantine = Path(quarantine)
+    audit = quarantine / USER_SITE_AUDIT_FILENAME
+    if not audit.exists():
+        return
+    state = json.loads(audit.read_text())
+    if state.get('restored') or state.get('state') == 'committed':
+        return
+    site = Path(state['site'])
+    # Move the entire current owned namespace aside before replaying the snapshot.
+    # The intent list is persisted before any move so a killed restore can resume.
+    if not state.get('replacement_removed'):
+        if 'replacement_paths' not in state:
+            state['replacement_paths'] = ([str(path) for path in distribution_user_owned_roots(site)]
+                                          if remove_replacement else [])
+            write_distribution_restore_audit(audit, state)
+        while state['replacement_paths']:
+            path = Path(state['replacement_paths'][0])
+            quarantine_distribution_restore_conflict(path, quarantine, state, audit)
+            state['replacement_paths'].pop(0)
+            write_distribution_restore_audit(audit, state)
+        state['replacement_removed'] = True
+        write_distribution_restore_audit(audit, state)
+    restore_distribution_snapshot_entries(state, quarantine, site, audit)
     hook = site / 'usercustomize.py'
     if state.get('hook_exists'):
         staging = hook.with_name(hook.name + '.spendguard-restore')

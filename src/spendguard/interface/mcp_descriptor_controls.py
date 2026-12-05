@@ -66,10 +66,10 @@ def evaluate_mcp_descriptor_samples(process, ledger_path, reader, samples, spaci
         readings.append(_sample_mcp_descriptor_bracket(process, family_paths, reader))
     observed, total, bounds = map(list, zip(*readings, strict=True))
     valid = [(count, bound) for count, bound in zip(observed, bounds, strict=True) if bound is not None]
-    if valid and all(count > bound for count, bound in valid):
-        okay = False
-    elif len(valid) != samples:
+    if len(valid) != samples:
         okay = None
+    elif all(count > bound for count, bound in valid):
+        okay = False
     else:
         okay = any(count <= bound for count, bound in valid) and max(total) < soft_limit * fraction
     return {"fd_ok": okay, "descriptor_counts": total, "ledger_samples": observed,

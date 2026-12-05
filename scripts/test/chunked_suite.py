@@ -102,6 +102,7 @@ def _chunked_timed_file(path, runner_budget_scale):
     result = _run_one(path, runner_budget_scale)
     return result, time.perf_counter() - started
 TIMEOUT_ABORT_GRACE_S = 5
+TIMEOUT_KILL_GRACE_S = 5
 FILE_BUDGET_S = 600                      # per-file timeout — MIRROR tests/test_runner.py's `timeout=600` (they must stay
 #                                          in step). 120 here silently diverged and false-failed `spendguard deploy` when a
 #                                          slow-but-correct test (e.g. test_resources_gpu) ran on a loaded machine; 600
@@ -226,7 +227,7 @@ def _run_one(path, runner_budget_scale):
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
         command = [sys.executable, "-X", "faulthandler", real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
@@ -238,8 +239,21 @@ def _run_one(path, runner_budget_scale):
             try:
                 stdout, stderr = process.communicate(timeout=TIMEOUT_ABORT_GRACE_S)
             except subprocess.TimeoutExpired:
-                process.kill()
-                stdout, stderr = process.communicate()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_S)
+                except subprocess.TimeoutExpired as held:
+                    stdout = held.output or b""
+                    stderr = held.stderr or b""
+                    stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
+                    stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
+                    for pipe in (process.stdout, process.stderr):
+                        if pipe:
+                            pipe.close()
+                    stderr += "\npipe held by descendant"
             return 124, stdout, (f"TIMEOUT after {FILE_BUDGET_S}s; pid={process.pid}; "
                                  f"command={command!r}\n{stderr}")
     finally:

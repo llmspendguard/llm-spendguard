@@ -150,5 +150,13 @@ def verify_selected_runtime_real_base_startup():
     print('selected distribution user runtime: PASS (real externally-managed startup; RECORD tamper refused)')
 
 
+def verify_install_user_site_probe_has_deadline():
+    with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('probe', 1)) as probe:
+        assert setup._install_hook_source_path(None, user=True) == 1
+    assert probe.call_args.kwargs['timeout'] == setup._USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS
+    print('user-site install probe deadline: PASS')
+
+
 if __name__ == '__main__':
+    verify_install_user_site_probe_has_deadline()
     verify_selected_runtime_real_base_startup()

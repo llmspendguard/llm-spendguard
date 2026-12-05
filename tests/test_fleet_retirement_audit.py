@@ -90,10 +90,51 @@ def test_fleet_summary_does_not_retire_dead_consumer():
         assert tuple(connection.iterdump()) == before
 
 
+def test_shared_interpreter_requires_matching_environment_and_safe_deregistration():
+    """A legacy resolved executable cannot impersonate or delete a sibling environment."""
+    live_root = config.HOME / "live-environment"
+    sibling_root = config.HOME / "removed-sibling"
+    live_bin = live_root / "bin"
+    live_bin.mkdir(parents=True)
+    base = config.HOME / "shared-interpreter"
+    base.touch()
+    (live_bin / "python").symlink_to(base)
+    sibling_executable = sibling_root / "bin" / "python"
+    with sqlite3.connect(config.HOME / "fleet.db") as connection:
+        connection.execute("INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                           (str(base), str(live_root), IDENTITY_TIME, IDENTITY_TIME))
+    with patch.object(fleet.sys, "executable", str(live_bin / "python")), patch.object(fleet.sys, "prefix", str(sibling_root)):
+        assert fleet.enforcing_interpreter_registration_status()["registered"] is False
+    with patch.object(fleet.pathlib.Path, "resolve", autospec=True, side_effect=lambda path: base if path == sibling_executable else type(path)(os.path.abspath(path))):
+        assert fleet.deregister_interpreter(sibling_executable)["removed"] is False
+    with sqlite3.connect(config.HOME / "fleet.db") as connection:
+        assert connection.execute("SELECT 1 FROM registered_interpreters WHERE venv_root=?", (str(live_root),)).fetchone()
+
+
+def test_fleet_snapshot_retry_and_named_exhaustion():
+    actual = fleet.sqlite_snapshot_source_evidence
+    calls = []
+    def transient_change(path):
+        calls.append(path)
+        result = actual(path)
+        if len(calls) == 3:
+            return None if result is not None else ((), b"changed")
+        return result
+    with patch.object(fleet, "sqlite_snapshot_source_evidence", side_effect=transient_change):
+        assert fleet.running_consumers() is not None
+        assert len(calls) > 4
+    with patch.object(fleet, "_fleet_db", side_effect=RuntimeError(fleet.FLEET_SNAPSHOT_CHANGED)):
+        row = fleet.running_consumers()[0]
+        assert row["classification"] == "UNREVIEWED" and fleet.FLEET_SNAPSHOT_CHANGED in row["error"]
+        assert fleet.fleet_summary()["unreviewed"] > 0
+
+
 if __name__ == "__main__":
     test_fleet_retirement_records_dead_and_preserves_live()
     test_missing_registered_interpreter_is_audited()
     test_unreachable_environment_is_not_retired()
     test_fleet_mount_and_dangling_interpreter_are_not_retired()
     test_fleet_summary_does_not_retire_dead_consumer()
+    test_shared_interpreter_requires_matching_environment_and_safe_deregistration()
+    test_fleet_snapshot_retry_and_named_exhaustion()
     print("OK test_fleet_retirement_audit: 5 tests passed")

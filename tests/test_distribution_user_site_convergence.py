@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 import tempfile
+import threading
 from unittest import mock
 
 from spendguard.platform.distribution_user_site import (
@@ -81,8 +82,26 @@ with (pathlib.Path(site).resolve()/filename).open('a') as handle:
  except BlockingIOError: sys.exit(1)
 """
         with lock_distribution_user_site_processes(site, lock_root):
+            failures = []
+            def attempt_timed_distribution_site_lock():
+                try:
+                    with lock_distribution_user_site_processes(site, timeout=0.01):
+                        pass
+                except TimeoutError as exc:
+                    failures.append(str(exc))
+            contender = threading.Thread(target=attempt_timed_distribution_site_lock)
+            contender.start()
+            contender.join(timeout=1)
+            assert not contender.is_alive() and failures and 'user-site lock straggler' in failures[0]
             locked = subprocess.run([sys.executable, '-c', child, str(alias), _USER_SITE_LOCK_FILENAME], check=False)
             assert locked.returncode != 0
+        from spendguard.platform import setup
+        with mock.patch.object(setup.fcntl, 'flock', side_effect=BlockingIOError):
+            try:
+                with lock_distribution_user_site_processes(site, timeout=0.01):
+                    raise AssertionError('flock unexpectedly acquired')
+            except TimeoutError as exc:
+                assert 'user-site lock straggler' in str(exc)
         unlocked = subprocess.run([sys.executable, '-c', child, str(alias), _USER_SITE_LOCK_FILENAME], check=False)
         assert unlocked.returncode == 0
         stdlib = root / 'stdlib'

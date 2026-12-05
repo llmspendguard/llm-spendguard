@@ -401,7 +401,18 @@ def exercise_live_mcp_absent_listener_finding():
     print("[OK] no listener is distinguished from an unknown owner")
 
 
+def exercise_distribution_daemon_inventory_unreviewed():
+    with patch.object(daemon.fleet, "running_consumers", return_value=[
+        {"classification": "UNREVIEWED", "error": "consumer registry enumeration failed"}
+    ]):
+        rows = daemon.attest_distribution_daemons({"sha": "fixture"}, check=True, settings={})
+    assert rows[0]["surface"] == "consumer registry" and not rows[0]["healthy"]
+    assert "enumeration failed" in rows[0]["straggler_reason"]
+    print("[OK] daemon inventory failure is a named unreviewed row")
+
+
 if __name__ == "__main__":
+    exercise_distribution_daemon_inventory_unreviewed()
     exercise_distribution_daemon_red_green()
     exercise_distribution_descriptor_external_process()
     exercise_distribution_handoff_identity()

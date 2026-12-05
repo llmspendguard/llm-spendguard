@@ -68,10 +68,26 @@ def exercise_transient_count_resets_after_fork():
         assert count == 0, count
 
 
+def exercise_retrospective_ledger_metadata_is_counted():
+    from spendguard.analyze.assurance.ledger_performance_benchmark import _open_retrospective_ledger_metadata_connection
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'retrospective.db'
+        seed = transient.open_transient_raw_ledger_connection(path)
+        seed.close()
+        before = transient.count_transient_raw_ledger_connections(path)
+        connection = _open_retrospective_ledger_metadata_connection(path)
+        try:
+            assert transient.count_transient_raw_ledger_connections(path) == before + 1
+        finally:
+            connection.close()
+        assert transient.count_transient_raw_ledger_connections(path) == before
+
+
 if __name__ == '__main__':
     failures = []
     for check in (exercise_transient_collection_releases_count, exercise_transient_setup_exception_closes,
-                  exercise_transient_count_resets_after_fork):
+                  exercise_transient_count_resets_after_fork, exercise_retrospective_ledger_metadata_is_counted):
         try:
             check()
         except Exception as error:

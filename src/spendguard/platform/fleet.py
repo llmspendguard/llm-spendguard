@@ -75,6 +75,8 @@ FLEET_TEST_ISOLATION_ENV = "SPENDGUARD_TEST_ISOLATED"
 FLEET_WHICH_NO_INSTALLATIONS_EXIT_CODE = 1
 FLEET_PIPX_INVENTORY_SOURCE = "pipx"
 FLEET_PIPX_INVENTORY_COMMAND = ("pipx", "list", "--json")
+FLEET_SNAPSHOT_ATTEMPTS = 3
+FLEET_SNAPSHOT_CHANGED = "consumer registry changed during read-only snapshot"
 _INTERPRETER_REGISTRATION_TABLE = "registered_interpreters"
 CONSUMER_TABLE_NAME = "consumers"
 FLEET_RETIREMENT_TABLE = "fleet_retirement_audit"
@@ -242,26 +244,28 @@ def _fleet_db(read_only=False):
         # files. Reconstruct its complete committed snapshot in temporary storage
         # instead; preserve WAL and reject any source change during the copy.
         source_paths = (pathlib.Path(p), pathlib.Path(p + "-wal"))
-        source_snapshot = {path: sqlite_snapshot_source_evidence(path)
-                           for path in source_paths}
-        with tempfile.TemporaryDirectory() as registry_snapshot_directory:
-            snapshot_path = pathlib.Path(registry_snapshot_directory) / pathlib.Path(p).name
-            for source_path, evidence in source_snapshot.items():
-                if evidence is not None:
-                    (snapshot_path.parent / source_path.name).write_bytes(evidence[1])
-            if any(sqlite_snapshot_source_evidence(path) != evidence
-                   for path, evidence in source_snapshot.items()):
-                raise RuntimeError("consumer registry changed during read-only snapshot")
-            with closing(sqlite3.connect(str(snapshot_path))) as snapshot_connection:
-                snapshot_connection.execute("PRAGMA query_only=ON")
-                snapshot_connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
-                snapshot_memory = sqlite3.connect(":memory:")
-                try:
-                    snapshot_connection.backup(snapshot_memory)
-                except Exception:
-                    snapshot_memory.close()
-                    raise
-            return snapshot_memory
+        for snapshot_attempt in range(FLEET_SNAPSHOT_ATTEMPTS):
+            source_snapshot = {path: sqlite_snapshot_source_evidence(path)
+                               for path in source_paths}
+            with tempfile.TemporaryDirectory() as registry_snapshot_directory:
+                snapshot_path = pathlib.Path(registry_snapshot_directory) / pathlib.Path(p).name
+                for source_path, evidence in source_snapshot.items():
+                    if evidence is not None:
+                        (snapshot_path.parent / source_path.name).write_bytes(evidence[1])
+                if any(sqlite_snapshot_source_evidence(path) != evidence
+                       for path, evidence in source_snapshot.items()):
+                    continue
+                with closing(sqlite3.connect(str(snapshot_path))) as snapshot_connection:
+                    snapshot_connection.execute("PRAGMA query_only=ON")
+                    snapshot_connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    snapshot_memory = sqlite3.connect(":memory:")
+                    try:
+                        snapshot_connection.backup(snapshot_memory)
+                    except Exception:
+                        snapshot_memory.close()
+                        raise
+                return snapshot_memory
+        raise RuntimeError(FLEET_SNAPSHOT_CHANGED)
     if read_only:
         p = ":memory:"
     else:
@@ -317,7 +321,7 @@ def register_enforcing_interpreter():
     try:
         import importlib.metadata
         from .. import _version, pricing
-        python_executable = str(pathlib.Path(sys.executable).resolve())
+        python_executable = str(pathlib.Path(sys.executable).absolute())
         now = _fleet_iso()
         try:
             metadata_version = importlib.metadata.version("llm-spendguard")
@@ -359,8 +363,8 @@ def enforcing_interpreter_registration_status():
     try:
         with closing(_fleet_db(read_only=True)) as connection:
             present = connection.execute(
-                f"SELECT 1 FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
-                (executable,)).fetchone() is not None
+                f"SELECT 1 FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root=?",
+                (executable, str(pathlib.Path(sys.executable).absolute()), str(pathlib.Path(sys.prefix).resolve()))).fetchone() is not None
         return {"registered": present and not _registration_failure, "error": _registration_failure, "python_executable": executable}
     except Exception as exc:
         return {"registered": False, "error": "; ".join(filter(None, (_registration_failure, str(exc)))),
@@ -423,8 +427,8 @@ def registered_interpreters(repo_root=None, retire=False):
                 connection.execute("BEGIN IMMEDIATE")
                 for entry in missing:
                     current = connection.execute(
-                        f"SELECT {','.join(keys)} FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
-                        (entry["python_executable"],)).fetchone()
+                        f"SELECT {','.join(keys)} FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=? AND venv_root=?",
+                        (entry["python_executable"], entry["venv_root"])).fetchone()
                     if current is None:
                         continue
                     current_entry = dict(zip(keys, current))
@@ -433,8 +437,8 @@ def registered_interpreters(repo_root=None, retire=False):
                         continue
                     _audit_fleet_retirement(connection, _INTERPRETER_REGISTRATION_TABLE,
                                             entry["python_executable"], FLEET_RETIRED_INTERPRETER_REASON, current_entry)
-                    connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
-                                       (entry["python_executable"],))
+                    connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=? AND venv_root=?",
+                                       (entry["python_executable"], entry["venv_root"]))
     inventory = active if retire else inventory
     if repo_root is None:
         return inventory
@@ -444,14 +448,23 @@ def registered_interpreters(repo_root=None, retire=False):
             and pathlib.Path(interpreter["venv_root"]).expanduser().resolve().is_relative_to(resolved_repo_root)]
 
 
+def fleet_interpreter_environment_root(executable):
+    """Infer the environment root from conventional bin paths or standalone executables."""
+    parent = pathlib.Path(executable).absolute().parent
+    return str((parent.parent if parent.name in ("bin", "Scripts") else parent).resolve())
+
+
 def deregister_interpreter(python_executable):
     """Forget one explicitly retired deployment without changing that interpreter's gate installation."""
-    resolved_executable = str(pathlib.Path(python_executable).resolve())
+    requested_path = pathlib.Path(python_executable).absolute()
+    resolved_executable = str(requested_path.resolve())
+    requested_root = fleet_interpreter_environment_root(requested_path)
     with closing(_fleet_db()) as connection:
         with connection:
             cursor = connection.execute(
-                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
-                (resolved_executable,))
+                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?)",
+                (str(requested_path), resolved_executable, requested_root,
+                 str(requested_path.parent.parent if requested_path.parent.name in ("bin", "Scripts") else requested_path.parent)))
             remaining = connection.execute(
                 f"SELECT COUNT(*) FROM {_INTERPRETER_REGISTRATION_TABLE}").fetchone()[0]
     return {"removed": cursor.rowcount > 0, "python_executable": resolved_executable, "remaining": remaining}
@@ -720,9 +733,10 @@ def running_consumers(prune=False, include_gone=False):
                         _audit_fleet_retirement(c, CONSUMER_TABLE_NAME, pid, FLEET_RETIRED_GONE_REASON, evidence)
                         c.execute("DELETE FROM consumers WHERE pid=? AND pid_create_time IS ?", (pid, create_time))
     except Exception as exc:
-        inventory_error = RuntimeError(f"{inventory_surface} enumeration failed: {exc}")
-        inventory_error.surface = inventory_surface
-        raise inventory_error from exc
+        out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
+                    "stale": None, "classification": "UNREVIEWED", "role": CONSUMER_ROLE_DAEMON,
+                    "python_executable": None, "supervision_mode": None, "supervision_ref": None,
+                    "error": f"{inventory_surface} enumeration failed: {exc}"})
     return out
 
 
@@ -1035,11 +1049,14 @@ def reconcile_registered_host_installations(discovered=None):
     else:
         installations = discovery
         gaps = []
-    registered = {str(pathlib.Path(row["python_executable"]).resolve()) for row in registered_interpreters()}
+    registered = {(str(pathlib.Path(row["python_executable"]).resolve()),
+                   str(pathlib.Path(row["venv_root"]).resolve())) for row in registered_interpreters()}
     escapes = []
     for installation in installations:
-        executable = str(pathlib.Path(installation["python_executable"]).resolve())
-        if executable in registered:
+        executable_path = pathlib.Path(installation["python_executable"]).absolute()
+        executable = str(executable_path.resolve())
+        identity = (executable, fleet_interpreter_environment_root(executable_path))
+        if identity in registered:
             continue
         escapes.append({**installation, "python_executable": executable,
                         "remediation": f"spendguard install-hook --user --python {executable}"})
@@ -1101,7 +1118,7 @@ def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
             raise RuntimeError("pipx spendguard installation has no interpreter location; identity unproven")
     unique = {}
     for candidate in candidates:
-        executable = str(pathlib.Path(candidate["python_executable"]).resolve())
+        executable = str(pathlib.Path(candidate["python_executable"]).absolute())
         unique.setdefault(executable, {**candidate, "python_executable": executable})
     return {"installations": list(unique.values()), "gaps": gaps}
 
@@ -1147,7 +1164,13 @@ def fleet_summary():
     procs = [row for row in inventory if row["liveness"] != _FLEET_PID_GONE]
     gone_count = len(inventory) - len(procs)
     g = platform_accessors.resolve_green_pointer() or {}
-    retired = fleet_retired_identity_count(CONSUMER_TABLE_NAME)
+    try:
+        retired = fleet_retired_identity_count(CONSUMER_TABLE_NAME)
+    except Exception as exc:
+        retired = None
+        procs.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
+                      "stale": None, "classification": "UNREVIEWED",
+                      "error": f"fleet retirement audit enumeration failed: {exc}"})
     return {"green": g.get("short") or g.get("sha"), "n": len(procs),
             "stale": sum(1 for p in procs if p.get("stale")),
             "unverifiable": sum(1 for p in procs if not p.get("identity_verified")),

@@ -16,12 +16,13 @@ _LEDGER_HIGH_WATER = {}
 _RAW_LEDGER_CONNECTIONS = {}
 _RAW_LEDGER_GENERATION = object()
 _PENDING_TRANSIENT_RELEASES = deque()
+_PENDING_COMBINED_DELTAS = deque()
 
 
 def _apply_transient_ledger_release(generation, path):
     if generation is _RAW_LEDGER_GENERATION:
         _RAW_LEDGER_CONNECTIONS[path] -= 1
-        _apply_ledger_combined_delta(path, -1)
+        update_ledger_combined_count(path, -1)
         if not _RAW_LEDGER_CONNECTIONS[path]:
             del _RAW_LEDGER_CONNECTIONS[path]
 
@@ -43,14 +44,19 @@ def _apply_ledger_combined_delta(path, delta):
 
 
 def update_ledger_combined_count(path, delta):
-    with _RAW_LEDGER_COUNT_LOCK:
-        _drain_transient_ledger_releases()
-        _apply_ledger_combined_delta(path, delta)
+    """Queue accounting without adding a lock to managed admission or close."""
+    _PENDING_COMBINED_DELTAS.append((path, delta))
+
+
+def _drain_combined_ledger_deltas():
+    while _PENDING_COMBINED_DELTAS:
+        _apply_ledger_combined_delta(*_PENDING_COMBINED_DELTAS.popleft())
 
 
 def ledger_combined_high_water(path):
     with _RAW_LEDGER_COUNT_LOCK:
         _drain_transient_ledger_releases()
+        _drain_combined_ledger_deltas()
         return _LEDGER_HIGH_WATER.get(path, 0)
 
 
@@ -61,9 +67,10 @@ def _release_transient_raw_ledger_count(generation, path):
 
 def _reset_transient_raw_ledger_after_fork():
     global _RAW_LEDGER_COUNT_LOCK, _RAW_LEDGER_CONNECTIONS, _RAW_LEDGER_GENERATION
-    global _LEDGER_COMBINED_COUNTS, _LEDGER_HIGH_WATER, _PENDING_TRANSIENT_RELEASES
+    global _LEDGER_COMBINED_COUNTS, _LEDGER_HIGH_WATER, _PENDING_TRANSIENT_RELEASES, _PENDING_COMBINED_DELTAS
     _RAW_LEDGER_COUNT_LOCK = threading.RLock()
     _PENDING_TRANSIENT_RELEASES = deque()
+    _PENDING_COMBINED_DELTAS = deque()
     _RAW_LEDGER_CONNECTIONS = {}
     _LEDGER_COMBINED_COUNTS = {}
     _LEDGER_HIGH_WATER = {}
@@ -99,7 +106,7 @@ def open_transient_raw_ledger_connection(target, **options):
     with _RAW_LEDGER_COUNT_LOCK:
         _drain_transient_ledger_releases()
         _RAW_LEDGER_CONNECTIONS[path] = _RAW_LEDGER_CONNECTIONS.get(path, 0) + 1
-        _apply_ledger_combined_delta(path, 1)
+        update_ledger_combined_count(path, 1)
         connection._raw_ledger_finalizer = weakref.finalize(
             connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
     return connection

@@ -848,8 +848,8 @@
             "mi": 0.0
           },
           "src/spendguard/platform/distribution_daemon.py": {
-            "max_cc": 23,
-            "mi": 21.16967305343089
+            "max_cc": 22,
+            "mi": 20.86495628387939
           },
           "src/spendguard/platform/fleet.py": {
             "max_cc": 26,
@@ -1320,8 +1320,8 @@
             "mi": 51.58892285077304
           },
           "src/spendguard/platform/distribution_user_site.py": {
-            "max_cc": 27,
-            "mi": 8.131686285050128
+            "max_cc": 23,
+            "mi": 7.459021001254238
           },
           "src/spendguard/store/configuration/ledger_transient_connection.py": {
             "max_cc": 3,
@@ -1418,7 +1418,9 @@
     "reviewed_distribution_convergence_v7_resolved_ledger_paths": "v7 resolves the configured ledger path before deriving its -wal/-shm siblings in mcp_descriptor_controls.py so descriptor sampling compares real paths on both sides (symlinked tmp/ledger dirs counted 0 fds before). Adds one resolve call; max_cc unchanged at 14; MI 42.31 -> 42.15 (-0.16). Necessary correctness code, reviewed by the orchestrator 2026-12-04.",
     "reviewed_distribution_convergence_v9_accounting_and_provenance": "Necessary provenance header; GC/fork-safe transient accounting; high-water tracking; deferred-close bound.",
     "reviewed_user_site_transactional_recovery": "User-site recovery adds audited conflict quarantine and shared locking; maximum cyclomatic complexity decreased and maintainability index fell by less than one point.",
-    "reviewed_distribution_convergence_v10_lock_separation": "The separate accounting lock and deferred finalizer decrement preserve lock ordering and nonblocking finalizers; decomposition did not recover the maintainability index."
+    "reviewed_distribution_convergence_v10_lock_separation": "The separate accounting lock and deferred finalizer decrement preserve lock ordering and nonblocking finalizers; decomposition did not recover the maintainability index.",
+    "reviewed_user_site_commit_recovery": "Verified atomic commit state and crash recovery require additional branches; maximum cyclomatic complexity decreased from 27 to 23 and maintainability decreased by less than one point.",
+    "reviewed_daemon_inventory_failure": "Fail-closed daemon inventory reporting adds a branch; maximum cyclomatic complexity improves from 23 to 22 and maintainability falls by less than one point."
   },
   "dead_allowlist": [
     {

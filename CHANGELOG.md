@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Finalize verified user-site convergence, bound suite and installation waits, and harden fleet and ledger diagnostics.
+
 - Resume interrupted user-site restores, quarantine conflicting artifacts, and serialize user-site writers across homes.
 
 - Restore architecture gates by removing the readiness root import and decomposing readiness and doctor checks; refresh capability reference.

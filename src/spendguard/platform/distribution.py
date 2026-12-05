@@ -843,15 +843,20 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
     if error:
         return action, error, live_probe, moved
     user_plan = user_site_plans.get(python)
-    lock = DISTRIBUTION_USER_SITE_LOCKS[user_plan["site"]] if user_plan else contextlib.nullcontext()
     process_lock = (distribution_user_site.lock_distribution_user_site_processes(
         user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
         if user_plan else contextlib.nullcontext())
-    with lock, process_lock:
+    with process_lock:
         quarantine = None
         failure = None
         try:
             if user_plan:
+                artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
+                live_probe = probe_distribution_interpreter(python, policy)
+                committed = distribution_user_site.has_committed_distribution_user_backup(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                if (not artifacts or committed) and distribution_interpreter_on_target(live_probe, target) and live_probe.get("gate_enforcing"):
+                    return DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION, None, live_probe, moved
                 # Validate and stage the selected runtime before removing the old installation.
                 distribution_user_site.prepare_selected_distribution_user_runtime(
                     selected_wheel, target["version"], distribution_config_value(
@@ -879,6 +884,11 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                              else setup.install_hook(user=True, python=python, install_pkg=False))
             if hook_code:
                 raise RuntimeError(f"gate arm exited {hook_code}")
+            if quarantine:
+                verified = probe_distribution_interpreter(python, policy)
+                if not distribution_interpreter_on_target(verified, target) or not verified.get("gate_enforcing"):
+                    raise RuntimeError(f"user-site convergence verification failed: {verified}")
+                distribution_user_site.commit_distribution_user_quarantine(quarantine)
         except BaseException as exc:
             failure = exc
         finally:
@@ -979,7 +989,7 @@ def review_distribution_pending_restores(*, resume):
     for audit in sorted(root.glob(f"*/{distribution_user_site.USER_SITE_AUDIT_FILENAME}")):
         try:
             state = json.loads(audit.read_text())
-            if state.get("restored"):
+            if state.get("restored") or state.get("state") == "committed":
                 continue
             if resume:
                 with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):
@@ -997,6 +1007,17 @@ def review_distribution_pending_restores(*, resume):
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
     pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
+    if not check and not dry_run and not pending_restores:
+        try:
+            from .host_scheduler_boundary import require_host_installation_consistency
+            require_host_installation_consistency(sys.executable)
+            fleet.registered_interpreters(retire=True)
+            for consumer in fleet.running_consumers(prune=True):
+                if consumer.get("classification") == "UNREVIEWED":
+                    pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration",
+                                                                      reason=consumer.get("error")))
+        except Exception as exc:
+            pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration", reason=str(exc)))
     if not check and not dry_run and pending_restores:
         return {"target": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
@@ -1004,11 +1025,6 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                             "coverage_denominator": len(pending_restores), "stragglers": [],
                             "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
                             "declared_non_probeable": 0}, "exit_code": 1}
-    if not check and not dry_run:
-        from .host_scheduler_boundary import require_host_installation_consistency
-        require_host_installation_consistency(sys.executable)
-        fleet.registered_interpreters(retire=True)
-        fleet.running_consumers(prune=True)
     rows = pending_restores
     target = None
     audit_pruning = []

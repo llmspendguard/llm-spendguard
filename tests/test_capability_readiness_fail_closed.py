@@ -67,7 +67,12 @@ def verify_readiness_provenance_guard():
     with patch.object(readiness, "load_capability_readiness_manifest", return_value=(1, (item,))):
         report = readiness.assess_capability_readiness(expect_commit="different-commit")
         assert report["items"][0]["status"] == "FAIL"
-    print("[OK] provenance mismatch, fields, and expected commit")
+    from spendguard.interface.capability_cli_callable_generation import invoke_callable_cli_command
+    with patch.object(readiness, "load_capability_readiness_manifest", return_value=(1, ())):
+        with redirect_stdout(StringIO()):
+            handled, exit_code = invoke_callable_cli_command("selfcheck", ["--expect-commit", "different-commit"])
+        assert handled and exit_code != readiness.READINESS_SUCCESS_EXIT
+    print("[OK] provenance mismatch, fields, and expected commit CLI exit")
 
 
 def test_environment_parity_manifest_and_report_outcomes(tmp_path):

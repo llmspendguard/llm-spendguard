@@ -120,6 +120,9 @@ def exercise_mcp_deferred_close_sampling_guards():
             invalid_counts['ledger_connection_high_water'] = invalid
         assert assess(healthy, lambda snapshot=invalid_counts: snapshot)['fd_ok'] is None, invalid
 
+    mixed_reads = iter([counts, counts] + [{}] * (2 * (BRACKET_TEST_SAMPLES - 1)))
+    assert assess(healthy + controls.PER_CONNECTION_LEDGER_FDS, lambda: next(mixed_reads))['fd_ok'] is None
+
     reads = iter([dict(counts, ledger_connection_high_water=live), counts] * BRACKET_TEST_SAMPLES)
     assert assess(healthy, lambda: next(reads))['fd_ok'] is True
 

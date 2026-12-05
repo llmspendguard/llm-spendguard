@@ -277,7 +277,14 @@ def is_distribution_mcp_consumer(consumer):
 def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=None):
     """Enumerate the required HTTP owner and all registered MCP processes; force then prove."""
     policy = distribution_daemon_settings(settings)
-    consumers = [dict(row) for row in fleet.running_consumers(prune=False)
+    inventory = fleet.running_consumers(prune=False)
+    inventory_errors = [row for row in inventory if row.get("classification") == "UNREVIEWED"]
+    if inventory_errors:
+        return [{"surface": "consumer registry", "kind": "daemon", "on_version": False,
+                 "healthy": False, "fd_ok": False, "action_taken": "none",
+                 "straggler_reason": row.get("error", "consumer registry unreviewed"), "evidence": {}}
+                for row in inventory_errors]
+    consumers = [dict(row) for row in inventory
                  if is_distribution_mcp_consumer(row) and row.get("liveness") != fleet._FLEET_PID_GONE]
     http_consumers = [row for row in consumers
                       if row.get("supervision_ref") == MCP_HTTP_LAUNCHD_LABEL

@@ -2,8 +2,10 @@
 import os
 from pathlib import Path
 import sys
+import subprocess
+import time
 import threading
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import spendguard
 spendguard.require()
@@ -16,6 +18,9 @@ TIMEOUT_PROBE_ENABLED = "1"
 TIMEOUT_PROBE_SECONDS = 3
 TIMEOUT_PROBE_SCALE = 1
 TIMEOUT_PROBE_READY = "timeout-probe-ready"
+DESCENDANT_PROBE_ENV = "SPENDGUARD_DESCENDANT_PIPE_PROBE"
+DESCENDANT_PROBE_SLEEP_SECONDS = 60
+DESCENDANT_PROBE_DEADLINE_SECONDS = 10
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
@@ -30,6 +35,8 @@ def block_timeout_probe_on_lock():
 if os.environ.get(STDIN_PROBE_ENV) == STDIN_PROBE_ENABLED:
     assert sys.stdin.read() == ""
 elif os.environ.get(TIMEOUT_PROBE_ENV) == TIMEOUT_PROBE_ENABLED:
+    if os.environ.get(DESCENDANT_PROBE_ENV):
+        subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({DESCENDANT_PROBE_SLEEP_SECONDS})"])
     block_timeout_probe_on_lock()
 else:
     from scripts.test import chunked_suite
@@ -65,3 +72,29 @@ else:
         os.close(pipe_write)
     assert code == 0, (code, output, error)
     print("PASS: child stdin reaches EOF despite an open parent pipe")
+
+    started = time.monotonic()
+    with patch.dict(os.environ, {TIMEOUT_PROBE_ENV: TIMEOUT_PROBE_ENABLED, DESCENDANT_PROBE_ENV: "1"}), patch.object(
+            chunked_suite, "FILE_BUDGET_S", TIMEOUT_PROBE_SECONDS), patch.object(
+            chunked_suite, "TIMEOUT_ABORT_GRACE_S", 0.1), patch.object(
+            chunked_suite, "TIMEOUT_KILL_GRACE_S", 0.1), patch.object(
+            chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe):
+        code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
+    assert code == 124 and "block_timeout_probe_on_lock" in error, (code, output, error)
+    assert time.monotonic() - started < DESCENDANT_PROBE_DEADLINE_SECONDS
+    print("PASS: descendant holding pipes is killed and stack preserved")
+
+    held_process = MagicMock(pid=os.getpid())
+    held_process.communicate.side_effect = [
+        subprocess.TimeoutExpired("probe", TIMEOUT_PROBE_SECONDS),
+        subprocess.TimeoutExpired("probe", chunked_suite.TIMEOUT_ABORT_GRACE_S),
+        subprocess.TimeoutExpired("probe", chunked_suite.TIMEOUT_KILL_GRACE_S,
+                                  output=b"captured output", stderr=b"captured stack"),
+    ]
+    with patch.object(chunked_suite.subprocess, "Popen", return_value=held_process), patch.object(
+            chunked_suite.os, "killpg"):
+        code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
+    assert code == 124 and output == "captured output" and "captured stack" in error
+    assert "pipe held by descendant" in error
+    assert held_process.stdout.close.called and held_process.stderr.close.called
+    print("PASS: second pipe timeout retains output and names descendant")

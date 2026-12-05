@@ -8,6 +8,11 @@ from .platform_accessors import _PTH_SENTINEL, _SENTINEL
 
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
+import contextlib
+import fcntl
+from pathlib import Path
+import threading
+import time
 from .. import config, config_schema
 
 
@@ -51,6 +56,7 @@ _PIP_NO_INDEX_ENVIRONMENT_VARIABLE = "PIP_NO_INDEX"
 _PIP_FALSE_ENVIRONMENT_VALUES = frozenset(("", "0", "false", "no", "off"))
 _SETUPTOOLS_DISTRIBUTION_NAME = "setuptools"
 _CONSUMER_PIP_TIMEOUT_ATTEMPTS = 2
+_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS = 30
 _SETUPTOOLS_VERSION_PROBE = (
     "import importlib.metadata as m;"
     "import setuptools;"
@@ -890,16 +896,20 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
         return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
     import subprocess
     import sys
-    from .distribution_user_site import lock_distribution_user_site_processes
     target = python or sys.executable
     try:
         site = subprocess.run([target, '-S', '-c', 'import site;print(site.getusersitepackages())'],
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, text=True, check=True,
+                              timeout=_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
     except Exception as exc:
         print(f"  ✗ couldn't resolve {target}'s user site: {exc}")
         return 1
-    with lock_distribution_user_site_processes(site):
-        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+    try:
+        with lock_distribution_user_site_processes(site):
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+    except TimeoutError as exc:
+        print(f"  ✗ {exc}")
+        return 1
 
 
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
@@ -912,7 +922,8 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         target = python or __import__("sys").executable
         try:
             sp = subprocess.run([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
-                                 "print(site.getusersitepackages())"], capture_output=True, text=True, check=True).stdout.strip()
+                                 "print(site.getusersitepackages())"], capture_output=True, text=True, check=True,
+                              timeout=_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
         except Exception as e:
             print(f"  ✗ couldn't resolve {target}'s user site: {e}"); return 1
         hook = os.path.join(sp, "usercustomize.py")
@@ -1702,3 +1713,62 @@ _platform_accessors.set_gate_pth_hidden_diagnosis_resolver(
     lambda *args, **kwargs: gate_pth_hidden_diagnosis(*args, **kwargs)
 )
 _platform_accessors.set_install_hook_resolver(lambda *args, **kwargs: install_hook(*args, **kwargs))
+
+
+
+
+_USER_SITE_THREAD_LOCKS = {}
+_USER_SITE_THREAD_LOCKS_GUARD = threading.Lock()
+_USER_SITE_LOCK_DEPTH = threading.local()
+_USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
+USER_SITE_LOCK_TIMEOUT_SECONDS = 30
+USER_SITE_LOCK_POLL_SECONDS = 0.05
+
+
+def acquire_distribution_site_file_lock(handle, root, deadline):
+    """Bound the cross-process flock wait and name its site on timeout."""
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"user-site lock straggler: {root}")
+            time.sleep(min(USER_SITE_LOCK_POLL_SECONDS, remaining))
+
+
+@contextlib.contextmanager
+def lock_distribution_user_site_processes(site, quarantine_root=None, *, timeout=USER_SITE_LOCK_TIMEOUT_SECONDS):
+    """Serialize all writers to a resolved user site, including nested calls."""
+    del quarantine_root  # Kept for compatibility with existing callers.
+    root = Path(site).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with _USER_SITE_THREAD_LOCKS_GUARD:
+        thread_lock = _USER_SITE_THREAD_LOCKS.setdefault(root, threading.RLock())
+    deadline = time.monotonic() + timeout
+    if not thread_lock.acquire(timeout=timeout):
+        raise TimeoutError(f"user-site lock straggler: {root}")
+    try:
+        depths = getattr(_USER_SITE_LOCK_DEPTH, 'sites', None)
+        if depths is None:
+            depths = _USER_SITE_LOCK_DEPTH.sites = {}
+        if depths.get(root, 0):
+            depths[root] += 1
+            try:
+                yield
+            finally:
+                depths[root] -= 1
+            return
+        with (root / _USER_SITE_LOCK_FILENAME).open('a') as handle:
+            acquire_distribution_site_file_lock(handle, root, deadline)
+            depths[root] = 1
+            try:
+                yield
+            finally:
+                del depths[root]
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        thread_lock.release()
+
+_platform_accessors.set_lock_distribution_user_site_processes_resolver(lock_distribution_user_site_processes)

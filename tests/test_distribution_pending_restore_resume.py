@@ -58,7 +58,7 @@ def guard_pending_distribution_restore_resume(mode):
             elif mode == 'doctor':
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
-                    gate._report_doctor_pending_user_site_restores()
+                    assert gate._report_doctor_pending_user_site_restores() is True
                 assert 'UNREVIEWED' in output.getvalue() and str(quarantine) in output.getvalue()
                 assert interrupted == {str(p.relative_to(site)): p.read_bytes() for p in site.rglob('*') if p.is_file()}
             else:
@@ -71,6 +71,63 @@ def guard_pending_distribution_restore_resume(mode):
                 after = distribution_user_site.snapshot_distribution_artifact_tree([metadata, hook], site)
                 assert before == after, 'resumed restore did not recover original artifacts'
 
+
+
+def guard_doctor_pending_restore_exit_code():
+    with mock.patch.object(gate, '_report_doctor_consumer_registry_audit', return_value=False), \
+            mock.patch.object(gate, '_report_doctor_pending_user_site_restores', return_value=True), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert gate.control_gate_runtime('doctor') != 0
+
+
+def guard_distribution_success_commit_and_idempotent_apply():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        old = site / 'old'
+        old.write_text('old')
+        quarantine = root / 'quarantine'
+        target = {'version': 'fixture', 'sha': 'fixture'}
+        proof = {'confirmed': True, 'version': 'fixture', 'metadata_version': 'fixture',
+                 'sha': 'fixture', 'dirty': False, 'gate_enforcing': True}
+        plan = {'site': str(site), 'externally_managed': False}
+        def artifacts(_site):
+            return [old] if old.exists() else []
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine)), \
+                mock.patch.object(distribution_user_site, 'recorded_distribution_user_artifacts', side_effect=artifacts), \
+                mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime'), \
+                mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=proof), \
+                mock.patch.object(distribution.fleet, '_refresh_editable_install'), \
+                mock.patch.object(distribution.setup, 'install_hook', return_value=0):
+            args = ('fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
+                    {'install_timeout_s': 1}, 'checkout')
+            first = distribution.converge_editable_dev_venv_after_live_probe(*args)
+            assert first[1] is None and len(list(quarantine.iterdir())) == 1
+            assert distribution.review_distribution_pending_restores(resume=False) == []
+            before = list(quarantine.iterdir())
+            second = distribution.converge_editable_dev_venv_after_live_probe(*args)
+            assert second[1] is None and list(quarantine.iterdir()) == before and not old.exists()
+
+
+def guard_committed_distribution_backup_is_never_resumed():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        old = site / 'old'
+        old.write_text('old')
+        quarantine_root = root / 'quarantine'
+        quarantine = distribution_user_site.quarantine_distribution_user_artifacts(site, [old], quarantine_root)
+        replacement = site / 'replacement'
+        replacement.write_text('new')
+        distribution_user_site.commit_distribution_user_quarantine(quarantine)
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
+            assert distribution.review_distribution_pending_restores(resume=False) == []
+            assert distribution.review_distribution_pending_restores(resume=True) == []
+        distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+        assert replacement.read_text() == 'new' and not old.exists()
+        assert list(quarantine_root.iterdir()) == [quarantine]
 
 
 def pause_distribution_restore_after_persisted_removal(quarantine, persisted, pause_pipe):
@@ -133,7 +190,10 @@ def guard_distribution_process_kill_restore_resume():
 
 if __name__ == '__main__':
     failures = []
-    cases = [('invalid_configuration', guard_pending_invalid_configuration, ()),
+    cases = [('success_idempotent', guard_distribution_success_commit_and_idempotent_apply, ()),
+             ('committed_backup', guard_committed_distribution_backup_is_never_resumed, ()),
+             ('doctor_pending_exit', guard_doctor_pending_restore_exit_code, ()),
+             ('invalid_configuration', guard_pending_invalid_configuration, ()),
              ('process_kill_resume', guard_distribution_process_kill_restore_resume, ())]
     cases.extend((mode, guard_pending_distribution_restore_resume, (mode,))
                  for mode in ('check', 'dry_run', 'doctor', 'resume'))

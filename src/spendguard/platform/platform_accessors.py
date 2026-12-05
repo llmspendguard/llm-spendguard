@@ -48,7 +48,8 @@ _platform_resolver_providers = {"review_distribution_pending_restores": "spendgu
                                 "distribution_probe_environment": "spendguard.platform.distribution",
                                 "served_sha": "spendguard.platform.release",
                                 "consumer_registered_here": "spendguard.platform.fleet",
-                                "register_consumer": "spendguard.platform.fleet"}
+                                "register_consumer": "spendguard.platform.fleet",
+                                "lock_distribution_user_site_processes": "spendguard.platform.setup"}
 
 
 def __getattr__(attribute_name):

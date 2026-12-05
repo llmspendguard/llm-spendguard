@@ -2621,10 +2621,13 @@ def _report_doctor_pending_user_site_restores():
     """Report unreviewed rollback journals without mutating the user site."""
     try:
         from spendguard.platform import platform_accessors as _platform_accessors
-        for row in _platform_accessors.resolve_review_distribution_pending_restores(resume=False):
+        rows = _platform_accessors.resolve_review_distribution_pending_restores(resume=False)
+        for row in rows:
             print(f"  user-site : 🔴 UNREVIEWED — {row['surface']}: {row['straggler_reason']}")
+        return bool(rows)
     except Exception as error:
         print(f"  user-site : 🔴 UNREVIEWED — restoration audit unavailable: {error}")
+        return True
 
 
 def control_gate_runtime(cmd: str = "status", live: bool = False):
@@ -2672,7 +2675,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":
             _consumer_install_drift_found = _report_doctor_consumer_registry_audit(_code_v)
-            _report_doctor_pending_user_site_restores()
+            _consumer_install_drift_found |= _report_doctor_pending_user_site_restores()
         install(register_interpreter=cmd != "doctor")
         enforcing = _enforcement_armed()
         startup_gate_active = True
@@ -2706,9 +2709,6 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             _registration_status = _platform_accessors.resolve_enforcing_interpreter_registration_status()
             if _registration_status["registered"] is True:
                 print("  registry  : 🟢 enforcing interpreter registered for fleet management")
-            elif _registration_status["registered"] is None:
-                print(f"  registry  : 🔴 UNREVIEWED — registry unreadable: {_registration_status['error']}")
-                _consumer_install_drift_found = True
             else:
                 print(f"  registry  : 🔴 enforcing-but-UNREGISTERED — {_registration_status['error'] or 'not registered'}; "
                       "register with `spendguard install-hook --venv <v>` / `--user`")

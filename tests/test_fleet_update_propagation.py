@@ -45,7 +45,7 @@ fleet.register_enforcing_interpreter()
 with fleet._fleet_db() as registration_connection:
     registration_rows = registration_connection.execute(
         "SELECT first_seen,last_seen FROM registered_interpreters WHERE python_executable=?",
-        (str(pathlib.Path(sys.executable).resolve()),)).fetchall()
+        (str(pathlib.Path(sys.executable).absolute()),)).fetchall()
 ck("enforcing interpreter has exactly one persistent registration", registration_rows == [("first", "last")])
 fleet._fleet_iso = original_fleet_iso
 
