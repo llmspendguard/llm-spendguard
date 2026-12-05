@@ -23,6 +23,8 @@ USER_SITE_REMOVAL_AUDIT_FILENAME = 'removal-audit.jsonl'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
+USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
+USER_SITE_RESTORE_PAYLOAD_NAME = 'payload'
 
 
 _USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
@@ -338,6 +340,68 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
     if gaps:
         raise RuntimeError('legacy quarantine gaps: ' + '; '.join(gaps))
 
+def identify_distribution_restore_temporary_tree(directory):
+    """Capture identities of every member, without following symbolic links."""
+    members = [directory, *directory.rglob('*')]
+    identities = {}
+    for member in members:
+        stat = member.lstat()
+        identities[str(member.relative_to(directory))] = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mode]
+    return identities
+
+
+def clean_distribution_restore_temporaries(state, site, audit):
+    """Preflight every leftover before deleting any audited temporary."""
+    entries = state.setdefault('restore_temporaries', [])
+    recorded = {entry['path']: entry for entry in entries}
+    found = {str(path) for path in site.rglob(USER_SITE_RESTORE_TEMP_PREFIX + '*')} if site.exists() else set()
+    gaps = []
+    for name in sorted(found | set(recorded)):
+        path = Path(name)
+        entry = recorded.get(name)
+        if not path.exists() and not path.is_symlink():
+            continue
+        if (entry is None or path.is_symlink() or not path.is_dir()
+                or identify_distribution_restore_temporary_tree(path) != entry['identity']):
+            gaps.append(name)
+    if gaps:
+        raise RuntimeError('user-site restore temporary ownership gap: ' + ', '.join(gaps))
+    for entry in entries:
+        path = Path(entry['path'])
+        if path.exists():
+            shutil.rmtree(path)
+    if entries:
+        state['restore_temporaries'] = []
+        write_distribution_restore_audit(audit, state)
+
+
+def stage_distribution_restore_payload(source, destination, state, audit):
+    """Create an exclusive same-directory staging tree and persist its identity."""
+    directory = Path(tempfile.mkdtemp(prefix=USER_SITE_RESTORE_TEMP_PREFIX, dir=destination.parent))
+    entry = {'path': str(directory), 'identity': identify_distribution_restore_temporary_tree(directory)}
+    state.setdefault('restore_temporaries', []).append(entry)
+    write_distribution_restore_audit(audit, state)
+    payload = directory / USER_SITE_RESTORE_PAYLOAD_NAME
+    if source.is_dir() and not source.is_symlink():
+        shutil.copytree(source, payload, symlinks=True)
+    else:
+        shutil.copy2(source, payload, follow_symlinks=False)
+    entry['identity'] = identify_distribution_restore_temporary_tree(directory)
+    write_distribution_restore_audit(audit, state)
+    return payload, entry
+
+
+def finish_distribution_restore_temporary(payload, destination, entry, state, audit):
+    """Publish the staged object atomically and retire its audited container."""
+    payload.replace(destination)
+    directory = payload.parent
+    entry['identity'] = identify_distribution_restore_temporary_tree(directory)
+    write_distribution_restore_audit(audit, state)
+    directory.rmdir()
+    state['restore_temporaries'].remove(entry)
+    write_distribution_restore_audit(audit, state)
+
+
 def restore_distribution_snapshot_entries(state, quarantine, site, audit):
     """Replay each persisted snapshot entry, preserving conflicting replacements."""
     for entry in reversed(state['entries']):
@@ -354,18 +418,10 @@ def restore_distribution_snapshot_entries(state, quarantine, site, audit):
             entry['restored'] = True
             write_distribution_restore_audit(audit, state)
             continue
-        staging = destination.with_name(destination.name + '.spendguard-restore')
-        if staging.is_dir() and not staging.is_symlink():
-            shutil.rmtree(staging)
-        elif staging.exists() or staging.is_symlink():
-            staging.unlink()
-        if source.is_dir() and not source.is_symlink():
-            shutil.copytree(source, staging, symlinks=True)
-        else:
-            shutil.copy2(source, staging, follow_symlinks=False)
+        staging, temporary = stage_distribution_restore_payload(source, destination, state, audit)
         if destination.exists() or destination.is_symlink():
             quarantine_distribution_restore_conflict(destination, quarantine, state, audit)
-        staging.replace(destination)
+        finish_distribution_restore_temporary(staging, destination, temporary, state, audit)
         entry['restored'] = True
         write_distribution_restore_audit(audit, state)
 
@@ -382,6 +438,7 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
     if state.get('restored') or state.get('state') == 'committed':
         return
     site = Path(state['site'])
+    clean_distribution_restore_temporaries(state, site, audit)
     # Move the entire current owned namespace aside before replaying the snapshot.
     # The intent list is persisted before any move so a killed restore can resume.
     if not state.get('replacement_removed'):
@@ -399,11 +456,12 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
     restore_distribution_snapshot_entries(state, quarantine, site, audit)
     hook = site / 'usercustomize.py'
     if state.get('hook_exists'):
-        staging = hook.with_name(hook.name + '.spendguard-restore')
-        shutil.copy2(quarantine / 'hook-snapshot', staging, follow_symlinks=False)
-        staging.replace(hook)
+        staging, temporary = stage_distribution_restore_payload(quarantine / 'hook-snapshot', hook, state, audit)
+        if hook.exists() or hook.is_symlink():
+            quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
+        finish_distribution_restore_temporary(staging, hook, temporary, state, audit)
     elif hook.exists() or hook.is_symlink():
-        hook.unlink()
+        quarantine_distribution_restore_conflict(hook, quarantine, state, audit)
     roots = distribution_user_owned_roots(site)
     # Older audits recorded only RECORD-owned paths rather than whole root trees.
     if snapshot_distribution_artifact_tree(roots, site) != state.get('snapshot'):
