@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import struct
 import sys
@@ -127,14 +128,40 @@ def snapshot_distribution_artifact_tree(paths, site):
 
 
 def publish_distribution_private_text(path, content):
-    """Atomically publish private state using a unique temporary file."""
-    descriptor, temporary = tempfile.mkstemp(prefix=f'.{path.name}-', dir=path.parent)
+    """Publish text while preserving existing ownership and permissions."""
     try:
+        destination = path.lstat()
+    except FileNotFoundError:
+        destination = None
+    if destination is not None and not stat.S_ISREG(destination.st_mode):
+        raise RuntimeError(f'distribution publish non-regular destination gap: {path}')
+    if destination is not None and destination.st_uid != os.geteuid():
+        # In-place writing is not atomic, but replacing would change ownership.
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+        except OSError as error:
+            raise RuntimeError(f'distribution publish ownership gap: {path}: {error}') from error
         with os.fdopen(descriptor, 'w') as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        return
+    # Exclusive creation lets the kernel apply umask without changing it.
+    temporary = path.parent / f'.{path.name}-{uuid.uuid4().hex}'
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, 'w') as handle:
+            if destination is not None:
+                os.fchmod(handle.fileno(), stat.S_IMODE(destination.st_mode))
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

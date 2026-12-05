@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve destination permissions and ownership when publishing distribution hooks and state.
+
 - Prevent symlink-following writes in private quarantine journals and restore audits.
 
 - Verify quarantine root ownership before retention and repair distribution probe compatibility.
