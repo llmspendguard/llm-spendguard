@@ -4,6 +4,58 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- `python -m spendguard` read-only commands (`fleet`, `doctor`, `distribute --check/--dry-run`) no longer install the gate or register the interpreter: runpy launches are now recognised as CLI launches, and those commands wire domain accessor resolvers without gate installation.
+
+- Preserve set-ID permissions on publish: the destination mode is restored after the write (a non-root write or group change clears set-ID bits).
+
+- Harden shared publication against descriptor swaps and preserve destination group ownership.
+
+
+- Preserve destination permissions and ownership when publishing distribution hooks and state.
+
+- Prevent symlink-following writes in private quarantine journals and restore audits.
+
+- Verify quarantine root ownership before retention and repair distribution probe compatibility.
+
+- Preserve foreign distribution artifacts, restore snapshots exactly, and bound locked user-site probes.
+- Isolate wheel builds and validate ownership before replacing local suite timing evidence.
+
+- Restore user-site snapshots through exclusive, audited temporary directories and preserve unrelated staging paths.
+
+- Preserve restore conflicts during backup retention and report abandoned user-site staging directories.
+
+- Audit incomplete user-site snapshots before copying, prune them under the site lock, and report legacy quarantine gaps.
+
+- Retry audited user-site backup retention on every apply and account for the scheduled queue maintenance interval in readiness.
+
+- Fail closed on unreviewed fleet inventory, preserve venv remediation paths, and bound audited user-site backup retention.
+
+- Finalize verified user-site convergence, bound suite and installation waits, and harden fleet and ledger diagnostics.
+
+- Resume interrupted user-site restores, quarantine conflicting artifacts, and serialize user-site writers across homes.
+
+- Restore architecture gates by removing the readiness root import and decomposing readiness and doctor checks; refresh capability reference.
+
+- Scope ledger descriptor accounting to its database, repair transient lifecycle accounting, and include checkout provenance in selfcheck.
+
+- Keep doctor and fleet inventory reads non-mutating, report stale registrations, and verify retirement volume identity.
+
+- Bracket MCP ledger descriptor samples with fresh daemon connection counts and measure SQLite WAL descriptor ownership.
+
+- Restore user-site snapshots after failed convergence; keep fleet status reads free of retirement writes and retain interpreters whose volume availability is unproven.
+
+- Keep doctor and distribution dry runs from registering their own interpreter in the fleet registry.
+
+- Sample MCP ledger descriptors against bracketed connection counts and descriptor headroom without adding locks to connection lifecycle paths.
+
+- Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
+- Guard manifest probes against startup-hook inventory pollution and assert the expected retirement count in summary coverage.
+- Plan and quarantine RECORD-owned user-site artifacts before convergence; route externally managed base interpreters through the user hook without pip.
+
+- Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
+- Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
+- Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
+
 ## [0.16.46] — 2026-12-04
 
 - Start Codex pool recovery threads under the pool lock before publishing them to readers.

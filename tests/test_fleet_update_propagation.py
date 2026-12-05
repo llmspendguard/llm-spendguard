@@ -45,7 +45,7 @@ fleet.register_enforcing_interpreter()
 with fleet._fleet_db() as registration_connection:
     registration_rows = registration_connection.execute(
         "SELECT first_seen,last_seen FROM registered_interpreters WHERE python_executable=?",
-        (str(pathlib.Path(sys.executable).resolve()),)).fetchall()
+        (str(pathlib.Path(sys.executable).absolute()),)).fetchall()
 ck("enforcing interpreter has exactly one persistent registration", registration_rows == [("first", "last")])
 fleet._fleet_iso = original_fleet_iso
 
@@ -70,6 +70,9 @@ with tempfile.TemporaryDirectory() as affinity_directory:
     affinity_alias.symlink_to(affinity_repo, target_is_directory=True)
     affinity_venvs = (affinity_repo / "environment", affinity_other_repo / "environment")
     affinity_executables = tuple(str(venv / "bin" / "python") for venv in affinity_venvs)
+    for executable in affinity_executables:
+        pathlib.Path(executable).parent.mkdir(parents=True)
+        pathlib.Path(executable).touch()
     with fleet._fleet_db() as affinity_connection:
         affinity_connection.executemany(
             "INSERT INTO registered_interpreters"
@@ -116,10 +119,16 @@ ck("failed install registration routes stderr and exception detail to doctor",
 fleet.register_enforcing_interpreter()
 
 # ── 0b. host discovery reconciles CLI shebang identity against the persistent registry ──
-fake_cli_root = pathlib.Path(tempfile.mkdtemp(prefix="sg-discovery-"))
+discovery_temp = tempfile.TemporaryDirectory(prefix="sg-discovery-")
+discovery_root = pathlib.Path(discovery_temp.name)
+discovery_target = discovery_root / "target"
+discovery_target.mkdir()
+fake_cli_root = discovery_root / "alias"
+fake_cli_root.symlink_to(discovery_target, target_is_directory=True)
 fake_python = fake_cli_root / "python"
 fake_cli = fake_cli_root / "spendguard"
 fake_python.write_text("")
+ck("discovery fixture preserves an unresolved symlink", fake_python.absolute() != fake_python.resolve())
 fake_cli.write_text(f"#!{fake_python}\n")
 discovered = fleet.discover_host_spendguard_installations(cli_paths=[fake_cli], pipx_document={})
 escape_audit = fleet.reconcile_registered_host_installations(discovered)
@@ -135,6 +144,7 @@ registered_audit = fleet.reconcile_registered_host_installations(discovered)
 ck("fully registered discovered host reports complete", registered_audit["complete"] is True)
 
 other_python = fake_cli_root / "other-python"
+other_python.touch()
 with fleet._fleet_db() as registration_connection:
     registration_connection.execute(
         "INSERT INTO registered_interpreters"
@@ -154,7 +164,7 @@ ck("deregister is an idempotent no-op for an absent interpreter",
 escaped_after_deregistration = fleet.reconcile_registered_host_installations(discovered)
 ck("a still-discoverable gated interpreter reappears as an escape after explicit deregistration",
    not escaped_after_deregistration["complete"]
-   and escaped_after_deregistration["escapes"][0]["python_executable"] == str(fake_python.resolve()))
+   and escaped_after_deregistration["escapes"][0]["python_executable"] == str(fake_python.absolute()))
 
 original_reconcile = fleet.reconcile_registered_host_installations
 original_install_hook = setup.install_hook
@@ -167,7 +177,7 @@ finally:
     fleet.reconcile_registered_host_installations = original_reconcile
     setup.install_hook = original_install_hook
 ck("gate-host apply consumes every discovered registration escape",
-   gate_host_rc == 0 and applied_interpreters == [str(fake_python.resolve())])
+   gate_host_rc == 0 and applied_interpreters == [str(fake_python.absolute())])
 
 # control the served commit of THIS process + the green pointer
 release.served_sha = lambda: {"sha": "AAAAAAA", "short": "AAAAAAA", "dirty": False, "describe": "AAAAAAA"}
@@ -199,10 +209,10 @@ with sqlite3.connect(str(config.HOME / "fleet.db")) as c:
     c.execute("INSERT OR REPLACE INTO consumers(pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts)"
               " VALUES(999999,'0.0.0','DEAD','DEAD',0,'ghost',NULL,'t')")
     c.commit()
-_ = fleet.running_consumers()                         # read prunes dead pids
+_ = fleet.running_consumers(prune=True)               # explicit maintenance prunes dead pids
 with sqlite3.connect(str(config.HOME / "fleet.db")) as c:
     ghost = c.execute("SELECT COUNT(*) FROM consumers WHERE pid=999999").fetchone()[0]
-ck("dead pid pruned from the registry on read", ghost == 0)
+ck("dead pid pruned from the registry on explicit maintenance", ghost == 0)
 
 # ── 5. restart_stale (dry run): a launchd-managed stale consumer → would kickstart; unsupervised → warn ──
 release.green_pointer = lambda: {"sha": "BBBBBBB", "short": "BBBBBBB"}   # make this process stale

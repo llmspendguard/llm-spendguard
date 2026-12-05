@@ -119,6 +119,8 @@ import logging
 import os
 import sys
 
+# The probe suppresses venv .pth hooks until this recorder is installed.
+os.environ.pop('GATE_DISABLE', None)
 _executed_modules = []
 _spendguard_atexit_registrations = []
 _original_register = atexit.register
@@ -208,6 +210,7 @@ def _import_behavior_environment(root, probe_directory):
         python_paths.append(existing_python_path)
     environment["PYTHONPATH"] = os.pathsep.join(python_paths)
     environment["SPENDGUARD_HOME"] = os.fspath(Path(probe_directory) / "spendguard-home")
+    environment["GATE_DISABLE"] = "1"
     environment["http_proxy"] = environment["https_proxy"] = IMPORT_BEHAVIOR_NETWORK_PROXY
     environment["HTTP_PROXY"] = environment["HTTPS_PROXY"] = IMPORT_BEHAVIOR_NETWORK_PROXY
     environment["no_proxy"] = environment["NO_PROXY"] = IMPORT_BEHAVIOR_NO_PROXY

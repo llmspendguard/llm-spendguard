@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from spendguard.architectural_fitness import regenerate_architectural_complexity_baseline
+from spendguard.analyze.assurance.architectural_fitness import regenerate_architectural_complexity_baseline
 
 
 def parse_architectural_regeneration_arguments():

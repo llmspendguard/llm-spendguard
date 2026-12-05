@@ -3,6 +3,11 @@ never guessed. Unit prices are INJECTED into pricing.UNIT_PRICES (the table ship
 entries or `sync-prices` provide sourced numbers); an unpriced unit records the call at $0 with a loud
 warn. Fine-tune jobs are recorded as UNESTIMATED submissions (their $ lands at reconcile). Offline
 (stubbed SDK methods), zero spend."""
+from _script_checks import require_script_core_sdk_packages
+
+TEST_GATE_UNITS_CORE_SDK_PACKAGES = ('openai',)
+require_script_core_sdk_packages(TEST_GATE_UNITS_CORE_SDK_PACKAGES)
+
 import os
 import sys
 import tempfile

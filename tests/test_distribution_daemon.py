@@ -86,7 +86,7 @@ def exercise_distribution_daemon_red_green():
         return {"verified": True, "loaded_sha": DAEMON_FIXTURE_SHA, "intended_sha": DAEMON_FIXTURE_SHA,
                 "reason": "verified"}
 
-    def inspect_distribution_fixture_fds(pid, ledger_path=None):
+    def inspect_distribution_fixture_fds(pid, ledger_path=None, soft_limit=None, connection_counts_reader=None):
         assert pid == DAEMON_FIXTURE_PID
         assert ledger_path == DAEMON_FIXTURE_LEDGER_PATH
         return {"fd_ok": not state["leaked"], "reason": "fixture leaked ledger fd"}
@@ -143,10 +143,61 @@ def exercise_distribution_descriptor_external_process():
          patch.object(lifecycle.config, "db_path", return_value=DAEMON_FIXTURE_LEDGER_PATH), \
          patch.object(lifecycle, "mcp_descriptor_policy", return_value=(
              DAEMON_FIXTURE_SOFT_LIMIT, DAEMON_FIXTURE_FRACTION, 1.0)):
-        assert not lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID)["fd_ok"]
+        counts = {"live_managed_connections": 0, "transient_raw_ledger_connections": 0, "ledger_connection_high_water": 0}
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts_reader=lambda: counts)["fd_ok"]
+        process.open_files = lambda: [SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD),
+                                      SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD + 1)]
+        assert not lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts_reader=lambda: counts)["fd_ok"]
         process.open_files = lambda: []
-        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID)["fd_ok"]
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts_reader=lambda: counts)["fd_ok"]
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT)["fd_ok"] is None
+        process.open_files = lambda: [SimpleNamespace(path=str(ledger), fd=DAEMON_FIXTURE_FD)]
+        assert lifecycle.attest_mcp_process_descriptors(DAEMON_FIXTURE_PID, soft_limit=DAEMON_FIXTURE_SOFT_LIMIT, connection_counts_reader=lambda: counts)["fd_ok"]
     print("[OK] external descriptor proof sees configured ledger leak and recovery")
+
+
+def exercise_distribution_handoff_identity():
+    old_pid = DAEMON_FIXTURE_PID
+    new_pid = old_pid + 1
+    consumer = {"pid": old_pid, "pid_create_time": DAEMON_FIXTURE_CREATED,
+                "supervision_ref": daemon.MCP_HTTP_LAUNCHD_LABEL}
+    service = {"label_used": daemon.MCP_HTTP_LAUNCHD_LABEL, "listener_pid": new_pid,
+               "listener_create_time": DAEMON_FIXTURE_CREATED}
+    with patch.object(daemon.fleet, "_classify_fleet_pid_identity",
+                      side_effect=lambda pid, created, version: (daemon.fleet._FLEET_PID_GONE if pid == old_pid
+                                                                 else daemon.fleet._FLEET_PID_VERIFIED_LIVE)), \
+         patch.object(daemon, "inspect_live_mcp_service", return_value=service):
+        assert daemon.verify_distribution_mcp_handoff(consumer, new_pid, DAEMON_FIXTURE_ENDPOINT, {})
+        service["listener_pid"] = old_pid
+        assert not daemon.verify_distribution_mcp_handoff(consumer, new_pid, DAEMON_FIXTURE_ENDPOINT, {})
+        service["listener_pid"] = new_pid
+        service["label_used"] = "unrelated"
+        assert not daemon.verify_distribution_mcp_handoff(consumer, new_pid, DAEMON_FIXTURE_ENDPOINT, {})
+    status = {"pid": new_pid, "imported_version": DAEMON_FIXTURE_VERSION,
+              "metadata_version": DAEMON_FIXTURE_VERSION, "ledger_path": DAEMON_FIXTURE_LEDGER_PATH,
+              "gate_enforcing": True, "descriptor_soft_limit": DAEMON_FIXTURE_SOFT_LIMIT,
+              "served": {"sha": DAEMON_FIXTURE_SHA, "dirty": False}}
+    target = {"version": DAEMON_FIXTURE_VERSION, "sha": DAEMON_FIXTURE_SHA}
+    consumer["endpoint"] = DAEMON_FIXTURE_ENDPOINT
+    service.update(label_used=daemon.MCP_HTTP_LAUNCHD_LABEL, listener_pid=new_pid)
+    def answer_handoff_fixture_rpc(endpoint, method, params, timeout):
+        if method == "initialize":
+            return {"serverInfo": {"version": DAEMON_FIXTURE_VERSION}}
+        return {"structuredContent": status}
+    def classify_handoff_fixture_pid(pid, created, version):
+        return daemon.fleet._FLEET_PID_GONE if pid == old_pid else daemon.fleet._FLEET_PID_VERIFIED_LIVE
+    with patch.object(daemon, "request_distribution_mcp_rpc", side_effect=answer_handoff_fixture_rpc), \
+         patch.object(daemon.fleet, "_classify_fleet_pid_identity", side_effect=classify_handoff_fixture_pid), \
+         patch.object(daemon, "inspect_live_mcp_service", return_value=service), \
+         patch.object(daemon.psutil, "Process", return_value=SimpleNamespace(create_time=lambda: DAEMON_FIXTURE_CREATED)), \
+         patch.object(lifecycle, "attest_mcp_process_descriptors", return_value={"fd_ok": True}):
+        assert daemon.prove_distribution_mcp_daemon(consumer, target, {"probe_timeout_s": 1})["healthy"]
+        service["listener_pid"] = old_pid
+        assert not daemon.prove_distribution_mcp_daemon(consumer, target, {"probe_timeout_s": 1})["healthy"]
+        service["listener_pid"] = new_pid
+        status["served"]["sha"] = DAEMON_FIXTURE_OLD_SHA
+        assert not daemon.prove_distribution_mcp_daemon(consumer, target, {"probe_timeout_s": 1})["on_version"]
+    print("[OK] replacement bound to launchd owner and listener; unrelated responders rejected")
 
 
 def exercise_distribution_daemon_enumeration():
@@ -158,9 +209,23 @@ def exercise_distribution_daemon_enumeration():
          patch.object(daemon, "request_distribution_mcp_rpc", side_effect=OSError("offline")):
         rows = daemon.attest_distribution_daemons(target, check=True,
                                                   settings={"mcp_endpoint": DAEMON_FIXTURE_ENDPOINT})
-        assert len(rows) == 2 and all(row["straggler_reason"] for row in rows)
+        assert len(rows) == 2
+        stdio = next(row for row in rows if row["surface"] == f"mcp-process:{DAEMON_FIXTURE_PID}")
+        assert stdio["kind"] == "attestation" and stdio["straggler_reason"]
+        assert stdio["healthy"] is None and stdio["on_version"] is None
+        assert next(row for row in rows if row is not stdio)["straggler_reason"]
         assert {row["surface"] for row in rows} == {f"mcp-process:{DAEMON_FIXTURE_PID}", DAEMON_FIXTURE_ENDPOINT}
-    print("[OK] stdio daemon and required HTTP endpoint cannot be silently omitted")
+        with patch.object(daemon.fleet, "restart_stale") as restart, \
+             patch.object(daemon, "restart_and_verify_live_mcp", return_value={"verified": True}):
+            applied = daemon.attest_distribution_daemons(target, settings={"mcp_endpoint": DAEMON_FIXTURE_ENDPOINT})
+        restart.assert_not_called()
+        assert next(row for row in applied if row["surface"] == stdio["surface"])["kind"] == stdio["kind"]
+        unknown = {"pid": DAEMON_FIXTURE_PID, "cmdline": "spendguard mcp"}
+        with patch.object(daemon.fleet, "running_consumers", return_value=[unknown]):
+            unknown_rows = daemon.attest_distribution_daemons(target, check=True,
+                settings={"mcp_endpoint": DAEMON_FIXTURE_ENDPOINT})
+        assert next(row for row in unknown_rows if row["surface"] == stdio["surface"])["straggler_reason"]
+    print("[OK] stdio is declared non-probeable; missing HTTP remains a straggler")
 
 
 def exercise_distribution_wire_rpc():
@@ -320,6 +385,7 @@ def exercise_live_mcp_unowned_service_finding():
     responses = [SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\n", returncode=0, stderr=""),
                  SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\t0\t{label}\n", returncode=0, stderr="")]
     with patch.object(daemon.subprocess, "run", side_effect=responses), \
+         patch.object(daemon.psutil, "Process", return_value=SimpleNamespace(create_time=lambda: DAEMON_FIXTURE_CREATED)), \
          patch.object(daemon.fleet, "running_consumers", return_value=[]):
         finding = daemon.inspect_live_mcp_service({"mcp_endpoint": f"http://fixture.invalid:{port}/mcp"})
     assert finding["label_used"] == label and finding["package_owned"] is False
@@ -335,9 +401,54 @@ def exercise_live_mcp_absent_listener_finding():
     print("[OK] no listener is distinguished from an unknown owner")
 
 
+def exercise_distribution_daemon_inventory_unreviewed():
+    with patch.object(daemon.fleet, "running_consumers", return_value=[
+        {"classification": "UNREVIEWED", "error": "consumer registry enumeration failed"}
+    ]):
+        rows = daemon.attest_distribution_daemons({"sha": "fixture"}, check=True, settings={})
+    assert rows[0]["surface"] == "consumer registry" and not rows[0]["healthy"]
+    assert "enumeration failed" in rows[0]["straggler_reason"]
+    print("[OK] daemon inventory failure is a named unreviewed row")
+
+
+def exercise_live_mcp_inventory_gap_refuses_ownership():
+    label = daemon.MCP_HTTP_LAUNCHD_LABEL
+    responses = [SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\n", returncode=0, stderr=""),
+                 SimpleNamespace(stdout=f"{DAEMON_FIXTURE_PID}\t0\t{label}\n", returncode=0, stderr="")]
+    gap = {"classification": "UNREVIEWED", "inventory_surface": "fixture inventory", "error": "fixture failure"}
+    with patch.object(daemon.subprocess, "run", side_effect=responses), \
+         patch.object(daemon.fleet, "running_consumers", return_value=[gap]):
+        finding = daemon.inspect_live_mcp_service({"mcp_endpoint": "http://fixture.invalid:443/mcp"})
+    assert finding["package_owned"] is None
+    assert gap["inventory_surface"] in finding["reason"] and gap["error"] in finding["reason"]
+    print("[OK] MCP ownership refuses an unreviewed consumer inventory")
+
+
+def exercise_fleet_cli_inventory_gap_exit():
+    from spendguard.interface import cli
+    gap = {"pid": 0, "classification": "UNREVIEWED", "inventory_surface": "fixture inventory", "error": "fixture failure"}
+    summary = {"green": None, "n": 0, "stale": 0, "stale_rows_awaiting_prune": 0,
+               "unreviewed": 1, "consumers": [gap]}
+    with patch.object(daemon.fleet, "running_consumers", return_value=[gap]), \
+         patch.object(daemon.fleet, "fleet_summary", return_value=summary), \
+         patch.object(daemon.fleet, "restart_stale", return_value={daemon.fleet.FLEET_RESTART_FAILURE_KEY: [gap]}), \
+         patch("sys.stdout", new_callable=io.StringIO) as output:
+        assert cli.cli_core_fleet(["consumers"], "fleet", []) == 1
+        assert cli.cli_core_fleet(["consumers", "--json"], "fleet", []) == 1
+        assert cli.cli_core_fleet([], "fleet", []) == 1
+        assert gap["inventory_surface"] in output.getvalue() and "pid 0" not in output.getvalue()
+        assert cli.cli_core_fleet(["--json"], "fleet", []) == 1
+        assert cli.cli_core_fleet(["--restart"], "fleet", []) == 1
+    print("[OK] fleet CLI reports inventory gap and exits nonzero")
+
+
 if __name__ == "__main__":
+    exercise_fleet_cli_inventory_gap_exit()
+    exercise_live_mcp_inventory_gap_refuses_ownership()
+    exercise_distribution_daemon_inventory_unreviewed()
     exercise_distribution_daemon_red_green()
     exercise_distribution_descriptor_external_process()
+    exercise_distribution_handoff_identity()
     exercise_distribution_daemon_enumeration()
     exercise_distribution_wire_rpc()
     exercise_distribution_probe_prevents_http_self_restart()

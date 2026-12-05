@@ -12,6 +12,7 @@ import glob
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -62,6 +63,7 @@ DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
 LOCAL_DURATION_CACHE = os.path.join(REPO, ".test_durations.local.json")
 DEFAULT_CHUNK_COUNT = 6
 SLOWEST_FILE_COUNT = 10
+CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
 
 
@@ -83,6 +85,48 @@ def _chunked_atomic_json(path, payload):
             os.unlink(temporary)
 
 
+
+def _chunked_write_owned_duration_cache(path, payload):
+    """Leave foreign or malformed cache files untouched and report the gap."""
+    payload = dict(payload, owner=CHUNKED_DURATION_CACHE_OWNER)
+    identity = None
+    try:
+        with open(path) as stream:
+            identity = os.fstat(stream.fileno())
+            existing = json.load(stream)
+        if not isinstance(existing, dict) or existing.get("owner") != CHUNKED_DURATION_CACHE_OWNER:
+            raise ValueError("ownership marker missing")
+        if existing.get("schema_version") != GATE_SHARD_SCHEMA_VERSION:
+            raise ValueError("unsupported schema")
+        _chunked_manifest_payload(existing.get("durations"), GATE_SHARD_MINIMUM_COUNT)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, GateShardEvidenceError) as exc:
+        print(f"WARNING duration_cache_ownership_gap: {path}: {exc}", file=sys.stderr)
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False) as stream:
+            temporary = stream.name
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        if identity is None:
+            os.link(temporary, path)
+        else:
+            current = os.stat(path, follow_symlinks=False)
+            if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
+                identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns
+            ):
+                raise ValueError("cache identity changed")
+            # POSIX offers no compare-and-swap rename; the remaining race is accepted
+            # for this developer-only, git-ignored timing cache.
+            os.replace(temporary, path)
+    except (OSError, ValueError) as exc:
+        print(f"WARNING duration_cache_ownership_gap: {path}: {exc}", file=sys.stderr)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
 def _chunked_promote_cache(files, shard_count):
     with open(LOCAL_DURATION_CACHE) as stream:
         cache = json.load(stream)
@@ -100,6 +144,8 @@ def _chunked_timed_file(path, runner_budget_scale):
     started = time.perf_counter()
     result = _run_one(path, runner_budget_scale)
     return result, time.perf_counter() - started
+TIMEOUT_ABORT_GRACE_S = 5
+TIMEOUT_KILL_GRACE_S = 5
 FILE_BUDGET_S = 600                      # per-file timeout — MIRROR tests/test_runner.py's `timeout=600` (they must stay
 #                                          in step). 120 here silently diverged and false-failed `spendguard deploy` when a
 #                                          slow-but-correct test (e.g. test_resources_gpu) ran on a loaded machine; 600
@@ -222,11 +268,37 @@ def _run_one(path, runner_budget_scale):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
-        p = subprocess.run([sys.executable, real], env=env, timeout=FILE_BUDGET_S,
-                           capture_output=True, text=True)
-        return p.returncode, p.stdout, p.stderr
-    except subprocess.TimeoutExpired:
-        return 124, "", f"TIMEOUT after {FILE_BUDGET_S}s"
+        command = [sys.executable, "-X", "faulthandler", real]
+        process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
+            return process.returncode, stdout, stderr
+        except subprocess.TimeoutExpired:
+            try:
+                process.send_signal(signal.SIGABRT)
+            except ProcessLookupError:
+                pass  # The child exited between the timeout and the signal.
+            try:
+                stdout, stderr = process.communicate(timeout=TIMEOUT_ABORT_GRACE_S)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_S)
+                except subprocess.TimeoutExpired as held:
+                    stdout = held.output or b""
+                    stderr = held.stderr or b""
+                    stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
+                    stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
+                    for pipe in (process.stdout, process.stderr):
+                        if pipe:
+                            pipe.close()
+                    stderr += "\npipe held by descendant"
+            return 124, stdout, (f"TIMEOUT after {FILE_BUDGET_S}s; pid={process.pid}; "
+                                 f"command={command!r}\n{stderr}")
     finally:
         # The scratch home is per-file and disposable. Without this, every suite run left ~90 dirs behind
         # (some 0.5GB each — the codex/claudecode state tests write a ~110MB json plus its rotated backups);
@@ -273,7 +345,7 @@ def main(argv=None):
     # A suite that passes but fails lint still fails the release; this catches it in seconds instead of at the tag.
     try:
         lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--no-cache", "src", "tests"], cwd=REPO,
-                              capture_output=True, text=True)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
         if lint.returncode == 0:
             print("[lint] ok: ruff check src tests", flush=True)
         else:
@@ -329,7 +401,7 @@ def main(argv=None):
               f"({time.time() - t0:.0f}s)", flush=True)
         for name, rc, out, err in fails:
             tail = "\n".join((out or "").splitlines()[-6:])
-            print(f"    ✗ {name} (exit {rc})\n{tail}\n    stderr: {(err or '').strip()[:200]}", flush=True)
+            print(f"    ✗ {name} (exit {rc})\n{tail}\n    stderr: {err or ''}", flush=True)
         total_fail += fails
 
     wall_s = time.perf_counter() - suite_started
@@ -338,7 +410,7 @@ def main(argv=None):
         if total_run != len(files) or set(durations) != expected:
             raise GateShardEvidenceError("full suite timing inventory is incomplete")
         _chunked_manifest_payload(durations, GATE_SHARD_MINIMUM_COUNT)
-        _chunked_atomic_json(LOCAL_DURATION_CACHE, {
+        _chunked_write_owned_duration_cache(LOCAL_DURATION_CACHE, {
             "schema_version": GATE_SHARD_SCHEMA_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "coverage": os.environ.get("SPENDGUARD_COVERAGE") == "1",

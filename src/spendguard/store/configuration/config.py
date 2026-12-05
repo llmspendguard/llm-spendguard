@@ -198,6 +198,7 @@ from spendguard.store.configuration.ledger_connection import (  # absolute so ru
     recycle_idle_ledger_connections as recycle_idle_ledger_connections,
     managed_ledger_read_connection as managed_ledger_read_connection,
     open_ledger_maintenance_connection as open_ledger_maintenance_connection,
+    report_ledger_connection_counts as report_ledger_connection_counts,
     pooled_ledger_conn as pooled_ledger_conn,
     rollback_ledger_conn as rollback_ledger_conn,
     reset_ledger_conn as reset_ledger_conn,
@@ -252,6 +253,7 @@ set_ledger_connection_accessors(
 
 # Cached provider verdicts older than this are reported as stale.
 LEAK_CACHE_STALE_AFTER_SECONDS = 24 * 60 * 60
+QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
 
 
 # Shared budget for individual Git identity probes.

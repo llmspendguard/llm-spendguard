@@ -3,6 +3,11 @@ install() so the gate wraps the stub. Complements test_gate.py (batch caps) by c
   * require() — the FAIL-CLOSED primitive: refuses when the gate is disabled / not enforcing.
   * the REAL-TIME precheck — refuses over GATE_RT_BUDGET, honors GATE_ALLOW, and GATE_DISABLE passes through.
 """
+from _script_checks import require_script_core_sdk_packages
+
+TEST_GATE_FAILCLOSED_CORE_SDK_PACKAGES = ('openai',)
+require_script_core_sdk_packages(TEST_GATE_FAILCLOSED_CORE_SDK_PACKAGES)
+
 import os
 import sys
 import tempfile

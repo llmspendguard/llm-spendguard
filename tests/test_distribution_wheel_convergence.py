@@ -80,6 +80,7 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
         replacements = [
             (distribution, "resolve_distribution_target", {"return_value": target}),
             (distribution, "distribution_policy", {"return_value": WHEEL_FIXTURE_POLICY}),
+            (distribution, "review_distribution_pending_restores", {"return_value": []}),
             (distribution.config, "_cfg_get", {"return_value": EDITABLE_POOL_FIXTURE_WORKERS}),
             (distribution.consumer_audit, "audit_consumer_workspaces",
              {"return_value": {"consumers": [], "pruned_at_depth": []}}),
@@ -185,6 +186,9 @@ def test_distribution_unreadable_worktree_metadata_is_unknown(tmp_path):
 def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     target = wheel_fixture_target(tmp_path)
     wheel_name = f"llm_spendguard-{WHEEL_FIXTURE_VERSION}-py3-none-any.whl"
+    preserved = tmp_path / distribution.DISTRIBUTION_BUILD_DIRECTORY_NAME / "foreign"
+    preserved.parent.mkdir()
+    preserved.write_bytes(b"foreign build evidence")
     convergence_project_manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
     (tmp_path / convergence_project_manifest.name).write_bytes(convergence_project_manifest.read_bytes())
     convergence_build_requirements = tomllib.loads(convergence_project_manifest.read_text())["build-system"]["requires"]
@@ -208,10 +212,12 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
         first = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
         second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
     assert first == second
+    assert preserved.read_bytes() == b"foreign build evidence"
     assert [invocation.args[0][1:] for invocation in builder.call_args_list] == [
         list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND),
         convergence_backend_install,
-        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent), str(tmp_path)],
+        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent),
+         builder.call_args_list[-1].args[0][-1]],
     ]
 
     wrong_target = {**target, "version": WHEEL_FIXTURE_OLD_VERSION}
@@ -288,6 +294,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
             distribution, "attest_distribution_host", return_value=healthy_host):
         result = distribution.distribute_fleet()
     assert result["exit_code"] == 0, result
+    assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
+                                 "stragglers": [], "retired_dead": 0, "unreviewed": [],
+                                 "declared_non_probeable": 0}
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True
@@ -307,6 +316,10 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
     correct_python = str(tmp_path / "correct" / "bin" / "python")
     wrong_python = str(tmp_path / "wrong" / "bin" / "python")
     editable_python = str(tmp_path / "editable" / "bin" / "python")
+    for executable in (correct_python, wrong_python, editable_python):
+        executable_path = Path(executable)
+        executable_path.parent.mkdir(parents=True, exist_ok=True)
+        executable_path.touch()
     verified_at = datetime.now(timezone.utc).isoformat()
     persisted = {"schema_version": manifest.MANIFEST_SCHEMA_VERSION,
                  "writer_version": manifest.SPENDGUARD_WRITER_VERSION,

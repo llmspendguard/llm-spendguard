@@ -40,6 +40,7 @@ if os.environ.get(DAEMON_GATE_TEST_BOOTSTRAPPED_ENVIRONMENT_KEY) != TEST_ISOLATI
     os.execv(sys.executable, [sys.executable] + sys.argv)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from _script_checks import require_script_core_sdk_packages  # noqa: E402
 from spendguard import advisor, gate, ledger_read, mcp_server  # noqa: E402
 
 CORE_GATE_INTERCEPTOR_SPECS = (
@@ -96,6 +97,7 @@ def report_framework_startup_enforcement_state(original_enforcement_probe):
 
 
 def run_mcp_daemon_gate_startup_regression():
+    require_script_core_sdk_packages(CORE_GATE_SDK_PACKAGES, require_all=False)
     check_failures = []
     gate_install_call_records = []
     original_gate_install = gate.install

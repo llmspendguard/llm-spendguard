@@ -29,6 +29,17 @@ except TypeError:
 else:
     raise AssertionError('Opaque values must fail closed')
 
+fleet_variant = capabilities['C150'].variants[0]
+fleet_prune = fleet_variant.parameters[0]
+assert fleet_prune.name == 'prune' and fleet_prune.default is False
+assert capability_variant_tool_schema(fleet_variant)['properties']['prune']['type'] == 'boolean'
+assert 'explicit' in fleet_prune.help.lower() and 'mutat' in fleet_prune.help
+with patch('spendguard.fleet.running_consumers', return_value=[]) as fleet_core:
+    invoke_capability_tool_variant(fleet_variant, {})
+    fleet_core.assert_called_once_with()
+    invoke_capability_tool_variant(fleet_variant, {'prune': True})
+    fleet_core.assert_called_with(prune=True)
+
 callback_variant = capabilities['C038'].variants[0]
 assert 'parse' not in capability_variant_tool_schema(callback_variant)['properties']
 try:
