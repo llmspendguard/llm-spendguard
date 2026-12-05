@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check  # noqa: E402
 
+from spendguard.platform import platform_accessors  # noqa: E402
 from spendguard import config, fleet  # noqa: E402
 from spendguard.manage.admission import gate  # noqa: E402
 from spendguard import metadata_audit as _ma  # noqa: E402
@@ -54,7 +55,12 @@ _orig = {
     "validate_advisor": gate.validate_advisor,
     "default_reasoning_is_best_value": adapters._default_reasoning_is_best_value,
 }
+_original_advisor_unpriced_startup_probe = platform_accessors.resolve__startup_gate_active
+_original_advisor_unpriced_enforcement_probe = gate._enforcement_armed
 try:
+    # These tests vary install/advisor health, independently of the host interpreter startup hook.
+    platform_accessors.resolve__startup_gate_active = lambda _python: True
+    gate._enforcement_armed = lambda: True
     _ma.backbone_health = lambda: {"cache": {"present": True, "models": 1, "age_days": 0}, "ok": True, "drift": []}
     gate.install = lambda *a, **k: None
     fleet.consumer_install_drift = lambda: []
@@ -89,6 +95,8 @@ try:
     record_script_check(fails, "waived case still prints the UNPRICED red and says it was waived",
                         "UNPRICED" in out_c and "waived" in out_c, extra=out_c)
 finally:
+    platform_accessors.resolve__startup_gate_active = _original_advisor_unpriced_startup_probe
+    gate._enforcement_armed = _original_advisor_unpriced_enforcement_probe
     _ma.backbone_health = _orig["backbone_health"]
     gate.install = _orig["install"]
     fleet.consumer_install_drift = _orig["consumer_install_drift"]

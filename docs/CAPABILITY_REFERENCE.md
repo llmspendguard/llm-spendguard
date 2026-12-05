@@ -24,7 +24,7 @@ Each absence below carries the registry's reviewed reason.
 
 | ID | Capability | CLI | API | MCP | Core contracts |
 | --- | --- | --- | --- | --- | --- |
-| C001 | Converge and attest installed consumers onto the selected distribution | distribute | spendguard.distribution.distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None) | ABSENT (DELIBERATE): Installed package convergence belongs to the external host deployment workflow. | [spendguard.distribution:distribute_fleet](#core-623c13035b1e27f089e5786a20cc25cc60c17c94812688cabe1893620b843e38) |
+| C001 | Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans Read-only checks report abandoned user-site staging directories; retention reports restore conflicts awaiting operator review. | distribute | spendguard.distribution.distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None) | ABSENT (DELIBERATE): Installed package convergence belongs to the external host deployment workflow. | [spendguard.distribution:distribute_fleet](#core-623c13035b1e27f089e5786a20cc25cc60c17c94812688cabe1893620b843e38) |
 | C002 | Read enforcement status and current budget usage | status | capability_status_gate_control_gate_runtime | capability_status_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C003 | Enable enforcement for future processes | on | capability_on_gate_control_gate_runtime | capability_on_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
@@ -173,7 +173,7 @@ Each absence below carries the registry's reviewed reason.
 | C147 | Read effective spendguard configuration | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
 | C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
 | C149 | Deregister one interpreter from the serving fleet | fleet | spendguard.fleet.deregister_interpreter(python_executable) | ABSENT (DELIBERATE): Interpreter deregistration belongs to host fleet lifecycle ownership. | [spendguard.fleet:deregister_interpreter](#core-28c5e1c4cb6e8e2bf76f2c4d1e5c3b5ed56904cd9e3a9e77c6d29df0da0d1f63) |
-| C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=True) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
+| C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=False) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
 | C151 | Inspect or restart selected supervised consumers | fleet | spendguard.fleet.restart_stale(apply=False, consumer_id=None, all_supervised=False) | ABSENT (DELIBERATE): Restarting supervised consumers belongs to external host process supervision. | [spendguard.fleet:restart_stale](#core-09b69dcbd2f4b678c431485c83c989e895508d30bbc61146b4a152dd8f0d04d9) |
 | C152 | Stop one supervised consumer | fleet | spendguard.fleet.stop_supervised_consumer(consumer_id, apply=False) | ABSENT (DELIBERATE): Stopping supervised consumers belongs to external host process supervision. | [spendguard.fleet:stop_supervised_consumer](#core-8eeae857b1177d8b3c25e670f78964984534875106c330ced5eb9b845f29421c) |
 | C153 | Read fleet freshness and release alignment | fleet | spendguard.fleet.fleet_summary() | capability_fleet__5_fleet_fleet_summary | [spendguard.fleet:fleet_summary](#core-cd1911edba24790145b56a748ab1b86d73a60a24125b3e29adc009fd900562cc) |
@@ -262,7 +262,7 @@ Each absence below carries the registry's reviewed reason.
 | C236 | Plan a whole job set under budget and urgency | submit-jobs | spendguard.whole_job.plan_jobs(jobs, goal=None) | capability_submit_jobs__1_whole_job_plan_jobs | [spendguard.whole_job:plan_jobs](#core-d7560e6b5b5de16891610f1e872d4bba7bf03cb2eecce87c830ffaeef12f7923) |
 | C237 | Execute a whole job set under the same planner | run-jobs | spendguard.whole_job.run_jobs(jobs, goal=None, checkpoint=None); spendguard.whole_job.plan_jobs(jobs, goal=None) | spendguard_run_jobs(jobs, goal) | [spendguard.whole_job:run_jobs](#core-fe7c6b7700ca6245e820f73a7eb1103c0fba6eaa7e00702ff590826091f48951); [spendguard.whole_job:plan_jobs](#core-d7560e6b5b5de16891610f1e872d4bba7bf03cb2eecce87c830ffaeef12f7923) |
 | C238 | Collect submitted whole-job batch results | submit-jobs | spendguard.whole_job.collect_jobs(pending); spendguard.whole_job.load_pending(pending_path) | capability_submit_jobs__3_whole_job_collect_jobs; capability_submit_jobs__3_whole_job_load_pending | [spendguard.whole_job:collect_jobs](#core-ced4e6dea034361e8f1fa08a7620343c48170414360a6a65b7abc34f40e07c3f); [spendguard.whole_job:load_pending](#core-b18419cfba5c2fee4e321842f113f23e578f870ab9506863def975e6c0279c54) |
-| C239 | Read serving and green release alignment; HTTP clients must reconnect after respawn to refresh changed tool schemas | version | spendguard.release.release_status() | spendguard_version() | [spendguard.release:release_status](#core-09c7d0490739d52d23e294b6759d3828232c8e629dd413e61923fb2770600181) |
+| C239 | Read serving and green release alignment; MCP reports its descriptor soft limit and managed and transient raw ledger connection counts and their combined high-water mark; HTTP clients must reconnect after respawn to refresh changed tool schemas | version | spendguard.release.release_status() | spendguard_version() | [spendguard.release:release_status](#core-09c7d0490739d52d23e294b6759d3828232c8e629dd413e61923fb2770600181) |
 | C240 | Attest release convergence across consumers | release | spendguard.release.converge_deployed_release(*, check=False, roots=None, dry_run=False, settings=None) | capability_release__2_release_converge_deployed_release | [spendguard.release:converge_deployed_release](#core-d2ce5e36f9ae7960f2a528f1b65f014da7c94717295f6237fe96503eb5a8ad63) |
 | C241 | Read canonical actionable catalogue and provider-qualified token prices | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.model_catalog.all_records(); spendguard.pricing.price(model, provider=record.provider) | spendguard_models() | [spendguard.model_catalog:all_records](#core-57b94d9c05a84cb88cfe670204b279029c19687a51709c294bd66ce8f55ee9b6); [spendguard.pricing:price](#core-48684c4a316361c99450b70639660d96ad37238bfa1200244eccf5ff4a6e772d) |
 | C242 | Run ONE metered VISION call (image(s) + prompt) through spendguard's governed adapter. The subscription lanes are text-only CLIs, so vision rides the metered API (executor='api'), pixel-priced and bounded by a deadline. Estimate-first: with NO budget_usd it returns ONLY the estimate ($0); pass budget_usd to run (refused over it). A dynamic-key MAP schema is refused before any spend (strict mode empties it to {} — use an ARRAY of {key,value}); paid results are cached by request content, so an identical re-request is $0. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.vision(model, prompt, images, *, schema=None, system=None, sig=None, reasoning=None, max_tokens=None, timeout_s=None, retries=2, no_metered_fallback=False, no_substitution=False) | spendguard_vision(model, prompt, images, schema, system, budget_usd, max_out_tokens, no_cache, timeout_s) | [spendguard.adapters:vision](#core-c28fbbc6d9e7b81fbf3073b3c41732395486919179eccbd63aa1ed11fb87c955) |
@@ -314,9 +314,9 @@ Counts: ABSENT 106; DELIBERATE 106; PRESENT 749
 
 ## Capability parameter contracts
 
-### C001: Converge and attest installed consumers onto the selected distribution
+### C001: Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans Read-only checks report abandoned user-site staging directories; retention reports restore conflicts awaiting operator review.
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, stragglers, retired dead, unreviewed, and coverage denominator; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED.
 
 Takes no parameters.
 
@@ -1284,7 +1284,7 @@ Takes no parameters.
 
 ### C150: List registered serving consumers
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet consumers; governing flags: see command inventory `fleet`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet consumers; governing flags: see command inventory `fleet`. The consumer inventory exits nonzero when inventory contains an unreviewed gap.
 
 Takes no parameters.
 
@@ -1302,7 +1302,7 @@ Takes no parameters.
 
 ### C153: Read fleet freshness and release alignment
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet; governing flags: see command inventory `fleet`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard fleet; governing flags: see command inventory `fleet`. The fleet summary exits nonzero when inventory contains an unreviewed gap; otherwise it is informational.
 
 Takes no parameters.
 
@@ -1839,7 +1839,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C239: Read serving and green release alignment; HTTP clients must reconnect after respawn to refresh changed tool schemas
+### C239: Read serving and green release alignment; MCP reports its descriptor soft limit and managed and transient raw ledger connection counts and their combined high-water mark; HTTP clients must reconnect after respawn to refresh changed tool schemas
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard version.
 
@@ -2099,6 +2099,7 @@ New readiness capability; CLI exit status is declared on its callable variant. A
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
 | tolerate_unreviewed | tuple[str, ...] {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...]", "type": "array"} | no | () | Repeatable readiness check identifier whose UNREVIEWED result does not make the process exit nonzero; rendering is unchanged and FAIL is never tolerated. |
 | json_output | bool | no | False | Print the complete structured readiness report instead of the human-readable checklist; does not alter readiness or exit status. |
+| expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
 
 ### C280: Measure or check nightly ledger hot-path performance against a same-runner committed baseline
 
@@ -3431,6 +3432,7 @@ Run every declared readiness gate and return revision, coverage, ready and item 
 | --- | --- | --- | --- | --- |
 | repo_root | str \| None | no | None | Repository checkout whose deterministic readiness gates and source fingerprint are assessed; omitted uses the current working directory. |
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
+| expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
 
 Returns: `dict`
 
@@ -3448,6 +3450,7 @@ Print every readiness outcome and coverage. Return zero only when every item pas
 | environment_report | str \| None | no | None | Path to independently produced clean-environment verification evidence; absent evidence remains UNREVIEWED. |
 | tolerate_unreviewed | tuple[str, ...] {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": "tuple[str, ...]", "type": "array"} | no | () | Repeatable readiness check identifier whose UNREVIEWED result does not make the process exit nonzero; rendering is unchanged and FAIL is never tolerated. |
 | json_output | bool | no | False | Print the complete structured readiness report instead of the human-readable checklist; does not alter readiness or exit status. |
+| expect_commit | str \| None | no | None | Require the assessed checkout HEAD to equal this full commit SHA; a mismatch fails readiness. |
 
 Returns: `int`
 
@@ -4659,14 +4662,11 @@ Returns: `Any`
 
 Source: `src/spendguard/fleet.py:544`
 
-The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
-from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
-from the registry (default). `stale` is None when it cannot be told (no green pointer, or a consumer with no
-served_sha — a pinned, non-git install — in which case `version` is the only signal). $0, never raises.
+List live registered consumers. The prune parameter defaults to False; setting it to True explicitly mutates the registry by pruning dead rows. A consumer’s stale field describes deployment drift and can be None when unknown.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| prune | Any | no | True | Source parameter prune at src/spendguard/fleet.py:544; see complete callable contract. |
+| prune | Any | no | False | Explicit mutating opt-in: prune dead consumer rows; defaults to False (read-only). |
 
 Returns: `Any`
 

@@ -112,7 +112,7 @@ def exercise_distribution_fixture():
             with patch.object(distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row("host", "host", True, False, reason="doctor failed")):
                 assert "host" in distribution.distribute_fleet(check=True)["summary"]["stragglers"]
             inventory["gaps"].append({"surface": "unreadable-subtree", "reason": "enumeration denied"})
-            assert "unreadable-subtree" in distribution.distribute_fleet(check=True)["summary"]["stragglers"]
+            assert "unreadable-subtree" in distribution.distribute_fleet(check=True)["summary"]["unreviewed"]
             inventory["gaps"].clear()
             # CLI returns the same nonzero contract and complete JSON.
             state["version"] = FIXTURE_PREVIOUS_VERSION

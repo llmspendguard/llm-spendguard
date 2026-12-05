@@ -49,6 +49,7 @@
         "store.configuration.lane_subprocess_env",
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
+        "store.configuration.ledger_transient_connection",
         "store.configuration.provider_key_env_registry",
         "store.configuration.codex_mcp_configuration"
       ],
@@ -92,6 +93,7 @@
         "escalation_ratio",
         "external_cap",
         "fresh_ledger_conn",
+        "get_config_value",
         "git_root_project",
         "grok_lane_concurrency",
         "identity_path",
@@ -136,6 +138,7 @@
         "reclaim_config_value",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
+        "report_ledger_connection_counts",
         "require_ledger_home_alignment",
         "reset_ledger_conn",
         "resolve_cli",
@@ -517,7 +520,8 @@
         "manage.token_operations.mcp_orphan_inventory"
       ],
       "published_names": [
-        "current_durable_execution_id"
+        "current_durable_execution_id",
+        "run_owned_lane_subprocess"
       ]
     },
     {
@@ -743,11 +747,13 @@
       "layer": "L4",
       "backing_modules": [
         "platform._version",
+        "platform.cli_launch_context_detection",
         "platform.platform_accessors",
         "platform.platform_resolver_bootstrap",
         "platform.release",
         "platform.distribution",
         "platform.distribution_daemon",
+        "platform.distribution_daemon_consumers",
         "platform.mcp_http_launchd",
         "platform.manifest",
         "platform.fleet",
@@ -759,7 +765,8 @@
         "platform.remote",
         "platform.offline_python_build",
         "platform.launchd_labels",
-        "platform.host_scheduler_boundary"
+        "platform.host_scheduler_boundary",
+        "platform.distribution_user_site"
       ],
       "published_names": [
         "RECLAIM_DEFAULT_CACHE_DIRECTORIES",
@@ -784,6 +791,7 @@
         "interface.cli",
         "__main__",
         "interface.mcp_server",
+        "interface.mcp_descriptor_controls",
         "interface.mcp_fd_lifecycle",
         "interface.serve",
         "interface.crossllm",

@@ -31,7 +31,7 @@ def test_distribution_aggregation_unhealthy_guard_removal():
             distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row(
                 "host", "host", True, False)):
         mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
-            ('int(bool(stragglers) or not rows)', 'int(not rows)'),))
+            ('int(bool(stragglers or unreviewed) or not rows)', 'int(not rows)'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("host", settings), distribution, "distribute_fleet", mutant)
 
@@ -39,11 +39,11 @@ def test_distribution_aggregation_unhealthy_guard_removal():
 def test_distribution_aggregation_denied_inventory_guard_removal():
     with distribution_inventory_fixture() as (_, _, _, settings), patch.object(
             distribution.setup, "discover_distribution_interpreters", side_effect=PermissionError(REMAINING_GUARD_FAILURE)):
-        mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
+        mutant = compile_distribution_guard_removal(distribution.discover_distribution_inventory, (
             ('rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))', 'pass'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("interpreter-discovery", settings),
-            distribution, "distribute_fleet", mutant)
+            distribution, "discover_distribution_inventory", mutant)
 
 
 def test_distribution_denied_path_guard_removal():
@@ -88,8 +88,9 @@ def test_distribution_discovery_subguards_removal():
             stack.enter_context(patch.object(fleet, "discover_host_spendguard_installations", return_value=[]))
             surface = workspace
             if axis == "walk":
-                def fail_remaining_discovery_walk(scan_root, onerror):
-                    onerror(PermissionError(None, REMAINING_GUARD_FAILURE, str(scan_root)))
+                def fail_remaining_discovery_walk(scan_root, onerror=None, **_kwargs):
+                    if onerror:
+                        onerror(PermissionError(None, REMAINING_GUARD_FAILURE, str(scan_root)))
                     return iter(())
                 stack.enter_context(patch.object(setup.os, "walk", side_effect=fail_remaining_discovery_walk))
             elif axis == "budget":
@@ -119,22 +120,27 @@ def test_distribution_discovery_subguards_removal():
 
 
 def test_distribution_descriptor_pressure_guard_removal():
-    with distribution_daemon_guard_fixture() as (_, rejects), patch.object(
+    with distribution_daemon_guard_fixture() as (state, rejects), patch.object(
             mcp_fd_lifecycle, "attest_mcp_process_descriptors", wraps=REMAINING_DESCRIPTOR_ATTESTOR), patch.object(
             mcp_fd_lifecycle, "mcp_descriptor_policy", return_value=(REMAINING_GUARD_LIMIT, REMAINING_GUARD_FRACTION, GUARD_REMOVAL_TIMEOUT)), patch.object(
             mcp_fd_lifecycle.psutil, "Process", return_value=SimpleNamespace(
                 open_files=lambda: [], num_fds=lambda: REMAINING_GUARD_LIMIT)):
-        mutant = compile_distribution_guard_removal(REMAINING_DESCRIPTOR_ATTESTOR, (
-            ('descriptor_count < target * fraction', 'True'),))
-        require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "attest_mcp_process_descriptors", mutant)
+        state["status"]["descriptor_soft_limit"] = REMAINING_GUARD_LIMIT
+        state["status"]["live_managed_connections"] = 0
+        state["status"]["transient_raw_ledger_connections"] = 0
+        state["status"]["ledger_connection_high_water"] = 0
+        mutant = compile_distribution_guard_removal(mcp_fd_lifecycle.evaluate_mcp_descriptor_samples, (
+            ('max(total) < soft_limit * fraction', 'True'),))
+        require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "evaluate_mcp_descriptor_samples", mutant)
 
 
 def test_distribution_descriptor_inspection_guard_removal():
-    with distribution_daemon_guard_fixture() as (_, rejects), patch.object(
+    with distribution_daemon_guard_fixture() as (state, rejects), patch.object(
             mcp_fd_lifecycle, "attest_mcp_process_descriptors", wraps=REMAINING_DESCRIPTOR_ATTESTOR), patch.object(
             mcp_fd_lifecycle.psutil, "Process", side_effect=PermissionError(REMAINING_GUARD_FAILURE)):
+        state["status"].update(live_managed_connections=0, transient_raw_ledger_connections=0, ledger_connection_high_water=0)
         mutant = compile_distribution_guard_removal(REMAINING_DESCRIPTOR_ATTESTOR, (
-            ('return {"fd_ok": False, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}',
+            ('return {"fd_ok": None, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}',
              'return {"fd_ok": True}'),))
         require_distribution_guard_mutant_killed(rejects, mcp_fd_lifecycle, "attest_mcp_process_descriptors", mutant)
 

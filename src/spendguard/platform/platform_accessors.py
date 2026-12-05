@@ -44,9 +44,12 @@ _PTH_SENTINEL = "spendguard-gate-hook/v2"
 
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}
-_platform_resolver_providers = {"served_sha": "spendguard.platform.release",
+_platform_resolver_providers = {"review_distribution_pending_restores": "spendguard.platform.distribution",
+                                "distribution_probe_environment": "spendguard.platform.distribution",
+                                "served_sha": "spendguard.platform.release",
                                 "consumer_registered_here": "spendguard.platform.fleet",
-                                "register_consumer": "spendguard.platform.fleet"}
+                                "register_consumer": "spendguard.platform.fleet",
+                                "lock_distribution_user_site_processes": "spendguard.platform.setup"}
 
 
 def __getattr__(attribute_name):

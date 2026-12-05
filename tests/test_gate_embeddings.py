@@ -5,6 +5,11 @@
   • batch JSONL bodies that carry `input` (embeddings / Responses-style) are ESTIMATED — they used
     to count $0 input, so the cap could never see an embeddings batch coming.
 Offline (stubbed SDK method, dead-proxy env), zero spend. Prices come from the REAL pricing table."""
+from _script_checks import require_script_core_sdk_packages
+
+TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES = ('openai',)
+require_script_core_sdk_packages(TEST_GATE_EMBEDDINGS_CORE_SDK_PACKAGES)
+
 import os
 import sys
 import tempfile

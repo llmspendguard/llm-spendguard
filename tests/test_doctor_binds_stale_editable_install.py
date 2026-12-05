@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check  # noqa: E402
 
 import spendguard  # noqa: E402
+from spendguard.platform import platform_accessors  # noqa: E402
 from spendguard import config, fleet, gate  # noqa: E402
 
 config.HOME = pathlib.Path(os.environ["SPENDGUARD_HOME"])
@@ -49,7 +50,12 @@ from spendguard import metadata_audit as _ma  # noqa: E402
 _o_sei, _o_install, _o_bh = gate._stale_editable_install, gate.install, _ma.backbone_health
 _o_consumer_drift = fleet.consumer_install_drift
 _o_registration_status = fleet.enforcing_interpreter_registration_status
+_original_stale_editable_startup_probe = platform_accessors.resolve__startup_gate_active
+_original_stale_editable_enforcement_probe = gate._enforcement_armed
 try:
+    # These tests vary install/advisor health, independently of the host interpreter startup hook.
+    platform_accessors.resolve__startup_gate_active = lambda _python: True
+    gate._enforcement_armed = lambda: True
     _ma.backbone_health = lambda: {"cache": {"present": True, "models": 1, "age_days": 0}, "ok": True, "drift": []}
     gate.install = lambda *a, **k: None                    # don't patch the real SDKs in the test process
     fleet.consumer_install_drift = lambda: []
@@ -89,6 +95,8 @@ try:
        PINNED_CONSUMER_VENV in pinned_out and f"install pinned v{PINNED_CONSUMER_VERSION}" in pinned_out
        and f"{PINNED_CONSUMER_VENV}/bin/python -m pip install -e {RESOLVED_REPOSITORY_PATH}" in pinned_out)
 finally:
+    platform_accessors.resolve__startup_gate_active = _original_stale_editable_startup_probe
+    gate._enforcement_armed = _original_stale_editable_enforcement_probe
     gate._stale_editable_install, gate.install, _ma.backbone_health = _o_sei, _o_install, _o_bh
     fleet.consumer_install_drift = _o_consumer_drift
     fleet.enforcing_interpreter_registration_status = _o_registration_status

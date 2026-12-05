@@ -182,7 +182,7 @@ def test_dead_consumer_reaper_requires_unloaded_supervisor_and_preserves_live_id
         "launchd_consumer_label_loaded",
         lambda label: False if label == TEST_LABEL else True,
     )
-    consumers = fleet.running_consumers()
+    consumers = fleet.running_consumers(prune=True)
     assert {consumer["pid"] for consumer in consumers} == {TEST_PID}
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         assert {row[0] for row in connection.execute("SELECT pid FROM consumers")} == {TEST_PID}

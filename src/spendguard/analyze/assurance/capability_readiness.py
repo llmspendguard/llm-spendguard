@@ -5,8 +5,12 @@ Gate implementations return evidence, not a truthy placeholder or inferred pass.
 """
 from dataclasses import asdict, dataclass
 from importlib import import_module
+from importlib.util import find_spec
 from importlib.resources import files
 import json
+import subprocess
+import sys
+
 from pathlib import Path
 from typing import Any, Literal
 
@@ -59,36 +63,76 @@ def load_capability_readiness_manifest():
     return declaration["revision"], items
 
 
-def assess_capability_readiness(*, repo_root=None, environment_report=None):
+def collect_readiness_provenance(repo_root):
+    """Identify the checkout and interpreter that supplied the assessment."""
+    root = Path(repo_root).expanduser().resolve()
+    provenance = {"repo_root": str(root), "commit": None, "dirty": None,
+                  "executable": sys.executable, "python_version": sys.version,
+                  "spendguard_file": str(Path(find_spec("spendguard").origin).resolve())}
+    try:
+        provenance["commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.PIPE).strip()
+        provenance["dirty"] = bool(subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=root, text=True, stderr=subprocess.PIPE).strip())
+    except (OSError, subprocess.CalledProcessError) as error:
+        provenance["git_error"] = str(error)
+    return provenance
+
+
+def readiness_provenance_outcome(provenance, expect_commit):
+    """Fail closed when code or revision does not match the assessed checkout."""
+    if expect_commit is not None and provenance["commit"] is not None and provenance["commit"] != expect_commit:
+        return CapabilityReadinessOutcome("provenance", "Assessment provenance", "FAIL",
+                                          f"Expected commit {expect_commit}; found {provenance['commit']}.", ())
+    source = Path(provenance["repo_root"]) / "src"
+    if not Path(provenance["spendguard_file"]).is_relative_to(source):
+        return CapabilityReadinessOutcome("provenance", "Assessment provenance", "UNREVIEWED",
+                                          "Imported spendguard is outside the assessed repository src.", ())
+    if provenance["commit"] is None:
+        return CapabilityReadinessOutcome("provenance", "Assessment provenance", "UNREVIEWED",
+                                          f"Git provenance unavailable: {provenance.get('git_error')}", ())
+    return None
+
+
+def evaluate_readiness_manifest_item(item, context):
+    """Run and validate one declared readiness gate."""
+    if item.gate is None:
+        result = CapabilityReadinessEvidence("UNREVIEWED", item.reason or "No gate has been reviewed.")
+    else:
+        try:
+            module_name, function_name = item.gate.split(":", 1)
+            gate_function = getattr(import_module(module_name), function_name)
+            result = gate_function(context=context, **item.arguments)
+            if not isinstance(result, CapabilityReadinessEvidence):
+                raise TypeError("Readiness gates must return typed evidence")
+            if result.status not in READINESS_REPORT_STATES:
+                raise ValueError(f"Invalid readiness status: {result.status}")
+            if result.status == "PASS" and not result.evidence:
+                raise ValueError("PASS requires explicit gate evidence")
+        except (ImportError, FileNotFoundError) as error:
+            result = CapabilityReadinessEvidence("UNREVIEWED", f"Gate unavailable: {type(error).__name__}: {error}")
+        except Exception as error:
+            result = CapabilityReadinessEvidence("FAIL", f"Gate failed: {type(error).__name__}: {error}")
+    return result
+
+
+def assess_capability_readiness(*, repo_root=None, environment_report=None, expect_commit=None):
     """Run every declared gate; unavailable evidence remains explicitly UNREVIEWED."""
     revision, items = load_capability_readiness_manifest()
     context = {
         "repo_root": Path.cwd() if repo_root is None else Path(repo_root),
         "environment_report": environment_report,
     }
-    outcomes = []
+    provenance = collect_readiness_provenance(context["repo_root"])
+    provenance_outcome = readiness_provenance_outcome(provenance, expect_commit)
+    outcomes = [provenance_outcome] if provenance_outcome else []
     for item in items:
-        if item.gate is None:
-            result = CapabilityReadinessEvidence("UNREVIEWED", item.reason or "No gate has been reviewed.")
-        else:
-            try:
-                module_name, function_name = item.gate.split(":", 1)
-                gate_function = getattr(import_module(module_name), function_name)
-                result = gate_function(context=context, **item.arguments)
-                if not isinstance(result, CapabilityReadinessEvidence):
-                    raise TypeError("Readiness gates must return typed evidence")
-                if result.status not in READINESS_REPORT_STATES:
-                    raise ValueError(f"Invalid readiness status: {result.status}")
-                if result.status == "PASS" and not result.evidence:
-                    raise ValueError("PASS requires explicit gate evidence")
-            except (ImportError, FileNotFoundError) as error:
-                result = CapabilityReadinessEvidence("UNREVIEWED", f"Gate unavailable: {type(error).__name__}: {error}")
-            except Exception as error:
-                result = CapabilityReadinessEvidence("FAIL", f"Gate failed: {type(error).__name__}: {error}")
+        result = evaluate_readiness_manifest_item(item, context)
         outcomes.append(CapabilityReadinessOutcome(item.id, item.description, result.status, result.detail, result.evidence))
     covered = sum(outcome.status != "UNREVIEWED" for outcome in outcomes)
     passed = sum(outcome.status == "PASS" for outcome in outcomes)
     return {
+        "provenance": provenance,
         "revision": revision,
         "coverage": {"covered": covered, "total": len(outcomes), "passed": passed},
         "ready": passed == len(outcomes),
@@ -98,7 +142,8 @@ def assess_capability_readiness(*, repo_root=None, environment_report=None):
 
 def render_capability_readiness_report(report):
     """Render each result and the two distinct counts: coverage and passing gates."""
-    lines = [f"Readiness revision {report['revision']}"]
+    lines = [f"Provenance {key}: {value}" for key, value in report["provenance"].items()]
+    lines.append(f"Readiness revision {report['revision']}")
     for item in report["items"]:
         lines.append(f"{item['status']} {item['id']}: {item['detail']}")
     coverage = report["coverage"]
@@ -108,7 +153,7 @@ def render_capability_readiness_report(report):
 
 def capability_selfcheck_exit_code(report, tolerate_unreviewed=()):
     """Return success only when every outcome passes or is explicitly tolerated UNREVIEWED."""
-    tolerated_identifiers = frozenset(tolerate_unreviewed)
+    tolerated_identifiers = frozenset(tolerate_unreviewed) - {"provenance"}
     acceptable_states = (
         item["status"] == "PASS"
         or (item["status"] == "UNREVIEWED" and item["id"] in tolerated_identifiers)
@@ -151,12 +196,13 @@ def render_capability_readiness_definition():
     return "\n".join(lines)
 
 
-def run_capability_selfcheck(*, repo_root=None, environment_report=None, json_output=False, tolerate_unreviewed=()):
+def run_capability_selfcheck(*, repo_root=None, environment_report=None, json_output=False, tolerate_unreviewed=(), expect_commit=None):
     """Print readiness; explicit named UNREVIEWED tolerances affect only the process exit."""
     try:
-        report = assess_capability_readiness(repo_root=repo_root, environment_report=environment_report)
+        report = assess_capability_readiness(repo_root=repo_root, environment_report=environment_report, expect_commit=expect_commit)
     except Exception as error:
         report = {
+            "provenance": collect_readiness_provenance(repo_root or Path.cwd()),
             "revision": None, "coverage": {"covered": 0, "total": None, "passed": 0},
             "ready": False,
             "items": [{"id": "manifest", "description": "Readiness manifest", "status": "FAIL", "detail": f"{type(error).__name__}: {error}", "evidence": []}],

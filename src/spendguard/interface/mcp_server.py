@@ -665,6 +665,7 @@ def capability_version_operation(args: dict):
     is STALE — the $0 signal behind 'always serve the latest with the best'. A git-SHA compare + a small file
     read; a stale server hands off to a fresh process on its next request (auto-respawn)."""
     import os
+    import resource
     from importlib import metadata
     from pathlib import Path
     from spendguard.platform._version import __version__
@@ -678,7 +679,9 @@ def capability_version_operation(args: dict):
                                        "After a server respawn, the tool list may have changed — reconnect "
                                        "and request tools/list again."),
             "gate_enforcing": bool(not config.disabled() and gate.resolve__enforcement_armed()),
-            "ledger_path": str(Path(config.db_path()).resolve())}
+            "ledger_path": str(Path(config.db_path()).resolve()),
+            **config.report_ledger_connection_counts(),
+            "descriptor_soft_limit": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
 
 
 def capability_route_cost_operation(args: dict):

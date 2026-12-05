@@ -45,6 +45,7 @@ CONSUMER_AUDIT_UNCONFIRMED_INTERPRETER = "INTERP-UNCONFIRMED"
 CONSUMER_AUDIT_NOT_LLM = "NOT-LLM"
 CONSUMER_AUDIT_EXEMPT = "EXEMPT"
 CONSUMER_AUDIT_LLM_USE_UNDETERMINED = "LLM-USE-UNDETERMINED"
+CONSUMER_AUDIT_INVENTORY_UNREVIEWED = "UNREVIEWED"
 CONSUMER_AUDIT_ASSOCIATION_REPOSITORY = "repository"
 CONSUMER_AUDIT_ASSOCIATION_UNASSOCIATED = "unassociated"
 CONSUMER_AUDIT_ACTION_NONE = "none"
@@ -244,10 +245,18 @@ def _checkout_for_module(module_path):
 def _live_pids(python_executable):
     from spendguard.platform import platform_accessors as _platform_accessors
     resolved = Path(python_executable).resolve()
+    inventory = _platform_accessors.resolve_running_consumers(prune=False)
+    gaps = [row for row in inventory if row.get("classification") == CONSUMER_AUDIT_INVENTORY_UNREVIEWED]
+    if gaps:
+        raise ConsumerInventoryUnreviewed(gaps)
     return sorted(
-        row["pid"] for row in _platform_accessors.resolve_running_consumers(prune=False)
+        row["pid"] for row in inventory
         if row.get("python_executable") and Path(row["python_executable"]).resolve() == resolved
     )
+
+
+class ConsumerInventoryUnreviewed(Exception):
+    """Process inventory could not establish whether an interpreter is idle."""
 
 
 def _consumer_verdict(llm_calling, probe, deployed_sha):
@@ -359,12 +368,17 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
     probe["origin_main"] = origin
     probe["sha_relation"] = classify_deployed_sha(head, origin, deployed_sha) if head else None
     llm_calling = repository_llm
-    live_pids = _live_pids(python_executable) if python_executable.exists() else []
+    inventory_gaps = []
+    try:
+        live_pids = _live_pids(python_executable) if python_executable.exists() else []
+    except ConsumerInventoryUnreviewed as exc:
+        inventory_gaps = exc.args[0]
+        live_pids = []
     initial = (CONSUMER_AUDIT_EXEMPT if consumer_is_exempt
                else _consumer_verdict(llm_calling, probe, deployed_sha))
     action = CONSUMER_AUDIT_ACTION_NONE
     final_probe = probe
-    fixable = initial == CONSUMER_AUDIT_NOT_ENFORCING and not live_pids
+    fixable = initial == CONSUMER_AUDIT_NOT_ENFORCING and not live_pids and not inventory_gaps
     if fixable and auto_arm:
         if dry_run:
             action = CONSUMER_AUDIT_ACTION_WOULD_ARM
@@ -378,8 +392,12 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
                 final_probe.update({key: probe[key] for key in ("checkout", "checkout_head", "origin_main", "sha_relation")})
     final = (CONSUMER_AUDIT_EXEMPT if consumer_is_exempt
              else _consumer_verdict(llm_calling, final_probe, deployed_sha))
+    if inventory_gaps:
+        final = CONSUMER_AUDIT_INVENTORY_UNREVIEWED
     hint = None
-    if live_pids and initial != CONSUMER_AUDIT_SUCCESS:
+    if inventory_gaps:
+        hint = "; ".join(f"{gap.get('inventory_surface')}: {gap.get('error')}" for gap in inventory_gaps)
+    elif live_pids and initial != CONSUMER_AUDIT_SUCCESS:
         hint = "restart needed; live pids were not modified"
     elif initial == CONSUMER_AUDIT_NO_SPENDGUARD:
         hint = "install spendguard, then install-hook"

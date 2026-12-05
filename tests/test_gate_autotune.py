@@ -13,6 +13,11 @@ pricing.OUTPUT_FLOOR — the SAME one output_budget sends on the metered path) i
 
 Offline (stubbed SDK), zero spend.
 """
+from _script_checks import require_script_core_sdk_packages
+
+TEST_GATE_AUTOTUNE_CORE_SDK_PACKAGES = ('openai',)
+require_script_core_sdk_packages(TEST_GATE_AUTOTUNE_CORE_SDK_PACKAGES)
+
 import os
 import sys
 import tempfile

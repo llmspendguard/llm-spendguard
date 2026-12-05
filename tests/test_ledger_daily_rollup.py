@@ -9,7 +9,6 @@ import tempfile
 import traceback
 import time
 from decimal import Decimal
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -343,11 +342,25 @@ def check_daily_rollup_audit_runs_off_hot_path():
         writer._conn.execute(f"UPDATE {DAILY_GUARD_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?",
                              (ledger_daily_rollup.spend_daily_rollup_digest(corrupted_rows), days[-1]))
         writer._conn.commit()
-        with patch.object(ledger_daily_rollup, "recompute_rollup_day",
+        from spendguard.store.configuration import ledger_connection
+        maintenance_open = config.open_ledger_maintenance_connection
+        ceiling_checks = []
+
+        def daily_guard_open_at_admission_ceiling(*args, **kwargs):
+            ceiling = ledger_connection._LEDGER_ADMISSION.live_count
+            with patch.object(ledger_connection, "ledger_connection_limit", return_value=ceiling):
+                connection = maintenance_open(*args, **kwargs)
+            ceiling_checks.append(ceiling)
+            return connection
+
+        with patch.object(config, "open_ledger_maintenance_connection",
+                          side_effect=daily_guard_open_at_admission_ceiling), \
+                patch.object(ledger_daily_rollup, "recompute_rollup_day",
                           side_effect=daily_guard_observe_audit_snapshot) as recompute, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning") as warning_log, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "info") as info_log:
             ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+            assert ceiling_checks, "repair did not open raw maintenance at admission ceiling"
             assert observed_snapshots and all(observed_snapshots), observed_snapshots
             assert days[-1] in [call.args[1] for call in recompute.call_args_list]
             assert warning_log.called or info_log.called, "audit mismatch was not logged"
@@ -478,16 +491,17 @@ def check_daily_rollup_snapshot_semantics_preserved():
             assert after_snapshot == expected_after_snapshot, (after_snapshot, expected_after_snapshot, baseline)
             print(f"  snapshot exact; arbitrary SQL pinned before first rollup={pin_before_first_rollup}")
     with daily_guard_fixture() as (writer, days):
-        from spendguard import ledger_daily_rollup
         baseline = daily_guard_expected(writer)[0]
         interleaved_commits = []
 
+        original_opener = config.open_ledger_maintenance_connection
+
         def daily_guard_open_publish_race(*args, **kwargs):
-            real_connection = sqlite3.connect(*args, **kwargs)
-            proxy = Mock(wraps=real_connection)
+            connection = original_opener(*args, **kwargs)
+            proxy = Mock(wraps=connection)
 
             def daily_guard_commit_then_backdated_writer():
-                real_connection.commit()
+                connection.commit()
                 if not interleaved_commits:
                     interleaved_commits.append(writer.record_event({
                         "source": DAILY_GUARD_SOURCE, "day": days[-1],
@@ -496,8 +510,7 @@ def check_daily_rollup_snapshot_semantics_preserved():
             proxy.commit.side_effect = daily_guard_commit_then_backdated_writer
             return proxy
 
-        publish_driver = SimpleNamespace(connect=daily_guard_open_publish_race, Error=sqlite3.Error)
-        with patch.object(ledger_daily_rollup, "sqlite3", publish_driver):
+        with patch.object(config, "open_ledger_maintenance_connection", daily_guard_open_publish_race):
             # Force the first cold read to publish; interleave after its actual
             # COMMIT but before the publication helper can stamp verification.
             assert budget.spent_since(None) == baseline

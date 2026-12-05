@@ -21,6 +21,7 @@ control therefore exhausts an actual ledger operation budget, preserving refusal
 Offline only; no provider/network/paid call; isolated tmp ledger. The broker retains its explicit failure control;
 accounting verifies both direct central persistence and the delegate's terminal persistence scope.
 """
+import contextlib
 import os
 import socket
 import sys
@@ -177,17 +178,50 @@ def _assemble_stubbed(**overrides):
         return delegate_router._assemble_delegate_execution_result(**kwargs)
 
 
-def defect2_direct_booking_uses_central_persistence_budget(checks):
+def defect2_direct_booking_uses_central_persistence_budget(checks, *, force_contention=False):
     """Direct best-effort booking persists through the central writer despite ambient request age."""
     before = _decisions_count()
-    with ledger_request_scope(deadline_s=SHORT_SCOPE_S):
-        time.sleep(OVERRUN_S)
+    from spendguard.store.money_ledger import ledger_writer
+    warnings = []
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(config, "warn_once", warnings.append))
+        if force_contention:
+            stack.enter_context(patch.object(ledger_writer, "deadline_ledger_writer_lock", _force_writer_admission_deadline))
+        scope = stack.enter_context(ledger_request_scope(deadline_s=SHORT_SCOPE_S))
+        scope.deadline_at = time.monotonic() - scope.deadline_s
         guard.record_decision(intent="spendguard:delegate-task", requested_model="claude-overage",
                               chosen_model="test-model", counterfactual_usd=0.0, actual_usd=0.0,
                               saved_usd=0.0, basis="delegate", why="central-persistence-budget")
     after = _decisions_count()
-    checks.record("defect#2 central fix: direct booking under an expired ambient scope RECORDS the row",
-                  after == before + 1)
+    named_drop = any("record_decision write failed (LedgerQueryDeadline)" in warning for warning in warnings)
+    checks.record("defect#2 central fix: direct booking records the row or reports a deadline drop",
+                  after == before + 1 or (after == before and named_drop))
+    return after - before, named_drop
+
+
+@contextlib.contextmanager
+def _force_writer_admission_deadline(lock, *, deadline_at=None):
+    """Force the writer's admission deadline without timing or CPU load."""
+    raise LedgerQueryDeadline(config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S)
+    yield
+
+
+def defect2_contended_booking_reports_drop(checks):
+    """A bounded admission failure must be reported without raising."""
+    rows, named_drop = defect2_direct_booking_uses_central_persistence_budget(checks, force_contention=True)
+    checks.record("defect#2 contention: no row and a named deadline warning", rows == 0 and named_drop)
+
+
+def defect2_write_scope_budget_is_fresh_under_expired_ambient(checks):
+    """Load-independent guard for the defect#2 fix itself: an EXPIRED ambient scope must not hand the booking an
+    already-spent budget. The write scope opens a fresh (unexpired) persistence budget, so the only way the booking
+    above may drop is genuine contention — which is why that check may accept a named drop without masking this."""
+    from spendguard.ledger_read import ledger_serialized_write_scope
+    with ledger_request_scope(deadline_s=SHORT_SCOPE_S) as ambient:
+        ambient.deadline_at = time.monotonic() - ambient.deadline_s
+        with ledger_serialized_write_scope() as write_scope:
+            checks.record("defect#2 write scope under an expired ambient scope opens a fresh, unexpired budget",
+                          write_scope.deadline_at > time.monotonic())
 
 
 def defect2_fix_records_through_persistence_scope(checks):
@@ -247,6 +281,8 @@ def main():
         defect1_serve_one_sizes_scope_to_call(checks)
 
     print("\nDefect #2 — terminal accounting must record despite an expired ambient scope:")
+    defect2_write_scope_budget_is_fresh_under_expired_ambient(checks)
+    defect2_contended_booking_reports_drop(checks)
     defect2_direct_booking_uses_central_persistence_budget(checks)
     defect2_fix_records_through_persistence_scope(checks)
 

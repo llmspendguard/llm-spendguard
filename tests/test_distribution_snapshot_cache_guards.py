@@ -70,8 +70,13 @@ def guard_1_unchanged_snapshot_skips_bulk_copy_and_policy_touch_rebuilds(tmp_pat
         assert len(base_copies) == 1
         policy = home / distribution.config.CONFIG_JSON.name
         policy.write_text(json.dumps({"budget": {"backend": "sqlite"}, "changed_policy": True}))
-        distribution.ensure_distribution_probe_base()
-        assert len(base_copies) == 2
+        try:
+            distribution.ensure_distribution_probe_base()
+        except OSError as exc:
+            assert "stale distribution probe base requires review" in str(exc)
+        else:
+            raise AssertionError("stale cache was overwritten")
+        assert len(base_copies) == 1
 
 
 def guard_2_excludes_outputs_but_keeps_policy_and_consistent_ledger(tmp_path):
@@ -156,10 +161,29 @@ def guard_4_check_manifest_version_refusal_and_output_metadata(tmp_path):
         stale_status = distribution.distribution_manifest_cache_status(stale, [tmp_path], {}, now=now)
     assert matching_status["authoritative"] is True
     assert stale_status["authoritative"] is False
+    assert stale_status["reason_code"] == distribution.DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE
     assert "stale, re-enumerate" in stale_status["reason"]
     rendered = distribution.render_distribution_table(
         {"manifest_cache": stale_status, "surfaces": [], "summary": {}, "exit_code": 1})
     assert "writer-version=different-writer" in rendered and f"timestamp={now.isoformat()}" in rendered
+
+
+def guard_manifest_reason_code_controls_writer_refusal(tmp_path):
+    persisted = {"surfaces": [], "gaps": []}
+    rows = []
+    status = {"authoritative": False, "reason_code": distribution.DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE,
+              "reason": "changed explanatory wording"}
+    with patch.object(manifest, "manifest_path", return_value=tmp_path), \
+         patch.object(manifest, "read_surface_manifest", return_value=persisted), \
+         patch.object(distribution, "distribution_manifest_cache_status", return_value=status), \
+         patch.object(distribution.setup, "discover_distribution_interpreters",
+                      return_value={"interpreters": [], "gaps": []}):
+        # A file is required for the persisted manifest to be read.
+        path = tmp_path / "manifest"
+        path.touch()
+        with patch.object(manifest, "manifest_path", return_value=path):
+            distribution.discover_distribution_inventory(True, [tmp_path], {}, rows)
+    assert len(rows) == 1 and rows[0]["straggler_reason"] == status["reason"]
 
 
 def guard_5_mutating_path_live_probes_before_cached_candidate_install(tmp_path):
@@ -517,12 +541,66 @@ def test_guard_13_cold_legacy_embed_checkpoints_move_but_warm_ones_remain():
     )
 
 
+def test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        home = root / "home"
+        home.mkdir()
+        cache = root / "cache"
+        cache.mkdir()
+        (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).touch()
+        base = cache / "base"
+        base.mkdir()
+        foreign = base / "foreign"
+        foreign.write_bytes(b"foreign cache evidence")
+        with patch.object(distribution.config, "HOME", home), \
+             patch.object(distribution, "distribution_probe_cache_paths",
+                          return_value=(cache, base, cache / "record")):
+            try:
+                distribution.rebuild_or_reuse_distribution_probe_base()
+            except OSError as exc:
+                assert "unowned distribution probe base" in str(exc)
+            else:
+                raise AssertionError("unowned base accepted")
+            with patch.object(distribution, "ensure_distribution_probe_base",
+                              side_effect=AssertionError("cache mutation from observation")):
+                with distribution.distribution_probe_environment():
+                    pass
+        assert foreign.read_bytes() == b"foreign cache evidence"
+
+
+def test_distribution_probe_cache_foreign_creation_race_is_rejected():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        home = root / "home"
+        home.mkdir()
+        cache = root / "cache"
+        base = cache / "base"
+        real_mkdir = Path.mkdir
+        def inject_foreign_cache_creation(path, *args, **kwargs):
+            if path == cache:
+                real_mkdir(path)
+                (path / "foreign").write_bytes(b"foreign")
+                raise FileExistsError(str(path))
+            return real_mkdir(path, *args, **kwargs)
+        with patch.object(distribution.config, "HOME", home), \
+             patch.object(distribution, "distribution_probe_cache_paths",
+                          return_value=(cache, base, cache / "record")), \
+             patch.object(Path, "mkdir", inject_foreign_cache_creation):
+            assert distribution.rebuild_or_reuse_distribution_probe_base() is None
+        assert (cache / "foreign").read_bytes() == b"foreign"
+        assert not (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).exists()
+
+
 if __name__ == "__main__":
+    test_distribution_probe_cache_foreign_creation_race_is_rejected()
+    test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache()
     test_distribution_sibling_cache_namespaces_preserve_live_owners()
     test_guard_1_unchanged_snapshot_skips_bulk_copy_and_policy_touch_rebuilds()
     test_guard_2_excludes_outputs_but_keeps_policy_and_consistent_ledger()
     test_guard_3_probe_cleanup_on_success_exception_and_stale_sweep()
     test_guard_4_check_manifest_version_refusal_and_output_metadata()
+    run_distribution_snapshot_guard_with_temporary_path(guard_manifest_reason_code_controls_writer_refusal)
     test_guard_5_mutating_path_live_probes_before_cached_candidate_install()
     test_guard_6_enumeration_ttl_root_mtime_and_audit_key_invalidation()
     test_guard_7_new_operational_values_are_schema_defaults()
