@@ -50,6 +50,7 @@ DISTRIBUTION_GIT_TREE_LIST_ARGUMENTS = ("ls-tree", "-r", "--name-only", "--full-
 DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS = ("rev-parse", "--show-toplevel")
 DISTRIBUTION_WHEELS_DIRECTORY = "distribution-wheels"
 DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX = "spendguard-wheel-build-"
+DISTRIBUTION_GIT_ARCHIVE_FILENAME = "green.tar"
 DISTRIBUTION_EPHEMERAL_MARKER = ".spendguard-ephemeral"
 DISTRIBUTION_BUILD_TIMEOUT_SETTING = "install_timeout_s"
 DISTRIBUTION_MAX_WORKERS_SETTING = "max_install_workers"
@@ -80,6 +81,7 @@ DISTRIBUTION_PROBE_OWNER_PID_KEY = "owner_pid"
 DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY = "owner_create_time"
 DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY = "owner_psutil_version"
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys
+from pathlib import Path
 preloaded = 'spendguard' in sys.modules
 import spendguard
 from importlib.metadata import distribution, version
@@ -94,6 +96,8 @@ except Exception as exc:
 identity = release.served_sha() or {}
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
  metadata_version=version('llm-spendguard'),sha=identity.get('sha'),
+ loaded_from_distribution=(Path(spendguard.__file__).resolve() ==
+                           Path(distribution('llm-spendguard').locate_file('spendguard/__init__.py')).resolve()),
  installed_record=distribution('llm-spendguard').read_text('RECORD'),
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
 '''
@@ -227,11 +231,15 @@ def ensure_distribution_wheel(target, checkout, settings):
     if target["version"] != target.get("green_version", target["version"]):
         raise FileNotFoundError(f"rollback wheel is not cached: {target['version']}")
     ensure_distribution_build_pip(settings)
-    ensure_distribution_build_backend(checkout, settings)
     with tempfile.TemporaryDirectory(prefix=DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX) as temporary_build:
         isolated_checkout = Path(temporary_build) / Path(checkout).name
-        shutil.copytree(checkout, isolated_checkout,
-                        ignore=ignore_distribution_checkout_build_artifacts)
+        isolated_checkout.mkdir()
+        archive = Path(temporary_build) / DISTRIBUTION_GIT_ARCHIVE_FILENAME
+        subprocess.run(["git", "-C", str(checkout), "archive", "--format=tar",
+                        "--output", str(archive), target["sha"]], check=True,
+                       timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], capture_output=True)
+        shutil.unpack_archive(str(archive), str(isolated_checkout))
+        ensure_distribution_build_backend(isolated_checkout, settings)
         command = [sys.executable, *DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(cache), str(isolated_checkout)]
         completed = subprocess.run(command, capture_output=True, text=True,
                                    timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
@@ -513,8 +521,9 @@ def distribution_snapshot_runtime_endpoints(directory, names):
 
 def distribution_snapshot_ignored_entries(directory, names):
     """Compose runtime endpoint removal with configured recovery/output exclusions."""
-    ignored = set(distribution_snapshot_runtime_endpoints(directory, names))
-    ignored.update(name for name in names if distribution_snapshot_excluded(directory, name))
+    ignored = {name for name in names if distribution_snapshot_excluded(directory, name)}
+    ignored.update(distribution_snapshot_runtime_endpoints(
+        directory, [name for name in names if name not in ignored]))
     return sorted(ignored)
 
 
@@ -692,6 +701,8 @@ def distribution_install_attestation(install, probe, target, *, dev_venv=False):
         dev_target = {**target, "version": target.get("green_version", target["version"])}
         on_target = kind == manifest.MANIFEST_EDITABLE_KIND and distribution_interpreter_on_target(probe, dev_target)
         return on_target, None if on_target else "dev_editable_not_green"
+    if kind == manifest.MANIFEST_WHEEL_KIND and probe.get("loaded_from_distribution") is False:
+        return False, "hook_loads_other_source"
     if install.get("prefer_installed"):
         on_target = distribution_wheel_interpreter_on_target(probe, target)
         return on_target, None if on_target else "identity_not_green"
@@ -863,7 +874,7 @@ def install_distribution_wheel_after_live_probe(python, item, install, policy, t
         setup.refresh_consumer_wheel_package(
             python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
         action = "wheel-installed"
-    prefer_installed = bool(install.get("prefer_installed"))
+    prefer_installed = True  # This path is reserved for non-dev wheel consumers.
     hook_code = (setup.install_hook(
         item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
         else setup.install_hook(user=True, python=python, install_pkg=False,
@@ -1008,31 +1019,36 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                                          policy, target, rows):
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
-        error = classification_error
-        if dev_status is True and not check and not dry_run and checkout:
-            action, error, _live_probe, _moved = editable_results[python]
-        elif dry_run and not check:
-            user_plan = user_site_plans.get(python)
-            action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
-                      "would-reinstall-editable" if dev_status is True else "would-install-wheel")
-        elif not check and not dry_run and dev_status is False:
-            action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
-        probe = probe_distribution_interpreter(python, policy)
-        refreshed_install = (inspect_distribution_install(python, policy)
-            if not check and not dry_run and error is None else install)
-        if item.get("kind") == "venv":
-            on_target, attestation_reason = distribution_install_attestation(
-                refreshed_install, probe, target, dev_venv=dev_status is True)
-        else:
-            on_target = distribution_interpreter_on_target(probe, target)
-            attestation_reason = None if on_target else "identity_not_green"
-        rows.append(distribution_surface_row(python, item["kind"], on_target,
-                                             probe.get("confirmed") and probe.get("gate_enforcing") and not error,
-                                             action=action, reason=error or attestation_reason, probe=probe,
-                                             install=refreshed_install, dev_venv=dev_status is True,
-                                             quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
-                                                              else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
-                                             arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
+        try:
+            error = classification_error
+            if dev_status is True and not check and not dry_run and checkout:
+                action, error, _live_probe, _moved = editable_results[python]
+            elif dry_run and not check:
+                user_plan = user_site_plans.get(python)
+                action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
+                          "would-reinstall-editable" if dev_status is True else "would-install-wheel")
+            elif not check and not dry_run and dev_status is False:
+                action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
+            probe = probe_distribution_interpreter(python, policy)
+            refreshed_install = (inspect_distribution_install(python, policy)
+                if not check and not dry_run and error is None else install)
+            if item.get("kind") == "venv":
+                on_target, attestation_reason = distribution_install_attestation(
+                    refreshed_install, probe, target, dev_venv=dev_status is True)
+            else:
+                on_target = distribution_interpreter_on_target(probe, target)
+                attestation_reason = None if on_target else "identity_not_green"
+            rows.append(distribution_surface_row(python, item["kind"], on_target,
+                                                 probe.get("confirmed") and probe.get("gate_enforcing") and not error,
+                                                 action=action, reason=error or attestation_reason, probe=probe,
+                                                 install=refreshed_install, dev_venv=dev_status is True,
+                                                 quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
+                                                                  else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
+                                                 arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
+        except Exception as exc:
+            rows.append(distribution_surface_row(
+                python, item["kind"], action=action,
+                reason=f"interpreter attestation unavailable: {type(exc).__name__}: {exc}"))
 
 
 def review_distribution_pending_restores(*, resume):
@@ -1153,12 +1169,16 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             audit = {"consumers": [], "pruned_at_depth": []}
         inventory, manifest_cache = discover_distribution_inventory(check, roots, audit_settings, rows)
         interpreters = {str(Path(item["python"]).absolute()): item for item in inventory["interpreters"]}
+        interpreter_identities = {setup.classify_distribution_interpreter_structure(
+            item["python"], item.get("venv"))["python"] for item in inventory["interpreters"]}
         for consumer in audit["consumers"]:
             if consumer.get("final_verdict") == consumer_audit.CONSUMER_AUDIT_EXEMPT:
                 continue
             if consumer.get("python"):
-                interpreters.setdefault(str(Path(consumer["python"]).absolute()),
-                                        {"python": consumer["python"], "venv": consumer.get("venv"), "kind": "venv"})
+                classified = setup.classify_distribution_interpreter_structure(consumer["python"], consumer.get("venv"))
+                if classified["python"] not in interpreter_identities:
+                    interpreters[classified["python"]] = classified
+                    interpreter_identities.add(classified["python"])
             else:
                 rows.append(distribution_surface_row(consumer["repo"], "api", reason=consumer.get("hint") or "no interpreter"))
         for gap in inventory["gaps"]:
