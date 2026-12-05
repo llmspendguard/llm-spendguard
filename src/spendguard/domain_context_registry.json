@@ -93,6 +93,7 @@
         "escalation_ratio",
         "external_cap",
         "fresh_ledger_conn",
+        "get_config_value",
         "git_root_project",
         "grok_lane_concurrency",
         "identity_path",

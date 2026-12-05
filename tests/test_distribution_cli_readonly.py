@@ -67,8 +67,12 @@ def exercise_distribution_cli_state_snapshot():
         registry = state / "fleet.db"
         missing_root = home / "removed-venv"
         with sqlite3.connect(registry) as connection:
+            # Startup may already have registered this interpreter; exercise that case.
+            connection.execute(
+                "INSERT OR IGNORE INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                (str(python), str(interpreter), "startup", "startup"))
             connection.executemany(
-                "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+                "INSERT OR REPLACE INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
                 [(str(python), str(interpreter), "fixture", "fixture"),
                  (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture")])
         with sqlite3.connect(registry) as connection:

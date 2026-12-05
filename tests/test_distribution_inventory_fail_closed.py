@@ -114,7 +114,7 @@ def test_distribution_check_empty_registry_is_read_only():
             writer.commit()
             active_snapshot = {path: path.read_bytes() for path in state.iterdir()}
             with patch.object(fleet, "_classify_fleet_pid_identity", return_value=fleet._FLEET_PID_GONE):
-                assert [row["pid"] for row in fleet.running_consumers(prune=False)] == [INVENTORY_PID]
+                assert [row["pid"] for row in fleet.running_consumers(prune=False, include_gone=True)] == [INVENTORY_PID]
                 result = distribution.distribute_fleet(check=True, settings=settings)
             assert result["exit_code"] == 0, result
             assert {path: path.read_bytes() for path in state.iterdir()} == active_snapshot
