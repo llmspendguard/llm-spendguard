@@ -32,6 +32,11 @@ class HostSchedulerAuthority:
         self.test_only = test_only
 
 
+def configured_distribution_quarantine_home():
+    """Return the configured spendguard home for quarantine ownership checks."""
+    return Path(config.HOME).expanduser().resolve()
+
+
 def canonical_spendguard_home():
     """Whether the configured and environment homes both identify the default home."""
     try:

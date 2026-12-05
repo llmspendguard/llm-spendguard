@@ -914,30 +914,14 @@ def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pk
 
 def _run_user_site_locked_probe(command, *, check=False):
     """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
-    import signal
     import subprocess
+    from ..manage.token_operations import run_owned_lane_subprocess
     timeout = config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS)
-    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                             start_new_session=True)
     try:
-        stdout, stderr = child.communicate(timeout=timeout)
+        return run_owned_lane_subprocess(command, capture_output=True, text=True, check=check, timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            if child.stdout:
-                child.stdout.close()
-            if child.stderr:
-                child.stderr.close()
         raise TimeoutError(f"user_site_locked_probe_timeout: {command[0]} exceeded {timeout}s") from None
-    result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
-    if check:
-        result.check_returncode()
-    return result
+
 
 
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,

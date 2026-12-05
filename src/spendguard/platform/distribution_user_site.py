@@ -33,6 +33,9 @@ USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
 USER_SITE_RESTORE_PAYLOAD_NAME = 'payload'
 USER_SITE_OWNERSHIP_MARKER = '.spendguard-ownership.json'
+USER_SITE_ROOT_MARKER = '.spendguard-quarantine-root.json'
+USER_SITE_ROOT_MODE = 0o700
+USER_SITE_UNSAFE_MODE = 0o022
 USER_SITE_CONFLICT_PREFIX = 'conflict-'
 USER_SITE_RENAME_EXCL = 0x00000004
 USER_SITE_RENAME_NOREPLACE = 1
@@ -182,8 +185,116 @@ def quarantine_distribution_restore_conflict(path, quarantine, state, audit):
     write_distribution_restore_audit(audit, state)
 
 
+def verify_distribution_quarantine_root(root, *, create=False):
+    """Authenticate the root before any quarantine mutation or retention."""
+    from .host_scheduler_boundary import configured_distribution_quarantine_home
+
+    root = Path(root).expanduser()
+    home = configured_distribution_quarantine_home()
+    created = False
+    if not root.exists() and create:
+        root.mkdir(parents=True, mode=USER_SITE_ROOT_MODE)
+        created = True
+    if root.is_symlink() or not root.is_dir():
+        raise RuntimeError(f'quarantine root ownership gap: invalid directory: {root}')
+    stat = root.stat()
+    if stat.st_uid != os.getuid() or stat.st_mode & USER_SITE_UNSAFE_MODE:
+        raise RuntimeError(f'quarantine root ownership gap: unsafe owner or mode: {root}')
+    marker_path = root / USER_SITE_ROOT_MARKER
+    adopted = False
+    if not marker_path.exists():
+        if not created and not root.resolve().is_relative_to(home):
+            raise RuntimeError(f'quarantine root ownership gap: missing marker: {root}')
+        if not created:
+            verify_distribution_legacy_quarantine(root)
+        marker = {'home': str(home), 'created_at': time.time(), 'root_id': uuid.uuid4().hex}
+        with marker_path.open('x') as handle:
+            json.dump(marker, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        descriptor = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        adopted = not created
+    try:
+        marker = json.loads(marker_path.read_text())
+        valid = (not marker_path.is_symlink() and marker.get('home') == str(home)
+                 and isinstance(marker.get('created_at'), (int, float))
+                 and uuid.UUID(hex=marker.get('root_id', '')).hex == marker['root_id'])
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        valid = False
+    if not valid:
+        raise RuntimeError(f'quarantine root ownership gap: invalid marker: {root}')
+    if adopted:
+        adopt_distribution_quarantine_audits(root, marker['root_id'])
+    return marker['root_id']
+
+
+def verify_distribution_legacy_quarantine(root):
+    """Reject conflicting evidence before marking or migrating a legacy root."""
+    for directory in root.iterdir():
+        if (directory.is_dir() and not directory.is_symlink()
+                and directory.name.startswith(USER_SITE_STAGING_PREFIX)
+                and not (directory / USER_SITE_AUDIT_FILENAME).is_file()):
+            raise RuntimeError(f'quarantine staging audit ownership gap: {directory}')
+    for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        try:
+            state = json.loads(audit.read_text())
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f'quarantine legacy audit gap: {audit}: {exc}') from exc
+        if audit.is_symlink() or audit.parent.is_symlink() or 'root_id' in state:
+            raise RuntimeError(f'quarantine legacy audit ownership gap: {audit}')
+    journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
+    if journal.is_symlink():
+        raise RuntimeError(f'quarantine legacy intent ownership gap: {journal}')
+    if journal.exists():
+        for line in journal.read_text().splitlines():
+            if 'root_id' in json.loads(line):
+                raise RuntimeError(f'quarantine legacy intent ownership gap: {journal}')
+
+
+def adopt_distribution_quarantine_audits(root, root_id):
+    """Bind legacy audits and journal records within the trusted home to the new root."""
+    for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        state = json.loads(audit.read_text())
+        if 'root_id' not in state:
+            state['root_id'] = root_id
+            write_distribution_restore_audit(audit, state)
+    journal = root / USER_SITE_INTENT_JOURNAL_FILENAME
+    if journal.exists():
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        for event in events:
+            event.setdefault('root_id', root_id)
+        temporary = journal.with_suffix('.tmp')
+        with temporary.open('w') as handle:
+            for event in events:
+                handle.write(json.dumps(event) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(journal)
+
+
+def verify_distribution_quarantine_audits(root, root_id):
+    """Preflight all audited directories before touching any of them."""
+    for directory in root.iterdir():
+        if (directory.is_dir() and not directory.is_symlink()
+                and directory.name.startswith(USER_SITE_STAGING_PREFIX)
+                and not (directory / USER_SITE_AUDIT_FILENAME).is_file()):
+            raise RuntimeError(f'quarantine staging audit ownership gap: {directory}')
+    for audit in root.glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+        try:
+            state = json.loads(audit.read_text())
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f'quarantine audit ownership gap: {audit}: {exc}') from exc
+        if audit.parent.is_symlink() or audit.is_symlink() or state.get('root_id') != root_id:
+            raise RuntimeError(f'quarantine audit root id gap: {audit}')
+
+
 def append_distribution_staging_intent(root, event):
     """Durably append staging lifecycle evidence before changing the staging path."""
+    event['root_id'] = verify_distribution_quarantine_root(root)
     with (root / USER_SITE_INTENT_JOURNAL_FILENAME).open('a') as handle:
         handle.write(json.dumps(event) + '\n')
         handle.flush()
@@ -202,6 +313,8 @@ def active_distribution_staging_intents(root):
     if journal.exists():
         for line in journal.read_text().splitlines():
             event = json.loads(line)
+            if event.get('root_id') != verify_distribution_quarantine_root(root):
+                raise RuntimeError(f'quarantine intent root id gap: {journal}')
             if event['event'] == 'intent':
                 active[event['path']] = event
             elif event['event'] == 'retired':
@@ -218,7 +331,8 @@ def retire_distribution_staging_intent(root, path):
 def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     """Move proven artifacts to a restorable, audited directory; never delete them."""
     root = Path(quarantine_root).expanduser()
-    root.mkdir(parents=True, exist_ok=True)
+    root_id = verify_distribution_quarantine_root(root, create=True)
+    verify_distribution_quarantine_audits(root, root_id)
     site_key = hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest()
     identity = root / (USER_SITE_IDENTITY_PREFIX + site_key)
     try:
@@ -251,22 +365,12 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     hook = Path(site) / 'usercustomize.py'
     hook_backup = quarantine / 'hook-snapshot'
     hook_exists = hook.is_file() or hook.is_symlink()
-    state = {'site': str(site), 'ownership': marker, 'entries': entries, 'hook_exists': hook_exists,
+    state = {'root_id': root_id, 'site': str(site), 'ownership': marker, 'entries': entries, 'hook_exists': hook_exists,
              'restored': False, 'state': 'snapshotting'}
     try:
         write_distribution_restore_audit(audit, state)
     except Exception as exc:
-        try:
-            shutil.rmtree(staging)
-        except OSError as cleanup_exc:
-            raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}; cleanup gap: {cleanup_exc}') from exc
-        descriptor = os.open(root, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        retire_distribution_staging_intent(root, staging)
-        raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}') from exc
+        raise RuntimeError(f'quarantine audit gap: {staging}: {exc}') from exc
     staging.rename(quarantine)
     descriptor = os.open(root, os.O_RDONLY)
     try:
@@ -321,6 +425,8 @@ def has_committed_distribution_user_backup(site, quarantine_root):
 def commit_distribution_user_quarantine(quarantine):
     """Retain the verified prior installation as an explicitly committed backup."""
     audit = Path(quarantine) / USER_SITE_AUDIT_FILENAME
+    root_id = verify_distribution_quarantine_root(audit.parent.parent)
+    verify_distribution_quarantine_audits(audit.parent.parent, root_id)
     state = json.loads(audit.read_text())
     state['state'] = 'committed'
     state['retention'] = 'retained-backup'
@@ -348,6 +454,8 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
     if retention_count < 1:
         raise ValueError('user-site backup retention count must be positive')
     newest = Path(quarantine)
+    root_id = verify_distribution_quarantine_root(newest.parent)
+    verify_distribution_quarantine_audits(newest.parent, root_id)
     newest_audit = newest / USER_SITE_AUDIT_FILENAME
     newest_state = json.loads(newest_audit.read_text())
     site = Path(newest_state['site']).resolve()
@@ -409,16 +517,8 @@ def valid_distribution_staging_ownership(directory, audit, site):
         return False
 
 
-def prune_distribution_user_site_backups(site, quarantine_root, retention_count):
-    """Enforce retention using the newest restorable backup as the audit anchor."""
-    if retention_count < 1:
-        raise ValueError('user-site backup retention count must be positive')
-    root = Path(quarantine_root).expanduser()
-    eligible = []
-    if not root.exists():
-        return
-    gaps = []
-    intents = active_distribution_staging_intents(root)
+def prune_distribution_quarantine_directories(site, root, intents, eligible, gaps):
+    """Inspect and retire eligible directories after ownership preflight."""
     staging_prefix = USER_SITE_STAGING_PREFIX + hashlib.sha256(str(Path(site).resolve()).encode()).hexdigest() + '-'
     for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
         audit = directory / USER_SITE_AUDIT_FILENAME
@@ -457,6 +557,21 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
             shutil.rmtree(directory)
         elif state.get('state') == 'committed' or state.get('restored') is True:
             eligible.append(directory)
+
+
+def prune_distribution_user_site_backups(site, quarantine_root, retention_count):
+    """Enforce retention using the newest restorable backup as the audit anchor."""
+    if retention_count < 1:
+        raise ValueError('user-site backup retention count must be positive')
+    root = Path(quarantine_root).expanduser()
+    eligible = []
+    if not root.exists():
+        return
+    root_id = verify_distribution_quarantine_root(root)
+    verify_distribution_quarantine_audits(root, root_id)
+    gaps = []
+    intents = active_distribution_staging_intents(root)
+    prune_distribution_quarantine_directories(site, root, intents, eligible, gaps)
     for path, intent in intents.items():
         if intent['site'] == str(Path(site).resolve()) and not Path(path).exists():
             retire_distribution_staging_intent(root, path)
@@ -599,6 +714,8 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
     audit = quarantine / USER_SITE_AUDIT_FILENAME
     if not audit.exists():
         return
+    root_id = verify_distribution_quarantine_root(quarantine.parent)
+    verify_distribution_quarantine_audits(quarantine.parent, root_id)
     state = json.loads(audit.read_text())
     if state.get('state') == 'snapshotting':
         raise RuntimeError(f'incomplete snapshot requires retention: {quarantine}')

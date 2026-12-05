@@ -70,7 +70,7 @@ def test_distribution_ledger_mutations_preserve_snapshot_fingerprint():
 
 def test_distribution_abandoned_builds_swept_but_live_owners_preserved():
     with isolated_distribution_disk_leak_home() as home:
-        cache = home.parent / (home.name + "-cache")
+        cache = home / "cache"
         base = cache / str(distribution.distribution_config_value("probe_cache_base_name"))
         record = cache / str(distribution.distribution_config_value("probe_cache_record_name"))
         marker = str(distribution.distribution_config_value("probe_temp_marker_name"))
@@ -135,7 +135,8 @@ def test_distribution_probe_base_allows_only_required_policy_files():
         backup = Path(tempfile.mkdtemp(dir=home))
         nested = Path(tempfile.mkdtemp(dir=backup))
         (nested / ledger.name).write_bytes(PROBE_DISK_LEAK_INITIAL_CONTENT)
-        cache = Path(temporary)
+        cache = home / Path(temporary).name
+        cache.mkdir()
         base = cache / str(distribution.distribution_config_value("probe_cache_base_name"))
         record = cache / str(distribution.distribution_config_value("probe_cache_record_name"))
         policy = home / distribution.config.CONFIG_JSON.name

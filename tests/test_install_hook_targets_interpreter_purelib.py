@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
@@ -73,9 +73,17 @@ def _fake_run(active, startup=(True,), resolved=None,
     return run
 
 
+@contextmanager
+def fake_install_hook_subprocesses(active, **kwargs):
+    fake = _fake_run(active, **kwargs)
+    with patch("subprocess.run", fake), patch(
+            "spendguard.manage.token_operations.run_owned_lane_subprocess", fake):
+        yield
+
+
 def test_targets_interpreter_reported_purelib():
     venv, stale, active = _venv()
-    with patch("subprocess.run", _fake_run(active)):
+    with fake_install_hook_subprocesses(active):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     assert (active / "sitecustomize.py").exists()
     assert not (stale / "sitecustomize.py").exists()
@@ -84,8 +92,8 @@ def test_targets_interpreter_reported_purelib():
 def test_inactive_startup_fails_without_success_claim():
     venv, _, active = _venv()
     out = StringIO()
-    with patch("subprocess.run", _fake_run(active, startup=(False,),
-                                           resolved=active / "sitecustomize.py")), redirect_stdout(out):
+    with fake_install_hook_subprocesses(active, startup=(False,),
+                                           resolved=active / "sitecustomize.py"), redirect_stdout(out):
         assert setup.install_hook(str(venv), install_pkg=False) != 0
     out = out.getvalue()
     assert "that interpreter is now gated" not in out
@@ -95,7 +103,7 @@ def test_inactive_startup_fails_without_success_claim():
 def test_hook_fires_with_no_sdks_reports_wired_not_enforcing():
     venv, _, active = _venv()
     out = StringIO()
-    with patch("subprocess.run", _fake_run(active)), redirect_stdout(out):
+    with fake_install_hook_subprocesses(active), redirect_stdout(out):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     out = out.getvalue()
     assert "nothing to patch" in out
@@ -108,7 +116,7 @@ def test_hook_fires_with_patched_sdk_reports_gated():
     out = StringIO()
     sdk_states = {name: "absent" for name in setup._GATED_SDKS}
     sdk_states["openai"] = "patched"
-    with patch("subprocess.run", _fake_run(active, sdk_states=sdk_states)), redirect_stdout(out):
+    with fake_install_hook_subprocesses(active, sdk_states=sdk_states), redirect_stdout(out):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     assert "that interpreter is now gated" in out.getvalue()
 
@@ -118,7 +126,7 @@ def test_hook_fires_with_present_ungated_sdk_fails_loudly():
     out = StringIO()
     sdk_states = {name: "absent" for name in setup._GATED_SDKS}
     sdk_states["openai"] = "present_ungated"
-    with patch("subprocess.run", _fake_run(active, sdk_states=sdk_states)), redirect_stdout(out):
+    with fake_install_hook_subprocesses(active, sdk_states=sdk_states), redirect_stdout(out):
         assert setup.install_hook(str(venv), install_pkg=False) == 1
     out = out.getvalue()
     assert "present LLM SDK is NOT gated" in out
@@ -128,7 +136,7 @@ def test_hook_fires_with_present_ungated_sdk_fails_loudly():
 def test_shadow_installs_owned_pth_and_reverifies():
     venv, _, active = _venv()
     shadow = Path(tempfile.mkdtemp()) / "sitecustomize.py"
-    with patch("subprocess.run", _fake_run(active, startup=(True,), resolved=shadow)):
+    with fake_install_hook_subprocesses(active, startup=(True,), resolved=shadow):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     pth = active / setup._PTH_NAME
     assert pth.exists()
@@ -139,7 +147,7 @@ def test_shadow_installs_owned_pth_and_reverifies():
 def test_legacy_sitecustomize_is_adopted_and_pth_armed():
     venv, _, active = _venv()
     (active / "sitecustomize.py").write_text(_LEGACY_SITECUSTOMIZE_BODY)
-    with patch("subprocess.run", _fake_run(active)):
+    with fake_install_hook_subprocesses(active):
         assert setup.install_hook(str(venv), install_pkg=False) == 0
     assert (active / setup._PTH_NAME).exists()
 
@@ -163,12 +171,12 @@ def test_uninstall_owns_both_hooks_and_refuses_foreign():
     pth_hook = active / setup._PTH_NAME
     site_hook.write_text(setup._HOOK)
     pth_hook.write_text(setup._PTH_HOOK)
-    with patch("subprocess.run", _fake_run(active)):
+    with fake_install_hook_subprocesses(active):
         assert setup.install_hook(str(venv), uninstall=True, install_pkg=False) == 0
     assert not site_hook.exists() and not pth_hook.exists()
 
     site_hook.write_text("# user's hook; no ownership marker\n")
-    with patch("subprocess.run", _fake_run(active)):
+    with fake_install_hook_subprocesses(active):
         assert setup.install_hook(str(venv), uninstall=True, install_pkg=False) != 0
     assert site_hook.exists()
 

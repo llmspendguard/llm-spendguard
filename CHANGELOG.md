@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Verify quarantine root ownership before retention and repair distribution probe compatibility.
+
 - Preserve foreign distribution artifacts, restore snapshots exactly, and bound locked user-site probes.
 - Isolate wheel builds and validate ownership before replacing local suite timing evidence.
 

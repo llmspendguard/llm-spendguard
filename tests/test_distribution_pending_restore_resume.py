@@ -523,8 +523,10 @@ def guard_distribution_killed_before_first_quarantine_audit():
             result = distribution.converge_editable_dev_venv_after_live_probe(
                 'fixture-python', {}, None, {'fixture-python': plan}, 'wheel', target,
                 {'install_timeout_s': 1}, 'checkout')
-            assert result[1] is None and not staging[0].exists(), result
-            assert distribution.review_distribution_pending_restores(resume=False) == []
+            assert 'staging audit ownership gap' in str(result), result
+            assert staging[0].exists()
+            assert before == {str(path.relative_to(quarantine_root)): (str(path.readlink()) if path.is_symlink() else path.read_bytes() if path.is_file() else None)
+                              for path in quarantine_root.rglob('*')}
 
 
 def guard_distribution_intent_before_mkdir_recovers():
@@ -560,7 +562,7 @@ def guard_distribution_existing_staging_destination_is_untouched():
         site = root / 'site'
         site.mkdir()
         quarantine_root = root / 'quarantine'
-        quarantine_root.mkdir()
+        distribution_user_site.verify_distribution_quarantine_root(quarantine_root, create=True)
         identifier = distribution_user_site.uuid.uuid4()
         site_key = distribution_user_site.hashlib.sha256(str(site.resolve()).encode()).hexdigest()
         existing = quarantine_root / (distribution_user_site.USER_SITE_STAGING_PREFIX + site_key + '-' + identifier.hex)
@@ -571,7 +573,7 @@ def guard_distribution_existing_staging_destination_is_untouched():
             try:
                 distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
             except RuntimeError as exc:
-                assert 'exists gap' in str(exc)
+                assert 'staging audit ownership gap' in str(exc)
             else:
                 raise AssertionError('existing staging path was accepted')
         assert payload.read_text() == 'foreign'
@@ -654,7 +656,9 @@ def guard_distribution_snapshot_audit_failure_is_named():
                 assert 'audit gap' in str(exc) and str(quarantine_root) in str(exc)
             else:
                 raise AssertionError('audit failure was not reported')
-        assert hook.read_text() == 'original' and not [path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]
+        staging = [path for path in quarantine_root.iterdir() if path.is_dir() and not path.is_symlink()]
+        assert hook.read_text() == 'original' and len(staging) == 1
+        assert not (staging[0] / distribution_user_site.USER_SITE_AUDIT_FILENAME).exists()
 
 
 if __name__ == '__main__':

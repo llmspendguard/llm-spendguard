@@ -328,6 +328,25 @@ def distribution_snapshot_fingerprint(source):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def adopt_legacy_distribution_probe_cache(cache):
+    """Adopt an unmarked legacy cache only within a private, owned root."""
+    root = Path(str(distribution_config_value("probe_cache_root"))).expanduser().resolve()
+    try:
+        cache_info = cache.lstat()
+        home = Path(config.HOME).resolve()
+        resolved = cache.resolve()
+        owner_root = home if resolved.is_relative_to(home) else root
+        root_info = owner_root.stat()
+        owned = all(info.st_uid == os.getuid() and not info.st_mode & 0o022
+                    for info in (cache_info, root_info))
+        if cache.is_symlink() or not owned or not resolved.is_relative_to(owner_root):
+            return False
+        (cache / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
+        return True
+    except OSError:
+        return False
+
+
 def rebuild_or_reuse_distribution_probe_base():
     """Reuse an unchanged cached policy snapshot or atomically rebuild it once."""
     source = Path(config.HOME)
@@ -336,8 +355,10 @@ def rebuild_or_reuse_distribution_probe_base():
     try:
         cache.mkdir()
     except FileExistsError:
-        if cache.is_symlink() or not (cache / DISTRIBUTION_EPHEMERAL_MARKER).is_file():
-            raise OSError(f"unowned distribution probe cache: {cache}") from None
+        if cache.is_symlink() or (not (cache / DISTRIBUTION_EPHEMERAL_MARKER).is_file()
+                                  and not adopt_legacy_distribution_probe_cache(cache)):
+            DISTRIBUTION_SNAPSHOT_LOGGER.warning("unowned distribution probe cache: %s", cache)
+            return None
     else:
         (cache / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
     sweep_stale_distribution_probe_base_builds(cache, base)

@@ -58,6 +58,9 @@ def guard_distribution_retention_rejects_foreign_staging():
         root = Path(directory)
         site = root / 'site'
         site.mkdir()
+        marker_root = root / 'owned-quarantine'
+        user_site.verify_distribution_quarantine_root(marker_root, create=True)
+        root = marker_root
         key = hashlib.sha256(str(site.resolve()).encode()).hexdigest()
         foreign = root / (user_site.USER_SITE_STAGING_PREFIX + key + '-foreign')
         foreign.mkdir()
@@ -66,7 +69,7 @@ def guard_distribution_retention_rejects_foreign_staging():
         try:
             user_site.prune_distribution_user_site_backups(site, root, 1)
         except RuntimeError as exc:
-            assert 'staging ownership gap' in str(exc)
+            assert 'staging audit ownership gap' in str(exc)
         else:
             raise AssertionError('foreign staging was not reported')
         assert payload.read_bytes() == b'foreign'

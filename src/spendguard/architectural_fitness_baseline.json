@@ -1297,7 +1297,7 @@
           },
           "src/spendguard/platform/host_scheduler_boundary.py": {
             "max_cc": 7,
-            "mi": 48.064358757593695
+            "mi": 47.623409217374935
           },
           "src/spendguard/store/configuration/codex_mcp_configuration.py": {
             "max_cc": 19,
@@ -1424,7 +1424,8 @@
     "reviewed_distribution_convergence_v13_inventory_gap_handling": "Record measured maintainability changes from required inventory-gap propagation, audited per-site backup retention, and its configuration declaration after function decomposition; cyclomatic ceilings do not increase.",
     "reviewed_distribution_convergence_v14_retention_enforcement": "Audited retention must enumerate verified restored snapshots across the site and preserve an audit anchor; this adds necessary branching to the existing user-site retention module.",
     "reviewed_distribution_convergence_v15_quarantine_lifecycle": "Quarantine publication and durable removal auditing add necessary lifecycle logic; maximum cyclomatic complexity is unchanged.",
-    "reviewed_distribution_convergence_v16_restore_conflicts_and_staging_visibility": "Retain user-owned restore conflicts and identify pre-audit staging sites for read-only lock checks; measured maintainability decrease does not increase max cyclomatic complexity."
+    "reviewed_distribution_convergence_v16_restore_conflicts_and_staging_visibility": "Retain user-owned restore conflicts and identify pre-audit staging sites for read-only lock checks; measured maintainability decrease does not increase max cyclomatic complexity.",
+    "reviewed_distribution_convergence_v19_quarantine_root_ownership": "Reviewed MI decrease from adding a configuration accessor for quarantine root ownership; maximum cyclomatic complexity does not increase."
   },
   "dead_allowlist": [
     {

@@ -520,7 +520,8 @@
         "manage.token_operations.mcp_orphan_inventory"
       ],
       "published_names": [
-        "current_durable_execution_id"
+        "current_durable_execution_id",
+        "run_owned_lane_subprocess"
       ]
     },
     {

@@ -118,6 +118,8 @@ def _chunked_write_owned_duration_cache(path, payload):
                 identity.st_dev, identity.st_ino, identity.st_size, identity.st_mtime_ns
             ):
                 raise ValueError("cache identity changed")
+            # POSIX offers no compare-and-swap rename; the remaining race is accepted
+            # for this developer-only, git-ignored timing cache.
             os.replace(temporary, path)
     except (OSError, ValueError) as exc:
         print(f"WARNING duration_cache_ownership_gap: {path}: {exc}", file=sys.stderr)

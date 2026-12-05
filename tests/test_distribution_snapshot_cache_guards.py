@@ -572,6 +572,8 @@ def test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache():
 def test_distribution_probe_cache_foreign_creation_race_is_rejected():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        home = root / "home"
+        home.mkdir()
         cache = root / "cache"
         base = cache / "base"
         real_mkdir = Path.mkdir
@@ -581,15 +583,11 @@ def test_distribution_probe_cache_foreign_creation_race_is_rejected():
                 (path / "foreign").write_bytes(b"foreign")
                 raise FileExistsError(str(path))
             return real_mkdir(path, *args, **kwargs)
-        with patch.object(distribution, "distribution_probe_cache_paths",
+        with patch.object(distribution.config, "HOME", home), \
+             patch.object(distribution, "distribution_probe_cache_paths",
                           return_value=(cache, base, cache / "record")), \
              patch.object(Path, "mkdir", inject_foreign_cache_creation):
-            try:
-                distribution.rebuild_or_reuse_distribution_probe_base()
-            except OSError as exc:
-                assert "unowned distribution probe cache" in str(exc)
-            else:
-                raise AssertionError("foreign cache was adopted")
+            assert distribution.rebuild_or_reuse_distribution_probe_base() is None
         assert (cache / "foreign").read_bytes() == b"foreign"
         assert not (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).exists()
 
