@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Audit incomplete user-site snapshots before copying, prune them under the site lock, and report legacy quarantine gaps.
+
 - Retry audited user-site backup retention on every apply and account for the scheduled queue maintenance interval in readiness.
 
 - Fail closed on unreviewed fleet inventory, preserve venv remediation paths, and bound audited user-site backup retention.

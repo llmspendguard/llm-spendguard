@@ -5,6 +5,7 @@ import csv
 import hashlib
 from email.parser import Parser
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -94,8 +95,16 @@ def snapshot_distribution_artifact_tree(paths, site):
 def write_distribution_restore_audit(audit, state):
     """Publish each recovery transition atomically so interrupted restores resume."""
     staging = audit.with_suffix('.tmp')
-    staging.write_text(json.dumps(state, indent=2))
+    with staging.open('w') as handle:
+        handle.write(json.dumps(state, indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())
     staging.replace(audit)
+    descriptor = os.open(audit.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def snapshot_distribution_candidate_paths(site, artifacts):
@@ -161,6 +170,16 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
     hook = Path(site) / 'usercustomize.py'
     hook_backup = quarantine / 'hook-snapshot'
     hook_exists = hook.is_file() or hook.is_symlink()
+    state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
+             'restored': False, 'state': 'snapshotting'}
+    try:
+        write_distribution_restore_audit(audit, state)
+    except Exception as exc:
+        try:
+            shutil.rmtree(quarantine)
+        except OSError as cleanup_exc:
+            raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}; cleanup gap: {cleanup_exc}') from exc
+        raise RuntimeError(f'quarantine audit gap: {quarantine}: {exc}') from exc
     if hook_exists:
         shutil.copy2(hook, hook_backup, follow_symlinks=False)
     candidates = snapshot_distribution_candidate_paths(Path(site), artifacts)
@@ -174,10 +193,9 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         entries.append({'original': str(path), 'relative': str(path.relative_to(site)), 'copied': True})
     snapshot = snapshot_distribution_artifact_tree(distribution_user_owned_roots(site), Path(site))
     site_listing = sorted(path.name for path in Path(site).iterdir()) if Path(site).exists() else []
-    state = {'site': str(site), 'entries': entries, 'hook_exists': hook_exists,
-             'site_listing': site_listing,
-             'snapshot': snapshot, 'snapshot_roots': [str(path) for path in [*artifacts, *candidates]],
-             'restored': False, 'state': 'pending'}
+    state.update({'site_listing': site_listing, 'snapshot': snapshot,
+                  'snapshot_roots': [str(path) for path in [*artifacts, *candidates]],
+                  'state': 'pending'})
     write_distribution_restore_audit(audit, state)
     completed = False
     try:
@@ -243,15 +261,31 @@ def prune_distribution_user_site_backups(site, quarantine_root, retention_count)
     """Enforce retention using the newest restorable backup as the audit anchor."""
     if retention_count < 1:
         raise ValueError('user-site backup retention count must be positive')
+    root = Path(quarantine_root).expanduser()
     eligible = []
-    for audit in Path(quarantine_root).expanduser().glob(f'*/{USER_SITE_AUDIT_FILENAME}'):
+    if not root.exists():
+        return
+    gaps = []
+    for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
+        audit = directory / USER_SITE_AUDIT_FILENAME
+        if not audit.exists():
+            size = sum(path.lstat().st_size for path in directory.rglob('*') if path.is_file() or path.is_symlink())
+            gaps.append(f'{directory}: {size} bytes; not proven unused')
+            continue
         state = json.loads(audit.read_text())
-        if ((state.get('state') == 'committed' or state.get('restored') is True)
-                and Path(state['site']).resolve() == Path(site).resolve()):
-            eligible.append(audit.parent)
+        if Path(state['site']).resolve() != Path(site).resolve():
+            continue
+        if state.get('state') == 'snapshotting':
+            state['retention'] = 'removal-pending: incomplete snapshot; originals untouched'
+            write_distribution_restore_audit(audit, state)
+            shutil.rmtree(directory)
+        elif state.get('state') == 'committed' or state.get('restored') is True:
+            eligible.append(directory)
     if eligible:
         newest = max(eligible, key=lambda path: (path.stat().st_mtime_ns, path.name))
         prune_committed_distribution_user_backups(newest, retention_count)
+    if gaps:
+        raise RuntimeError('legacy quarantine gaps: ' + '; '.join(gaps))
 
 def restore_distribution_snapshot_entries(state, quarantine, site, audit):
     """Replay each persisted snapshot entry, preserving conflicting replacements."""
@@ -292,6 +326,8 @@ def restore_quarantined_distribution_user_artifacts(quarantine, *, remove_replac
     if not audit.exists():
         return
     state = json.loads(audit.read_text())
+    if state.get('state') == 'snapshotting':
+        raise RuntimeError(f'incomplete snapshot requires retention: {quarantine}')
     if state.get('restored') or state.get('state') == 'committed':
         return
     site = Path(state['site'])

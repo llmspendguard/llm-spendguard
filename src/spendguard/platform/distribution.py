@@ -856,6 +856,9 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
         committed_quarantine = False
         try:
             if user_plan:
+                distribution_user_site.prune_distribution_user_site_backups(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                    int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
                 artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
                 live_probe = probe_distribution_interpreter(python, policy)
                 committed = distribution_user_site.has_committed_distribution_user_backup(
@@ -1010,10 +1013,25 @@ def review_distribution_pending_restores(*, resume):
     rows = []
     if not root.exists():
         return rows
-    for audit in sorted(root.glob(f"*/{distribution_user_site.USER_SITE_AUDIT_FILENAME}")):
+    for directory in sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()):
+        audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
+        if not audit.exists():
+            try:
+                size = sum(path.lstat().st_size for path in directory.rglob('*') if path.is_file() or path.is_symlink())
+                reason = f"legacy quarantine gap: {size} bytes; not proven unused"
+            except OSError as exc:
+                reason = f"legacy quarantine gap: size unavailable: {exc}; not proven unused"
+            rows.append(distribution_surface_row(str(directory), "enumeration", reason=reason))
+            continue
         try:
             state = json.loads(audit.read_text())
             if state.get("restored") or state.get("state") == "committed":
+                continue
+            if resume and state.get("state") == "snapshotting":
+                with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):
+                    distribution_user_site.prune_distribution_user_site_backups(
+                        state["site"], root, int(distribution_config_value(
+                            distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
                 continue
             if resume:
                 with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):

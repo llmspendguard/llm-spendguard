@@ -367,9 +367,65 @@ def guard_distribution_process_kill_restore_resume():
         assert before == after, 'resumed restore did not recover original artifacts'
 
 
+def guard_distribution_snapshotting_retention_and_orphan_gap():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        hook = site / 'usercustomize.py'
+        hook.write_text('original')
+        quarantine_root = root / 'quarantine'
+        retained_count = 2
+        for _ in range(retained_count + 2):
+            with mock.patch.object(distribution_user_site.shutil, 'copy2', side_effect=OSError('copy failed')):
+                try:
+                    distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('copy did not fail')
+            snapshot = next(quarantine_root.iterdir())
+            assert json.loads((snapshot / distribution_user_site.USER_SITE_AUDIT_FILENAME).read_text())['state'] == 'snapshotting'
+            assert hook.read_text() == 'original'
+            distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, retained_count)
+            assert not list(quarantine_root.iterdir())
+        orphan = quarantine_root / 'legacy'
+        orphan.mkdir()
+        (orphan / 'payload').write_text('legacy')
+        try:
+            distribution_user_site.prune_distribution_user_site_backups(site, quarantine_root, retained_count)
+        except RuntimeError as exc:
+            assert str(orphan) in str(exc) and 'bytes' in str(exc) and 'not proven unused' in str(exc)
+        else:
+            raise AssertionError('orphan gap was not reported')
+        assert orphan.exists()
+        with mock.patch.object(distribution, 'distribution_config_value', return_value=str(quarantine_root)):
+            assert str(orphan) in str(distribution.review_distribution_pending_restores(resume=False))
+
+
+def guard_distribution_snapshot_audit_failure_is_named():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        site = root / 'site'
+        site.mkdir()
+        hook = site / 'usercustomize.py'
+        hook.write_text('original')
+        quarantine_root = root / 'quarantine'
+        with mock.patch.object(distribution_user_site, 'write_distribution_restore_audit', side_effect=OSError('audit failed')):
+            try:
+                distribution_user_site.quarantine_distribution_user_artifacts(site, [], quarantine_root)
+            except RuntimeError as exc:
+                assert 'audit gap' in str(exc) and str(quarantine_root) in str(exc)
+            else:
+                raise AssertionError('audit failure was not reported')
+        assert hook.read_text() == 'original' and not list(quarantine_root.iterdir())
+
+
 if __name__ == '__main__':
     failures = []
-    cases = [('kill_after_commit_retention', guard_distribution_killed_after_commit_recovers_retention, ()),
+    cases = [('snapshotting_retention', guard_distribution_snapshotting_retention_and_orphan_gap, ()),
+             ('snapshot_audit_failure', guard_distribution_snapshot_audit_failure_is_named, ()),
+             ('kill_after_commit_retention', guard_distribution_killed_after_commit_recovers_retention, ()),
              ('failed_applies_retention', guard_distribution_repeated_failed_applies_retain_verified_snapshots, ()),
              ('restored_backup_retention', guard_distribution_restored_backup_retention, ()),
              *((f'healthy_retention_{mode}', guard_distribution_healthy_apply_retries_retention, (mode,))
