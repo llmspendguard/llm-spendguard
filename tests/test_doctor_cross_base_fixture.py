@@ -8,20 +8,40 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def probe_python_base_prefix(executable):
+    """Ask an interpreter for its own base prefix."""
+    probe = subprocess.run([str(executable), "-c", "import sys; print(sys.base_prefix)"],
+                           capture_output=True, text=True, check=False)
+    return Path(probe.stdout.strip()).resolve() if probe.returncode == 0 and probe.stdout.strip() else None
+
+
+def locate_distinct_python_base_executable(root):
+    """Return a real interpreter whose base prefix differs from this one's.
+
+    First choice: a copy of this interpreter with its own prefix that shares the standard library. On a
+    relocatable (standalone) build, which is what CI runners have, this gives a distinct base even with
+    only one Python installed. A macOS framework build resolves its prefix from the framework bundle, not from
+    the executable path, so the copy keeps the original base. In that case the host's installed `python3`
+    is the second base. Both candidates are probed, and only a verified distinct base is returned.
+    """
+    other_prefix = root / "other-base"
+    other_bin = other_prefix / "bin"
+    other_bin.mkdir(parents=True)
+    copied_base = other_bin / Path(sys._base_executable).name
+    shutil.copy2(sys._base_executable, copied_base)
+    (other_prefix / "lib").symlink_to(Path(sys.base_prefix) / "lib", target_is_directory=True)
+    own_prefix = Path(sys.base_prefix).resolve()
+    candidates = (copied_base, shutil.which("python3"))
+    for candidate in candidates:
+        if candidate and probe_python_base_prefix(candidate) not in (None, own_prefix):
+            return Path(candidate)
+    raise AssertionError(f"fixture could not obtain a distinct Python base from {candidates}")
+
+
 def guard_doctor_distinguishes_cross_base_consumer():
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
-        # Give a copy of this interpreter its own base while sharing its standard
-        # library. This works even when the runner has only one Python installed.
-        other_prefix = root / "other-base"
-        other_bin = other_prefix / "bin"
-        other_bin.mkdir(parents=True)
-        other_base = other_bin / Path(sys._base_executable).name
-        shutil.copy2(sys._base_executable, other_base)
-        (other_prefix / "lib").symlink_to(Path(sys.base_prefix) / "lib", target_is_directory=True)
-        base_probe = "import sys; print(sys.base_prefix)"
-        actual_prefix = subprocess.check_output([str(other_base), "-c", base_probe], text=True).strip()
-        assert Path(actual_prefix).resolve() == other_prefix.resolve(), "fixture failed to construct a distinct Python base"
+        other_base = locate_distinct_python_base_executable(root)
         venv = root / "doctor-venv"
         subprocess.run([str(other_base), "-m", "venv", str(venv)], check=True, capture_output=True, text=True)
         doctor_python = venv.resolve() / "bin" / "python"
