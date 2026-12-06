@@ -39,6 +39,10 @@ MANIFEST_EGG_METADATA_SUFFIX = ".egg-info"
 MANIFEST_PROJECT_CONFIGURATION_NAME = "pyproject.toml"
 
 
+manifest_egg_link_exists = setup.manifest_egg_link_exists
+manifest_origin_install_kind = setup.manifest_origin_install_kind
+
+
 def determine_distribution_install_kind(distribution_name: str, import_package_name: str) -> dict:
     """Classify one installed distribution from metadata and import origin.
 
@@ -68,6 +72,8 @@ def determine_distribution_install_kind(distribution_name: str, import_package_n
     metadata_root = Path(getattr(dist, "_path", "")).resolve()
     site_root = metadata_root.parent
     normalized = distribution_name.lower().replace("-", "_").replace(".", "_")
+    if kind is None and manifest_egg_link_exists(distribution_name, normalized):
+        kind = MANIFEST_EDITABLE_KIND
     if kind is None and metadata_root:
         markers = (tuple(site_root.glob(f"__editable__.{normalized}*.pth"))
                    + tuple(site_root.glob(f"__editable___{normalized}*finder.py"))
@@ -75,19 +81,7 @@ def determine_distribution_install_kind(distribution_name: str, import_package_n
         if markers:
             kind = MANIFEST_EDITABLE_KIND
     if kind is None and metadata_root:
-        spec = importlib.util.find_spec(import_package_name)
-        origin = Path(spec.origin).resolve() if spec and spec.origin else None
-        if origin:
-            source_project = next((root for root in (site_root, site_root.parent)
-                                   if (root / MANIFEST_PROJECT_CONFIGURATION_NAME).is_file()), None)
-            if (metadata_root.suffix == MANIFEST_EGG_METADATA_SUFFIX
-                    and origin.is_relative_to(site_root) and source_project is not None):
-                # Build-generated checkout metadata can shadow the installed editable dist-info.
-                # Its parent is a source root, so containment alone cannot prove a wheel install.
-                kind = MANIFEST_EDITABLE_KIND
-                editable_origin = str(source_project)
-            else:
-                kind = MANIFEST_WHEEL_KIND if origin.is_relative_to(site_root) else MANIFEST_EDITABLE_KIND
+        kind, editable_origin = manifest_origin_install_kind(metadata_root, site_root, import_package_name, MANIFEST_PROJECT_CONFIGURATION_NAME, MANIFEST_EGG_METADATA_SUFFIX, MANIFEST_EDITABLE_KIND, MANIFEST_WHEEL_KIND)
     if kind is None:
         reason = reason or "distribution metadata and import origin did not resolve install kind"
     return {
@@ -106,6 +100,8 @@ MANIFEST_INTERPRETER_PROBE = "\n".join((
     f"MANIFEST_EGG_METADATA_SUFFIX={MANIFEST_EGG_METADATA_SUFFIX!r}",
     f"MANIFEST_PROJECT_CONFIGURATION_NAME={MANIFEST_PROJECT_CONFIGURATION_NAME!r}",
     "Path=pathlib.Path",
+    textwrap.dedent(inspect.getsource(setup.manifest_egg_link_exists)),
+    textwrap.dedent(inspect.getsource(setup.manifest_origin_install_kind)),
     textwrap.dedent(inspect.getsource(determine_distribution_install_kind)),
     "print(json.dumps(determine_distribution_install_kind(*sys.argv[1:3])))",
 ))

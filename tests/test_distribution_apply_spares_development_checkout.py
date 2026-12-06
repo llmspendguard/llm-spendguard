@@ -1,12 +1,15 @@
 """A real offline apply must leave an editable sibling checkout untouched."""
 import os
+import contextlib
+import hashlib
 from pathlib import Path
+import site
 import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
 
-from spendguard.platform import distribution, fleet
+from spendguard.platform import distribution, fleet, offline_python_build
 
 APPLY_FIXTURE_VERSION = "1.0.0"
 APPLY_FIXTURE_GIT_NAME = "fixture"
@@ -25,7 +28,35 @@ def apply_fixture_site_snapshot(site):
     return files, contents
 
 
-def verify_distribution_apply_spares_development_checkout():
+@contextlib.contextmanager
+def guard_distribution_running_interpreter_site():
+    """Fail even when the fixture raises after mutating the test interpreter."""
+    roots = tuple(Path(path) for path in site.getsitepackages() if Path(path).is_dir())
+    def inventory():
+        result = {}
+        for root in roots:
+            entries = {}
+            for directory, names, files in os.walk(root, followlinks=False):
+                for name in (*names, *files):
+                    path = Path(directory) / name
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_symlink():
+                        entries[relative] = ('link', os.readlink(path))
+                    elif path.is_file():
+                        with path.open('rb') as stream:
+                            entries[relative] = ('file', hashlib.file_digest(stream, 'sha256').hexdigest())
+                    else:
+                        entries[relative] = ('directory',)
+            result[root] = entries
+        return result
+    before = inventory()
+    try:
+        yield
+    finally:
+        assert inventory() == before, 'running interpreter site-packages changed during distribution fixture'
+
+
+def exercise_distribution_apply_spares_development_checkout():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         home = root / 'home'
@@ -35,6 +66,8 @@ def verify_distribution_apply_spares_development_checkout():
         (deployed / 'setup.py').write_text(
             'from setuptools import setup\n'
             f'setup(name="llm-spendguard", version="{APPLY_FIXTURE_VERSION}", packages=["spendguard"], package_dir={{"": "src"}})\n')
+        (deployed / 'pyproject.toml').write_text(
+            '[build-system]\nrequires = ["setuptools>=64"]\nbuild-backend = "setuptools.build_meta"\n')
         package = deployed / 'src' / 'spendguard'
         package.mkdir(parents=True)
         (package / '__init__.py').write_text('')
@@ -47,12 +80,17 @@ def verify_distribution_apply_spares_development_checkout():
         sha = apply_fixture_command('git', '-C', deployed, 'rev-parse', 'HEAD').stdout.strip()
         development = root / 'development'
         apply_fixture_command('git', '-C', deployed, 'worktree', 'add', '--detach', development)
-        environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(home), PYTHONNOUSERSITE='1')
+        environment = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(home), PYTHONNOUSERSITE='1',
+                           GATE_DISABLE='1')
         environment.pop('PYTHONPATH', None)
         dev_venv, consumer_venv = root / 'dev-venv', root / 'consumer-venv'
         for venv, source, editable in ((dev_venv, development, True), (consumer_venv, deployed, False)):
-            apply_fixture_command(sys.executable, '-m', 'venv', '--system-site-packages', venv, env=environment)
+            apply_fixture_command(sys.executable, '-m', 'venv', venv, env=environment)
             python = venv / 'bin' / 'python'
+            build_wheels = Path(offline_python_build.__file__).with_name(
+                offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
+            apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--find-links', build_wheels,
+                                  'setuptools>=64', env=environment)
             command = [python, '-m', 'pip', 'install', '--no-index', '--no-deps', '--no-build-isolation']
             if editable:
                 command.append('-e')
@@ -76,6 +114,9 @@ def verify_distribution_apply_spares_development_checkout():
              patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
              patch.object(distribution.release, '_git_src', side_effect=apply_fixture_git), \
              patch.object(distribution, 'distribution_policy', return_value=policy), \
+             patch.object(distribution.setup, 'discover_distribution_interpreters', return_value={
+                 'interpreters': [{'python': str(venv / 'bin' / 'python'), 'venv': str(venv), 'kind': 'venv'}
+                                  for venv in (dev_venv, consumer_venv)], 'gaps': []}), \
              patch.object(distribution.consumer_audit, 'audit_consumer_workspaces', return_value=audit), \
              patch.object(distribution.setup._platform_accessors, 'resolve_discover_host_spendguard_installations', return_value=[]), \
              patch.object(distribution, 'prepare_distribution_checkout', return_value=deployed), \
@@ -102,6 +143,11 @@ def verify_distribution_apply_spares_development_checkout():
         assert rows[consumer_python]['action_taken'] in {'wheel-installed', 'wheel-already-converged'}, rows
         assert (next((consumer_venv / 'lib').glob('python*/site-packages')) / 'sitecustomize.py').exists()
     print('PASS isolated distribution apply spares development checkout')
+
+
+def verify_distribution_apply_spares_development_checkout():
+    with guard_distribution_running_interpreter_site():
+        exercise_distribution_apply_spares_development_checkout()
 
 
 if __name__ == '__main__':

@@ -9,11 +9,34 @@ from .platform_accessors import _PTH_SENTINEL, _SENTINEL
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
 import contextlib
+import importlib.util
+import sys
 import fcntl
 from pathlib import Path
 import threading
 import time
 from .. import config, config_schema
+
+
+def manifest_egg_link_exists(distribution_name: str, normalized: str) -> bool:
+    """Check interpreter search paths for legacy editable metadata."""
+    names = {f"{distribution_name}.egg-link", f"{normalized}.egg-link"}
+    return any((Path(entry) / name).is_file() for entry in sys.path if entry for name in names)
+
+
+def manifest_origin_install_kind(metadata_root, site_root, import_package_name, project_name, egg_suffix, editable_kind, wheel_kind):
+    """Resolve install kind and source project from the imported package origin."""
+    spec = importlib.util.find_spec(import_package_name)
+    origin = Path(spec.origin).resolve() if spec and spec.origin else None
+    if not origin:
+        return None, None
+    source_project = next((root for root in (site_root, site_root.parent)
+                           if (root / project_name).is_file()), None)
+    if (metadata_root.suffix == egg_suffix
+            and origin.is_relative_to(site_root) and source_project is not None):
+        return editable_kind, str(source_project)
+    return (wheel_kind if origin.is_relative_to(site_root) else editable_kind), None
+
 
 
 # THE MARK THAT SAYS WE WROTE THIS FILE. Ownership used to be tested with `"spendguard" in contents`,

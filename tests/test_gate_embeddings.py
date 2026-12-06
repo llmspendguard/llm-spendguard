@@ -21,6 +21,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import json
 import types
+import spendguard
 from spendguard import gate as spend_gate
 from spendguard import pricing
 # Realtime recorder state (_rt_spent) + the non-stream accounting entry (_rt_account) moved to the Spend
@@ -60,8 +61,12 @@ ck("Embeddings + AsyncEmbeddings registered as realtime surfaces",
 from openai.resources import embeddings as _oe
 _oe.Embeddings.create = lambda self, *a, **k: types.SimpleNamespace(
     model=EMB, usage=types.SimpleNamespace(prompt_tokens=100_000))
-spend_gate.install()                                 # wraps the freshly-stubbed method
+spendguard.install()                                 # wraps the freshly-stubbed method
 ck("embeddings.create IS gated after install()", getattr(_oe.Embeddings.create, "_spend_gated", False) is True)
+first_installed_embedding_create = _oe.Embeddings.create
+spendguard.install()
+ck("repeated install preserves the existing SDK wrapper",
+   _oe.Embeddings.create is first_installed_embedding_create)
 
 import openai
 client = openai.OpenAI(api_key="test-key-not-real")
@@ -73,6 +78,7 @@ client.embeddings.create(model=EMB, input=["some text to embed"])
 expected = 100_000 * P["in_"] / 1e6                  # actual usage × table price, out=0
 ck(f"a realtime embeddings call is ACCOUNTED (${expected:.4f} at table price)",
    abs(_rtrec._rt_spent - expected) < 1e-9)
+ck("repeated install accounts the SDK call exactly once", _rtrec._rt_spent == expected)
 
 # ── budget enforcement covers embeddings too ──
 os.environ["GATE_RT_BUDGET"] = f"{expected * 0.5:.6f}"   # budget below what's already spent → next call refused

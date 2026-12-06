@@ -47,3 +47,37 @@ def exercise_disagreeing_editable_provenance():
 
 exercise_disagreeing_editable_provenance()
 print("OK conflicting editable provenance is named")
+
+
+def exercise_legacy_egg_link_checkout_protection():
+    import subprocess
+    import sys
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        main = root / "main"
+        sibling = root / "sibling"
+        linked = main / ".git" / "worktrees" / "sibling"
+        linked.mkdir(parents=True)
+        source = sibling / "src"
+        package = source / "spendguard"
+        metadata = source / "llm_spendguard.egg-info"
+        package.mkdir(parents=True)
+        metadata.mkdir()
+        (sibling / ".git").write_text(f"gitdir: {linked}\n")
+        (package / "__init__.py").write_text("")
+        (metadata / "PKG-INFO").write_text("Metadata-Version: 2.1\nName: llm-spendguard\nVersion: 1.0\n")
+        venv = root / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        site = next((venv / "lib").glob("python*/site-packages"))
+        (site / "llm-spendguard.egg-link").write_text(f"{source}\n../\n")
+        (site / "easy-install.pth").write_text(f"{source}\n")
+        python = venv / "bin" / "python"
+        with patch.object(distribution.setup, "interpreter_gate_hook_prefers_installed", return_value=False):
+            installed = distribution.inspect_distribution_install(python, {})
+        status = distribution.distribution_dev_venv_status(installed, {"checkout": str(main)}, venv)
+        assert status == ("development_checkout", None), (installed, status)
+
+
+exercise_legacy_egg_link_checkout_protection()
+print("OK legacy egg-link checkout protected")

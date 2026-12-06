@@ -64,6 +64,8 @@ DISTRIBUTION_BUILD_DIRECTORY_NAME = "build"
 DISTRIBUTION_SOURCE_DIRECTORY_NAME = "src"
 DISTRIBUTION_EGG_INFO_GLOB = "*.egg-info"
 DISTRIBUTION_EDITABLE_PTH_GLOB = "**/site-packages/__editable__.llm_spendguard*.pth"
+DISTRIBUTION_EDITABLE_EGG_LINK_GLOBS = ("**/site-packages/llm-spendguard.egg-link",
+                                        "**/site-packages/llm_spendguard.egg-link")
 DISTRIBUTION_GIT_METADATA_NAME = ".git"
 DISTRIBUTION_GITDIR_PREFIX = "gitdir:"
 DISTRIBUTION_WORKTREES_DIRECTORY = "worktrees"
@@ -813,17 +815,26 @@ def inspect_distribution_install(python, policy):
     if install.get("install_kind") == manifest.MANIFEST_EDITABLE_KIND:
         venv = Path(python).parent.parent
         markers = tuple(venv.glob(DISTRIBUTION_EDITABLE_PTH_GLOB))
-        if not markers:
+        egg_links = tuple(path for pattern in DISTRIBUTION_EDITABLE_EGG_LINK_GLOBS for path in venv.glob(pattern))
+        if not markers and not egg_links:
             install["editable_provenance_error"] = "editable_pth_missing_or_unsupported"
         else:
             try:
                 origins = {str(Path(line.strip()).resolve()) for marker in markers
                            for line in marker.read_text().splitlines()
                            if line.strip() and not line.startswith(("#", "import "))}
+                for marker in egg_links:
+                    lines = marker.read_text().splitlines()
+                    if not lines or not lines[0].strip():
+                        raise ValueError("empty egg-link")
+                    origins.add(str((marker.parent / lines[0].strip()).resolve()))
+                if not install.get("editable_origin") and len(origins) == 1:
+                    source = Path(next(iter(origins)))
+                    install["editable_origin"] = str(source.parent if source.name == DISTRIBUTION_SOURCE_DIRECTORY_NAME else source)
                 expected = Path(install.get("editable_origin") or "").resolve()
                 if origins != {str(expected / DISTRIBUTION_SOURCE_DIRECTORY_NAME)} and origins != {str(expected)}:
                     install["editable_provenance_error"] = "editable_pth_direct_url_disagree"
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 install["editable_provenance_error"] = f"editable_pth_unreadable: {exc}"
     install["prefer_installed"] = setup.interpreter_gate_hook_prefers_installed(python)
     return install
