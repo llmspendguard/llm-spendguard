@@ -79,6 +79,25 @@ def test_guard_reconstruction_feeders_use_resolve_not_session_classification(mon
     assert resolved == [{"conv_id": "session", "label": "work"}]
     assert result["instances"][0]["project"] == "project"
 
+    import json
+    from spendguard.egress import saas_accessors
+    monkeypatch.setattr(config, "advisor_model", lambda: "provider:model")
+    monkeypatch.setattr(conv, "remote_llm_excerpts", lambda max_sessions=None: [("session", "evidence")])
+    monkeypatch.setattr(conv, "session_chunks", lambda **kwargs: [("session", "evidence")])
+    monkeypatch.setattr(saas_accessors, "resolve_identity_for_org", lambda org: None)
+    run = {"name": "work", "model": "model", "executed": True, "confidence": 90,
+           "in_tokens": 1, "out_tokens": 1, "total_in": 1, "total_out": 1,
+           "sessions": ["session"], "printed_usd": 1}
+    monkeypatch.setattr(adapters, "call", lambda *args, **kwargs: {"text": json.dumps({"runs": [run]})})
+    resolved.clear()
+    remote = resources.reconstruct_remote_llm(run=True)
+    assert resolved == [{"conv_id": "session"}]
+    assert remote["rows"][0]["project"] == "project"
+    resolved.clear()
+    realtime = resources.reconstruct_realtime_llm_sync(run=True)
+    assert resolved == [{"conv_id": "session", "script": "work"}]
+    assert realtime["runs"][0]["project"] == "project"
+
 
 def test_resolve_cwd_prior_maps_repo_to_org_not_untagged(monkeypatch):
     """GUARD (Bug B): an unclassified segment's cwd-prior must carry org+team via the taxonomy — NOT leave org blank,

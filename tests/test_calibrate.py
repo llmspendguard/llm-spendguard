@@ -186,11 +186,11 @@ record_script_check(fails, "estimate label reaches learned estimator", predictio
 # the CLI dispatch must reach the SUBMODULE's main — __init__ re-exports pricing.estimate (a function)
 # that shadows `from . import estimate`, which broke `spendguard estimate` silently (found 2026-07-11)
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
+with patch.object(naive_est, "main", wraps=naive_est.main) as estimate_entry, contextlib.redirect_stdout(buf):
     rc = cli.main(["estimate", "--items", "10", "--prefix-tok", "1", "--in-per-item", "1",
                    "--out-per-item", "1", "--models", MODEL, "--packs", "1"])
 record_script_check(fails, "`spendguard estimate` CLI dispatch actually runs (shadowed-submodule regression guard)",
-   rc in (0, None) and "CHEAPEST" in buf.getvalue())
+   rc in (0, None) and estimate_entry.call_count == 1)
 
 # ── ORG-SHARED learning: stats package up, aggregate prior down, local stats on top ──
 stats = calibrate.cell_stats()
@@ -227,10 +227,18 @@ record_script_check(fails, "a locally-rich cell KEEPS its local evidence on top 
 
 
 # ── rails: pricing only via pricing.py — no $/token literals in the module ──
-import inspect
-src = inspect.getsource(calibrate)
-record_script_check(fails, "no hardcoded prices in calibrate.py (rates only via pricing.price/_cost)",
-   "1e6" in src and not any(tok in src for tok in ("2.50", "15.00", "$/1M", "PRICE =")))
+CATALOG_PRICE_SCALE = 2.0
+catalog_baseline = calibrate.estimate("catalog_swap_probe", n=3, model=MODEL, transport="realtime",
+                                      est_in_tokens=IN_TOK, est_out_max=CAP)
+saved_price = pricing.price
+with patch.object(pricing, "price", side_effect=lambda model: {
+        key: value * CATALOG_PRICE_SCALE if isinstance(value, (int, float)) else value
+        for key, value in saved_price(model).items()}):
+    catalog_swapped = calibrate.estimate("catalog_swap_probe", n=3, model=MODEL, transport="realtime",
+                                         est_in_tokens=IN_TOK, est_out_max=CAP)
+record_script_check(fails, "calibration uses catalog prices",
+   catalog_swapped["naive_usd"] > catalog_baseline["naive_usd"]
+   and catalog_swapped["p50_usd"] > catalog_baseline["p50_usd"])
 
 print(("[OK]" if not fails else "[FAIL]") + " calibrate: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)
