@@ -435,6 +435,10 @@ def resolve_architectural_layer_contract(edges, contract, package, shim_map):
         module for module in set(edges) - foundations - {package}
         if not any(foundation.startswith(module + ".") for foundation in foundations)
     }
+    applications = {
+        module for module in applications
+        if not any(module.startswith(parent + ".") for parent in applications)
+    }
     if not foundations <= set(edges) or not applications:
         raise ValueError("Layer contract scope is missing a declared foundation or application layer")
     return foundations, applications
