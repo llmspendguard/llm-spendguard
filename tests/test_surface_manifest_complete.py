@@ -34,7 +34,7 @@ def run_manifest_probe_fixture(root, direct_url):
     unrelated_checkout = root / "unrelated-checkout"
     (unrelated_checkout / manifest.MANIFEST_IMPORT_PACKAGE_NAME).mkdir(parents=True)
     (root / "unrelated-spendguard.pth").write_text(str(unrelated_checkout))
-    environment = {**os.environ, "PYTHONPATH": os.pathsep.join((str(root), os.environ.get("PYTHONPATH", "")))}
+    environment = {**os.environ, "GATE_DISABLE": "1", "PYTHONPATH": os.pathsep.join((str(root), os.environ.get("PYTHONPATH", "")))}
     completed = subprocess.run(
         [sys.executable, "-c", manifest.MANIFEST_INTERPRETER_PROBE,
          manifest.MANIFEST_DISTRIBUTION_NAME, manifest.MANIFEST_IMPORT_PACKAGE_NAME],

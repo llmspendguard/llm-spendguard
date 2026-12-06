@@ -8,6 +8,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Prevent background threads from entering admission and setup prompts.
 
 - Make timing-sensitive test fixtures synchronize readiness and measure renderer CPU work independently of host scheduling, including queue-scale reliability and the Codex daemon worker pool.
+- Isolate distribution and wrapper fixtures from armed interpreter hooks; the manifest test failure was collateral damage from the distribution fixture.
+- Protect legacy egg-link development installs during distribution.
 - Dump timed-out test stacks without generating macOS crash reports.
 
 - Preserve documentation readiness failures when an offline judgement is also unreviewed.

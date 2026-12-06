@@ -89,7 +89,7 @@ def _record_network(*args, **kwargs):
     network_attempts.append((args, kwargs))
     raise AssertionError("bootstrap attempted network access")
 
-with patch("spendguard.install") as install_probe, patch("socket.socket.connect", _record_network), patch("socket.create_connection", _record_network), \
+with patch.dict(os.environ, {"GATE_DISABLE": "1"}), patch("spendguard.install") as install_probe, patch("socket.socket.connect", _record_network), patch("socket.create_connection", _record_network), \
         patch("urllib.request.urlopen", _record_network):
     exec(compile(open(boot).read(), boot, "exec"), {"__file__": boot, "__name__": "sitecustomize_probe"})
 check("bootstrap invokes gate installation", install_probe.call_count == 1)
