@@ -1301,6 +1301,8 @@ def _chat_caps():
     """Conversational cap setup. Uses YOUR own key for ONE small realtime call, caged under caps.meta (intent
     spendguard:init — separate budget, excluded from the corpus), estimate-first. NEVER the server. Returns
     {llm,compute,total} monthly USD, or None to fall back to the deterministic prompts."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
     import spendguard.manage.admission.admission_accessors as gate
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     gate.resolve_install()   # ensure the gate is enforcing IN THIS PROCESS so the call is metered under caps.meta
@@ -1389,6 +1391,8 @@ def _prompt_yn(prompt, default=True, assume=False, eof=None):
     step's prompt behaves identically."""
     if assume:
         return default
+    if threading.current_thread() is not threading.main_thread():
+        return default if eof is None else eof
     try:
         ans = input(f"  {prompt} {'[Y/n]' if default else '[y/N]'}\n  > ").strip().lower()
     except EOFError:
@@ -1601,9 +1605,15 @@ def _setup_summary_card(keys_counts, lanes_st, wired):
         print("Add a key (links above), then →  spendguard doctor   (verifies everything is wired)")
 
 
+def _setup_prompts_are_disabled(quick):
+    """Keep setup noninteractive for quick mode and background threads."""
+    return quick or threading.current_thread() is not threading.main_thread()
+
+
 def cmd_init(argv=None):
     argv = list(argv or [])
     quick = bool({registered_cli_option_token('init/--quick'), registered_cli_option_token('init/--yes'), registered_cli_option_token('init/-y')} & set(argv))   # fast path: write defaults, zero prompts (CI/onboarding)
+    skip_prompts = _setup_prompts_are_disabled(quick)
     do_all = registered_cli_option_token('init/--all') in argv                                # also WIRE the tools (gate/MCP/receipt/rule/skills)
     _mode = "  (--all --quick: full setup, no prompts)" if (quick and do_all) else \
             "  (--quick: writing defaults, no prompts)" if quick else \
@@ -1614,7 +1624,7 @@ def cmd_init(argv=None):
     print("  This also auto-detects your $0 subscription lanes; add `--all` to wire the gate, MCP tools, in-chat "
           "receipt, assistant rule + slash-commands in one go (`--all --quick` = zero prompts).\n")
     connect = registered_cli_option_token('init/--connect') in argv
-    if not connect and registered_cli_option_token('init/--local') not in argv and not quick:
+    if not connect and registered_cli_option_token('init/--local') not in argv and not skip_prompts:
         try:
             connect = input("  Connect to a team/org now? (needs an org key from your admin; or use `spendguard saas link` later) [y/N]\n  > ").strip().lower() in ("y", "yes")
         except EOFError:
@@ -1652,7 +1662,7 @@ def cmd_init(argv=None):
     if not quick:
         print("\n  Enter keeps the current/default; 'null' clears.\n")
     for s in config_schema.SETTINGS:
-        if quick:
+        if skip_prompts:
             continue  # --quick: no prompts — every setting keeps its current/default value
         if chat_set and s["section"] != "saas":
             continue  # --chat set the caps; keep defaults for the rest (tune later via `spendguard config set`)
