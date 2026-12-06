@@ -2,8 +2,9 @@
 import pathlib
 import sqlite3
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -12,7 +13,7 @@ align_test_startup_home(prefix=__name__)
 from spendguard import config, ledger_read
 from spendguard.store.configuration import ledger_connection
 
-SNAPSHOT_RELEASE_BUDGET_S = 0.05
+SNAPSHOT_RELEASE_BUDGET_S = 60.0
 SNAPSHOT_RELEASE_RECURSIVE_STEPS = 1000000000
 SNAPSHOT_RELEASE_SCHEMA = "CREATE TABLE deadline_snapshot_probe (value)"
 SNAPSHOT_RELEASE_INSERT = "INSERT INTO deadline_snapshot_probe VALUES (?)"
@@ -43,6 +44,9 @@ class LedgerDeadlineSnapshotReleaseGuards(unittest.TestCase):
                 writer.commit()
                 original_open = ledger_connection.open_ledger_connection
                 retained_handles = []
+                clock = Mock(wraps=time)
+                clock.monotonic.return_value = time.monotonic()
+                snapshot_established = False
 
                 class SnapshotCloseLossMutation:
                     def __init__(self, raw, retained=retained_handles):
@@ -71,7 +75,7 @@ class LedgerDeadlineSnapshotReleaseGuards(unittest.TestCase):
                     return proxy(opener(*args, **kwargs))
 
                 try:
-                    with patch.object(ledger_connection, "open_ledger_connection",
+                    with patch.object(ledger_read, "time", clock), patch.object(ledger_connection, "open_ledger_connection",
                                       side_effect=(open_snapshot_close_loss_mutant
                                                    if suppress_recovery else original_open)):
                         with self.assertRaises(ledger_read.LedgerReadTimeout):
@@ -84,8 +88,11 @@ class LedgerDeadlineSnapshotReleaseGuards(unittest.TestCase):
                                 self.assertNotEqual(
                                     writer.execute(SNAPSHOT_RELEASE_CHECKPOINT_SQL).fetchone()[0], 0,
                                     "fault injection must establish an actual pinned snapshot")
+                                snapshot_established = True
+                                clock.monotonic.return_value += SNAPSHOT_RELEASE_BUDGET_S
                                 reader.execute(SNAPSHOT_RELEASE_SLOW_SQL,
                                                (SNAPSHOT_RELEASE_RECURSIVE_STEPS,)).fetchall()
+                    self.assertTrue(snapshot_established, "deadline must occur after the snapshot is pinned")
                     checkpoint = writer.execute(SNAPSHOT_RELEASE_CHECKPOINT_SQL).fetchone()
                     if suppress_recovery:
                         # Execute precisely the normal postcondition under the
