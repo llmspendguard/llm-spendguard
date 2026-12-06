@@ -34,8 +34,10 @@ def remove_bridge_owned_startup_home(owned_home):
         shutil.rmtree(owned_home, ignore_errors=True)
 
 
-def align_test_startup_home(prefix):
+def align_test_startup_home(prefix, *, enabled=True):
     """Preserve runner isolation; re-exec when startup imported config before isolation."""
+    if not enabled:
+        return os.environ.get("SPENDGUARD_HOME")
     test_home = os.environ.get("SPENDGUARD_HOME")
     if not test_home:
         test_home = tempfile.mkdtemp(prefix=prefix)
