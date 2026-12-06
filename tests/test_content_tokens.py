@@ -19,6 +19,7 @@ Invariants pinned here:
     goes through this one counter, so the bug cannot come back in a path someone forgot.
 """
 import os, sys, tempfile, json, struct, base64, io, contextlib
+from unittest.mock import patch
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed; the network is
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")   #   never hit here + test_runner's dead proxy fails any
@@ -149,13 +150,21 @@ check("800 pages = 800 × the per-image cost, exactly",
 
 print("-- unreadable pixels: a documented fallback, and it SAYS so --")
 buf = io.StringIO()
-with contextlib.redirect_stderr(buf):
+with contextlib.redirect_stderr(buf), patch.object(ct, "_warn", wraps=ct._warn) as warning_call:
     remote = ct.count_detail([{"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}],
                              provider="openai")
 check("a remote URL is not fetched and not guessed from bytes", remote[0] == ct.fallback_image_tokens())
 check("it is counted as a fallback, not as measured", remote[1]["images_fallback"] == 1)
-check("and it warns, naming the knob", "chat.image_tokens" in buf.getvalue())
-check("the warning states why bytes are NOT used", "encoded bytes" in buf.getvalue())
+check("the fallback emits a warning", warning_call.call_count == 1 and bool(buf.getvalue().strip()))
+check("the fallback warning explains the estimate and configuration knob",
+      warning_call.call_args.args == (
+          f"WARN image dimensions unreadable (remote url) — estimating {ct.fallback_image_tokens()} "
+          "tokens/image (config chat.image_tokens). NOT measuring the encoded bytes: "
+          "that over-estimates ~25×.",))
+with patch.object(ct, "_cfg_int", wraps=ct._cfg_int) as fallback_setting:
+    ct.fallback_image_tokens()
+check("the fallback reads the image token configuration",
+      fallback_setting.call_args is not None and fallback_setting.call_args.args[:2] == ("chat", "image_tokens"))
 
 print("-- nested content (tool results carry images too) --")
 nested = [{"type": "tool_result", "tool_use_id": "t1",
@@ -185,6 +194,9 @@ print("-- EVERY estimator goes through this counter (no path left behind) --")
 from spendguard import gate, submit
 check("gate._content_tokens uses the shared content counter",
       gate._content_tokens(big, provider="anthropic") == ct.count_tokens(big, provider="anthropic"))
+with patch.object(ct, "count_tokens", wraps=ct.count_tokens) as shared_content_counter:
+    gate._content_tokens(big, provider="anthropic")
+check("gate delegates media counting to the shared counter", shared_content_counter.call_count == 1)
 
 print("-- end to end through the real gate estimators --")
 line = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,
@@ -211,7 +223,9 @@ check("Anthropic batch requests: the panel adds exactly (448·448)/750",
 with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
     fh.write(line + "\n")
     jsonl = fh.name
-sest = submit.estimate_submission_jsonl_cost(jsonl, "gpt-5.5")
+with patch.object(ct, "count_detail", wraps=ct.count_detail) as submit_content_counter:
+    sest = submit.estimate_submission_jsonl_cost(jsonl, "gpt-5.5")
+check("submit delegates media counting to the shared counter", submit_content_counter.call_count == 1)
 check("the submit gate agrees with the in-process gate EXACTLY (one counter, one answer)",
       sest["in_tok"] == est["in_tok"], f"{sest['in_tok']:,} vs {est['in_tok']:,}")
 check("and reports that the count included images", sest.get("media") is True)

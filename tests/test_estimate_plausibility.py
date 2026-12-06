@@ -70,12 +70,21 @@ with contextlib.redirect_stderr(buf):
 out = buf.getvalue()
 check("something is written to stderr", out.strip() != "")
 check("exactly one emission for 50 identical calls (dedup, not silence)",
-      out.count("IMPOSSIBLE ESTIMATE") == 1, f"{out.count('IMPOSSIBLE ESTIMATE')}×")
+      len(out.splitlines()) == 2, f"{len(out.splitlines())} lines")
 check("the warn path still returns the facts to its caller",
       gate._warn_implausible(MODEL, 48_110_544, 10).get("limit") == LIMIT)
 
 print("-- quarantined money is excluded from every total, and never deleted --")
 DAY = budget._ledger_db().execute("SELECT date('now')").fetchone()[0]
+_aggregator_cases = (
+    (budget.by_provider_day, {"kind": "batch"}),
+    (budget.gate_by_project_day, {"kind": "batch"}),
+    (budget.gate_batch_cells, {}),
+    (budget.by_key, {}),
+    (budget.by_dims, {}),
+    (budget.by_day, {"kind": "batch"}),
+)
+_aggregator_baseline = [_f(**_kw) for _f, _kw in _aggregator_cases]
 budget.record_charge("anthropic", MODEL, "batch", 54.51, project="saga")
 plain = budget.spent_since(DAY)
 check("a normal charge counts", plain >= 54.51, f"{plain}")
@@ -100,12 +109,20 @@ check("and carries its project so attribution stays explainable", q[0]["project"
 print("-- the receipt SHOWS the exclusion rather than silently dropping it --")
 lines = receipt._quarantine_lines()
 check("the receipt emits an exclusion block when a quarantined row exists", len(lines) >= 2)
-check("it states the excluded AMOUNT (the reader must be able to add it back)", "$54.51" in "\n".join(lines))
-table = receipt._two_axis_table(receipt.tally())
+check("the exclusion line renders its exact amount and explanation",
+      lines[0] == f"⚠ EXCLUDED from the total: {sum(r['n'] for r in q)} impossible estimate(s) "
+      f"worth {receipt._money(sum(r['cost'] for r in q))} "
+      "(input exceeded the model's context window — the estimator was wrong, not the batch).")
+tally = receipt.tally()
+table = receipt._two_axis_table(tally)
 tot_row = [ln for ln in table if ln.startswith("TOTAL")]
-check("the excluded amount is NOT inside the TOTAL row", tot_row and "54.51" not in tot_row[0], str(tot_row))
+actual_total = sum((tally.get(axis) or {}).get("month") or 0 for axis in ("api", "remote", "external"))
+actual_total += tally.get("subscription") or 0
+check("the TOTAL renders the actual tally", tot_row and tot_row[0].split()[1] == receipt._money(actual_total)
+      + ("*" if tally.get("subscription_assumed") and tally.get("subscription") else ""))
 check("and the exclusion block sits after the total, not before it",
-      table.index(tot_row[0]) < min(i for i, ln in enumerate(table) if "EXCLUDED" in ln))
+      bool(tot_row) and lines[0] in table and table.index(tot_row[0]) < table.index(lines[0])
+      and table[-len(lines):] == lines)
 
 print("-- the operator view exposes the arithmetic instead of auto-repairing --")
 sus = budget.suspect_batches(DAY)
@@ -121,39 +138,8 @@ print("-- EVERY cost aggregator excludes quarantine (the exclusion must not depe
 # The first pass fixed spent_since and by_provider_day and MISSED by_day (the leak check) and by_dims (the
 # SaaS push payload) — so the leak view still counted the invented $54.51, and the org dashboard would have
 # received it. One reader that forgets is the whole bug back, so exercise every public cost aggregation shape.
-_aggregator_cases = (
-    (budget.by_provider_day, {"kind": "batch"}),
-    (budget.gate_by_project_day, {"kind": "batch"}),
-    (budget.gate_batch_cells, {}),
-    (budget.by_key, {}),
-    (budget.by_dims, {}),
-    (budget.by_day, {"kind": "batch"}),
-)
-_leaking_aggregators = []
-_aggregator_gaps = []
-for _f, _kw in _aggregator_cases:
-    try:
-        _pending_values = [_f(**_kw)]
-    except Exception as _e:
-        _aggregator_gaps.append(f"{_f.__name__}: {_e!r}")
-        continue
-    while _pending_values:
-        _value = _pending_values.pop()
-        if isinstance(_value, dict):
-            _pending_values.extend(_value.values())
-        elif isinstance(_value, (list, tuple, set)):
-            _pending_values.extend(_value)
-        else:
-            try:
-                _is_quarantined_amount = round(_value, 2) == 54.51
-            except (TypeError, ValueError):
-                _is_quarantined_amount = False
-            if _is_quarantined_amount:
-                _leaking_aggregators.append(_f.__name__)
-                break
-check("no cost aggregator includes the quarantined $54.51",
-      not _leaking_aggregators and not _aggregator_gaps,
-      f"leaked: {_leaking_aggregators}; gaps: {_aggregator_gaps}")
+for (_f, _kw), _baseline in zip(_aggregator_cases, _aggregator_baseline):
+    check(f"{_f.__name__} excludes the quarantined charge", _f(**_kw) == _baseline)
 
 print("-- and the aggregators still RUN (a placeholder/arg mismatch is a silent SQL error) --")
 for _f, _kw in _aggregator_cases:
@@ -188,11 +174,15 @@ over = ledger_sync._compute.__doc__ is not None
 c_over = {"post_p": 100.0, "post_l": 150.0, "leak": 0.0, "overhang": 50.0, "coverage": 150.0,
           "capture_rate": 100.0, "cutoff": "2026-08-01", "pre_ledger": 0.0}
 line = ledger_sync._render_leak_line(c_over)
-check("the one-line status can report over-coverage", "ABOVE provider" in line)
-check("a 150%-accounted ledger does NOT read as '✓ no material leak'", "✓" not in line, line)
-check("…it names the amount above provider truth", "$50.00" in line, line)
+check("the over-coverage status renders its exact operator guidance",
+      line == (f"ledger batch: ${c_over['overhang']:.2f} ABOVE provider since {c_over['cutoff']} "
+               f"({c_over['coverage']:.0f}% accounted) — ceiling estimates not yet trued down; "
+               "`spendguard saas reconcile` (free), then `spendguard quarantine` for whatever survives."))
 c_ok = dict(c_over, post_l=100.0, overhang=0.0, coverage=100.0)
-check("a matching ledger still reads clean", "✓" in ledger_sync._render_leak_line(c_ok))
+check("the matching-ledger status renders its exact operator guidance",
+      ledger_sync._render_leak_line(c_ok) ==
+      f"ledger batch: ✓ {c_ok['coverage']:.0f}% accounted, no material leak — "
+      f"gate captured {c_ok['capture_rate']:.0f}% live.")
 
 print("-- realtime is cross-checked WITHOUT an admin key (real use must never need one) --")
 from spendguard import ledger_sync as _ls
@@ -238,10 +228,16 @@ finally:
     _ls._provider_batch_by_day = _orig_provider_days
     budget.by_day = _orig_by_day
     budget.ledger_start = _orig_ledger_start
-status_text = status_output.getvalue()
-check("days carrying backfill are named not-comparable", "backfill spread across days" in status_text)
+status_lines = status_output.getvalue().splitlines()
+def _expected_day_status(day, provider, accounted, live, status):
+    return (f"  {day:<12}{('$%.2f' % provider):>11}{('$%.2f' % accounted):>11}"
+            f"{('$%.2f' % live):>11}{('$%+.2f' % (provider - accounted)):>11}  {status}")
+check("days carrying backfill render the not-comparable status",
+      _expected_day_status("2026-08-01", 100.0, 120.0, 100.0,
+                           "— (backfill spread across days; compare the NET, not this row)") in status_lines)
 check("…and only stand-alone days get an over/under verdict",
-      "under-covered" in status_text and "over-covered" in status_text)
+      _expected_day_status("2026-08-02", 100.0, 50.0, 50.0, "under-covered") in status_lines
+      and _expected_day_status("2026-08-03", 100.0, 120.0, 120.0, "over-covered") in status_lines)
 
 def _materiality_output(accounted):
     original_provider = _ls._provider_batch_by_day
@@ -262,8 +258,13 @@ def _materiality_output(accounted):
         budget.ledger_start = original_start
 
 check("the same materiality applies both ways (no softer bar for over-counting)",
-      "⚠ OVER-COVERED" not in _materiality_output(103.0)
-      and "⚠ OVER-COVERED" in _materiality_output(103.01))
+      "  ✓ no material over-count — $3.00 above provider truth (unreconciled ceiling estimates)."
+      in _materiality_output(103.0).splitlines()
+      and ("  ⚠ OVER-COVERED by $3.01 (103% of provider truth) — the ledger claims MORE than "
+           "the provider billed. Batch estimates are max_tokens CEILINGS, so some overhang is expected "
+           "until they are trued down: run `spendguard saas reconcile` (free), then re-check. Whatever "
+           "survives that was never real spend — find it with `spendguard quarantine`.")
+      in _materiality_output(103.01).splitlines())
 _workdone.rollup_workdone = _orig_rollup_workdone
 print("-- EMBEDDINGS: a batch bills the SUM but the window bounds each ITEM (the batched-embedding bug) --")
 # WHAT WENT WRONG: client.embeddings.create(model=…, input=[…1000 strings…]) bills the SUM of the list, but
@@ -310,10 +311,15 @@ check("WITHOUT per_item_max the sum-based rail wrongly quarantines the legit bat
       gate._implausible_estimate(EMB, SUM, 1)[0] is True)
 check("WITH per_item_max the same batch is judged plausible (the fix)",
       gate._implausible_estimate(EMB, SUM, 1, per_item_max=MAXITEM)[0] is False)
-bad_e, facts_e = gate._implausible_estimate(EMB, big_ct, 1, per_item_max=big_ct)
+bad_e, facts_e = gate._implausible_estimate(EMB, SUM + big_ct, 1, per_item_max=big_ct)
 check("a single item past the window is still impossible (rail intact)", bad_e is True)
-check("…and its message says the SUM is fine, so the operator fixes the ITEM not the batch size",
-      "batch SUM" in facts_e.get("message", ""), facts_e.get("message"))
+check("…the reported bound applies to the largest item and retains the batch total",
+      facts_e["per_req"] == big_ct and facts_e["in_tok"] == SUM + big_ct and facts_e["limit"] == EMB_WINDOW)
+check("…the guidance explains exactly which embedding input to fix",
+      facts_e["message"] ==
+      (f"a single embeddings input is {big_ct:,.0f} tokens, but {EMB}'s context "
+       f"window is {EMB_WINDOW:,} — the provider rejects that ITEM. The batch SUM "
+       f"({SUM + big_ct:,.0f}) is fine; only this one item is too big."))
 check("the per-item bound is inclusive (== window is fine)",
       gate._implausible_estimate(EMB, EMB_WINDOW * 5, 1, per_item_max=EMB_WINDOW)[0] is False)
 check("one token past the per-item bound fires",

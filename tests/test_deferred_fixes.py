@@ -21,7 +21,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import io
 import contextlib
+import ast
+from pathlib import Path
 from unittest.mock import patch
+import spendguard
 from spendguard import config, cli, gate
 
 failures = 0
@@ -38,6 +41,26 @@ check("month_start_utc is the 1st of the UTC month", config.month_start_utc() ==
 check("today_utc is the UTC date", config.today_utc() == utc_now.strftime("%Y-%m-%d"))
 check("both are plain YYYY-MM-DD strings (what the ledger compares against)",
       len(config.month_start_utc()) == 10 and config.month_start_utc().endswith("-01"))
+# The old scan had no exclusions: this exact local-month call is forbidden throughout the package.
+LOCAL_MONTH_CALL_EXCLUSIONS = frozenset()  # No package module has a justified exception.
+LOCAL_MONTH_FIRST_DAY = 1
+local_month_calls = []
+package_root = Path(next(iter(spendguard.__path__)))
+for source_path in package_root.rglob("*.py"):
+    if source_path.relative_to(package_root) in LOCAL_MONTH_CALL_EXCLUSIONS:
+        continue
+    for node in ast.walk(ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "replace" and isinstance(node.func.value, ast.Call)
+                and isinstance(node.func.value.func, ast.Attribute)
+                and node.func.value.func.attr == "today"
+                and isinstance(node.func.value.func.value, ast.Name)
+                and node.func.value.func.value.id == "date"
+                and not node.func.value.args and not node.func.value.keywords
+                and any(keyword.arg == "day" and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value == LOCAL_MONTH_FIRST_DAY for keyword in node.keywords)):
+            local_month_calls.append(f"{source_path.relative_to(package_root)}:{node.lineno}")
+check(f"no local date.today().replace(day=1) calls in package: {local_month_calls}", not local_month_calls)
 # Exercise each supported consumer below; scanning one source directory missed nested modules.
 BOUNDARY_SENTINEL = "2042-03-01"
 boundary_calls = []
@@ -97,6 +120,10 @@ with contextlib.redirect_stdout(io.StringIO()):
     cli_rc = cli._dispatch(["keys"])
 check("cli uses the shared UTC helper",
       cli_rc == 0 and boundary_calls.count(BOUNDARY_SENTINEL) == 7)
+check("LLM reconciliation source defaults to the UTC boundary",
+      ledger_sync.LLMSource(conn={})._since == BOUNDARY_SENTINEL)
+check("realtime reconciliation source defaults to the UTC boundary",
+      ledger_sync.RealtimeSource(conn={})._since == BOUNDARY_SENTINEL)
 config.month_start_utc = saved_month_start_utc
 signal_db.close()
 
@@ -107,12 +134,12 @@ with contextlib.redirect_stderr(buf):
     model, usd = gate._est_usd_images({"model": "no-such-image-model-xyz", "n": 2})
 check("estimate still returns $0 (never a guessed price)", usd == 0.0)
 check("unpriced image is registered for warning",
-      ("image", model) in gate._unit_warned)
+      ("image", model) in gate._unit_warned and bool(buf.getvalue()))
 gate._unit_warned.clear()
 buf = io.StringIO()
 with contextlib.redirect_stderr(buf):
     _m, usd2 = gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
-check("tts estimate warns too", usd2 == 0.0 and ("tts_char", _m) in gate._unit_warned)
+check("tts estimate warns too", usd2 == 0.0 and ("tts_char", _m) in gate._unit_warned and bool(buf.getvalue()))
 buf = io.StringIO()                                  # dedup: one warning per (kind, model), not per call
 with contextlib.redirect_stderr(buf):
     gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
@@ -147,11 +174,30 @@ check("help lists many more than the old 10", rc == 0 and len(cli._all_commands(
 from spendguard.capability_cli_help_generation import render_capability_cli_grouped_help
 check("help renders the registry-backed grouped surface",
       cli.help_text() == render_capability_cli_grouped_help().rstrip())
+check("help presents the full reference and deeper-surface notice",
+      {"Not listed here: the deeper surface (bootstrap, insights, compare, experiment internals, tag, …).",
+       "Full reference: https://docs.llmspendguard.com/CLI/  ·  every setting: `spendguard config`"}
+      <= set(cli.help_text().splitlines()))
 
 print("-- help can't drift from the dispatch: every advertised command must dispatch --")
 from _script_checks import cli_dispatch_preserves_owner_call
 from spendguard.capability_registry import CLI_COMMAND_BINDINGS
+from spendguard.capability_registry import CLI_COMMAND_GRAMMARS
 from spendguard.capability_cli_callable_generation import registered_callable_cli_commands
+first_run_entries = {entry["name"]: entry["group"] for contract in CLI_COMMAND_GRAMMARS.values()
+                     for entry in contract.get("help_entries", ())}
+check("first-run commands belong to the start group",
+      all(first_run_entries.get(command) == "start here" for command in ("scan", "run", "init", "doctor")))
+from spendguard.capability_cli_help_generation import CAPABILITY_CLI_GROUPED_COMMAND_WIDTH
+first_run_help_entries = [entry for contract in CLI_COMMAND_GRAMMARS.values()
+                          for entry in contract.get("help_entries", ()) if entry["group"] == "start here"]
+help_lines = cli.help_text().splitlines()
+start_index = help_lines.index("start here:") if "start here:" in help_lines else -1
+next_group_index = next((i for i in range(start_index + 1, len(help_lines)) if not help_lines[i]), len(help_lines))
+check("first-run entries are rendered in their group",
+      start_index >= 0 and all(
+          f"  {entry['name']:<{CAPABILITY_CLI_GROUPED_COMMAND_WIDTH}} {entry['description']}"
+          in help_lines[start_index + 1:next_group_index] for entry in first_run_help_entries))
 callable_commands = registered_callable_cli_commands()
 missing = []
 for advertised_command in cli._all_commands():
