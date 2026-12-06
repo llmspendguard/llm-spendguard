@@ -45,7 +45,8 @@ def verify_chunked_child_home_and_scheduler_roots():
         for key in ("HOME", "SPENDGUARD_HOME", HOST_SCHEDULER_REDIRECT_ENV):
             assert Path(environment[key]).resolve().is_relative_to(child_root), key
         assert Path(environment["HOME"]).resolve() == scratch_home
-        assert Path(environment["SPENDGUARD_HOME"]).resolve() == scratch_home
+        assert Path(environment["SPENDGUARD_HOME"]).resolve() == scratch_home / chunked_suite.GATE_STATE_HOME_DIRECTORY_NAME
+        assert Path(environment["SPENDGUARD_HOME"]).is_dir()
         assert Path(environment[HOST_SCHEDULER_REDIRECT_ENV]).resolve() == scratch_tmpdir
     with patch.object(chunked_suite.subprocess, "Popen") as child_process:
         child_process.return_value.communicate.return_value = ("", "")
@@ -131,6 +132,7 @@ def verify_gate_hermeticity_isolation_contract():
             hermeticity_pytest_runner.MIN_RUNNER_SCALE)
         assert expected_runner_environment.items() <= runner_child.call_args.kwargs["env"].items()
         for broken_key in (*chunked_suite.GATE_ISOLATED_HOME_ENV_NAMES,
+                           chunked_suite.GATE_STATE_HOME_ENV_NAME,
                            chunked_suite.GATE_ISOLATED_TMPDIR_ENV_NAME,
                            chunked_suite.GATE_TEST_ISOLATED_ENV, config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY):
             broken_environment = dict(environment)

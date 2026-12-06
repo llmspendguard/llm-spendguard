@@ -5,6 +5,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ## [Unreleased]
 
 - Restore ledger benchmark baseline lookup in source checkouts and installed wheels.
+- Detect test-attributable fleet registry writes outside isolated state homes.
 
 - Converge audited interpreters by structural identity, build wheels from the promoted commit, and preserve complete attestation reporting across transient failures.
 - Restore `python -m` execution for legacy module aliases and use the current CLI module in lane drainer launchd declarations.

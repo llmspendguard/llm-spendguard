@@ -18,6 +18,8 @@ import shutil
 
 import conftest
 
+from _real_registry_guard import assert_no_home_fleet_registry
+
 import pytest
 
 from _runner_budget_calibration import (
@@ -118,9 +120,12 @@ def test_script(script, runner_budget_scale):
         r = subprocess.run(cmd, capture_output=True, text=True, env=env,
                            timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO)
     finally:
-        shutil.rmtree(scratch_home, ignore_errors=True)
-        if scratch_tmpdir is not None:
-            shutil.rmtree(scratch_tmpdir, ignore_errors=True)
+        try:
+            assert_no_home_fleet_registry(scratch_home)
+        finally:
+            shutil.rmtree(scratch_home, ignore_errors=True)
+            if scratch_tmpdir is not None:
+                shutil.rmtree(scratch_tmpdir, ignore_errors=True)
     took = time.monotonic() - t0
     out = r.stdout + r.stderr
     assert r.returncode == 0, f"{os.path.basename(script)} exited {r.returncode}\n{out}"
