@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from spendguard import codex_exec, delegate_router
+from spendguard.manage.token_operations import token_operations_accessors
 
 SUBSTRATE_TEST_PLAN = "codex"
 SUBSTRATE_TEST_MODEL = "fixture-model"
@@ -75,6 +76,7 @@ def test_codex_delegate_disables_stdio_and_scopes_automatic_review(tmp_path):
         return type("DelegateCompleted", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     with patch.object(codex_exec, "_bin", return_value="codex-fixture"), \
+            patch.object(token_operations_accessors, "resolve_codex_delegate_sandbox", return_value={}), \
             patch.object(codex_exec, "_mcp_disable_flags", return_value=["-c", "mcp_servers.fixture={command='fixture',enabled=false}"]), \
             patch("spendguard.config._cfg_get", side_effect=lambda section, key, default=None:
                   list(codex_exec.CODEX_DELEGATE_REQUIRED_MCP_SERVERS)
@@ -272,6 +274,7 @@ def test_delegate_lane_down_fails_closed_without_execution(tmp_path):
 
 def test_delegate_timeout_fails_fast_with_typed_error(tmp_path):
     with patch.object(codex_exec, "_bin", return_value="codex-fixture"), \
+            patch.object(token_operations_accessors, "resolve_codex_delegate_sandbox", return_value={}), \
             patch("spendguard.config.lane_exec_env", return_value={}), \
             patch.object(codex_exec, "_run_cold_codex_with_reaper",
                          side_effect=subprocess.TimeoutExpired("codex-fixture", SUBSTRATE_TEST_TIMEOUT_SECONDS)):

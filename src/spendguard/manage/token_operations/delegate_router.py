@@ -495,7 +495,7 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
     if timeout is not None:
         kwargs["timeout"] = timeout
     if spec["exec"] == "codex_exec":
-        kwargs["sandbox"] = "workspace-write"
+        kwargs["sandbox"] = None if warm else config.CODEX_WORKSPACE_WRITE_SANDBOX_MODE
         kwargs["cwd"] = cwd
         # Honor an explicit caller timeout; otherwise give the agentic turn its generous config'd budget rather than
         # the warm lane's short meta default. Pool checkout makes this worker exclusive, so recycling a wedged
@@ -582,6 +582,10 @@ def _assemble_delegate_execution_result(execution, *, result, classification, es
                "est_value_usd": actual_value, "saved_overage_usd": avoided,
                "saved_overage_basis": "ledger counterfactual" if ratio is not None else "unavailable",
                "est_value_basis": est_value_basis}
+    if execution.get("sandbox_policy") is not None:
+        receipt["sandbox"] = execution.get("sandbox")
+        receipt["sandbox_policy"] = execution["sandbox_policy"]
+        receipt["sandbox_divergence"] = execution.get("sandbox_divergence")
     completed_result = {**result, "status": "executed", "execution": execution,
                         "receipt": receipt, "changed_files": changed_files}
     _schedule_terminal_delegate_workspace_reclaim(execution)
