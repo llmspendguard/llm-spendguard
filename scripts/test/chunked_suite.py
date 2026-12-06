@@ -47,6 +47,9 @@ def ensure_reference_catalog_for_chunked_children():
 
 ensure_reference_catalog_for_chunked_children()
 
+from _real_registry_guard import (  # noqa: E402
+    assert_no_home_fleet_registry,
+)
 from _gate_shard_plan import (  # noqa: E402
     GATE_SHARD_MANIFEST_FILENAME, GATE_SHARD_MINIMUM_COUNT,
     GATE_SHARD_SCHEMA_VERSION, GateShardEvidenceError, validate_gate_shard_manifest,
@@ -159,7 +162,9 @@ def _test_files():
                   if os.path.basename(f) != "test_runner.py")
 
 
-GATE_ISOLATED_HOME_ENV_NAMES = ("HOME", "SPENDGUARD_HOME")
+GATE_ISOLATED_HOME_ENV_NAMES = ("HOME",)
+GATE_STATE_HOME_ENV_NAME = "SPENDGUARD_HOME"
+GATE_STATE_HOME_DIRECTORY_NAME = "state"
 GATE_ISOLATED_TMPDIR_ENV_NAME = "TMPDIR"
 GATE_TIKTOKEN_CACHE_ENV_NAME = "TIKTOKEN_CACHE_DIR"
 GATE_TIKTOKEN_CACHE_DIRECTORY_NAME = "data-gym-cache"
@@ -189,6 +194,9 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
         root_value = env.get(root_name)
         if not root_value or os.path.realpath(root_value) != expected_home:
             raise GateTestEnvironmentError(f"test isolation violated: {root_name} escaped scratch home")
+    expected_state_home = os.path.realpath(os.path.join(scratch_home, GATE_STATE_HOME_DIRECTORY_NAME))
+    if os.path.realpath(env.get(GATE_STATE_HOME_ENV_NAME, "")) != expected_state_home:
+        raise GateTestEnvironmentError("test isolation violated: SPENDGUARD_HOME escaped scratch state home")
     expected_tmpdir = os.path.realpath(scratch_tmpdir)
     tmpdir_value = env.get(GATE_ISOLATED_TMPDIR_ENV_NAME)
     if not tmpdir_value or os.path.realpath(tmpdir_value) != expected_tmpdir:
@@ -208,6 +216,8 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env = dict(os.environ)
     for root_name in GATE_ISOLATED_HOME_ENV_NAMES:
         env[root_name] = os.path.realpath(scratch_home)
+    env[GATE_STATE_HOME_ENV_NAME] = os.path.realpath(os.path.join(scratch_home, GATE_STATE_HOME_DIRECTORY_NAME))
+    os.makedirs(env[GATE_STATE_HOME_ENV_NAME], exist_ok=True)
     env[GATE_ISOLATED_TMPDIR_ENV_NAME] = os.path.realpath(scratch_tmpdir)
     env[GATE_RUNNER_TMPDIR_BASE_ENV] = GATE_SHORT_TMPDIR_BASE
     env[GATE_TIKTOKEN_CACHE_ENV_NAME] = (
@@ -300,10 +310,13 @@ def _run_one(path, runner_budget_scale):
             return 124, stdout, (f"TIMEOUT after {FILE_BUDGET_S}s; pid={process.pid}; "
                                  f"command={command!r}\n{stderr}")
     finally:
+        try:
+            assert_no_home_fleet_registry(scratch_home)
+        finally:
+            shutil.rmtree(scratch_home, ignore_errors=True)
         # The scratch home is per-file and disposable. Without this, every suite run left ~90 dirs behind
         # (some 0.5GB each — the codex/claudecode state tests write a ~110MB json plus its rotated backups);
         # measured 2026-09-14: 7,794 dirs / 29.9GB in $TMPDIR with the disk at 100%.
-        shutil.rmtree(scratch_home, ignore_errors=True)
 
 
 def main(argv=None):
