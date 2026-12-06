@@ -25,7 +25,7 @@ jobs:
         env:
           SPENDGUARD_BENCH_RUNNER_CLASS: ${{ env.PERF_RUNNER_CLASS }}
         run: |
-          python -c "import json,os,pathlib; data=json.loads(pathlib.Path('src/spendguard/ledger_performance_baseline.json').read_text()); raise SystemExit(0 if os.environ['SPENDGUARD_BENCH_RUNNER_CLASS'] in data['runner_classes'] else 1)" || spendguard bench --record
+          python -c "import json,os,pathlib; data=json.loads(pathlib.Path('src/spendguard/analyze/assurance/ledger_performance_baseline.json').read_text()); raise SystemExit(0 if os.environ['SPENDGUARD_BENCH_RUNNER_CLASS'] in data['runner_classes'] else 1)" || spendguard bench --record
       - name: Fail on a relative performance regression
         env:
           SPENDGUARD_BENCH_RUNNER_CLASS: ${{ env.PERF_RUNNER_CLASS }}
