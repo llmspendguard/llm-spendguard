@@ -141,7 +141,7 @@ def test_distribution_dev_venv_inside_checkout_worktree_is_dev(tmp_path):
         f"{distribution.DISTRIBUTION_GITDIR_PREFIX} {worktree_git_directory}")
     venv = worktree / "venv" / "bin" / "python"
     assert distribution.distribution_dev_venv_status(
-        editable_fixture_install(checkout), wheel_fixture_target(checkout), venv) == (True, None)
+        editable_fixture_install(checkout), wheel_fixture_target(checkout), venv) == ("development_checkout", None)
 
 
 def test_distribution_editable_consumer_outside_working_tree_is_not_dev(tmp_path):
