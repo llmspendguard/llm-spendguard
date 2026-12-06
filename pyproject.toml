@@ -63,7 +63,7 @@ spendguard = ["store/reference_data/model_catalog.json", "store/reference_data/c
 	  "architectural_fitness_baseline.json",
 	  "import_behavior_snapshot.json",
 	  "domain_context_registry.json",
-              "ledger_performance_baseline.json",
+              "analyze/assurance/ledger_performance_baseline.json",
               "capability_cli_manual_schema_data.json", "capability_cli_grammar_data.json",
   "platform/distribution_build_wheels/*.whl"]
 
