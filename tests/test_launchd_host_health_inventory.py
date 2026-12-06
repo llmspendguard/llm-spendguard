@@ -3,6 +3,7 @@ import os
 import pathlib
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -63,9 +64,16 @@ def exercise_launchd_host_health_inventory():
                     "StartInterval": FIXTURE_INTERVAL_SECONDS}
         plist = agents / f"{label}.plist"
         plist.write_bytes(plistlib.dumps(document))
-        environment = {"PATH": str(root), "FIXTURE_EXIT": "0", "FIXTURE_SLEEP": "0"}
+        environment = {"PATH": str(root), "FIXTURE_EXIT": "0", "FIXTURE_SLEEP": "0",
+                       host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: str(root)}
         now = time.time()
-        with mock.patch.dict(os.environ, environment):
+        def run_fixture_scheduler(program, *arguments, **kwargs):
+            assert program == "launchctl" and arguments[0] == "print"
+            return subprocess.run([str(binary), *arguments], **kwargs)
+
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(host_scheduler_boundary, "run_host_scheduler_command",
+                                  side_effect=run_fixture_scheduler):
             def inspect_fixture():
                 report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                              timeout=FIXTURE_TIMEOUT_SECONDS)
