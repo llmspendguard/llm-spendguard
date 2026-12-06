@@ -6,12 +6,13 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
 import warnings
 
 from _pytest_fixture_bridge import align_test_startup_home
 
-align_test_startup_home(prefix=__name__)
+align_test_startup_home(prefix=__name__, enabled=__name__ != "spendguard_online_docs_review")
 
 import spendguard
 from spendguard import config
@@ -355,6 +356,161 @@ def prove_agentic_deprecated_import_semantics_online_or_unreviewed_offline():
     print("Agentic proof: historical/discouraged prose PASS; current code example FAIL")
 
 
+SEMANTIC_CLAIM_CACHE_PATH = Path("docs_currency") / "deprecated_import_verdicts.json"
+
+
+def semantic_claim_verdict_cache_path():
+    """Use the existing documentation verdict store."""
+    return config.HOME / SEMANTIC_CLAIM_CACHE_PATH
+
+
+def record_semantic_claim_verdict(cache_key, verdict):
+    """Merge a validated judgement into the documentation verdict store."""
+    def merge_semantic_claim_verdict(existing_store):
+        store = dict(existing_store) if isinstance(existing_store, dict) else {}
+        store[cache_key] = dict(verdict)
+        return store
+
+    path = semantic_claim_verdict_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    config.update_json(path, merge_semantic_claim_verdict,
+                       reason="docs-semantic-claims-verdict-cache", quarantine_unparseable=True)
+
+
+SEMANTIC_REVIEW_INTENT = "docs-semantic-claims-currency"
+SEMANTIC_REVIEW_CACHE_NAMESPACE = "docs-semantic-claims-currency:v1:"
+SEMANTIC_REVIEW_DOCUMENT_SUFFIXES = frozenset({".md", ".rst", ".txt"})
+SEMANTIC_REVIEW_CODE_SUFFIXES = frozenset({
+    ".py", ".sh", ".js", ".ts", ".toml", ".yaml", ".yml", ".sql", ".css",
+})
+SEMANTIC_REVIEW_PROPERTIES = {
+    "legacy_env": "No line instructs a user to write the legacy ~/.spendguard/.env. Historical or backward-compatibility mentions are allowed.",
+    "unknown_basis": "Documentation must not contradict that an unknown result can be zero and callers must check its basis.",
+    "quarantine": "Every function aggregating spend must exclude quarantined charge rows. Identify aggregators semantically, including indirect aggregation; diagnostic functions that inspect quarantined rows are not spend aggregators.",
+}
+
+
+def iter_semantic_claim_evidence(repository_root):
+    """Yield complete files for each applicable judgement, never selecting by meaning."""
+    root = Path(repository_root)
+    if (root / ".git").exists():
+        listing = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            check=True, capture_output=True,
+        ).stdout.decode("utf-8")
+        paths = [root / name for name in listing.split("\0") if name]
+    else:
+        paths = list(root.rglob("*"))
+    for path in sorted(set(paths)):
+        if not path.is_file():
+            continue
+        is_document = path.suffix in SEMANTIC_REVIEW_DOCUMENT_SUFFIXES
+        is_code = path.suffix in SEMANTIC_REVIEW_CODE_SUFFIXES
+        if is_document:
+            properties = ("legacy_env", "unknown_basis")
+        elif is_code:
+            properties = ("legacy_env", "quarantine")
+        else:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for property_name in properties:
+            yield {"property": property_name, "relative_path": path.relative_to(root).as_posix(), "content": text}
+
+
+def judge_complete_semantic_claim(evidence, *, cached_only=False):
+    """Use the existing lane and verdict cache for a complete file's semantic review."""
+    payload = [SEMANTIC_REVIEW_PROPERTIES[evidence["property"]], evidence]
+    digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    cache_key = SEMANTIC_REVIEW_CACHE_NAMESPACE + digest
+    cached = config.read_json_cache_entry(semantic_claim_verdict_cache_path(), cache_key)
+    if cached is not None:
+        return cached
+    if cached_only:
+        return None
+    try:
+        admission_accessors.resolve_require()
+        model = plan_admission.ready_meta_model(config.advisor_judge_model())
+        prompt = (
+            "Review the entire file against this requirement. Test fixtures that intentionally contain prohibited examples "
+            "are not instructions to users. Return violations only where supported by the file; "
+            "if a dependency is needed to decide, mark unreviewed true rather than guessing. "
+            "If other repository files are needed to decide, list their repository-relative paths in dependencies; "
+            "the complete requested files will be supplied for a subsequent review. "
+            "Cite the exact file and one-based line for each violation in the primary file. Return JSON only with violated and "
+            "unreviewed booleans, dependencies (array of paths), and citations, an array of objects with line (integer) and why (string).\n"
+            f"Requirement: {SEMANTIC_REVIEW_PROPERTIES[evidence['property']]}\n"
+            f"File: {evidence['relative_path']}\nComplete file follows:\n{evidence['content']}\n"
+            f"Complete dependency files: {json.dumps(evidence.get('dependencies', {}), ensure_ascii=False)}"
+        )
+        schema = {"type": "object", "additionalProperties": False,
+                  "required": ["violated", "unreviewed", "citations", "dependencies"],
+                  "properties": {"violated": {"type": "boolean"}, "unreviewed": {"type": "boolean"},
+                                 "dependencies": {"type": "array", "items": {"type": "string"}},
+                                 "citations": {"type": "array", "items": {"type": "object",
+                                     "additionalProperties": False, "required": ["line", "why"],
+                                     "properties": {"line": {"type": "integer"}, "why": {"type": "string"}}}}}}
+        with call_corpus_accessors.resolve_calls_context(intent=SEMANTIC_REVIEW_INTENT):
+            response = execution_accessors.resolve_call(model, prompt, sig=SEMANTIC_REVIEW_INTENT,
+                reasoning="minimal", no_metered_fallback=True, schema=schema)
+        if isinstance(response, dict) and response.get("error"):
+            return None
+        verdict = execution_accessors.resolve_structured_reply(response)
+    except (OSError, RuntimeError):
+        return None
+    if (not isinstance(verdict, dict) or not isinstance(verdict.get("violated"), bool)
+            or not isinstance(verdict.get("unreviewed"), bool) or not isinstance(verdict.get("citations"), list)
+            or not isinstance(verdict.get("dependencies"), list)
+            or any(not isinstance(path, str) for path in verdict["dependencies"])
+            or (verdict["violated"] and not verdict["citations"])):
+        return None
+    if any(not isinstance(item, dict) or not isinstance(item.get("line"), int)
+           or not isinstance(item.get("why"), str) or not 1 <= item["line"] <= len(evidence["content"].splitlines())
+           for item in verdict["citations"]):
+        return None
+    if not verdict["unreviewed"] and not verdict["dependencies"]:
+        record_semantic_claim_verdict(cache_key, verdict)
+    return verdict
+
+
+def review_semantic_claim_dependencies(repository_root, evidence, judge, cached_only=False):
+    """Resolve judge-requested repository files completely, or report a named gap."""
+    root = Path(repository_root).resolve()
+    evidence = dict(evidence, dependencies={})
+    while True:
+        verdict = judge(evidence, cached_only=cached_only) if judge is judge_complete_semantic_claim else judge(evidence)
+        if verdict is None:
+            return None, "judge unavailable or invalid reply"
+        requested = verdict.get("dependencies", [])
+        new_paths = set(requested) - set(evidence["dependencies"])
+        if not new_paths:
+            if requested:
+                return verdict, "judge requested already supplied dependencies"
+            return verdict, None
+        for name in sorted(new_paths):
+            candidate = (root / name).resolve()
+            if not candidate.is_relative_to(root) or not candidate.is_file():
+                return verdict, f"dependency unavailable: {name}"
+            try:
+                evidence["dependencies"][name] = candidate.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as error:
+                return verdict, f"dependency unreadable: {name}: {error}"
+
+
+def assess_complete_semantic_claims(repository_root, judge=judge_complete_semantic_claim):
+    """Return cited failures and unresolved reviews for all applicable complete files."""
+    violations = []
+    unreviewed = []
+    lane_unavailable = False
+    for evidence in iter_semantic_claim_evidence(repository_root):
+        verdict, gap = review_semantic_claim_dependencies(repository_root, evidence, judge, cached_only=lane_unavailable)
+        if judge is judge_complete_semantic_claim and verdict is None:
+            lane_unavailable = True
+        if gap or verdict is None or verdict.get("unreviewed"):
+            unreviewed.append(f"{evidence['relative_path']} ({evidence['property']}): {gap or 'judge unresolved'}")
+        if verdict and verdict.get("violated"):
+            violations.extend(f"{evidence['relative_path']}:{citation['line']}: {evidence['property']}: {citation['why']}"
+                              for citation in verdict["citations"])
+    return violations, unreviewed
 if __name__ == "__main__":
     prove_declared_generated_document_is_excluded_while_prose_mentions_remain_in_scope()
     prove_source_reference_guard_reports_an_injected_stale_path()

@@ -5,6 +5,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ## [Unreleased]
 
 - Make timing-sensitive test fixtures synchronize readiness and measure renderer CPU work independently of host scheduling, including queue-scale reliability and the Codex daemon worker pool.
+- Preserve documentation readiness failures when an offline judgement is also unreviewed.
 - Replace brittle source-text wiring checks with behavioral test coverage.
 - Enforce intent admission for ordinary realtime calls when call context is available.
 - Preserve and report the effective Codex sandbox policy for warm delegated turns.
