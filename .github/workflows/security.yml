@@ -47,12 +47,12 @@ jobs:
       # reads: the tool claimed it VERIFIED a function name against Lob's API, so "verified" is not proof of a
       # live credential. Re-enable this detector the day we actually integrate Lob.
       - name: TruffleHog (verified secrets only)
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.99.8 — 3rd-party action, SHA-pinned
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1 — 3rd-party action, SHA-pinned
         with:
           path: ./
           base: ""
           head: HEAD
-          version: 3.99.8                      # pin the SCANNER too, not just the wrapper (matches the SHA's v3.99.8 tag)
+          version: 3.100.1                     # pin the SCANNER too, not just the wrapper (matches the SHA's v3.100.1 tag)
           extra_args: --only-verified --exclude-detectors=lob
 
   dep-audit:

@@ -5,11 +5,13 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ## [Unreleased]
 
 - Preserve foundation layer checks with import-linter 2.17 by listing each application package only once.
+- Restore ledger benchmark baseline lookup in source checkouts and installed wheels.
 - Detect test-attributable fleet registry writes outside isolated state homes.
 
 - Converge audited interpreters by structural identity, build wheels from the promoted commit, and preserve complete attestation reporting across transient failures.
 - Restore `python -m` execution for legacy module aliases and use the current CLI module in lane drainer launchd declarations.
 - Add a usage-shaped measurement bank for retained request contracts, with priced estimates and guarded replay.
+- Fix the nightly perf workflow's `actions/setup-python` pin: a two-character typo in the SHA (since #266) made the action unresolvable and failed every nightly run. Correct the trufflehog and pypi-publish pin comments to the tags their SHAs actually are.
 
 - `python -m spendguard` read-only commands (`fleet`, `doctor`, `distribute --check/--dry-run`) no longer install the gate or register the interpreter: runpy launches are now recognised as CLI launches, and those commands wire domain accessor resolvers without gate installation.
 
