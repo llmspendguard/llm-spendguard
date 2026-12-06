@@ -59,7 +59,7 @@ def verify_distribution_apply_spares_development_checkout():
             apply_fixture_command(*command, source, env=environment)
         wheelhouse = root / 'wheels'
         wheelhouse.mkdir()
-        apply_fixture_command(sys.executable, '-m', 'pip', 'wheel', '--no-index', '--no-deps',
+        apply_fixture_command(dev_venv / 'bin' / 'python', '-m', 'pip', 'wheel', '--no-index', '--no-deps',
                               '--no-build-isolation', '--wheel-dir', wheelhouse, deployed, env=environment)
         wheel = next(wheelhouse.glob('*.whl'))
         site = next((dev_venv / 'lib').glob('python*/site-packages'))
