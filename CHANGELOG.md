@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve foundation layer checks with import-linter 2.17 by listing each application package only once.
+
 - Converge audited interpreters by structural identity, build wheels from the promoted commit, and preserve complete attestation reporting across transient failures.
 - Restore `python -m` execution for legacy module aliases and use the current CLI module in lane drainer launchd declarations.
 - Add a usage-shaped measurement bank for retained request contracts, with priced estimates and guarded replay.
