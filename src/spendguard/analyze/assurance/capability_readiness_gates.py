@@ -17,6 +17,7 @@ READINESS_HASH_CHUNK_BYTES = 1024 * 1024
 READINESS_REQUIRED_ENVIRONMENTS = 1
 READINESS_SCRIPT_HARNESS_PATH = Path("scripts") / "test" / "chunked_suite.py"
 WHEEL_CONFORMANCE_OFFLINE_SKIP_MARKER = "[SKIP] unbuildable offline — run in CI"
+DOCS_SEMANTIC_REVIEW_SCRIPT = Path("tests") / "test_docs_reference_live_source_paths.py"
 DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER = "[UNREVIEWED] docs deprecated-import candidates require a reachable lane"
 
 
@@ -148,10 +149,23 @@ def assess_wheel_source_conformance_readiness(*, context, scripts):
 def assess_document_currency_readiness(*, context, scripts):
     """Keep mechanical docs checks mandatory while preserving offline agentic uncertainty."""
     result = run_capability_script_readiness_gate(context=context, scripts=scripts)
-    if any(DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER in item for item in result.evidence):
-        return CapabilityReadinessEvidence(
-            "UNREVIEWED", "Deprecated-import meaning needs a reachable lane; mechanical checks passed", result.evidence
-        )
+    test_directory = str(context["repo_root"] / "tests")
+    sys.path.insert(0, test_directory)
+    try:
+        review_script = runpy.run_path(str(context["repo_root"] / DOCS_SEMANTIC_REVIEW_SCRIPT), run_name="spendguard_online_docs_review")
+        violations, unreviewed = review_script["assess_complete_semantic_claims"](context["repo_root"])
+        import_violations, import_unreviewed = review_script["assess_document_deprecated_import_references"](
+            context["repo_root"])
+        violations.extend(import_violations)
+        unreviewed.extend(f"{item['relative_path']}:{item['line_number']}: deprecated import"
+                          for item in import_unreviewed)
+    finally:
+        sys.path.remove(test_directory)
+    semantic_evidence = result.evidence + tuple(violations) + tuple(unreviewed)
+    if result.status == "FAIL" or violations:
+        return CapabilityReadinessEvidence("FAIL", "Documentation readiness failed", semantic_evidence)
+    if unreviewed:
+        return CapabilityReadinessEvidence("UNREVIEWED", "Semantic claims require a reachable lane", semantic_evidence)
     return result
 
 
