@@ -124,6 +124,7 @@
         "load_state",
         "machine_id",
         "managed_ledger_read_connection",
+        "matching_intent_family_caps",
         "meta_cap",
         "month_start_utc",
         "monthly_cap",
