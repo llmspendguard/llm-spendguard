@@ -259,3 +259,18 @@ QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
 
 # Shared budget for individual Git identity probes.
 GIT_PROBE_TIMEOUT_SECONDS = 3
+
+
+def matching_intent_family_caps(intent):
+    """Configured :* families covering this intent, including family-specific env overrides."""
+    import os
+    from spendguard.store.configuration import config_store
+    caps = config_store._cfg_get("caps", "intent_caps", {}) or {}
+    result = {}
+    for key, value in caps.items():
+        if isinstance(key, str) and key.endswith(":*") and intent.startswith(key[:-1]):
+            env_key = "GATE_INTENT_CAP_" + "".join(c if c.isalnum() else "_" for c in key).upper()
+            result[key] = float(os.getenv(env_key, value))
+    return result
+
+

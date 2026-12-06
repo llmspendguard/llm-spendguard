@@ -962,12 +962,13 @@ from spendguard.manage.admission.admission_accessors import resolve_budget_proje
 
 
 @budget_projection_snapshot
-def intent_spend(intent, window_s=86400):
+def intent_spend(intent, window_s=86400, family=False):
     """The ACTUAL metered $ recorded for `intent` in the last `window_s` seconds — what guardrail D's per-intent
     running cap (enforced at the call door, gate._rt_precheck_usd) sums to decide whether the next call would cross the
     ceiling. Rolling window; ts is ISO-8601 UTC so a lexical `>=` is chronological. Returns 0.0 on empty;
     errors and incomplete settlements refuse rather than disable the cap. This is the path-independent twin of
     bulk_delegate's in-fan budget_usd: every metered call reaches the door, however it was issued."""
+
     if not intent:
         return 0.0
     import datetime
@@ -975,28 +976,16 @@ def intent_spend(intent, window_s=86400):
            - datetime.timedelta(seconds=max(1, int(window_s)))).isoformat(timespec="seconds")
     try:
         from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
+        from spendguard.store.call_corpus.call_corpus_accessors import check_family_intent_settlements, query_intent_spend_total
         from spendguard.store.spend_search.ledger_read_accessors import resolve__prefer_nano_else_legacy_column as _prefer_nano_else_legacy_column, resolve__read_incomplete_settlement_totals as _read_incomplete_settlement_totals
         import spendguard.manage.admission.admission_accessors as budget
         connection = budget.resolve__ledger()._conn
         available_columns = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
-        incomplete = _read_incomplete_settlement_totals(
-            connection, since=cut, intent=intent)
-        if incomplete["n"]:
-            raise LedgerSettlementIncomplete(
-                incomplete["n"], incomplete["input_cost_floor"])
-        legacy_cost_column, nano_cost_column = next(iter(CALL_OBSERVATION_NANO_COLUMNS.items()))
-        selected_cost_column = _prefer_nano_else_legacy_column(
-            available_columns, nano_cost_column, legacy_cost_column)
-        if selected_cost_column is None:
-            raise RuntimeError("Calls ledger has no cost column")
-        if selected_cost_column == nano_cost_column:
-            cost_expression = (
-                f"COALESCE({nano_cost_column}, ROUND({legacy_cost_column} * {NANO_USD_PER_USD}))")
-            total_expression = f"COALESCE(SUM({cost_expression}),0)/{NANO_USD_PER_USD}.0"
-        else:
-            total_expression = f"COALESCE(SUM({legacy_cost_column}),0)"
-        total = connection.execute(
-            f"SELECT {total_expression} FROM calls WHERE intent=? AND ts>=?", (intent, cut)).fetchone()[0]
+        check_family_intent_settlements(
+            connection, cut, intent, family, _read_incomplete_settlement_totals, LedgerSettlementIncomplete)
+        total = query_intent_spend_total(
+            connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column,
+            CALL_OBSERVATION_NANO_COLUMNS, NANO_USD_PER_USD)
         return float(total)
     except LedgerSettlementIncomplete:
         raise

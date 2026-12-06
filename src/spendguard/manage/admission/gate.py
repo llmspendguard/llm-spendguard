@@ -620,6 +620,8 @@ def _budget_check(cost, model, provider, kind):
             budget.require_complete_metered_settlements()
             return
         ex = budget.exceeded(cost, kind="llm")  # daily/monthly cap and process-cap coverage share this door
+    except SpendGateRefused:
+        raise
     except LedgerSettlementIncomplete as partial_settlement:
         raise SpendGateRefused(str(partial_settlement)) from partial_settlement
     except Exception as budget_read_error:
@@ -964,21 +966,45 @@ def _intent_door_gate(intent, est, provider, model):
     except Exception:
         pass                                              # detection is telemetry — never break a call
     from ... import config
+    families = config.matching_intent_family_caps(intent) if intent else {}
     cap = config.intent_cap(intent)
-    if cap is None or _allow():
+    if (cap is None and not families) or _allow():
         return
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     from .budget import require_finite_budget_value
     try:
         from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-        spent = _call_corpus_accessors.resolve_calls_intent_spend(intent, config.intent_cap_window_s())
-        require_finite_budget_value((spent, est, cap, spent + est))
+        spent = _call_corpus_accessors.resolve_calls_intent_spend(intent, config.intent_cap_window_s()) if cap is not None else 0
+        require_finite_budget_value((spent, est, spent + est))
+        if cap is not None:
+            require_finite_budget_value((cap,))
+        for family, family_cap in families.items():
+            family_spent = _call_corpus_accessors.resolve_calls_intent_spend(
+                family[:-1], config.intent_cap_window_s(), family=True)
+            require_finite_budget_value((family_spent, family_cap, family_spent + est))
+            if family_spent + est > family_cap:
+                import json
+                import shlex
+                current = dict(config._cfg_get("caps", "intent_caps", {}) or {})
+                current[family] = family_spent + est
+                command = "spendguard config set caps.intent_caps " + shlex.quote(json.dumps(current))
+                with _intent_lock:
+                    _intent_cap_refusals[family] = _intent_cap_refusals.get(family, 0) + 1
+                _log({"kind": "intent_cap", "intent": intent, "family": family, "provider": provider,
+                       "model": model, "cost": est, "window_spend": family_spent, "cap": family_cap,
+                       "decision": "refused_intent_cap"})
+                raise SpendGateRefused(
+                    f"intent family {family!r}: window spend ${family_spent:.6f} + next ${est:.6f} "
+                    f"exceeds cap ${family_cap:.6f} in {config.intent_cap_window_s()}s. "
+                    f"Raise the family value in: {command}")
+    except SpendGateRefused:
+        raise
     except LedgerSettlementIncomplete as partial_settlement:
         raise SpendGateRefused(str(partial_settlement)) from partial_settlement
     except Exception as intent_read_error:
         raise SpendGateRefused(f"Intent budget ledger read failed: {intent_read_error}") from intent_read_error
     authorization_note = ""
-    exceeded = spent + est > float(cap)
+    exceeded = cap is not None and spent + est > float(cap)
     for effective, authorized, phase_intents in config.scoped_intent_authorizations(intent):
         try:
             cumulative = sum(_call_corpus_accessors.resolve_calls_intent_spend(label, config.intent_cap_window_s()) for label in phase_intents)
@@ -995,7 +1021,7 @@ def _intent_door_gate(intent, est, provider, model):
     if exceeded:
         with _intent_lock:
             _intent_cap_refusals[intent] = _intent_cap_refusals.get(intent, 0) + 1
-        _emit({"kind": "intent_cap", "intent": intent, "provider": provider, "model": model, "cost": est,
+        _log({"kind": "intent_cap", "intent": intent, "provider": provider, "model": model, "cost": est,
                "decision": "refused_intent_cap"})
         raise SpendGateRefused(
             f"per-intent running cap for {intent!r}: spent ${spent:.2f} + next ~${est:.2f} would exceed "

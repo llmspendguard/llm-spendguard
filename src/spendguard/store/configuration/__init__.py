@@ -45,6 +45,7 @@ install_domain_context_surface(globals(), {
     "grok_lane_concurrency": "spendguard.store.configuration.config:grok_lane_concurrency",
     "identity_path": "spendguard.store.configuration.config:identity_path",
     "intent_cap": "spendguard.store.configuration.config:intent_cap",
+    "matching_intent_family_caps": "spendguard.store.configuration.config:matching_intent_family_caps",
     "intent_cap_window_s": "spendguard.store.configuration.config:intent_cap_window_s",
     "is_coverage_data_file_path": "spendguard.store.configuration.config:is_coverage_data_file_path",
     "is_email": "spendguard.store.configuration.config:is_email",

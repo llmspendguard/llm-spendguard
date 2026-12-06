@@ -107,3 +107,4 @@ class LedgerSQLReadRequest:
     time_budget: float = field(default_factory=_default_ledger_read_time_budget)
     discard_overflow_probe: bool = False
     required_tables: tuple[str, ...] = ()
+
