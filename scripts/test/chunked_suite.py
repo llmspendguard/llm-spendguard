@@ -147,7 +147,14 @@ def _chunked_timed_file(path, runner_budget_scale):
     started = time.perf_counter()
     result = _run_one(path, runner_budget_scale)
     return result, time.perf_counter() - started
-TIMEOUT_ABORT_GRACE_S = 5
+TIMEOUT_DUMP_GRACE_S = 5
+TIMEOUT_DUMP_SIGNAL = signal.SIGUSR1
+TIMEOUT_CHILD_BOOTSTRAP = (
+    "import faulthandler, os, runpy, signal, sys; "
+    "faulthandler.register(getattr(signal, sys.argv.pop(1)), all_threads=True); "
+    "script = sys.argv.pop(1); sys.argv[0] = script; "
+    "sys.path[0] = os.path.dirname(script); runpy.run_path(script, run_name='__main__')"
+)
 TIMEOUT_KILL_GRACE_S = 5
 FILE_BUDGET_S = 600                      # per-file timeout — MIRROR tests/test_runner.py's `timeout=600` (they must stay
 #                                          in step). 120 here silently diverged and false-failed `spendguard deploy` when a
@@ -278,7 +285,8 @@ def _run_one(path, runner_budget_scale):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
-        command = [sys.executable, "-X", "faulthandler", real]
+        command = [sys.executable, "-X", "faulthandler", "-c", TIMEOUT_CHILD_BOOTSTRAP,
+                   TIMEOUT_DUMP_SIGNAL.name, real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
@@ -286,27 +294,28 @@ def _run_one(path, runner_budget_scale):
             return process.returncode, stdout, stderr
         except subprocess.TimeoutExpired:
             try:
-                process.send_signal(signal.SIGABRT)
+                process.send_signal(TIMEOUT_DUMP_SIGNAL)
             except ProcessLookupError:
                 pass  # The child exited between the timeout and the signal.
             try:
-                stdout, stderr = process.communicate(timeout=TIMEOUT_ABORT_GRACE_S)
+                process.communicate(timeout=TIMEOUT_DUMP_GRACE_S)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
-                    stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_S)
-                except subprocess.TimeoutExpired as held:
-                    stdout = held.output or b""
-                    stderr = held.stderr or b""
-                    stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
-                    stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
-                    for pipe in (process.stdout, process.stderr):
-                        if pipe:
-                            pipe.close()
-                    stderr += "\npipe held by descendant"
+                pass  # Give the handler time to write before killing the whole group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_S)
+            except subprocess.TimeoutExpired as held:
+                stdout = held.output or b""
+                stderr = held.stderr or b""
+                stdout = stdout.decode(errors="replace") if isinstance(stdout, bytes) else stdout
+                stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
+                for pipe in (process.stdout, process.stderr):
+                    if pipe:
+                        pipe.close()
+                stderr += "\npipe held by descendant"
             return 124, stdout, (f"TIMEOUT after {FILE_BUDGET_S}s; pid={process.pid}; "
                                  f"command={command!r}\n{stderr}")
     finally:
