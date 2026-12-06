@@ -676,6 +676,13 @@ def test_cycle_magnitude_gate_fails_when_independent_ceiling_grows(
     assert expected_violation in str(red.evidence), red
 
 
+def test_real_package_complexity_stays_within_recorded_ratchet():
+    """Exercise the same real-source complexity gate used by readiness."""
+    repository = Path(__file__).resolve().parents[1]
+    result = run_architectural_fitness_gate(context={"repo_root": repository}, invariant="complexity")
+    assert result.status == "PASS", result
+
+
 def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     """A surgical reviewed refresh preserves other ratchets and remains active."""
     repository = Path(__file__).resolve().parents[1]
@@ -918,6 +925,8 @@ if __name__ == "__main__":
                 Path(architectural_growth_directory), *architectural_growth_case,
             )
     print("cycle magnitude: LARGER SCC RED / MORE CYCLIC EDGES RED")
+    test_real_package_complexity_stays_within_recorded_ratchet()
+    print("complexity selfcheck parity: REAL PACKAGE WITHIN RECORDED RATCHET")
     test_undeclared_architectural_minor_is_unreviewed()
     print("complexity minors: UNDECLARED UNREVIEWED / REGENERATION REJECTED / BASELINE DECLARED")
     with tempfile.TemporaryDirectory() as architectural_regeneration_directory:

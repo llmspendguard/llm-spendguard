@@ -62,3 +62,67 @@ assert not background_admission_worker.is_alive(), "background admission worker 
 assert not background_worker_errors, background_worker_errors
 assert not background_prompt_calls, background_prompt_calls
 print("1 passed: background delegate admission refuses without reading interactive process stdin")
+
+# A TTY alone must not let a daemon hold the interpreter's stdin lock at exit.
+daemon_prompt_entered = threading.Event()
+daemon_prompt_release = threading.Event()
+daemon_admission_finished = threading.Event()
+daemon_admission_outcomes = []
+
+
+def wait_in_daemon_prompt(*args, **kwargs):
+    daemon_prompt_entered.set()
+    daemon_prompt_release.wait(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    return "yes"
+
+
+def exercise_daemon_tty_admission():
+    try:
+        gate._decide({"provider": "test-provider", "model": "test-model", "requests": 1,
+                      "in_tok": 1, "out_tok": 1, "out_basis": "measured", "cost": 1.0})
+        daemon_admission_outcomes.append("allowed")
+    except gate.SpendGateRefused:
+        daemon_admission_outcomes.append("refused_noninteractive")
+    finally:
+        daemon_admission_finished.set()
+
+
+with patch.object(sys, "stdin", InteractiveProcessStdin()), \
+        patch.object(builtins, "input", wait_in_daemon_prompt), \
+        patch.object(gate, "_cap", return_value=0.0), \
+        patch.object(gate, "_allow", return_value=False), \
+        patch.object(gate, "_refuse_metered_active", return_value=False), \
+        patch.object(gate, "_calibrate_est", return_value=None), \
+        patch.object(gate, "_log"), \
+        patch.object(gate, "_submit_receipt"), \
+        patch.object(guard, "record_saving"):
+    daemon_admission_worker = threading.Thread(target=exercise_daemon_tty_admission, daemon=True)
+    daemon_admission_worker.start()
+    daemon_admission_finished.wait(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    daemon_prompt_release.set()
+    daemon_admission_worker.join(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    assert not daemon_prompt_entered.is_set(), "daemon entered interactive input"
+    assert daemon_admission_outcomes == ["refused_noninteractive"], daemon_admission_outcomes
+    with patch.object(builtins, "input", return_value="yes") as main_prompt:
+        gate._decide({"provider": "test-provider", "model": "test-model", "requests": 1,
+                      "in_tok": 1, "out_tok": 1, "out_basis": "measured", "cost": 1.0})
+        assert main_prompt.call_count == 1
+print("2 passed: daemon TTY refuses and main-thread TTY prompts")
+
+from spendguard.platform import setup as platform_setup  # noqa: E402
+
+setup_daemon_results = []
+
+
+def exercise_daemon_setup_prompts():
+    setup_daemon_results.append(platform_setup._prompt_yn("test", default=True, eof=False))
+    setup_daemon_results.append(platform_setup._chat_caps())
+
+
+with patch.object(builtins, "input", side_effect=AssertionError("daemon read stdin")):
+    setup_daemon_worker = threading.Thread(target=exercise_daemon_setup_prompts, daemon=True)
+    setup_daemon_worker.start()
+    setup_daemon_worker.join(BACKGROUND_ADMISSION_JOIN_TIMEOUT_SECONDS)
+    assert not setup_daemon_worker.is_alive()
+    assert setup_daemon_results == [False, None], setup_daemon_results
+print("3 passed: daemon setup uses EOF defaults")
