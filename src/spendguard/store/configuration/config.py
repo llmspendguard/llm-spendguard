@@ -223,6 +223,7 @@ from spendguard.store.configuration.lane_subprocess_env import (
 from spendguard.store.configuration.ledger_connection_accessors import set_ledger_connection_accessors
 from spendguard.store.configuration.provider_keys import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
     KEYS_ENV as KEYS_ENV,
+    _key_profile as _key_profile,
     api_key as api_key,
     dotenv_key_shadow_report as dotenv_key_shadow_report,
     key_fingerprint as key_fingerprint,

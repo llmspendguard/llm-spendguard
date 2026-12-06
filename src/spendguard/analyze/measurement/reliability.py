@@ -817,6 +817,10 @@ def metered_key_ok(provider, since_hours=48):
         return None                                        # a health read must NEVER break a caller (fail to UNKNOWN)
 
 
+from spendguard.platform import platform_accessors as _health_platform_accessors
+launchd_receipt_health = _health_platform_accessors.resolve_launchd_receipt_health
+
+
 def health_alert():
     """A ONE-LINE receipt alert when a lane/provider is down (from the last check), or None. Rides the receipt that
     already prints every turn, so 'which login do I fix' reaches every conversation without a new sweep. $0."""
@@ -835,7 +839,7 @@ def health_alert():
     head = "⚠ spendguard: %d resource(s) %s (%s)" % (
         len(reds), condition,
         ", ".join(r["resource"] for r in reds[:4]) + ("…" if len(reds) > 4 else ""))
-    if tip and tip.get("fix"):
+    if tip:
         head += " — %s: %s" % (tip["resource"], tip["fix"]) + (" [%s]" % tip["command"] if tip.get("command") else "")
     else:
         head += " — run `spendguard reliability --run --remediate` for the fix"

@@ -36,6 +36,11 @@ with tempfile.TemporaryDirectory() as temporary_directory:
         [sys.executable, MODULE_SWITCH, LEGACY_CLI_MODULE, "--help"],
         env=environment, capture_output=True, text=True, check=False,
     )
+    dispatch = subprocess.run(
+        [sys.executable, MODULE_SWITCH, LEGACY_CLI_MODULE, "fleet", "--json"],
+        env=environment, capture_output=True, text=True, check=False,
+    )
+    assert dispatch.returncode == 0, dispatch.stderr
     rendered = subprocess.run([str(LANE_INSTALLER)], env=environment, capture_output=True, text=True)
     assert rendered.returncode == 0, rendered.stderr
     assert not (isolated_home / "Library").exists()

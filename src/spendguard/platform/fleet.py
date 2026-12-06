@@ -18,6 +18,7 @@ never a start-time guess):
 `spendguard deploy` calls restart_stale() after promoting; `spendguard fleet` shows running(); and
 `release.exit_if_stale()` lets any daemon self-exit→respawn. $0, no LLM. Nothing here ever raises onto a call path."""
 import atexit
+import ast
 import os
 import hashlib
 import json
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import closing
 
 from .. import config
@@ -1225,3 +1227,172 @@ _platform_accessors.set_running_consumers_resolver(lambda *args, **kwargs: runni
 _platform_accessors.set_discover_host_spendguard_installations_resolver(
     lambda *args, **kwargs: discover_host_spendguard_installations(*args, **kwargs)
 )
+
+
+LAUNCHD_HEALTH_TIMEOUT_SECONDS = 3
+LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER = 2
+LAUNCHD_HEALTH_DIRECTORY_PARTS = ("Library", "LaunchAgents")
+LAUNCHD_HEALTH_PLIST_SUFFIX = ".plist"
+LAUNCHD_HEALTH_EXIT_FIELD = "last exit code"
+LAUNCHD_HEALTH_EX_CONFIG = 78
+LAUNCHD_HEALTH_SECONDS_PER_HOUR = 60 * 60
+LAUNCHD_HEALTH_SECONDS_PER_DAY = 24 * LAUNCHD_HEALTH_SECONDS_PER_HOUR
+LAUNCHD_HEALTH_BOUNDED_LOG_OPTION = "--bounded-log"
+
+
+def launchd_health_owned_labels():
+    """Collect the package's declared labels, including periodic and sync writers."""
+    from . import launchd_labels as launchd_health_labels, schedule as launchd_health_schedule
+    declared = {value for name, value in vars(launchd_health_labels).items()
+                if name.endswith("_LAUNCHD_LABEL") and isinstance(value, str)}
+    declared.update(job["Label"] for job in periodic_launchd_job_registry())
+    declared.add(launchd_health_schedule.LABEL)
+    return declared
+
+
+def launchd_health_interval(plist):
+    """Resolve intervals with an unambiguous daily calendar cadence."""
+    interval = plist.get("StartInterval")
+    if isinstance(interval, (int, float)) and interval > 0:
+        return float(interval)
+    calendar = plist.get("StartCalendarInterval")
+    if isinstance(calendar, dict) and set(calendar) <= {"Hour", "Minute"}:
+        if "Hour" in calendar:
+            return LAUNCHD_HEALTH_SECONDS_PER_DAY
+        if "Minute" in calendar:
+            return LAUNCHD_HEALTH_SECONDS_PER_HOUR
+    return None
+
+
+def launchd_health_last_exit(label, uid, timeout):
+    """Ask launchd for a job's last exit, retaining failures as explicit gaps."""
+    try:
+        result = subprocess.run(["launchctl", "print", f"gui/{uid}/{label}"],
+                                capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"launchctl unavailable: {error}"
+    if result.returncode:
+        return None, f"launchctl print failed: {result.stderr.strip() or result.returncode}"
+    for line in result.stdout.splitlines():
+        key, separator, value = line.strip().partition(" = ")
+        if separator and key == LAUNCHD_HEALTH_EXIT_FIELD:
+            try:
+                return int(value), None
+            except ValueError:
+                return None, f"unrecognized last exit code: {value}"
+    return None, "last exit code absent from launchctl output"
+
+
+def launchd_health_freshness_evidence(label, plist):
+    """Use bounded log mtime after a zero exit; logs also record failed attempts.
+
+    These logs can also be written by manual invocations, so their timestamp does not
+    independently prove launchd provenance. No other job output is assumed reliable.
+    """
+    if label == LEAK_CACHE_REFRESH_LAUNCHD_LABEL:
+        # Other callers also update the cache, so it does not establish a job success.
+        return None, "cache marker is shared with other callers; job success unproven"
+    bounded_labels = {ORPHAN_REAP_LAUNCHD_LABEL, QUEUE_MANAGE_LAUNCHD_LABEL,
+                      LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL}
+    if label in bounded_labels:
+        arguments = plist.get("ProgramArguments", [])
+        try:
+            index = arguments.index(LAUNCHD_HEALTH_BOUNDED_LOG_OPTION)
+            return pathlib.Path(arguments[index + 1]).stat().st_mtime, None
+        except (ValueError, IndexError, OSError, TypeError) as error:
+            return None, f"bounded log unavailable: {error}"
+    return None, "no reliable success marker recorded"
+
+
+def launchd_health_recorded_skip(label, plist):
+    """Recognize the sync command's structured deliberate skip record, if present."""
+    from . import schedule as launchd_health_schedule
+    if label != launchd_health_schedule.LABEL:
+        return None
+    try:
+        lines = pathlib.Path(plist["StandardOutPath"]).read_text().splitlines()
+        for line in reversed(lines):
+            prefix, separator, payload = line.partition(": ")
+            if separator and prefix == "sync":
+                record = ast.literal_eval(payload)
+                return record.get("skipped") if isinstance(record, dict) else None
+    except (OSError, KeyError, ValueError, SyntaxError, TypeError):
+        return None
+    return None
+
+
+def launchd_health_inspect_job(label, plist, uid, now, timeout):
+    """Inspect one installed plist and report the strongest available evidence."""
+    interval = launchd_health_interval(plist)
+    result = {"label": label, "interval_seconds": interval, "status": "UNKNOWN"}
+    args = plist.get("ProgramArguments")
+    if not isinstance(args, list) or not args or not isinstance(args[0], str):
+        return {**result, "detail": "ProgramArguments[0] unavailable"}
+    if not pathlib.Path(args[0]).exists():
+        return {**result, "status": "RED", "detail": f"executable missing: {args[0]}",
+                "remediation": "repair the executable path and reinstall the launch agent"}
+    exit_code, error = launchd_health_last_exit(label, uid, timeout)
+    result["last_exit_code"] = exit_code
+    if error:
+        return {**result, "detail": error}
+    skip = launchd_health_recorded_skip(label, plist)
+    if skip:
+        result["skip"] = skip
+    if exit_code != 0:
+        decoded = " (EX_CONFIG: configuration error)" if exit_code == LAUNCHD_HEALTH_EX_CONFIG else ""
+        return {**result, "status": "RED", "detail": f"last exit {exit_code}{decoded}",
+                "remediation": "inspect the job output and repair its configuration before restarting it"}
+    success, gap = launchd_health_freshness_evidence(label, plist)
+    result["last_success"] = success
+    if gap or interval is None:
+        return {**result, "detail": gap or "job has no supported periodic schedule"}
+    if now - success > LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER * interval:
+        return {**result, "status": "RED", "detail": "last successful run is stale",
+                "remediation": "inspect the job output and restart the launch agent"}
+    return {**result, "status": "OK", "detail": "last successful run is fresh"}
+
+
+def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEALTH_TIMEOUT_SECONDS):
+    """Inventory installed owned launch agents without modifying the host scheduler."""
+    directory = pathlib.Path(agents_dir) if agents_dir is not None else pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS)
+    uid = os.getuid() if uid is None else uid
+    now = time.time() if now is None else now
+    labels = launchd_health_owned_labels()
+    prefixes = {label.rpartition(".")[0] + "." for label in labels}
+    jobs = []
+    try:
+        if not directory.is_dir():
+            return {"status": "UNKNOWN", "jobs": [], "detail": f"LaunchAgents directory unavailable: {directory}"}
+        paths = sorted(directory.glob(f"*{LAUNCHD_HEALTH_PLIST_SUFFIX}"))
+        for path in paths:
+            filename_owned = path.stem in labels or any(path.stem.startswith(prefix) for prefix in prefixes)
+            try:
+                with path.open("rb") as stream:
+                    plist = plistlib.load(stream)
+                label = plist.get("Label", path.stem)
+                if label not in labels and not any(label.startswith(prefix) for prefix in prefixes):
+                    continue
+                jobs.append(launchd_health_inspect_job(label, plist, uid, now, timeout))
+            except (OSError, ValueError, plistlib.InvalidFileException, TypeError, AttributeError) as error:
+                if filename_owned:
+                    jobs.append({"label": path.stem, "status": "UNKNOWN", "detail": f"plist unavailable: {error}"})
+    except OSError as error:
+        return {"status": "UNKNOWN", "jobs": jobs, "detail": f"inventory unavailable: {error}"}
+    status = "RED" if any(job["status"] == "RED" for job in jobs) else (
+        "UNKNOWN" if any(job["status"] == "UNKNOWN" for job in jobs) else "OK")
+    return {"status": status, "jobs": jobs}
+
+
+def launchd_receipt_health():
+    """Render the job inventory as a compact receipt status."""
+    try:
+        result = launchd_host_health()
+        affected = [job["label"] for job in result["jobs"] if job["status"] != "OK"]
+        suffix = f" — {', '.join(affected)}" if affected else ""
+        return f"launchd {result['status']}{suffix}"
+    except Exception as error:
+        return f"launchd UNKNOWN — check failed ({type(error).__name__})"
+
+
+_platform_accessors.set_launchd_host_health_resolver(launchd_host_health)
+_platform_accessors.set_launchd_receipt_health_resolver(launchd_receipt_health)
