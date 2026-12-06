@@ -35,15 +35,25 @@ STORM_SUBMIT_PROMPTNESS_MULTIPLE = 10
 STORM_SUBMIT_PROMPTNESS_SECONDS = COLLECT_TIMEOUT_S * STORM_SUBMIT_PROMPTNESS_MULTIPLE
 STORM_SUBMIT_RELEASE_MULTIPLE = 3
 STORM_SUBMIT_READINESS_OBSERVATION_S = 2 * _RUNNER_SCALE
+BATCH_RELEASE_TIMEOUT_S = STORM_SUBMIT_PROMPTNESS_SECONDS * STORM_SUBMIT_RELEASE_MULTIPLE
 fails = []
 
 
 class SubmitReadyCoalescer(storm_submit.StormCoalescer):
     """Begin the collection window only after the realtime path has resolved once."""
 
+    def __init__(self, **kwargs):
+        # Preserve the routing horizon, but let the test watchdog govern readiness.
+        # Otherwise a slow callback is rerouted to the deliberately held batch.
+        kwargs["realtime_timeout_for"] = lambda request: BATCH_RELEASE_TIMEOUT_S
+        super().__init__(**kwargs)
+
     def submit_all(self, requests):
         futures = super().submit_all(requests)
-        futures[0].result(timeout=STORM_SUBMIT_PROMPTNESS_SECONDS)
+        first_result_ready = threading.Event()
+        futures[0].add_done_callback(lambda future: first_result_ready.set())
+        if not first_result_ready.wait(STORM_SUBMIT_PROMPTNESS_SECONDS):
+            raise TimeoutError("first result did not finish before test watchdog")
         return futures
 
 
@@ -98,7 +108,6 @@ fp = H.FakeProvider(cap=1000, window_s=1.0).install()      # realtime wall (gene
 gate = threading.Event()
 
 
-BATCH_RELEASE_TIMEOUT_S = STORM_SUBMIT_PROMPTNESS_SECONDS * STORM_SUBMIT_RELEASE_MULTIPLE
 _hang_batch = partial(delayed_batch_results, event=gate, timeout=BATCH_RELEASE_TIMEOUT_S,
                       response_for=lambda prompt: {"text": "late %s" % H._extract_canary(prompt), "status_code": 200})
 
