@@ -122,7 +122,7 @@ def _run(**kw):
 
 
 # ── no_substitution=True STILL falls back to the SAME-model metered API when the lane misses ──
-r = _run(no_substitution=True, no_metered_fallback=False)
+r = _run(no_substitution=True, no_metered_fallback=False, allow_metered_fallback=True)
 record_script_check(fails, "pinned (no_substitution=True): a lane miss falls back to the metered API", r.get("executor") == "api" and r.get("error") is None)
 record_script_check(fails, "...and the metered call actually happened for the SAME model", _metered_calls == ["deepseek-v4-flash"])
 record_script_check(fails, "...and the model was NOT swapped (no different-model substitution)", r.get("model") == "deepseek-v4-flash" and "substituted_from" not in r)
@@ -154,7 +154,7 @@ record_script_check(fails, "...and the miss raises the deliberate refusal", empt
 
 # ── no_substitution=False DOES consult the different-model failover (the other half of the separation) ──
 adapters._lane_for = lambda prov: ("deadlane", _DeadLane())    # a failing lane → the reactive different-model path
-r = _run(no_substitution=False, no_metered_fallback=False)
+r = _run(no_substitution=False, no_metered_fallback=False, allow_metered_fallback=True)
 record_script_check(fails, "unpinned (no_substitution=False): measured-quality substitutes are consulted before metered",
    len(_substitute_queries) == 2)  # initial shed and fresh availability check immediately before paid admission
 record_script_check(fails, "...and with no confirmed substitute it STILL reaches the same-model metered API", _metered_calls == ["deepseek-v4-flash"] and r.get("executor") == "api")

@@ -343,6 +343,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors  # per-attempt ledger linkage (root_call/attempt in context)
     _root_id = os.urandom(8).hex()                        # ROOT ledger id for THIS logical call — every try links to it
     try:
+        _refuse_shed_vendor_fallback(_shed_metered, vendor, model)
         for attempt in range(1, max(1, int(attempts)) + 1):
             remaining = deadline_s - (time.time() - started)
             if remaining <= 0:
@@ -1113,7 +1114,6 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
         return want, ("reasoning-floor" if reason_floor and want == reason_floor else "lane-floor")
     return None, "unknown"
 
-
 def _fan_budget_tracker(budget_usd, n_vendors):
     """A CUMULATIVE-spend ceiling for a cross-vendor fan. Each call is already governed per-call by the gate, but a
     hand-rolled pool over call() has no limit on the SUM across the fan — a per-call reasoning blow-up could run to N
@@ -1269,3 +1269,34 @@ _execution_accessors.set_fan_out_resolver(lambda *a, **k: fan_out(*a, **k))
 _execution_accessors.set_first_ok_resolver(lambda *a, **k: first_ok(*a, **k))
 _execution_accessors.set_list_models_resolver(lambda *a, **k: list_models(*a, **k))
 _execution_accessors.set_served_check_resolver(lambda *a, **k: served_check(*a, **k))
+
+
+def _refuse_shed_vendor_fallback(shed_metered, vendor, model):
+    if shed_metered:
+        from . import execution_accessors
+        lane = execution_accessors.resolve__LANES().get(vendor, (None, None))[0]
+        execution_accessors.resolve_lane_metering_refusal(lane, "lane admission shed", model)
+
+
+
+
+def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False):
+    """Record and decide every transition from a lane to the metered provider."""
+    from spendguard.manage.admission import LaneUnavailableRefusal
+    from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
+    from spendguard.analyze.measurement import record_decision
+
+    spec = lane_spec(lane_name) or {}
+    fix = (LANE_REPROBE_COMMAND if refusal_reason in {
+        "model marked unserved", "model marked unserved and no substitute"
+    } else spec.get("relogin_cmd") or spec.get("login") or "advisor.lane_models")
+    if isinstance(fix, (tuple, list)):
+        fix = " ".join(fix)
+    why = f"lane: {lane_name}; {refusal_reason}; fix: {fix}"
+    record_decision(intent=None, requested_model=model, chosen_model=model,
+                          counterfactual_usd=None, actual_usd=None, saved_usd=0,
+                          basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
+    if not allow_metered:
+        refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}; fix: {fix}")
+        refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
+        raise refusal

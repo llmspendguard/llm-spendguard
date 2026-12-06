@@ -63,7 +63,7 @@ _orig_openai = _openai_mod.OpenAI
 _openai_mod.OpenAI = _FakeOpenAI
 try:
     r = adapters.call("gpt-4.1-mini", "hello", intent="onlyhome-bakeoff", measurement=True,
-                      temperature=0, top_p=1, seed=20261008)
+                      temperature=0, top_p=1, seed=20261008, allow_metered_fallback=True)
 finally:
     _openai_mod.OpenAI = _orig_openai
 ck("measurement call succeeded on the stubbed metered path", r.get("text") == "stub openai reply" and not r.get("error"))
@@ -82,7 +82,8 @@ ck("determinism send uses max_completion_tokens, not max_tokens (the 400 the rea
 _captured.clear()
 _openai_mod.OpenAI = _FakeOpenAI
 try:
-    r2 = adapters.call("gpt-5.5", "hello", intent="bakeoff", measurement=True, temperature=0, seed=123)
+    r2 = adapters.call("gpt-5.5", "hello", intent="bakeoff", measurement=True, temperature=0, seed=123,
+                       allow_metered_fallback=True)
 finally:
     _openai_mod.OpenAI = _orig_openai
 ck("reasoning model: seed reached the request", _captured.get("seed") == 123)
@@ -127,7 +128,8 @@ _orig_anthropic = _anthropic_mod.Anthropic
 os.environ["ANTHROPIC_API_KEY"] = "sk-ant-test-not-real"
 _anthropic_mod.Anthropic = _FakeAnthropic
 try:
-    ra = adapters.call("claude-opus-4-8", "hi", intent="bakeoff", measurement=True, temperature=0, seed=20261008)
+    ra = adapters.call("claude-opus-4-8", "hi", intent="bakeoff", measurement=True, temperature=0, seed=20261008,
+                       allow_metered_fallback=True)
 finally:
     _anthropic_mod.Anthropic = _orig_anthropic
 ck("anthropic measurement call succeeded", ra.get("text") == "stub claude reply" and not ra.get("error"))
@@ -166,7 +168,7 @@ _captured.clear()
 _openai_mod.OpenAI = _FakeOpenAI
 try:
     with adapters.generation(temperature=0, seed=55):
-        rg = adapters.call("gpt-4.1-mini", "hi", intent="scoped-det")   # no per-call measurement= / knobs
+        rg = adapters.call("gpt-4.1-mini", "hi", intent="scoped-det", allow_metered_fallback=True)
 finally:
     _openai_mod.OpenAI = _orig_openai
 ck("scoped generation() applies knobs to a nested call (no per-call measurement needed)",
@@ -191,7 +193,7 @@ adapters.config._cfg_get = _cfg_with_generation
 _captured.clear()
 _openai_mod.OpenAI = _FakeOpenAI
 try:
-    rc = adapters.call("gpt-4.1-mini", "hi", intent="cfg-global-det")   # no per-call knob, no measurement
+    rc = adapters.call("gpt-4.1-mini", "hi", intent="cfg-global-det", allow_metered_fallback=True)
 finally:
     _openai_mod.OpenAI = _orig_openai
     adapters.config._cfg_get = _orig_cfg

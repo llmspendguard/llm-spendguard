@@ -73,6 +73,7 @@ def exercise_strict_schema_route(model, schema, no_metered_fallback):
             timeout_s=CALL_TIMEOUT_SECONDS,
             schema=schema,
             no_metered_fallback=no_metered_fallback,
+            allow_metered_fallback=not no_metered_fallback,
         )
     finally:
         adapters._lane_for = real_lane_for
@@ -100,7 +101,9 @@ def test_strict_schema_uses_metered_path_when_fallback_is_permitted():
     return (
         observed["lane_calls"] == 0
         and observed["metered_calls"] == 1
-        and [decision["why"] for decision in observed["decisions"]] == [ENFORCED_DECISION_WHY]
+        and observed["decisions"][0]["why"] == ENFORCED_DECISION_WHY
+        and observed["decisions"][1]["basis"] == "lane_metered_fallback"
+        and STRICT_VENDOR_LANE in observed["decisions"][1]["why"]
     )
 
 

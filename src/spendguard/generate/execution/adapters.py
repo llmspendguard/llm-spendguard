@@ -14,6 +14,7 @@ import threading
 import functools
 import contextlib
 import sys
+from .lane_health import _raise_no_metered_fallback_refusal
 from ... import config, pricing
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
@@ -102,14 +103,6 @@ def _lane_for(prov, executor=None):
         return None
 
 
-def _raise_no_metered_fallback_refusal(lane_name, refusal_reason):
-    """Refuse the single metered-dispatch seam for an explicit $0-only call."""
-    from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
-
-    raise MeteredCallRefused(
-        f"no_metered_fallback: {lane_name or 'no configured lane'} cannot serve ({refusal_reason}); "
-        "refused metered API dispatch"
-    )
 
 
 GEN_KNOBS = ("temperature", "top_p", "seed")   # the caller-facing STANDARDIZED determinism surface (measurement-only)
@@ -365,17 +358,58 @@ def _returns_callresult(fn):
     return _wrapped
 
 
+def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_only, allow_metered_fallback,
+                                 resolved_from, resolution):
+    # LANE-DROP PREFLIGHT (lane_servability) — a model a $0 LANE is MEASURED to no longer serve (a plan dropped it:
+    # codex-cli 0.160.1 dropped gpt-5.6-sol on 2026-10-06 while the metered API kept it) must not be dispatched to
+    # that lane: the lane rejects it and the work churns to the paid API, call after call — a temporary (lane,model)
+    # cooldown only RATE-LIMITS the re-failures (measured: it bled all day on a ~900s re-fail cycle), it cannot stop a
+    # PERMANENT drop. For a pinned call (no_substitution/measurement) keep the LITERAL model but force the METERED API,
+    # which still serves it, so a measurement is never silently swapped; otherwise resolve to the lane's served model
+    # so the work stays $0. Recorded via resolved_from/resolution exactly like served_substitute — never silent.
+    try:
+        _ldprov = provider_for(model)
+    except ValueError:
+        return model, metered_only, resolved_from, resolution
+    try:
+        _ldraw = model.split(":", 1)[1] if ":" in model else model
+        _ldlane = _LANES.get(_ldprov, (None, None))[0]
+        if _ldlane:
+            from ... import lane_servability as _ld_ls
+            _ld_ls.expire_lane_unserved_marks(_ldlane)
+        if (_ldlane and _executor() in ("pool", _ldlane)
+                and _ldraw in set(_reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or [])):
+            if no_substitution or measurement:
+                _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved", model, allow_metered_fallback or metered_only)
+                metered_only = True
+            else:
+                from ... import lane_servability as _ld_ls
+                _ldsub, _ldwhy = _ld_ls.lane_served_substitute(_ldlane, _ldraw)
+                if _ldsub and _ldsub != _ldraw:
+                    if resolved_from is None:
+                        resolved_from, resolution = f"{_ldprov}:{_ldraw}", _ldwhy
+                    model = f"{_ldprov}:{_ldsub}"
+                else:
+                    _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved and no substitute", model, allow_metered_fallback or metered_only)
+                    metered_only = True
+    except _admission_refusal_errors.SpendGateRefused:
+        raise
+    except Exception:
+        raise                                           # an unreadable servability state cannot authorize billing
+    return model, metered_only, resolved_from, resolution
+
+
 @_returns_callresult
 def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
          sig=None, intent=None, retries=2, files=None, _no_guard=False, no_metered_fallback=False, images=None,
          no_substitution=False, measurement=False, metered_only=False, executor=None, base_fallback=None, _probe=False, _route=True,
          _internal_pin=False, _coalesce_eligible=True, temperature=None, top_p=None, seed=None,
-         soft_deadline_s=None, auth_over_quota=False, decomposition=None, **aliases):
-    """Run one one-shot prompt through the governed model/lane router. Returns a CallResult (never raises).
+         soft_deadline_s=None, auth_over_quota=False, decomposition=None, allow_metered_fallback=False, **aliases):
+    """Run one one-shot prompt through the governed model/lane router.
 
     For a classification, gate, or doctrine verdict, pass a stable caller ``intent`` and explicit
     ``reasoning="best-value"``: measured quality evidence chooses the cheapest qualifying (model, effort), the matching
-    configured subscription lane is tried first, and its metered API twin is the fallback unless disabled. The caller
+    configured subscription lane is tried first. Metered fallback requires ``allow_metered_fallback=True``. The caller
     names the job intent rather than inventing a model id; configured lane ids come from ``advisor.lane_models`` and
     are exposed by ``spendguard lanes --catalog``. Codex/Kimi use default-on warm daemons (Codex measured ~5s
     warm; >75s is cold ``codex exec`` only). See README.md's routing cheat-sheet.
@@ -621,6 +655,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
         # Thread the RESOLVED values down so a scoped/config default reaches _call_once even with no explicit arg.
         temperature, top_p, seed = _gen_knobs.get("temperature"), _gen_knobs.get("top_p"), _gen_knobs.get("seed")
         if not metered_only:
+            _gen_lane = _LANES.get(provider_for(model), (None, None))[0]
+            _raise_no_metered_fallback_refusal(_gen_lane, "generation knobs require metered dispatch",
+                                               model, allow_metered_fallback)
             metered_only = True
             no_substitution = True
             config.warn_once(
@@ -680,33 +717,9 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             if isinstance(_rex, _rgate.resolve_deliberate_stop_types()):
                 raise                                  # a spend/budget refusal or deadline HALTS — never a silent guess
             # unknown provider / resolver hiccup → leave the id UNCHANGED and proceed (the honest unresolved path)
-    # LANE-DROP PREFLIGHT (lane_servability) — a model a $0 LANE is MEASURED to no longer serve (a plan dropped it:
-    # codex-cli 0.160.1 dropped gpt-5.6-sol on 2026-10-06 while the metered API kept it) must not be dispatched to
-    # that lane: the lane rejects it and the work churns to the paid API, call after call — a temporary (lane,model)
-    # cooldown only RATE-LIMITS the re-failures (measured: it bled all day on a ~900s re-fail cycle), it cannot stop a
-    # PERMANENT drop. For a pinned call (no_substitution/measurement) keep the LITERAL model but force the METERED API,
-    # which still serves it, so a measurement is never silently swapped; otherwise resolve to the lane's served model
-    # so the work stays $0. Recorded via _resolved_from/_resolution exactly like served_substitute — never silent.
     if _route and not _probe and not getattr(_resolve_guard, "on", False):
-        try:
-            _ldprov = provider_for(model)
-            _ldraw = model.split(":", 1)[1] if ":" in model else model
-            _ldlane = _LANES.get(_ldprov, (None, None))[0]
-            if (_ldlane and _executor() in ("pool", _ldlane)
-                    and _ldraw in set(_reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or [])):
-                if no_substitution or measurement:
-                    metered_only = True                    # pin the literal id to the metered API (it serves it) — never swap a measurement
-                else:
-                    from ... import lane_servability as _ld_ls
-                    _ldsub, _ldwhy = _ld_ls.lane_served_substitute(_ldlane, _ldraw)
-                    if _ldsub and _ldsub != _ldraw:
-                        if _resolved_from is None:
-                            _resolved_from, _resolution = f"{_ldprov}:{_ldraw}", _ldwhy
-                        model = f"{_ldprov}:{_ldsub}"
-                    else:
-                        metered_only = True                # nothing served to fall to on this lane → honest metered path
-        except Exception:
-            pass                                           # a servability read must never break a real call
+        model, metered_only, _resolved_from, _resolution = _resolve_lane_drop_preflight(
+            model, no_substitution, measurement, metered_only, allow_metered_fallback, _resolved_from, _resolution)
     # BEST-VALUE RESOLUTION — reasoning="best-value" delegates the (model, effort) choice to the MEASURED frontier:
     # the cheapest (model, effort) whose recorded good_rate for this intent clears the bar (best_value.resolve). It is
     # $0 and makes NO LLM call — the quality was already judged+recorded, so picking the cheapest arm that holds is
@@ -954,7 +967,14 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                     "cost": None, "latency": 0.0, "finish_reason": None, "truncated": None, "executor": None,
                     "max_tokens_used": None, "substituted_from": None,
                     "error": f"dispatch deadline_exceeded ({'governed' if _governed else 'managed'}): {_adm.error}"}
-        if _adm.shed:                                    # saturated $0 lane shed to its metered twin → run metered_only
+        if _adm.shed:
+            _shed_lane = _LANES.get(_gprov, (None, None))[0]
+            try:
+                _raise_no_metered_fallback_refusal(_shed_lane, "lane admission shed", model, allow_metered_fallback)
+            except BaseException:
+                _adm.release()
+                _call_corpus_accessors._local.ctx = _ctx_before
+                raise
             metered_only = True
     # ROUTE-THROUGH-QUEUE (advisor.route_through_queue, default OFF, DORMANT): record every LABELLED synchronous call
     # durably (a leased row = observability + crash-recovery + priority/SLA metadata) and run it via its NORMAL path —
@@ -990,14 +1010,14 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                   metered_only=metered_only, _probe=_probe, _internal_pin=_internal_pin,
                                   executor=executor,
                                   temperature=temperature, top_p=top_p, seed=seed, intent=intent,
-                                  auth_over_quota=auth_over_quota)
+                                  auth_over_quota=auth_over_quota, allow_metered_fallback=allow_metered_fallback)
             else:
                 r = _call_once(model, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
                                schema=schema, timeout_s=timeout_s, no_metered_fallback=no_metered_fallback, images=images,
                                _no_sub=no_substitution, _skip_lane=metered_only, _internal_pin=_internal_pin,
                                executor=executor,
                                temperature=temperature, top_p=top_p, seed=seed, intent=intent,
-                               auth_over_quota=auth_over_quota)   # metered_only=True → skip the lane
+                               auth_over_quota=auth_over_quota, allow_metered_fallback=allow_metered_fallback)   # metered_only=True → skip the lane
         finally:
             _call_corpus_accessors._local.ctx = _ctx_before   # restore the caller's context exactly (nested calls keep their own tag)
             if _adm is not None:
@@ -1052,7 +1072,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                                            _LANES.get(_bprov, ("api",))[0]):
                 _rb = call(_base_target, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning,
                            schema=schema, timeout_s=timeout_s, sig=sig, no_substitution=True, base_fallback=False,
-                           no_metered_fallback=no_metered_fallback)
+                           no_metered_fallback=no_metered_fallback, allow_metered_fallback=allow_metered_fallback)
             if isinstance(_rb, dict) and _rb.get("text") and not _rb.get("error"):
                 r = {**_rb, "substituted_from": model, "substitution": f"tier-3 base fallback: {model} unavailable",
                      "base_fallback": True}
@@ -1471,7 +1491,7 @@ def _est_call_tokens(prompt, system, out_tokens, model=None, intent=None):
 def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None,
                _skip_lane=False, no_metered_fallback=False, images=None, _no_sub=False, _internal_pin=False,
                temperature=None, top_p=None, seed=None, _recovery_proof=None, intent=None,
-               auth_over_quota=False, executor=None):
+               auth_over_quota=False, executor=None, allow_metered_fallback=False):
     """One raw request. Everything public goes through `call`, which adds the input and output guards.
 
     NO DEFAULT CAP. This carried `max_tokens=512` — the last place a number nobody chose could still reach a
@@ -1587,6 +1607,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                   why=("strict-schema→enforce-suppressed:no_metered_fallback"
                                        if no_metered_fallback else "strict-schema→enforce"))
             if not no_metered_fallback:
+                _raise_no_metered_fallback_refusal(
+                    _lane[0], "strict schema requires metered dispatch", model, allow_metered_fallback)
                 _lane = None
     if _lane is None and prov == "gemini":           # METERED namespace: effort is a PARAMETER, not an id suffix.
         _bare, _tier = metered_fallback_id(prov, raw)  # an agy id (…-medium) 404s on the metered API — the ONE
@@ -1852,8 +1874,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                         in_tok=_held.get("in_tok", 0), out_tok=_held.get("out_tok"),
                                         executor=lane_name, outcome="ok", disposition="served")
             return {**base, **_held, "cost": 0.0, "executor": lane_name, "lane_recovery": _recovery.events}
-        if no_metered_fallback:
-            _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}")
+        _raise_no_metered_fallback_refusal(lane_name, f"miss:{_lane_reason}", model,
+                                           allow_metered_fallback and not no_metered_fallback)
         # No substitute (or it also failed) → fall back to the API on the SAME prompt (this recurses with the lane
         # disabled, so the existing API path runs once, unchanged) and let its OUTCOME settle whether the lane was
         # unsuitable for this prompt (keep it) or genuinely down (cool it).
@@ -1928,10 +1950,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_chatter(f"[spendguard] {lane_name} lane unavailable — cooling {int(_pool_cooldown_s())}s; the API "
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
-    if no_metered_fallback:
+    if not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane):
         _raise_no_metered_fallback_refusal(
-            _configured_lane,
-            _lane_refusal_reason or "not-eligible",
+            _configured_lane, _lane_refusal_reason or "not-eligible", model,
+            allow_metered_fallback and not no_metered_fallback,
         )
     key = config.api_key(spec["key_env"])
     if not key:

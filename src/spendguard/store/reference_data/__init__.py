@@ -1,3 +1,9 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
-install_domain_context_surface(globals(), {})
+LANE_REPROBE_COMMAND = "spendguard lanes --reprobe"
+
+install_domain_context_surface(globals(), {
+    "lane_spec": "spendguard.store.reference_data.lane_registry:lane_spec",
+    "all_lanes": "spendguard.store.reference_data.lane_registry:all_lanes",
+    "resolve_lane_unserved_ids": "spendguard.store.reference_data.reference_data_accessors:resolve_lane_unserved_ids",
+})

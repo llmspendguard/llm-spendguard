@@ -4,7 +4,6 @@ import threading as _threading
 import time as _time_surface
 
 from ... import config, resource_state
-from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
 
 def _pool_cooldown_s():
@@ -247,24 +246,25 @@ def _learn_from_fallback(lane_name, prompt, api_failed, model=None, transient=Fa
         # glm-5.3-flashx requested on zai-coding, which serves glm-5.3) is otherwise NEVER recorded unserved. First miss
         # stays retryable (no poison from a fluke); the servability RECOVERY probe un-promotes it if the lane serves it
         # again. $0 (a cooling read + a catalog merge); never fails over this bookkeeping.
-        _repeat_miss = False
-        try:
-            _repeat_miss = bool(resource_state.cooling(resource_state.lane_model_key(lane_name, model)))
-        except Exception:
-            _repeat_miss = False
-        _lane_model_cool(lane_name, model)          # retryable — back off THIS model on THIS lane, NOT a permanent
-        if _repeat_miss:
-            try:
-                # UNION with the lane's existing unserved set — merge_lane_observation REPLACES lane_unserved[lane]
-                # with what we pass (it is written for a full re-measurement), so passing only [model] would clobber
-                # any models already recorded unserved. served=[] keeps the prior served set (minus this model).
-                _rej = sorted(set(_reference_data_accessors.resolve_lane_unserved_ids(lane_name) or []) | {model})
-                _reference_data_accessors.resolve_merge_lane_observation(lane_name, [], _rej)
-            except Exception:
-                pass
+        _lane_model_cool(lane_name, model)  # Ambiguous misses cannot establish model unavailability.
         try:                                        # a REPEATED model-miss may be a PERMANENT plan drop (codex 0.160.1
             from ... import lane_servability as _ls_fb  # dropped gpt-5.6-sol) — re-measure this lane's servability so the
             _ls_fb.maybe_refresh_on_failure(lane_name)  # drop is recorded + shouted within a throttle window, not all day
         except Exception:
             pass                                    # the trigger is a bonus; a miss must never fail over it
     return "model-cooled"                           # size ceiling from an ambiguous first miss
+
+
+
+
+def _raise_no_metered_fallback_refusal(lane_name, refusal_reason, model=None, allow_metered=False):
+    """Record and decide every transition from a lane to the metered provider."""
+    from .vendor_call import _record_lane_metering_transition
+    return _record_lane_metering_transition(lane_name, refusal_reason, model, allow_metered)
+
+
+from . import execution_accessors as _lane_health_accessors
+
+_lane_health_accessors.set_lane_metering_refusal_resolver(
+    lambda *args, **kwargs: _raise_no_metered_fallback_refusal(*args, **kwargs)
+)

@@ -38,3 +38,7 @@ class ModelSelectionContractRefused(SpendGateRefused):
 
 class GateBlocked(SpendGateRefused):
     """A bulk paid run was attempted without its required estimate and test."""
+
+
+class LaneUnavailableRefusal(MeteredCallRefused):
+    """A subscription lane cannot serve without an explicit metered opt-in."""

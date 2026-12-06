@@ -1846,3 +1846,37 @@ set_ledger_read_accessors(ledger_read_table_exists, read_routing_history_report,
 
 from ..reference_data import models as _reference_data_models  # noqa: F401,E402
 
+
+LANE_REFUSAL_LOOKBACK_HOURS = 24
+LANE_REFUSAL_BASIS = "lane_refusal"
+
+
+def lane_failure_visibility_lines():
+    """Return red diagnostics with the recorded fix and the registered reprobe option."""
+    import datetime
+    from pathlib import Path
+    from ... import config
+    from ...store.reference_data import LANE_REPROBE_COMMAND, all_lanes, resolve_lane_unserved_ids
+    from ...store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists, resolve_read_ledger_sql
+    from ...store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
+
+    lines = []
+    for lane in all_lanes():
+        for model in resolve_lane_unserved_ids(lane) or []:
+            lines.append(f"🔴 lane {lane} model {model} marked unserved; fix: {LANE_REPROBE_COMMAND}")
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=LANE_REFUSAL_LOOKBACK_HOURS)
+    if Path(config.db_path()).exists() and resolve_ledger_read_table_exists("decisions"):
+        request = LedgerSQLReadRequest(
+            "SELECT requested_model, why, COUNT(*) FROM decisions WHERE basis=? AND ts>=? "
+            "GROUP BY requested_model, why ORDER BY requested_model, why",
+            (LANE_REFUSAL_BASIS, cutoff.isoformat(timespec="seconds")))
+        for row in resolve_read_ledger_sql(request):
+            model, why, count = row.values
+            lines.append(f"🔴 lane refusal {model} ({count}): {why}")
+    return lines
+
+
+def print_lane_failure_visibility(indent=""):
+    """Print lane failure diagnostics on operator surfaces."""
+    for line in lane_failure_visibility_lines():
+        print(indent + line)

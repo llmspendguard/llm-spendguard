@@ -26,6 +26,7 @@ _MIN_FAIL_DEFAULT = 12            # recent failures with zero recent successes b
 _MIN_PRIOR_OK_DEFAULT = 50        # all-time successes that make a fresh wall of failures a SHIFT (vs never-worked)
 _SHIFT_FAIL_DEFAULT = 20          # recent failures that trip the LOUD shift alert + /models re-pull (the operator's 10–20)
 _OK_RATE_MIN_TOTAL_DEFAULT = 20   # recent attempts required before a success RATE is trusted (evidence sufficiency, not a quality bound)
+_STRUCTURED_REJECTION_CONFIRMATIONS = 1  # A provider's structured model-unavailable signal is definitive.
 
 
 def _int_cfg(key, default, env):
@@ -144,21 +145,8 @@ def _served_provider_model_ids(provider):
 
 
 def _classify_drop(provider, model, metered_ids):
-    """Tell WHY a lane stopped serving a model, from the fresh metered list: 'provider-drop' (gone from metered too),
-    'lane-drop' (still metered, so the PLAN dropped it — the 10-06 case), or 'rename' with the near-match. metered_ids
-    None → 'unknown' (the cross-check itself could not run). Near-match is the vendor's own closest_served (identity),
-    not a meaning judgement."""
-    if metered_ids is None:
-        return {"kind": "unknown", "replacement": None}
-    if model not in set(metered_ids):
-        try:
-            near = _execution_accessors.resolve_closest_served(provider, model)
-        except Exception:
-            near = None
-        if near and near != model:
-            return {"kind": "rename", "replacement": near}
-        return {"kind": "provider-drop", "replacement": None}
-    return {"kind": "lane-drop", "replacement": None}
+    from ._lane_servability_evidence import classify_servability_drop
+    return classify_servability_drop(provider, model, metered_ids, _execution_accessors)
 
 
 def detect_served_shift(lane, announce=True):
@@ -299,48 +287,39 @@ def reprobe_rejected(lane):
     this: a sustained-but-transient outage recorded as a drop on 2026-10-06, then recovered). A successful probe moves
     the model served→out of the unserved set and clears its shift banner; a still-failing probe (a genuine
     deterministic 400, or a continuing outage) leaves it rejected, to be re-probed next time. Returns
-    {"recovered", "still", "probed"}. $0 (plan-lane calls); never raises."""
+    {"recovered", "still", "probed"}. Ledger failures propagate so recovery cannot be silently claimed."""
+    from . import reliability
+    from ...store.reference_data import reference_data_accessors
+    from spendguard.store.call_corpus import call_corpus_accessors as corpus
+
     out = {"recovered": [], "still": [], "probed": 0}
-    try:
-        from ... import reliability
-        from ...store.reference_data import reference_data_accessors
-        rejected = list(reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
-        if not rejected:
-            return out
-        mod = _resolve_servability_lane_module(lane)
-        if mod is None or not hasattr(mod, "run_prompt"):
-            return out
-        recovered, still = [], []
-        provider = _servability_provider_lanes().get(lane)
-        for m in rejected:
-            out["probed"] += 1
-            try:
-                r = mod.run_prompt(_PROBE_PROMPT, model=m, timeout=_PROBE_TIMEOUT_S)
-            except Exception:
-                r = {"error": "probe raised"}
-            if r.get("text") and not r.get("error"):
-                recovered.append(m)
-                reliability.note_lane_model_ok(lane, m)
-                # RECORD the recovery in the LEDGER — the source observed_lane_models derives its verdict from. A
-                # successful probe IS a real $0 plan call, so the correction must land where the verdict is read, not
-                # only in the health/catalog caches a ledger-based refresh would overwrite. Without this fresh `ok` the
-                # shift re-fires on every refresh until the stale failures age out of the window (the false-banner bug).
-                try:
-                    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-                    _call_corpus_accessors.resolve_calls_record_call(provider=provider, model=m, kind="subscription", cost=0.0,
-                                           in_tok=int(r.get("in_tok") or 0), out_tok=r.get("out_tok"),
-                                           latency=r.get("latency"), intent="spendguard:lane-reprobe",
-                                           executor=lane, outcome="ok")
-                except Exception:
-                    pass                                   # the ledger record is the durable fix; a hiccup must not fail the probe
-            else:
-                still.append(m)                            # deterministic reject OR still-down → stays rejected, re-probed later
-        if recovered:
-            served = list(reference_data_accessors.resolve_lane_model_ids(lane) or [])
-            reference_data_accessors.resolve_merge_lane_observation(lane, served + recovered, still)
-        out["recovered"], out["still"] = recovered, still
-    except Exception:
-        pass
+    rejected = list(reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
+    if not rejected:
+        return out
+    mod = _resolve_servability_lane_module(lane)
+    if mod is None or not hasattr(mod, "run_prompt"):
+        return out
+    provider = _servability_provider_lanes().get(lane)
+    for model in rejected:
+        out["probed"] += 1
+        try:
+            result = mod.run_prompt(_PROBE_PROMPT, model=model, timeout=_PROBE_TIMEOUT_S)
+        except Exception:
+            out["still"].append(model)
+            continue
+        if not result.get("text") or result.get("error"):
+            out["still"].append(model)
+            continue
+        # Record the successful probe before clearing the durable mark.
+        corpus.resolve_calls_record_call(provider=provider, model=model, kind="subscription", cost=0.0,
+                                         in_tok=int(result.get("in_tok") or 0), out_tok=result.get("out_tok"),
+                                         latency=result.get("latency"), intent="spendguard:lane-reprobe",
+                                         executor=lane, outcome="ok")
+        out["recovered"].append(model)
+        reliability.note_lane_model_ok(lane, model)
+    if out["recovered"]:
+        served = list(reference_data_accessors.resolve_lane_model_ids(lane) or [])
+        audit_merge_lane_marks(lane, served + out["recovered"], out["still"])
     return out
 
 
@@ -357,15 +336,23 @@ def refresh_lane_servability(lane=None, announce=True, reprobe=False):
         for ln in lanes:
             obs = observed_lane_models(ln)
             if obs["served"] or obs["rejected"]:
-                reference_data_accessors.resolve_merge_lane_observation(
-                    ln, obs["served"], obs["rejected"], asof=obs["asof"]
-                )
+                existing = set(reference_data_accessors.resolve_lane_unserved_ids(ln) or [])
+                # Generic failures remain useful diagnostics, but only provider-structured
+                # rejection is sufficient to create a durable admission mark.
+                from spendguard.store.call_corpus import call_corpus_accessors as corpus
+                recent = corpus.resolve_calls_lane_model_outcomes(ln, since=_since_iso(_window_hours()))
+                confirmed = {model for model in obs["rejected"]
+                             if recent.get(model, {}).get("by_outcome", {}).get("structured_model_unavailable", 0)
+                             >= _STRUCTURED_REJECTION_CONFIRMATIONS}
+                rejected = sorted((existing | confirmed) - set(obs["served"]))
+                audit_merge_lane_marks(ln, obs["served"], rejected, asof=obs["asof"])
             shifts = detect_served_shift(ln, announce=announce) if obs["shifted"] else []
             recovered = reprobe_rejected(ln)["recovered"] if reprobe else []
             out[ln] = {"served": obs["served"], "rejected": obs["rejected"],
                        "shifted": obs["shifted"], "shifts": shifts, "recovered": recovered}
     except Exception:
-        pass
+        if reprobe:
+            raise
     return out
 
 
@@ -374,10 +361,27 @@ def record_structured_lane_rejection(lane, model, result):
     if (not lane or not model or not isinstance(result, dict)
             or result.get("error_code") not in _execution_accessors.UNSERVABLE_MODEL_ERROR_CODES):
         return False
-    try:
-        from ...store.reference_data import reference_data_accessors
-        rejected = sorted(set(reference_data_accessors.resolve_lane_unserved_ids(lane) or []) | {model})
-        reference_data_accessors.resolve_merge_lane_observation(lane, [], rejected)
-        return True
-    except Exception:
-        return False
+    return persist_structured_lane_rejection(lane, model, result, _servability_provider_lanes(), _window_hours(),
+                                              _STRUCTURED_REJECTION_CONFIRMATIONS,
+                                              _since_iso(_window_hours()))
+
+
+def persist_structured_lane_rejection(lane, model, result, providers, window_hours, minimum, since):
+    """Record structured evidence and mark only after the configured confirmation count."""
+    from .reliability import persist_lane_rejection_evidence
+    return persist_lane_rejection_evidence(lane, model, result, providers, minimum, since, audit_merge_lane_marks)
+
+
+_LANE_MARK_TTL_HOURS_DEFAULT = 48
+
+
+def expire_lane_unserved_marks(lane):
+    """Audit and clear expired marks; unknown timestamps remain marked for operator review."""
+    from ._lane_servability_evidence import expire_servability_marks
+    return expire_servability_marks(lane, _int_cfg, _servability_provider_lanes, _LANE_MARK_TTL_HOURS_DEFAULT)
+
+
+def audit_merge_lane_marks(lane, served, rejected, asof=None):
+    """Write one ledger record for each state transition before merging catalog sets."""
+    from ._lane_servability_evidence import merge_servability_marks_with_audit
+    return merge_servability_marks_with_audit(lane, served, rejected, _servability_provider_lanes, asof=asof)

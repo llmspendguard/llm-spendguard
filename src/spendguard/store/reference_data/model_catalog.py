@@ -1269,3 +1269,40 @@ def catalog_authoring_workspace(directory, *, document=None):
     finally:
         _CATALOG_WORKSPACE.reset(token)
         _clear_catalog_generation_caches()
+
+
+"""Merge audited lane observations into the model catalog's cached data."""
+
+
+def merge_audited_lane_observation(data, lane, served_ids, rejected_ids, marked_now, stamp, audit_transition):
+    """Apply lane model transitions and their individual timestamps to a catalog snapshot."""
+    data = dict(data or {})
+    lm = dict(data.get("lane_models") or {})
+    lu = dict(data.get("lane_unserved") or {})
+    marks = dict(data.get("lane_unserved_since") or {})
+    prior_marks = dict(marks.get(lane) or {})
+    previous_ids = set(lu.get(lane) or [])
+    changed_ids = previous_ids ^ set(rejected_ids)
+    if changed_ids and not callable(audit_transition):
+        raise RuntimeError("lane mark transitions require an audit callback")
+    for model in sorted(changed_ids):
+        audit_transition(model, model in rejected_ids)
+    previous_stamp = (data.get("lane_observed_asof") or {}).get(lane) or marked_now
+    marks[lane] = {model: prior_marks.get(model, previous_stamp if model in previous_ids else marked_now)
+                   for model in rejected_ids}
+    data["lane_unserved_since"] = marks
+    prior_served = [m for m in (lm.get(lane) or []) if m not in set(rejected_ids)]
+    lm[lane] = sorted(set(prior_served) | set(served_ids))
+    lu[lane] = rejected_ids
+    obs = dict(data.get("lane_observed_asof") or {})
+    obs[lane] = stamp
+    data["lane_models"], data["lane_unserved"], data["lane_observed_asof"] = lm, lu, obs
+    return data
+
+
+def catalog_lane_mark_times(data, lane, rejected_ids):
+    """Return individual rejection marks, falling back to the legacy lane timestamp."""
+    data = data or {}
+    stamps = (data.get("lane_unserved_since") or {}).get(lane) or {}
+    legacy = (data.get("lane_observed_asof") or {}).get(lane)
+    return {model: stamps.get(model) or legacy for model in (rejected_ids or [])}

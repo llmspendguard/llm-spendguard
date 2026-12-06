@@ -71,13 +71,13 @@ def codex_down(prompt, system=None, model=None, timeout=None, **_kw):
 codex_exec.run_prompt = codex_down
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-    r = adapters.call("openai:gpt-5.5", "classify…", sig="test:executor-pool")
+    r = adapters.call("openai:gpt-5.5", "classify…", sig="test:executor-pool", allow_metered_fallback=True)
 record_script_check(fails, "failed lane falls back to the API path (its error, not the lane's; tagged executor='api')",
    r.get("executor") == "api" and r.get("error") and "plan window" not in (r.get("error") or ""))
 n = calls_made["codex"]
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-    r2 = adapters.call("openai:gpt-5.5", "classify…", sig="test:executor-pool")
+    r2 = adapters.call("openai:gpt-5.5", "classify…", sig="test:executor-pool", allow_metered_fallback=True)
 record_script_check(fails, "cooling lane still confirms recovery before a paid fallback",
    calls_made["codex"] > n and r2.get("executor") == "api"
    and any(e["rung"] == "metered_authorized" for e in r2.get("lane_recovery", [])))

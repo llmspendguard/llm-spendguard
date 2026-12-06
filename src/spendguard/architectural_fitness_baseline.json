@@ -163,6 +163,10 @@
             "max_cc": 0,
             "mi": 100.0
           },
+          "src/spendguard/analyze/measurement/_lane_servability_evidence.py": {
+            "max_cc": 6,
+            "mi": 62.34090545130323
+          },
           "src/spendguard/analyze/measurement/bakeoff.py": {
             "max_cc": 70,
             "mi": 36.34087958438073

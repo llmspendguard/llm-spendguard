@@ -1,0 +1,64 @@
+"""Offline proof that lane-to-metered transitions need caller consent."""
+from spendguard.generate.execution import adapters
+from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+
+
+def test_lane_refusal_records_decision_and_exposes_fix():
+    from spendguard.analyze.measurement import guard
+
+    events = []
+    original = guard.record_decision
+    guard.record_decision = lambda **event: events.append(event)
+    try:
+        try:
+            adapters._raise_no_metered_fallback_refusal("codex", "unserved", "example")
+        except LaneUnavailableRefusal as refusal:
+            assert refusal.lane == "codex"
+            assert refusal.model == "example"
+            assert refusal.reason == "unserved"
+            assert refusal.fix
+        else:
+            raise AssertionError("implicit metered fallback was not refused")
+        adapters._raise_no_metered_fallback_refusal("codex", "unserved", "example", True)
+        assert [event["basis"] for event in events] == ["lane_refusal", "lane_metered_fallback"]
+    finally:
+        guard.record_decision = original
+
+
+if __name__ == "__main__":
+    test_lane_refusal_records_decision_and_exposes_fix()
+    print("PASS: lane refusal and explicit metered fallback decisions")
+
+
+def test_public_pinned_unserved_requires_opt_in():
+    from unittest.mock import patch
+    decisions = []
+    metered_calls = []
+    original_decision = adapters._raise_no_metered_fallback_refusal
+    def observe_decision(*args):
+        decisions.append(args)
+        return original_decision(*args)
+    def fake_once(*args, **kwargs):
+        metered_calls.append(kwargs)
+        return {"text": "ok", "error": None, "cost": 0}
+    with (patch.object(adapters, "_executor", return_value="codex"),
+          patch.object(adapters._reference_data_accessors, "resolve_lane_unserved_ids", return_value=["example"]),
+          patch.object(adapters, "_raise_no_metered_fallback_refusal", side_effect=observe_decision),
+          patch.object(adapters, "_call_once", side_effect=fake_once)):
+        try:
+            adapters.call("openai:example", "prompt", max_tokens=10, no_substitution=True, _no_guard=True)
+        except LaneUnavailableRefusal as refusal:
+            assert refusal.lane == "codex" and refusal.model == "openai:example"
+            assert refusal.fix
+        else:
+            raise AssertionError("unserved pinned call reached metered API")
+        assert not metered_calls
+        adapters.call("openai:example", "prompt", max_tokens=10, no_substitution=True,
+                      _no_guard=True, allow_metered_fallback=True)
+        assert len(metered_calls) == 1 and metered_calls[0]["_skip_lane"]
+        assert [decision[3] for decision in decisions] == [False, True], decisions
+
+
+if __name__ == "__main__":
+    test_public_pinned_unserved_requires_opt_in()
+    print("PASS: pinned unserved public call refuses without explicit opt-in")

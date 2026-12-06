@@ -110,7 +110,7 @@ def main():
         with calls.context(intent="ensure-success"), contextlib.redirect_stderr(stderr):
             with patch.dict(os.environ):
                 os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-                row2 = intercepted_once("anthropic:claude-opus-4-8", "task", max_tokens=100)
+                row2 = intercepted_once("anthropic:claude-opus-4-8", "task", max_tokens=100, allow_metered_fallback=True)
         check(results, "metered last resort succeeds", row2.get("text") == "metered answer")
         check(results, "fallback stayed on the original model's metered twin",
               metered_models == ["anthropic:claude-opus-4-8"])
@@ -131,7 +131,8 @@ def main():
         with contextlib.redirect_stderr(io.StringIO()):
             with patch.dict(os.environ):
                 os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-                pinned = intercepted_once("anthropic:claude-opus-4-8", "task", max_tokens=100, _no_sub=True)
+                pinned = intercepted_once("anthropic:claude-opus-4-8", "task", max_tokens=100, _no_sub=True,
+                                          allow_metered_fallback=True)
         check(results, "pinned call never asks for a substitute", not substitute_queries)
         check(results, "pinned call meters the same model", pinned.get("text") == "metered answer"
               and metered_models == ["anthropic:claude-opus-4-8"])

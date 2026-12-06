@@ -45,7 +45,8 @@ def _lane_called(model, schema):
     adapters.config.api_key = lambda name: None            # metered leg fails fast (no key) — we only read lane-called
     try:
         resource_state._reset()
-        adapters._call_once(model, "review this", max_tokens=300, timeout_s=5, schema=schema)
+        adapters._call_once(model, "review this", max_tokens=300, timeout_s=5, schema=schema,
+                            allow_metered_fallback=True)
     finally:
         adapters._lane_for, adapters.config.api_key = _real_lane_for, _real_key
     return state["called"]
