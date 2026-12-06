@@ -42,11 +42,13 @@ record_script_check(fails, "~1.8x systematic inflation (the P0 shape) IS flagged
 oai = days([20, 22, 19, 21, 20, 23, 21, 20], 21)                       # established + calm
 rt = {"2026-06-29": 5, "2026-06-30": 6, T: 60}                          # 3 days old → not judged alone
 out = anomaly.lines({"OpenAI batch": oai, "Real-time": rt}, T)
-record_script_check(fails, "TOTAL flags a spike hiding in a short-history source", any("TOTAL" in ln for ln in out))
-record_script_check(fails, "the short-history source itself was not judged", not any("Real-time" in ln for ln in out))
+total = {day: oai.get(day, 0) + rt.get(day, 0) for day in set(oai) | set(rt)}
+total_flag = anomaly.flag_today(total, T)
+expected_line = (f"  ANOMALY TOTAL: today ${total_flag['usd']:,.2f} is z={total_flag['z']:.1f} "
+                 f"vs {total_flag['days']}d history (median ${total_flag['median']:,.2f}) "
+                 "— verify against provider totals before trusting ANY rollup")
+record_script_check(fails, "only TOTAL is flagged with the expected report format", out == [expected_line])
 record_script_check(fails, "clean day → no lines", anomaly.lines({"OpenAI batch": days([10] * 8, 10)}, T) == [])
-record_script_check(fails, "line names the source + says verify-vs-provider",
-   all("ANOMALY" in ln and "provider totals" in ln for ln in out))
 
 # ── wiring guard: the daily report actually runs the check ──
 import contextlib
@@ -76,7 +78,8 @@ with patch.object(anomaly, "lines", wraps=anomaly.lines) as _anomaly_lines_spy:
         _report_rc = report.generate_report(SimpleNamespace(alert_threshold=None))
 record_script_check(fails, "report.generate_report emits anomaly lines for anomalous data",
    _report_rc == 0 and _anomaly_lines_spy.call_count == 1
-   and "ANOMALY" in _report_out.getvalue())
+   and all(line in _report_out.getvalue().splitlines() for line in
+           anomaly.lines(_anomaly_lines_spy.call_args.args[0], _anomaly_lines_spy.call_args.args[1])))
 _real_anomaly_lines = anomaly.lines
 anomaly.lines = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("anomaly unavailable"))
 try:
@@ -86,7 +89,7 @@ try:
 finally:
     anomaly.lines = _real_anomaly_lines
 record_script_check(fails, "report.generate_report degrades explicitly when anomaly checking fails",
-   _fallback_rc == 0 and "anomaly check could not run" in _fallback_out.getvalue())
+   _fallback_rc == 0 and "  ⚠ anomaly check could not run — status UNKNOWN, not clean" in _fallback_out.getvalue().splitlines())
 
 print(("[OK]" if not fails else "[FAIL]") + " anomaly: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

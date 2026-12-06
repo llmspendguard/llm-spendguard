@@ -114,8 +114,10 @@ check("an OpenAI-compatible provider bills the OpenAI way (kind from the registr
       ct.image_tokens(448, 448, provider="deepseek") == 85 + 170)
 check("an unregistered provider falls back to the default, no crash",
       ct.image_tokens(448, 448, provider="not-a-provider") == 85 + 170)
-# NAMED GAP (agentic-wiring inventory): deleted the redundant source-text anti-pattern scan; the four
-# registry/canonical lookup behaviors immediately above are the observable identity contract.
+check("a provider name resembling anthropic still requires a registry entry",
+      ct.image_tokens(448, 448, provider="anthropic-not-registered") == 85 + 170)
+check("a model name containing a known family still requires a canonical match",
+      ct.openai_image_tokens(512, 512, model="not-gpt-4o-mini") == 85 + 170)
 
 print("-- THE BUG: the count must not scale with the encoded payload --")
 small = [{"type": "text", "text": "describe this page"}, anth_block(png_b64(448, 448, filler_kb=8))]
