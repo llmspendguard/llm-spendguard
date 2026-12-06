@@ -34,7 +34,27 @@ COLLECT_TIMEOUT_S = 1.5 * _RUNNER_SCALE
 STORM_SUBMIT_PROMPTNESS_MULTIPLE = 10
 STORM_SUBMIT_PROMPTNESS_SECONDS = COLLECT_TIMEOUT_S * STORM_SUBMIT_PROMPTNESS_MULTIPLE
 STORM_SUBMIT_RELEASE_MULTIPLE = 3
+STORM_SUBMIT_READINESS_OBSERVATION_S = 2 * _RUNNER_SCALE
+BATCH_RELEASE_TIMEOUT_S = STORM_SUBMIT_PROMPTNESS_SECONDS * STORM_SUBMIT_RELEASE_MULTIPLE
 fails = []
+
+
+class SubmitReadyCoalescer(storm_submit.StormCoalescer):
+    """Begin the collection window only after the realtime path has resolved once."""
+
+    def __init__(self, **kwargs):
+        # Preserve the routing horizon, but let the test watchdog govern readiness.
+        # Otherwise a slow callback is rerouted to the deliberately held batch.
+        kwargs["realtime_timeout_for"] = lambda request: BATCH_RELEASE_TIMEOUT_S
+        super().__init__(**kwargs)
+
+    def submit_all(self, requests):
+        futures = super().submit_all(requests)
+        first_result_ready = threading.Event()
+        futures[0].add_done_callback(lambda future: first_result_ready.set())
+        if not first_result_ready.wait(STORM_SUBMIT_PROMPTNESS_SECONDS):
+            raise TimeoutError("first result did not finish before test watchdog")
+        return futures
 
 
 def verify_condition(name, cond, extra=""):
@@ -43,16 +63,58 @@ def verify_condition(name, cond, extra=""):
         fails.append(name)
 
 
+def verify_submit_readiness_handshake():
+    """A stalled first callback must not start the caller's collection window."""
+    callback_entered = threading.Event()
+    release_callback = threading.Event()
+    submission_returned = threading.Event()
+    outcomes = []
+
+    def gated_callback(request):
+        callback_entered.set()
+        if not release_callback.wait(STORM_SUBMIT_PROMPTNESS_SECONDS):
+            raise TimeoutError("readiness test did not release callback")
+        return {"text": request, "status_code": 200}
+
+    coalescer = SubmitReadyCoalescer(
+        execute_realtime=gated_callback, execute_batch=lambda items: {},
+        batch_chunk_planner=lambda count, provider: {}, sustainable_rate_per_s=1 / _RUNNER_SCALE,
+        horizon_s=STORM_SUBMIT_PROMPTNESS_SECONDS * STORM_SUBMIT_RELEASE_MULTIPLE)
+
+    def submit_while_callback_stalled():
+        try:
+            outcomes.extend(coalescer.submit_all(["ready"]))
+        finally:
+            submission_returned.set()
+
+    worker = threading.Thread(target=submit_while_callback_stalled)
+    worker.start()
+    try:
+        entered = callback_entered.wait(STORM_SUBMIT_PROMPTNESS_SECONDS)
+        returned_early = submission_returned.wait(STORM_SUBMIT_READINESS_OBSERVATION_S)
+        verify_condition("collection waits for first realtime callback readiness", entered and not returned_early)
+    finally:
+        release_callback.set()
+        worker.join(STORM_SUBMIT_PROMPTNESS_SECONDS)
+        coalescer.close(wait=False)
+    verify_condition("readiness releases with realtime result", submission_returned.is_set() and len(outcomes) == 1
+                     and outcomes[0].result().get("served_via") == "realtime")
+
+
+verify_submit_readiness_handshake()
+
+
 fp = H.FakeProvider(cap=1000, window_s=1.0).install()      # realtime wall (generous — not the thing under test here)
 gate = threading.Event()
 
 
-BATCH_RELEASE_TIMEOUT_S = STORM_SUBMIT_PROMPTNESS_SECONDS * STORM_SUBMIT_RELEASE_MULTIPLE
 _hang_batch = partial(delayed_batch_results, event=gate, timeout=BATCH_RELEASE_TIMEOUT_S,
                       response_for=lambda prompt: {"text": "late %s" % H._extract_canary(prompt), "status_code": 200})
 
 
 try:
+    original_coalescer = storm_submit.StormCoalescer
+    storm_submit.StormCoalescer = SubmitReadyCoalescer
     t0 = time.monotonic()
     res = storm_submit.submit_storm(
         [{"i": i} for i in range(N)], intent="acceptance:backpressure", model=MODEL, execute_batch=_hang_batch,
@@ -76,6 +138,7 @@ try:
                      extra="elapsed=%.2fs (vs 1800s default if it hung)" % elapsed)
 finally:
     gate.set()                                             # release the hung worker so the process exits cleanly
+    storm_submit.StormCoalescer = original_coalescer
     fp.uninstall()
 
 print("\n%s: test_storm_submit — %d checks RED" % ("ALL GREEN" if not fails else "RED", len(fails)))

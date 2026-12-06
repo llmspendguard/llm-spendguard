@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check  # noqa: E402
 
-from spendguard import cli, release, config, fleet, platform   # noqa: E402
+from spendguard import cli, release, config, fleet, platform, gate   # noqa: E402
+from spendguard.interface import cli as deploy_cli_module  # noqa: E402
 from spendguard.platform import distribution_daemon  # noqa: E402
 from spendguard.platform import mcp_http_launchd  # noqa: E402
 
@@ -37,6 +38,26 @@ mcp_http_launchd.install_mcp_http_launchd_daemon = lambda: (
     _mcp_install_calls.append(True) or {"status": "unchanged", "reason": "fixture"})
 
 config.HOME = pathlib.Path(os.environ["SPENDGUARD_HOME"])
+
+# The gated interpreter may import configuration before this script sets its isolated
+# home. Never take the host-wide deploy lock or repair this interpreter in a CLI glue test.
+@contextlib.contextmanager
+def fixture_deploy_lock(_name):
+    yield True
+
+
+def fixture_deploy_install_alignment(_repo_root):
+    return True, ""
+
+
+def forbidden_deploy_installer(*_args, **_kwargs):
+    raise AssertionError("CLI fixture attempted a real installer subprocess")
+
+
+config.single_instance_lock = fixture_deploy_lock
+gate._stale_editable_install = lambda: (True, "fixture-code", "fixture-metadata")
+deploy_cli_module._deploy_execute_subprocess = forbidden_deploy_installer
+deploy_cli_module._deploy_align_active_editable_install = fixture_deploy_install_alignment
 fleet.verify_and_refresh_registered_interpreters = lambda apply=True: {
     "N_total": 0, "N_updated": 0, "N_verified_fresh": 0, "failed": [], "complete": True}
 
@@ -64,13 +85,16 @@ PROMOTED_COMMIT_MESSAGE = (
     "deploy: 🟢 promoted abc1234 (v0.10.0-1-gabc1234) → green pointer  [skipped (--no-gate)]"
 )
 CONSUMER_GAP_MESSAGE = "deploy: promoted; armed 0; 1 consumers STILL not on latest/gated"
+deploy_dispatch_transcript = []
 
 
 def _run(argv):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         rc = cli._dispatch(argv)
-    return rc, buf.getvalue()
+    output = buf.getvalue()
+    deploy_dispatch_transcript.append((argv, rc, output))
+    return rc, output
 
 
 class PromotionRecorder:
@@ -264,5 +288,8 @@ record_script_check(fails, "deploy --help exits 0", rc == 0)
 record_script_check(fails, "deploy --help prints usage (flags shown)", "usage: spendguard deploy" in out and "--no-gate" in out and "--no-restart" in out)
 record_script_check(fails, "deploy --help does NOT promote / run the gate", promotion_recorder.count == _before)
 
+if fails:
+    for arguments, exit_code, output in deploy_dispatch_transcript:
+        print(f"\nCaptured dispatch {arguments!r}: exit {exit_code}\n{output}")
 print(f"\n{'[FAIL]' if fails else 'OK'} test_deploy_release_cli: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

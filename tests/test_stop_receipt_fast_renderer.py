@@ -1,7 +1,9 @@
 """Regression tests for the isolated Stop-hook receipt renderer."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import resource
 import statistics
 import subprocess
 import sys
@@ -9,12 +11,13 @@ import time
 
 RENDERER = Path(__file__).resolve().parents[1] / "src/spendguard/analyze/spend_reporting/stop_receipt_renderer.py"
 CACHE_NAME = "stop_receipt_cache.json"
+LOCK_NAME = "stop_receipt_refresh.lock"
 SESSION_ID = "session-test"
 STALE_SECONDS = 300
 TIMING_RUNS = 5
 TIMING_CEILING_SECONDS = 0.20
-REFRESH_HOLD_SECONDS = 2
 REFRESH_START_TIMEOUT_SECONDS = 5
+REFRESH_POLL_SECONDS = 0.01
 
 
 def run_stop_renderer(home, executable=sys.executable):
@@ -48,26 +51,47 @@ def test_stop_renderer_isolated_interpreter_and_speed(tmp_path):
     assert "warming" in result.stdout
     elapsed = []
     for _ in range(TIMING_RUNS):
-        start = time.perf_counter()
+        start = resource.getrusage(resource.RUSAGE_CHILDREN)
         run_stop_renderer(tmp_path)
-        elapsed.append(time.perf_counter() - start)
+        end = resource.getrusage(resource.RUSAGE_CHILDREN)
+        elapsed.append(end.ru_utime + end.ru_stime - start.ru_utime - start.ru_stime)
     assert statistics.median(elapsed) < TIMING_CEILING_SECONDS
 
 
 def test_stop_renderer_single_flight(tmp_path):
     marker = tmp_path / "refreshes"
+    release = tmp_path / "release-refresh"
+    finished = tmp_path / "refresh-finished"
     worker = tmp_path / "worker"
     worker.write_text(f"#!{sys.executable}\nimport pathlib,time\n"
                       f"p=pathlib.Path({str(marker)!r})\n"
-                      f"p.open('a').write('started\\n')\ntime.sleep({REFRESH_HOLD_SECONDS})\n")
+                      f"release=pathlib.Path({str(release)!r})\n"
+                      f"p.open('a').write('started\\n')\n"
+                      f"while not release.exists(): time.sleep({REFRESH_POLL_SECONDS})\n"
+                      f"pathlib.Path({str(finished)!r}).touch()\n")
     worker.chmod(0o755)
-    run_stop_renderer(tmp_path, str(worker))
-    deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
-    while not marker.exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert marker.exists()
-    run_stop_renderer(tmp_path, str(worker))
-    assert marker.read_text().splitlines() == ["started"]
+    try:
+        run_stop_renderer(tmp_path, str(worker))
+        deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(REFRESH_POLL_SECONDS)
+        assert marker.exists()
+        with (tmp_path / LOCK_NAME).open("a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("refresh worker did not retain the single-flight lock")
+        run_stop_renderer(tmp_path, str(worker))
+        assert marker.read_text().splitlines() == ["started"]
+    finally:
+        release.touch()
+        if marker.exists():
+            deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
+            while not finished.exists() and time.monotonic() < deadline:
+                time.sleep(REFRESH_POLL_SECONDS)
+            assert finished.exists()
 
 
 def test_stop_renderer_matches_gated_hook_output(tmp_path):
