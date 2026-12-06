@@ -37,9 +37,9 @@ def _insert_consumer(*, mode=None, ref=None, role=fleet.CONSUMER_ROLE_DAEMON,
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         connection.execute(
             "INSERT OR REPLACE INTO consumers"
-            "(pid,served_sha,served_short,cmdline,pid_create_time,role,supervision_mode,supervision_ref) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (pid, served_sha, served_sha, "fixture", create_time, role, mode, ref),
+            "(pid,served_sha,served_short,cmdline,pid_create_time,pid_psutil_version,role,supervision_mode,supervision_ref) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, served_sha, served_sha, "fixture", create_time, fleet.psutil.__version__, role, mode, ref),
         )
 
 
@@ -182,7 +182,7 @@ def test_dead_consumer_reaper_requires_unloaded_supervisor_and_preserves_live_id
         "launchd_consumer_label_loaded",
         lambda label: False if label == TEST_LABEL else True,
     )
-    consumers = fleet.running_consumers()
+    consumers = fleet.running_consumers(prune=True)
     assert {consumer["pid"] for consumer in consumers} == {TEST_PID}
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         assert {row[0] for row in connection.execute("SELECT pid FROM consumers")} == {TEST_PID}

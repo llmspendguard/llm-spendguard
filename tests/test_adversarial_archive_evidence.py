@@ -166,6 +166,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as archive_repro_directory, pytest.MonkeyPatch.context() as archive_patch:
             try:
                 archive_repro_test(Path(archive_repro_directory), archive_patch)
+                print(f"PASS {archive_repro_test.__name__}")
             except BaseException as archive_error:
                 archive_repro_failures.append(archive_repro_test.__name__)
                 print(f"FAIL {archive_repro_test.__name__}: {type(archive_error).__name__}: {archive_error}")

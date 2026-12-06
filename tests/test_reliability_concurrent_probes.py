@@ -31,7 +31,7 @@ PROBE_SYNC_SECONDS = PROBE_PROMPTNESS_SECONDS * PROBE_HANG_MULTIPLE
 probe_concurrent_start = threading.Barrier(N)
 reliability.plan = lambda: {"estimate": {}, "lanes": [], "metered": [(f"prov{i}", "m") for i in range(N)]}
 reliability.sweep_estimate = lambda pl=None: {}
-lanes.probe = lambda timeout_s=None: []
+lanes.probe = lambda timeout_s=None, deadline=None, scheduling=None: []
 
 
 def _slow_call(model, prompt, **kw):

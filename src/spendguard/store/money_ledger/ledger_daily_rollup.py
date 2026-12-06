@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+
 import threading
 import time
 from contextlib import closing
@@ -160,7 +161,8 @@ def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisio
     try:
         if observer() != generation:
             return
-        connection = sqlite3.connect(ledger.db_path, timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
+        connection = settings.open_ledger_maintenance_connection(
+            ledger.db_path, read_only=False, isolation_level="", timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
         try:
             connection.execute("BEGIN IMMEDIATE")
             if observer() != generation:
@@ -388,8 +390,8 @@ def rollup_fingerprint_audit(ledger, force=False):
                 # The marker transaction itself invalidates this snapshot's
                 # generation; a refused publication therefore leaves the next
                 # reader a durable instruction to recompute authoritative rows.
-                with closing(sqlite3.connect(ledger.db_path,
-                                            timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as marker:
+                with closing(settings.open_ledger_maintenance_connection(
+                        ledger.db_path, read_only=False, isolation_level="", timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as marker:
                     marker.execute("BEGIN IMMEDIATE")
                     for day in repair_revisions:
                         marker.execute(f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1) "

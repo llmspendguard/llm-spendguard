@@ -4,9 +4,8 @@ Two gaps this guards against, both found by grounding the warm-daemon path (code
   1. run_warm hardcoded CALL_TIMEOUT_S and IGNORED the caller's timeout — so a long agentic delegation got the short
      meta deadline and a `--timeout` was silently dropped. Now the caller's timeout wins; CALL_TIMEOUT_S is only the
      fallback when none is given.
-  2. On a timeout, run_warm abandoned the turn but LEFT the app-server running it — the shared daemon stayed wedged and
-     the next delegation contended with it (the observed "stall"). recycle_on_timeout now HARD-kills (shutdown →
-     respawn) so the next call is fresh. The default stays fail-only-this-call for the concurrent meta-fan.
+  2. A caller deadline alone does not establish that the transport is wedged; lease activity and transport
+     health determine retirement. The pool's separate chaos guard exercises the no-progress case.
   3. _route_agentic wires recycle_on_timeout=True and a generous config'd default timeout for an agentic codex route,
      while an explicit caller timeout still wins.
 
@@ -67,12 +66,12 @@ try:
 finally:
     codex_daemon.CALL_TIMEOUT_S = _orig_call_timeout
 
-# ── 3. recycle_on_timeout=True HARD-kills the daemon on a timeout; the default does NOT ──
+# ── 3. A caller deadline alone does not retire the daemon ──
 d3 = _fresh_daemon()
 killed = []
 d3.shutdown = lambda: killed.append(1)
 d3.run_warm("hi", timeout=0.05, recycle_on_timeout=True)
-ck("recycle_on_timeout=True calls shutdown() (the wedged daemon is recycled)", killed == [1])
+ck("recycle_on_timeout=True preserves a daemon on caller deadline alone", killed == [])
 
 d4 = _fresh_daemon()
 not_killed = []

@@ -13,18 +13,23 @@ import math
 import os
 from pathlib import Path
 import contextlib
+import csv
+import fcntl
+import io
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import config, consumer_audit, fleet, release, setup
 from . import platform_accessors as _platform_accessors
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
 from . import offline_python_build
+from . import distribution_user_site
 
 
 # Re-export the daemon helpers through the accessor seam (binding, not a def, so the
@@ -34,6 +39,7 @@ attest_distribution_daemons = _platform_accessors.resolve_attest_distribution_da
 is_distribution_mcp_consumer = _platform_accessors.resolve_is_distribution_mcp_consumer
 
 
+DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE = "writer_version_mismatch"
 DISTRIBUTION_CONFIG_SECTION = "distribute"
 DISTRIBUTION_PROBE_TIMEOUT_S = consumer_audit.CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS
 DISTRIBUTION_INSTALL_TIMEOUT_S = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
@@ -43,6 +49,8 @@ DISTRIBUTION_PYTHON_MODULE_SUFFIX = ".py"
 DISTRIBUTION_GIT_TREE_LIST_ARGUMENTS = ("ls-tree", "-r", "--name-only", "--full-tree")
 DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS = ("rev-parse", "--show-toplevel")
 DISTRIBUTION_WHEELS_DIRECTORY = "distribution-wheels"
+DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX = "spendguard-wheel-build-"
+DISTRIBUTION_GIT_ARCHIVE_FILENAME = "green.tar"
 DISTRIBUTION_EPHEMERAL_MARKER = ".spendguard-ephemeral"
 DISTRIBUTION_BUILD_TIMEOUT_SETTING = "install_timeout_s"
 DISTRIBUTION_MAX_WORKERS_SETTING = "max_install_workers"
@@ -66,13 +74,17 @@ DISTRIBUTION_SNAPSHOT_MISSING_ENTRY_SENTINEL = "missing-after-walk"
 DISTRIBUTION_SNAPSHOT_NONREGULAR_ENTRY_SENTINEL = "nonregular-entry"
 DISTRIBUTION_SNAPSHOT_LOGGER = logging.getLogger(__name__)
 DISTRIBUTION_PROBE_BASE_LOCK = threading.Lock()
+DISTRIBUTION_USER_SITE_LOCKS = {}
+DISTRIBUTION_USER_SITE_LOCKS_GUARD = threading.Lock()
 DISTRIBUTION_PROBE_HOME_HASH_LENGTH = 16
 DISTRIBUTION_PROBE_OWNER_PID_KEY = "owner_pid"
 DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY = "owner_create_time"
+DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY = "owner_psutil_version"
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys
+from pathlib import Path
 preloaded = 'spendguard' in sys.modules
 import spendguard
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from spendguard import release
 enforcing = False
 error = None
@@ -84,6 +96,9 @@ except Exception as exc:
 identity = release.served_sha() or {}
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
  metadata_version=version('llm-spendguard'),sha=identity.get('sha'),
+ loaded_from_distribution=(Path(spendguard.__file__).resolve() ==
+                           Path(distribution('llm-spendguard').locate_file('spendguard/__init__.py')).resolve()),
+ installed_record=distribution('llm-spendguard').read_text('RECORD'),
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
 '''
 
@@ -184,15 +199,11 @@ def cached_distribution_wheels(version):
     return sorted(matches)
 
 
-def purge_stale_build_artifacts_in_checkout(checkout):
-    """Purge regenerable setuptools state so removed sources cannot reenter wheels."""
-    checkout = Path(checkout)
-    shutil.rmtree(checkout / DISTRIBUTION_BUILD_DIRECTORY_NAME, ignore_errors=True)
-    for metadata_root in (checkout, checkout / DISTRIBUTION_SOURCE_DIRECTORY_NAME):
-        if metadata_root.is_symlink():
-            continue
-        for metadata in metadata_root.glob(DISTRIBUTION_EGG_INFO_GLOB):
-            shutil.rmtree(metadata, ignore_errors=True)
+def ignore_distribution_checkout_build_artifacts(directory, names):
+    """Exclude generated build state from a disposable checkout copy."""
+    root = Path(directory)
+    return {name for name in names if name in (DISTRIBUTION_BUILD_DIRECTORY_NAME,
+            DISTRIBUTION_GIT_METADATA_NAME) or name.endswith(DISTRIBUTION_EGG_INFO_GLOB[1:])}
 
 
 def ensure_distribution_build_pip(settings):
@@ -220,11 +231,18 @@ def ensure_distribution_wheel(target, checkout, settings):
     if target["version"] != target.get("green_version", target["version"]):
         raise FileNotFoundError(f"rollback wheel is not cached: {target['version']}")
     ensure_distribution_build_pip(settings)
-    ensure_distribution_build_backend(checkout, settings)
-    purge_stale_build_artifacts_in_checkout(checkout)
-    command = [sys.executable, *DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(cache), str(checkout)]
-    completed = subprocess.run(command, capture_output=True, text=True,
-                               timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
+    with tempfile.TemporaryDirectory(prefix=DISTRIBUTION_WHEEL_BUILD_TEMP_PREFIX) as temporary_build:
+        isolated_checkout = Path(temporary_build) / Path(checkout).name
+        isolated_checkout.mkdir()
+        archive = Path(temporary_build) / DISTRIBUTION_GIT_ARCHIVE_FILENAME
+        subprocess.run(["git", "-C", str(checkout), "archive", "--format=tar",
+                        "--output", str(archive), target["sha"]], check=True,
+                       timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], capture_output=True)
+        shutil.unpack_archive(str(archive), str(isolated_checkout))
+        ensure_distribution_build_backend(isolated_checkout, settings)
+        command = [sys.executable, *DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(cache), str(isolated_checkout)]
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=settings[DISTRIBUTION_BUILD_TIMEOUT_SETTING], check=False)
     if completed.returncode:
         raise RuntimeError((completed.stderr or completed.stdout or "wheel build failed").strip())
     built = cached_distribution_wheels(target["version"])
@@ -318,35 +336,63 @@ def distribution_snapshot_fingerprint(source):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def adopt_legacy_distribution_probe_cache(cache):
+    """Adopt a legacy cache under distribution_user_site's ownership threat model."""
+    root = Path(str(distribution_config_value("probe_cache_root"))).expanduser().resolve()
+    try:
+        cache_info = cache.lstat()
+        home = Path(config.HOME).resolve()
+        resolved = cache.resolve()
+        owner_root = home if resolved.is_relative_to(home) else root
+        root_info = owner_root.stat()
+        owned = all(info.st_uid == os.getuid() and not info.st_mode & 0o022
+                    for info in (cache_info, root_info))
+        if cache.is_symlink() or not owned or not resolved.is_relative_to(owner_root):
+            return False
+        (cache / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
+        return True
+    except OSError:
+        return False
+
+
 def rebuild_or_reuse_distribution_probe_base():
     """Reuse an unchanged cached policy snapshot or atomically rebuild it once."""
     source = Path(config.HOME)
     cache, base, record = distribution_probe_cache_paths()
-    mark_distribution_ephemeral_dir(cache)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cache.mkdir()
+    except FileExistsError:
+        if cache.is_symlink() or (not (cache / DISTRIBUTION_EPHEMERAL_MARKER).is_file()
+                                  and not adopt_legacy_distribution_probe_cache(cache)):
+            DISTRIBUTION_SNAPSHOT_LOGGER.warning("unowned distribution probe cache: %s", cache)
+            return None
+    else:
+        (cache / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
     sweep_stale_distribution_probe_base_builds(cache, base)
     fingerprint = distribution_snapshot_fingerprint(source)
     try:
         previous = json.loads(record.read_text())
     except (OSError, ValueError, TypeError):
         previous = {}
+    if base.is_symlink() or (base.exists() and not (base / DISTRIBUTION_EPHEMERAL_MARKER).is_file()):
+        raise OSError(f"unowned distribution probe base: {base}")
     if base.is_dir() and previous.get("fingerprint") == fingerprint:
-        mark_distribution_ephemeral_dir(base)
         write_distribution_probe_owner_marker(
             base / str(distribution_config_value("probe_temp_marker_name")))
         return base
-    build = cache / f"{base.name}.building-{os.getpid()}"
-    if build.exists():
-        shutil.rmtree(build)
-    build.mkdir()
+    if base.exists() or base.is_symlink():
+        raise OSError(f"stale distribution probe base requires review: {base}")
+    try:
+        base.mkdir()
+    except FileExistsError as exc:
+        raise OSError(f"distribution probe base appeared during creation: {base}") from exc
+    (base / DISTRIBUTION_EPHEMERAL_MARKER).open("x").close()
     write_distribution_probe_owner_marker(
-        build / str(distribution_config_value("probe_temp_marker_name")))
+        base / str(distribution_config_value("probe_temp_marker_name")))
     if source.exists():
-        shutil.copytree(source, build, ignore=distribution_snapshot_ignored_entries,
+        shutil.copytree(source, base, ignore=distribution_snapshot_ignored_entries,
                         copy_function=copy_distribution_snapshot_entry, dirs_exist_ok=True)
-    mark_distribution_ephemeral_dir(build)
-    if base.exists():
-        shutil.rmtree(base)
-    build.replace(base)
     if config.update_json(record, lambda _previous: {"fingerprint": fingerprint}) is None:
         raise OSError("could not persist distribution probe snapshot fingerprint")
     return base
@@ -383,7 +429,10 @@ def sweep_distribution_probe_owner_candidates(candidates, marker):
     """Apply the recycle-safe owner proof uniformly to marked probe directories."""
     for candidate in candidates:
         marker_path = candidate / marker
-        if not candidate.is_dir() or not marker_path.is_file():
+        if not candidate.is_dir():
+            continue
+        if not marker_path.is_file():
+            DISTRIBUTION_SNAPSHOT_LOGGER.warning("unowned distribution probe directory: %s", candidate)
             continue
         try:
             owner = json.loads(marker_path.read_text())
@@ -395,7 +444,8 @@ def sweep_distribution_probe_owner_candidates(candidates, marker):
             continue
         if owner_pid == os.getpid():
             continue
-        identity = fleet._classify_fleet_pid_identity(owner_pid, owner_create_time)
+        identity = fleet._classify_fleet_pid_identity(
+            owner_pid, owner_create_time, owner.get(DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY))
         if identity == fleet._FLEET_PID_GONE:
             shutil.rmtree(candidate, ignore_errors=True)
 
@@ -405,7 +455,8 @@ def write_distribution_probe_owner_marker(marker_path):
     owner_pid = os.getpid()
     owner_create_time = repr(fleet.psutil.Process(owner_pid).create_time())
     marker = {DISTRIBUTION_PROBE_OWNER_PID_KEY: owner_pid,
-              DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY: owner_create_time}
+              DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY: owner_create_time,
+              DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY: fleet.psutil.__version__}
     if config.update_json(marker_path, lambda _previous: marker) is None:
         raise OSError("could not persist distribution probe owner marker")
 
@@ -432,17 +483,17 @@ def distribution_probe_environment(timeout_seconds=None):
     Keeping policy and gate-disable markers preserves their proof while
     confining those incidental writes to temporary storage for every probe.
     """
-    sweep_stale_distribution_probe_roots()
-    base = ensure_distribution_probe_base()
     prefix = str(distribution_config_value("probe_temp_prefix"))
     marker = str(distribution_config_value("probe_temp_marker_name"))
     with tempfile.TemporaryDirectory(prefix=prefix) as probe_state_directory:
         root = Path(probe_state_directory)
         write_distribution_probe_owner_marker(root / marker)
         snapshot = root / Path(config.HOME).name
-        clone_timeout = (distribution_policy()["probe_timeout_s"]
-                         if timeout_seconds is None else timeout_seconds)
-        clone_distribution_probe_base(base, snapshot, clone_timeout)
+        snapshot.mkdir()
+        source = Path(config.HOME)
+        if source.exists():
+            shutil.copytree(source, snapshot, ignore=distribution_snapshot_ignored_entries,
+                            copy_function=copy_distribution_snapshot_entry, dirs_exist_ok=True)
         distribution_snapshot_configured_ledgers(snapshot)
         environment = distribution_clean_environment()
         environment["SPENDGUARD_HOME"] = str(snapshot)
@@ -470,8 +521,9 @@ def distribution_snapshot_runtime_endpoints(directory, names):
 
 def distribution_snapshot_ignored_entries(directory, names):
     """Compose runtime endpoint removal with configured recovery/output exclusions."""
-    ignored = set(distribution_snapshot_runtime_endpoints(directory, names))
-    ignored.update(name for name in names if distribution_snapshot_excluded(directory, name))
+    ignored = {name for name in names if distribution_snapshot_excluded(directory, name)}
+    ignored.update(distribution_snapshot_runtime_endpoints(
+        directory, [name for name in names if name not in ignored]))
     return sorted(ignored)
 
 
@@ -488,8 +540,9 @@ def distribution_manifest_cache_status(persisted_manifest, roots, audit_settings
     from . import manifest
     writer = persisted_manifest.get("writer_version")
     status = {"writer_version": writer, "timestamp": persisted_manifest.get("last_verified_at"),
-              "authoritative": False, "reason": None}
+              "authoritative": False, "reason": None, "reason_code": None}
     if writer != SPENDGUARD_WRITER_VERSION:
+        status["reason_code"] = DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE
         status["reason"] = "writer version mismatch; stale, re-enumerate"
         return status
     try:
@@ -504,6 +557,11 @@ def distribution_manifest_cache_status(persisted_manifest, roots, audit_settings
     current_mtimes = manifest.manifest_scan_root_mtimes(configured_roots)
     if persisted_manifest.get("enumeration_root_mtimes") != current_mtimes:
         status["reason"] = "enumeration roots changed; stale, re-enumerate"
+        return status
+    if persisted_manifest.get("gaps") or any(
+            surface.get("surface_kind") == "venv" and not Path(surface["canonical_path"]).is_file()
+            for surface in persisted_manifest.get("surfaces", ())):
+        status["reason"] = "inventory incomplete or interpreter missing; stale, re-enumerate"
         return status
     status["authoritative"] = True
     return status
@@ -604,6 +662,37 @@ def distribution_wheel_interpreter_on_target(probe, target):
                 and probe.get("metadata_version") == target["version"])
 
 
+def compare_distribution_wheel_record(probe, target):
+    """Compare the wheel's RECORD entries with those retained by the installer.
+
+    Installers add entries to RECORD, so hashing its raw bytes is not portable.
+    The wheel's own rows must all match; installer-added rows are immaterial.
+    """
+    record = probe.get("installed_record")
+    wheels = cached_distribution_wheels(target["version"])
+    if not record or len(wheels) != 1:
+        return False, "UNREVIEWED: installed RECORD or unique target wheel unavailable"
+    try:
+        with zipfile.ZipFile(wheels[0]) as wheel:
+            records = [name for name in wheel.namelist() if name.endswith('.dist-info/RECORD')]
+            if len(records) != 1:
+                raise ValueError("wheel does not contain exactly one RECORD")
+            wheel_rows = list(csv.reader(io.StringIO(wheel.read(records[0]).decode('utf-8'))))
+        installed_rows = list(csv.reader(io.StringIO(record)))
+        if any(len(row) != 3 for row in wheel_rows + installed_rows):
+            raise ValueError("malformed RECORD row")
+        installed = {row[0]: tuple(row[1:]) for row in installed_rows}
+        if len(installed) != len(installed_rows) or len({row[0] for row in wheel_rows}) != len(wheel_rows):
+            raise ValueError("duplicate RECORD path")
+        wheel_entries = {row[0]: tuple(row[1:]) for row in wheel_rows}
+        actual = {path: installed.get(path) for path in wheel_entries}
+        expected_digest = hashlib.sha256(json.dumps(wheel_entries, sort_keys=True).encode()).digest()
+        actual_digest = hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).digest()
+        return (True, None) if actual_digest == expected_digest else (False, "installed RECORD differs from target wheel")
+    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, KeyError, csv.Error) as exc:
+        return False, f"UNREVIEWED: wheel RECORD comparison failed: {exc}"
+
+
 def distribution_install_attestation(install, probe, target, *, dev_venv=False):
     """Return install-kind-aware target status and a stable machine reason."""
     from . import manifest
@@ -612,6 +701,8 @@ def distribution_install_attestation(install, probe, target, *, dev_venv=False):
         dev_target = {**target, "version": target.get("green_version", target["version"])}
         on_target = kind == manifest.MANIFEST_EDITABLE_KIND and distribution_interpreter_on_target(probe, dev_target)
         return on_target, None if on_target else "dev_editable_not_green"
+    if kind == manifest.MANIFEST_WHEEL_KIND and probe.get("loaded_from_distribution") is False:
+        return False, "hook_loads_other_source"
     if install.get("prefer_installed"):
         on_target = distribution_wheel_interpreter_on_target(probe, target)
         return on_target, None if on_target else "identity_not_green"
@@ -725,6 +816,10 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
     before = fleet.running_consumers(prune=False)
     rows = []
     for consumer in before:
+        if consumer.get("classification") == "UNREVIEWED":
+            rows.append(distribution_surface_row(consumer.get("inventory_surface", "consumer registry"),
+                                                 "enumeration", reason=consumer.get("error")))
+            continue
         if (is_distribution_mcp_consumer(consumer)
                 or consumer.get("liveness") == fleet._FLEET_PID_GONE):
             continue  # daemon helper owns live MCP proof
@@ -741,176 +836,197 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
             action = "would-restart"
         python = candidate.get("python_executable")
         probe = probe_distribution_interpreter(python, policy) if python else {"confirmed": False, "error": "registered interpreter unavailable"}
-        on_version = (candidate.get("served_sha") == target["sha"] and candidate.get("version") == target["version"]
-                      and distribution_interpreter_on_target(probe, target))
-        identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time")) if candidate else None
+        if candidate.get("served_sha") is None and python:
+            try:
+                install = inspect_distribution_install(python, policy)
+                from . import manifest
+                record_matches, record_reason = compare_distribution_wheel_record(probe, target)
+                wheel_on_target = (install.get("install_kind") == manifest.MANIFEST_WHEEL_KIND
+                                   and distribution_install_attestation(install, probe, target)[0]
+                                   and probe.get("sha") is None and record_matches)
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                install = {"error": str(exc)}
+                record_reason = None
+                wheel_on_target = False
+        else:
+            install = None
+            record_reason = None
+            wheel_on_target = False
+        on_version = (candidate.get("version") == target["version"] and
+                      (wheel_on_target or (candidate.get("served_sha") == target["sha"]
+                                           and distribution_interpreter_on_target(probe, target))))
+        identity = fleet._classify_fleet_pid_identity(candidate.get("pid"), candidate.get("pid_create_time"), candidate.get("pid_psutil_version")) if candidate else None
         healthy = bool(candidate.get("identity_verified") and candidate.get("liveness") == fleet._FLEET_PID_VERIFIED_LIVE
                        and identity == fleet._FLEET_PID_VERIFIED_LIVE and candidate.get("dirty") is False
                        and candidate.get("gate_enforcing") is True
                        and probe.get("confirmed") and probe.get("gate_enforcing") and restart_ok)
-        reason = "required API consumer restart could not be requested" if not restart_ok else None
+        reason = ("required API consumer restart could not be requested" if not restart_ok else
+                  f"API installation inspection failed: {install['error']}" if install and install.get("error") else record_reason)
         rows.append(distribution_surface_row(surface, "api", on_version, healthy, action=action, reason=reason,
                                              registration=candidate, probe=probe, restart=restarted))
     return rows
 
 
-def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
-    """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
-    rows = []
-    target = None
-    audit_pruning = []
+def install_distribution_wheel_after_live_probe(python, item, install, policy, target):
+    probe = probe_distribution_interpreter(python, policy)
+    action = DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION
+    if not distribution_wheel_interpreter_on_target(probe, target):
+        setup.refresh_consumer_wheel_package(
+            python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
+        action = "wheel-installed"
+    prefer_installed = True  # This path is reserved for non-dev wheel consumers.
+    hook_code = (setup.install_hook(
+        item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
+        else setup.install_hook(user=True, python=python, install_pkg=False,
+                                prefer_installed=prefer_installed))
+    return action, hook_code
+
+
+def converge_editable_dev_venv_after_live_probe(python, item, classification_error, user_site_plans, selected_wheel, target, policy, checkout):
+    action = "none"
+    error = classification_error
+    live_probe = None
+    moved = []
+    if error:
+        return action, error, live_probe, moved
+    user_plan = user_site_plans.get(python)
+    process_lock = (distribution_user_site.lock_distribution_user_site_processes(
+        user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+        if user_plan else contextlib.nullcontext())
+    with process_lock:
+        quarantine = None
+        failure = None
+        committed_quarantine = False
+        try:
+            if user_plan:
+                distribution_user_site.prune_distribution_user_site_backups(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                    int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
+                live_probe = probe_distribution_interpreter(python, policy)
+                committed = distribution_user_site.has_committed_distribution_user_backup(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                if (not artifacts or committed) and distribution_interpreter_on_target(live_probe, target) and live_probe.get("gate_enforcing"):
+                    try:
+                        distribution_user_site.prune_distribution_user_site_backups(
+                            user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                            int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                    except Exception as exc:
+                        raise RuntimeError(f"backup retention failed: {exc}") from exc
+                    return DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION, None, live_probe, moved
+                # Validate and stage the selected runtime before removing the old installation.
+                distribution_user_site.prepare_selected_distribution_user_runtime(
+                    selected_wheel, target["version"], distribution_config_value(
+                        distribution_user_site.USER_SITE_RUNTIME_SETTING))
+                artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
+                quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
+                    Path(user_plan["site"]), artifacts, distribution_config_value(
+                        distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                moved = [str(path) for path in artifacts]
+            live_probe = probe_distribution_interpreter(python, policy)
+            if user_plan and user_plan["externally_managed"]:
+                action = "user-hook-no-pip"
+            elif not (user_plan and artifacts) and distribution_interpreter_on_target(live_probe, target):
+                action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
+            else:
+                fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
+                action = "editable-reinstalled"
+            if user_plan and user_plan["externally_managed"]:
+                hook_code = distribution_user_site.install_selected_distribution_user_hook(
+                    python, selected_wheel, target["version"], distribution_config_value(
+                        distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
+                    policy["probe_timeout_s"])
+            else:
+                hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
+                             else setup.install_hook(user=True, python=python, install_pkg=False))
+            if hook_code:
+                raise RuntimeError(f"gate arm exited {hook_code}")
+            if quarantine:
+                verified = probe_distribution_interpreter(python, policy)
+                if not distribution_interpreter_on_target(verified, target) or not verified.get("gate_enforcing"):
+                    raise RuntimeError(f"user-site convergence verification failed: {verified}")
+                distribution_user_site.commit_distribution_user_quarantine(quarantine)
+                committed_quarantine = True
+                distribution_user_site.prune_distribution_user_site_backups(
+                    user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING), int(distribution_config_value(
+                        distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+        except BaseException as exc:
+            failure = exc
+        finally:
+            if failure is not None:
+                if committed_quarantine:
+                    error = f"convergence succeeded; backup retention failed: {failure}"
+                elif quarantine:
+                    try:
+                        distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+                    except BaseException as restore_exc:
+                        error = f"convergence failed: {failure}; restoration failed: {restore_exc}"
+                    else:
+                        try:
+                            distribution_user_site.prune_distribution_user_site_backups(
+                                user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
+                                int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                        except Exception as prune_exc:
+                            error = f"convergence failed: {failure}; prior installation restored; backup retention failed: {prune_exc}"
+                        else:
+                            error = f"convergence failed: {failure}; prior installation restored"
+                else:
+                    error = f"convergence failed: {failure}"
+        if failure is not None and not isinstance(failure, Exception):
+            raise failure
+    return action, error, live_probe, moved
+
+
+def discover_distribution_inventory(check, roots, audit_settings, rows):
     manifest_cache = None
     try:
-        target = resolve_distribution_target(version=version)
-        policy = distribution_policy()
-        audit_settings = config.consumer_audit_settings() if settings is None else settings
+        if check:
+            from .manifest import manifest_path, read_surface_manifest
+            persisted_manifest = read_surface_manifest() if manifest_path().is_file() else None
+        else:
+            persisted_manifest = None
+        if persisted_manifest is not None:
+            manifest_cache = distribution_manifest_cache_status(
+                persisted_manifest, roots, audit_settings)
+        if persisted_manifest is not None and manifest_cache["authoritative"]:
+            inventory = {
+                "interpreters": [
+                    {"python": surface["canonical_path"], "venv": str(Path(surface["canonical_path"]).parent.parent),
+                     "kind": "venv", **({"install": {
+                         "install_kind": surface.get("install_kind"),
+                         "wheel_version": surface.get("wheel_version"),
+                         "prefer_installed": surface.get("prefer_installed", False),
+                         "editable_origin": surface.get("editable_origin"),
+                         "verification_error": surface.get("verification_error"),
+                     }} if distribution_manifest_install_cache_valid(surface) else {})}
+                    for surface in persisted_manifest["surfaces"] if surface["surface_kind"] == "venv"
+                ],
+                "gaps": persisted_manifest.get("gaps", []),
+            }
+        else:
+            inventory = setup.discover_distribution_interpreters(roots=roots, settings=audit_settings)
+            if persisted_manifest is not None and manifest_cache and manifest_cache["reason_code"] == DISTRIBUTION_MANIFEST_WRITER_MISMATCH_CODE:
+                rows.append(distribution_surface_row(
+                    "surface-manifest", "enumeration", reason=manifest_cache["reason"]))
+    except Exception as exc:
+        rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))
+        inventory = {"interpreters": [], "gaps": []}
+    return inventory, manifest_cache
+
+
+def append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
+                                         user_site_plans, install_results, wheel_error, checkout_error,
+                                         policy, target, rows):
+    for python, item, install, dev_status, classification_error in planned:
+        action = "none"
         try:
-            audit = consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=False,
-                                                             dry_run=True, settings=audit_settings)
-        except Exception as exc:
-            rows.append(distribution_surface_row("consumer-audit", "enumeration", reason=str(exc)))
-            audit = {"consumers": [], "pruned_at_depth": []}
-        try:
-            if check:
-                from .manifest import manifest_path, read_surface_manifest
-                persisted_manifest = read_surface_manifest() if manifest_path().is_file() else None
-            else:
-                persisted_manifest = None
-            if persisted_manifest is not None:
-                manifest_cache = distribution_manifest_cache_status(
-                    persisted_manifest, roots, audit_settings)
-            if persisted_manifest is not None and manifest_cache["authoritative"]:
-                inventory = {
-                    "interpreters": [
-                        {"python": surface["canonical_path"], "venv": str(Path(surface["canonical_path"]).parent.parent),
-                         "kind": "venv", **({"install": {
-                             "install_kind": surface.get("install_kind"),
-                             "wheel_version": surface.get("wheel_version"),
-                             "prefer_installed": surface.get("prefer_installed", False),
-                             "editable_origin": surface.get("editable_origin"),
-                             "verification_error": surface.get("verification_error"),
-                         }} if distribution_manifest_install_cache_valid(surface) else {})}
-                        for surface in persisted_manifest["surfaces"] if surface["surface_kind"] == "venv"
-                    ],
-                    "gaps": persisted_manifest.get("gaps", []),
-                }
-            else:
-                inventory = setup.discover_distribution_interpreters(roots=roots, settings=audit_settings)
-                if persisted_manifest is not None and manifest_cache and "writer version mismatch" in manifest_cache["reason"]:
-                    rows.append(distribution_surface_row(
-                        "surface-manifest", "enumeration", reason=manifest_cache["reason"]))
-        except Exception as exc:
-            rows.append(distribution_surface_row("interpreter-discovery", "enumeration", reason=str(exc)))
-            inventory = {"interpreters": [], "gaps": []}
-        interpreters = {str(Path(item["python"]).absolute()): item for item in inventory["interpreters"]}
-        for consumer in audit["consumers"]:
-            if consumer.get("final_verdict") == consumer_audit.CONSUMER_AUDIT_EXEMPT:
-                continue
-            if consumer.get("python"):
-                interpreters.setdefault(str(Path(consumer["python"]).absolute()),
-                                        {"python": consumer["python"], "venv": consumer.get("venv"), "kind": "venv"})
-            else:
-                rows.append(distribution_surface_row(consumer["repo"], "api", reason=consumer.get("hint") or "no interpreter"))
-        for gap in inventory["gaps"]:
-            rows.append(distribution_surface_row(gap["surface"], "enumeration", reason=gap["reason"]))
-        # Shared discovery walks beyond audit's workspace depth and names any real gaps.
-        audit_pruning = audit["pruned_at_depth"]
-        checkout = None
-        checkout_error = None
-        wheel_error = None
-        if not check and not dry_run:
-            try:
-                checkout = prepare_distribution_checkout(target, policy)
-                ensure_distribution_wheel(target, checkout, policy)
-            except Exception as exc:
-                checkout_error = str(exc)
-                wheel_error = f"wheel unavailable: {exc}"
-
-        planned = []
-        for python, item in sorted(interpreters.items()):
-            install = item.get("install") or inspect_distribution_install(python, policy)
-            managed_venv = item.get("kind") == "venv"
-            dev_status, classification_error = (distribution_dev_venv_status(
-                install, target, item.get("venv") or python)
-                                                 if managed_venv else (True, None))
-            planned.append((python, item, install, dev_status, classification_error))
-
-        install_results = {}
-        wheel_candidates = [(python, item, install) for python, item, install, dev_status, classification_error in planned
-                            if dev_status is False and classification_error is None]
-        editable_results = {}
-        editable_candidates = [(python, item, classification_error)
-                               for python, item, _install, dev_status, classification_error in planned
-                               if dev_status is True]
-        if not check and not dry_run and checkout:
-            configured_workers = int(config._cfg_get(
-                DISTRIBUTION_CONFIG_SECTION, DISTRIBUTION_MAX_WORKERS_SETTING,
-                DISTRIBUTION_DEFAULT_MAX_WORKERS))
-            worker_count = max(1, min(configured_workers, len(wheel_candidates) or 1))
-            def install_distribution_wheel_after_live_probe(python, item, install):
-                probe = probe_distribution_interpreter(python, policy)
-                action = DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION
-                if not distribution_wheel_interpreter_on_target(probe, target):
-                    setup.refresh_consumer_wheel_package(
-                        python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
-                    action = "wheel-installed"
-                prefer_installed = bool(install.get("prefer_installed"))
-                hook_code = (setup.install_hook(
-                    item["venv"], install_pkg=False, prefer_installed=prefer_installed) if item.get("venv")
-                    else setup.install_hook(user=True, python=python, install_pkg=False,
-                                            prefer_installed=prefer_installed))
-                return action, hook_code
-
-            with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                futures = {executor.submit(
-                    install_distribution_wheel_after_live_probe, python, item, install): (python, item)
-                    for python, item, install in wheel_candidates if not wheel_error}
-                for future in as_completed(futures):
-                    python, item = futures[future]
-                    try:
-                        action, hook_code = future.result()
-                        install_results[python] = (action, None if not hook_code else f"gate arm exited {hook_code}")
-                    except Exception as exc:
-                        install_results[python] = ("wheel-install-failed", f"convergence failed: {exc}")
-
-            def converge_editable_dev_venv_after_live_probe(python, item, classification_error):
-                action = "none"
-                error = classification_error
-                live_probe = None
-                try:
-                    live_probe = probe_distribution_interpreter(python, policy)
-                    if distribution_interpreter_on_target(live_probe, target):
-                        action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
-                    else:
-                        fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
-                        action = "editable-reinstalled"
-                    hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
-                                 else setup.install_hook(user=True, python=python, install_pkg=False))
-                    if hook_code:
-                        error = f"gate arm exited {hook_code}"
-                except Exception as exc:
-                    error = f"convergence failed: {exc}"
-                return action, error, live_probe
-
-            worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
-            with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                futures = {executor.submit(
-                    converge_editable_dev_venv_after_live_probe, python, item, classification_error): python
-                    for python, item, classification_error in editable_candidates}
-                for future in as_completed(futures):
-                    python = futures[future]
-                    try:
-                        editable_results[python] = future.result()
-                    except Exception as exc:
-                        editable_results[python] = ("none", f"convergence failed: {exc}", None)
-
-        for python, item, install, dev_status, classification_error in planned:
-            action = "none"
             error = classification_error
             if dev_status is True and not check and not dry_run and checkout:
-                action, error, _live_probe = editable_results[python]
+                action, error, _live_probe, _moved = editable_results[python]
             elif dry_run and not check:
-                action = "would-reinstall-editable" if dev_status is True else "would-install-wheel"
+                user_plan = user_site_plans.get(python)
+                action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
+                          "would-reinstall-editable" if dev_status is True else "would-install-wheel")
             elif not check and not dry_run and dev_status is False:
                 action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
             probe = probe_distribution_interpreter(python, policy)
@@ -925,7 +1041,228 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             rows.append(distribution_surface_row(python, item["kind"], on_target,
                                                  probe.get("confirmed") and probe.get("gate_enforcing") and not error,
                                                  action=action, reason=error or attestation_reason, probe=probe,
-                                                 install=refreshed_install, dev_venv=dev_status is True))
+                                                 install=refreshed_install, dev_venv=dev_status is True,
+                                                 quarantine_plan=(_moved if dev_status is True and not check and not dry_run and checkout
+                                                                  else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
+                                                 arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
+        except Exception as exc:
+            rows.append(distribution_surface_row(
+                python, item["kind"], action=action,
+                reason=f"interpreter attestation unavailable: {type(exc).__name__}: {exc}"))
+
+
+def review_distribution_pending_restores(*, resume):
+    """Report every unfinished quarantine audit, optionally resuming it under the site lock."""
+    try:
+        root = Path(distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING)).expanduser()
+    except (TypeError, ValueError, OSError) as exc:
+        return [distribution_surface_row(distribution_user_site.USER_SITE_QUARANTINE_SETTING, "enumeration",
+                                         reason=f"user-site restoration audit unavailable: {exc}")]
+    rows = []
+    if not root.exists():
+        return rows
+    directories = sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
+    for directory in directories:
+        if directory.name.startswith(distribution_user_site.USER_SITE_STAGING_PREFIX):
+            if not resume:
+                site = None
+                audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
+                try:
+                    if audit.exists():
+                        site = json.loads(audit.read_text()).get('site')
+                    else:
+                        key = directory.name.removeprefix(distribution_user_site.USER_SITE_STAGING_PREFIX).split('-', 1)[0]
+                        identity = root / (distribution_user_site.USER_SITE_IDENTITY_PREFIX + key)
+                        if identity.is_symlink():
+                            candidate = identity.resolve()
+                            if hashlib.sha256(str(candidate).encode()).hexdigest() == key:
+                                site = str(candidate)
+                    if site:
+                        lock = Path(site) / setup._USER_SITE_LOCK_FILENAME
+                        with lock.open('rb') as handle:
+                            try:
+                                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                continue
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    age = max(0, datetime.now(timezone.utc).timestamp() - directory.stat().st_mtime)
+                    reason = (f'abandoned user-site staging: site {site}; age {age:.0f} seconds' if site else
+                              f'user-site staging inspection gap: site unknown; age {age:.0f} seconds')
+                except FileNotFoundError as exc:
+                    if not directory.exists():
+                        published = directory.with_name(distribution_user_site.USER_SITE_FINAL_PREFIX + directory.name.removeprefix(distribution_user_site.USER_SITE_STAGING_PREFIX))
+                        if published.is_dir() and published not in directories:
+                            directories.append(published)
+                        continue
+                    reason = f'user-site staging inspection gap: site {site or "unknown"}; {exc}'
+                except (OSError, ValueError, TypeError) as exc:
+                    reason = f'user-site staging inspection gap: site {site or "unknown"}; {exc}'
+                rows.append(distribution_surface_row(str(directory), 'enumeration', reason=reason))
+            continue
+        audit = directory / distribution_user_site.USER_SITE_AUDIT_FILENAME
+        if not audit.exists():
+            try:
+                size = sum(path.lstat().st_size for path in directory.rglob('*') if path.is_file() or path.is_symlink())
+                reason = f"legacy quarantine gap: {size} bytes; not proven unused"
+            except OSError as exc:
+                reason = f"legacy quarantine gap: size unavailable: {exc}; not proven unused"
+            rows.append(distribution_surface_row(str(directory), "enumeration", reason=reason))
+            continue
+        try:
+            state = json.loads(audit.read_text())
+            if state.get("restored") or state.get("state") == "committed":
+                continue
+            if resume and state.get("state") == "snapshotting":
+                with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):
+                    distribution_user_site.prune_distribution_user_site_backups(
+                        state["site"], root, int(distribution_config_value(
+                            distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+                continue
+            if resume:
+                with distribution_user_site.lock_distribution_user_site_processes(state["site"], root):
+                    distribution_user_site.restore_quarantined_distribution_user_artifacts(audit.parent)
+                state = json.loads(audit.read_text())
+                if state.get("restored"):
+                    continue
+            reason = "incomplete user-site restoration"
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            reason = f"user-site restoration unavailable: {exc}"
+        rows.append(distribution_surface_row(str(audit), "enumeration", reason=reason))
+    return rows
+
+
+def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
+    """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    if not check and not dry_run:
+        from .host_scheduler_boundary import require_host_installation_consistency
+        require_host_installation_consistency(sys.executable)
+    pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
+    if not check and not dry_run and not pending_restores:
+        try:
+            fleet.registered_interpreters(retire=True)
+            for consumer in fleet.running_consumers(prune=True):
+                if consumer.get("classification") == "UNREVIEWED":
+                    pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration",
+                                                                      reason=consumer.get("error")))
+        except Exception as exc:
+            pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration", reason=str(exc)))
+    if not check and not dry_run and pending_restores:
+        return {"target": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
+                "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
+                "summary": {"converged": 0, "total": len(pending_restores),
+                            "coverage_denominator": len(pending_restores), "stragglers": [],
+                            "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
+                            "declared_non_probeable": 0}, "exit_code": 1}
+    rows = pending_restores
+    target = None
+    audit_pruning = []
+    manifest_cache = None
+    try:
+        target = resolve_distribution_target(version=version)
+        policy = distribution_policy()
+        audit_settings = config.consumer_audit_settings() if settings is None else settings
+        try:
+            audit = consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=False,
+                                                             dry_run=True, settings=audit_settings)
+        except Exception as exc:
+            rows.append(distribution_surface_row("consumer-audit", "enumeration", reason=str(exc)))
+            audit = {"consumers": [], "pruned_at_depth": []}
+        inventory, manifest_cache = discover_distribution_inventory(check, roots, audit_settings, rows)
+        interpreters = {str(Path(item["python"]).absolute()): item for item in inventory["interpreters"]}
+        interpreter_identities = {setup.classify_distribution_interpreter_structure(
+            item["python"], item.get("venv"))["python"] for item in inventory["interpreters"]}
+        for consumer in audit["consumers"]:
+            if consumer.get("final_verdict") == consumer_audit.CONSUMER_AUDIT_EXEMPT:
+                continue
+            if consumer.get("python"):
+                classified = setup.classify_distribution_interpreter_structure(consumer["python"], consumer.get("venv"))
+                if classified["python"] not in interpreter_identities:
+                    interpreters[classified["python"]] = classified
+                    interpreter_identities.add(classified["python"])
+            else:
+                rows.append(distribution_surface_row(consumer["repo"], "api", reason=consumer.get("hint") or "no interpreter"))
+        for gap in inventory["gaps"]:
+            rows.append(distribution_surface_row(gap["surface"], "enumeration", reason=gap["reason"]))
+        # Shared discovery walks beyond audit's workspace depth and names any real gaps.
+        audit_pruning = audit["pruned_at_depth"]
+        checkout = None
+        checkout_error = None
+        wheel_error = None
+        selected_wheel = None
+        if not check and not dry_run:
+            try:
+                checkout = prepare_distribution_checkout(target, policy)
+                selected_wheel = ensure_distribution_wheel(target, checkout, policy)
+            except Exception as exc:
+                checkout_error = str(exc)
+                wheel_error = f"wheel unavailable: {exc}"
+
+        planned = []
+        for python, item in sorted(interpreters.items()):
+            install = item.get("install") or inspect_distribution_install(python, policy)
+            managed_venv = item.get("kind") == "venv"
+            dev_status, classification_error = (distribution_dev_venv_status(
+                install, target, item.get("venv") or python)
+                                                 if managed_venv else (True, None))
+            planned.append((python, item, install, dev_status, classification_error))
+
+        user_site_plans = {}
+        user_site_errors = {}
+        for python, item, _install, _dev_status, _classification_error in planned:
+            if item.get("kind") == "venv":
+                continue
+            try:
+                paths = distribution_user_site.probe_distribution_user_site(python, policy["probe_timeout_s"])
+                paths["site"] = str(Path(paths["site"]).resolve())
+                with DISTRIBUTION_USER_SITE_LOCKS_GUARD:
+                    DISTRIBUTION_USER_SITE_LOCKS.setdefault(paths["site"], threading.Lock())
+                paths["artifacts"] = distribution_user_site.recorded_distribution_user_artifacts(paths["site"])
+                user_site_plans[python] = paths
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                user_site_errors[python] = f"user-site inspection failed: {exc}"
+        planned = [(python, item, install, dev_status, user_site_errors.get(python) or error)
+                   for python, item, install, dev_status, error in planned]
+
+        install_results = {}
+        wheel_candidates = [(python, item, install) for python, item, install, dev_status, classification_error in planned
+                            if dev_status is False and classification_error is None]
+        editable_results = {}
+        editable_candidates = [(python, item, classification_error)
+                               for python, item, _install, dev_status, classification_error in planned
+                               if dev_status is True]
+        if not check and not dry_run and checkout:
+            configured_workers = int(config._cfg_get(
+                DISTRIBUTION_CONFIG_SECTION, DISTRIBUTION_MAX_WORKERS_SETTING,
+                DISTRIBUTION_DEFAULT_MAX_WORKERS))
+            worker_count = max(1, min(configured_workers, len(wheel_candidates) or 1))
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                futures = {executor.submit(
+                    install_distribution_wheel_after_live_probe, python, item, install, policy, target): (python, item)
+                    for python, item, install in wheel_candidates if not wheel_error}
+                for future in as_completed(futures):
+                    python, item = futures[future]
+                    try:
+                        action, hook_code = future.result()
+                        install_results[python] = (action, None if not hook_code else f"gate arm exited {hook_code}")
+                    except Exception as exc:
+                        install_results[python] = ("wheel-install-failed", f"convergence failed: {exc}")
+
+            worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                futures = {executor.submit(
+                    converge_editable_dev_venv_after_live_probe, python, item, classification_error,
+                    user_site_plans, selected_wheel, target, policy, checkout): python
+                    for python, item, classification_error in editable_candidates}
+                for future in as_completed(futures):
+                    python = futures[future]
+                    try:
+                        editable_results[python] = future.result()
+                    except Exception as exc:
+                        editable_results[python] = ("none", f"convergence failed: {exc}", None, [])
+
+        append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
+                                             user_site_plans, install_results, wheel_error, checkout_error,
+                                             policy, target, rows)
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run:
             try:
@@ -945,12 +1282,25 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             rows.append(distribution_surface_row("host", "host", reason=str(exc)))
     except Exception as exc:
         rows.append(distribution_surface_row("distribution", "attestation", reason=f"proof unavailable: {type(exc).__name__}: {exc}"))
-    stragglers = [row["surface"] for row in rows if row["straggler_reason"]]
+    try:
+        retired_dead = fleet.fleet_retired_identity_count(fleet._INTERPRETER_REGISTRATION_TABLE)
+    except Exception as exc:
+        retired_dead = None
+        rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
+    unreviewed = [row["surface"] for row in rows if row["straggler_reason"] and
+                  (row["kind"] in ("enumeration", "attestation") or
+                   (row.get("probe") is not None and not row["probe"].get("confirmed")))]
+    stragglers = [row["surface"] for row in rows if row["straggler_reason"] and row["surface"] not in unreviewed]
+    # A declared transport limitation is known coverage, not a failed or unknown proof.
+    declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"] for row in rows)
+    converged = sum(not row["straggler_reason"] and row["kind"] != "declared-non-probeable" for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
-            "summary": {"converged": len(rows) - len(stragglers), "total": len(rows), "stragglers": stragglers},
-            "exit_code": int(bool(stragglers) or not rows)}
+            "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
+                        "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
+                        "declared_non_probeable": declared_non_probeable},
+            "exit_code": int(bool(stragglers or unreviewed) or not rows)}
 
 
 def render_distribution_table(result):
@@ -961,6 +1311,9 @@ def render_distribution_table(result):
         f" reason={cache.get('reason')}" if cache.get("reason") else "")] if cache else [])
     lines.append(" | ".join(fields))
     lines.extend(" | ".join(str(row[field]) for field in fields) for row in result["surfaces"])
+    for row in result["surfaces"]:
+        if row.get("quarantine_plan"):
+            lines.extend(f"  would quarantine: {path}" for path in row["quarantine_plan"])
     lines.append(json.dumps({"summary": result["summary"], "exit_code": result["exit_code"]}, sort_keys=True))
     return "\n".join(lines)
 
@@ -990,3 +1343,9 @@ def distribute_command(argv=None):
 _platform_accessors.set_mark_distribution_ephemeral_dir_resolver(
     lambda *args, **kwargs: mark_distribution_ephemeral_dir(*args, **kwargs)
 )
+
+
+from . import platform_accessors as _distribution_platform_accessors
+
+_distribution_platform_accessors.set_distribution_probe_environment_resolver(distribution_probe_environment)
+_distribution_platform_accessors.set_review_distribution_pending_restores_resolver(review_distribution_pending_restores)

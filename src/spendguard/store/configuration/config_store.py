@@ -68,6 +68,7 @@ WORKSPACE_SCAN_DEPTH_DEFAULT = 2
 CONSUMER_AUDIT_EXEMPT_DEFAULT = ()
 
 
+
 def is_explicit_true(value):
     """The calls-ledger config rule: only canonical explicit values enable a switch."""
     return value in EXPLICIT_TRUE_VALUES

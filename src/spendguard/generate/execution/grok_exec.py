@@ -6,6 +6,7 @@ import pathlib
 import queue
 import shutil
 import subprocess
+from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import threading
 import time
@@ -15,7 +16,7 @@ TIMEOUT_S = 300
 GROK_HOME_ENV = "GROK_HOME"
 GROK_HOME_DIRNAME = ".grok"
 GROK_MODELS_CACHE_FILENAME = "models_cache.json"
-GROK_WORK_DIRECTORY_PREFIX = "spendguard-grok-"
+from .lane_work_directories import GROK_WORK_DIRECTORY_PREFIX
 GROK_USAGE_SOURCE = "grok_cli"
 GROK_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 GROK_REASONING_FLAG = "--reasoning-effort"
@@ -169,7 +170,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     """
     from ... import execution_journal
     durable_id = execution_journal.current_durable_execution_id()
-    process_runner = (execution_journal.run_durable_delegate_subprocess if durable_id else subprocess.run)
+    process_runner = (execution_journal.run_durable_delegate_subprocess if durable_id else run_owned_lane_subprocess)
     executable = _bin()
     if agentic and cwd is None:
         return {"error": "agentic Grok execution requires an explicit workspace"}
@@ -199,7 +200,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise
-            return {"error": f"grok lane timeout ({timeout}s)"}
+            return {"error": f"grok lane timeout ({timeout}s)", "timed_out": True}
         except Exception as error:
             if durable_id:
                 raise

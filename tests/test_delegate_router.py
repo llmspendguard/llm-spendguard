@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from spendguard import codex_exec, config, delegate_router, delegate_worktrees, gate, guard, lane_balance, lanes, pricing, reliability  # noqa: E402
 from spendguard.execution_journal import DurableExecutionPersistenceError  # noqa: E402
+from spendguard.generate.execution import antigravity_exec  # noqa: E402
 
 
 _failed = []
@@ -34,6 +35,8 @@ original_lane = lane_balance.delegate
 original_codex = codex_exec.run_prompt
 original_codex_available = codex_exec.available
 original_codex_auth_status = codex_exec.auth_status
+original_gemini_available = antigravity_exec.available
+original_lane_spec = delegate_router.lane_registry.lane_spec
 original_price = pricing.realtime_cost
 original_ratio = delegate_router._measured_claude_overage_ratio
 original_decision = guard.record_decision
@@ -88,6 +91,10 @@ try:
     codex_exec.run_prompt = fake_codex
     codex_exec.available = lambda: True
     codex_exec.auth_status = lambda: {"authed": True}
+    # The unavailable-plan scenario must not depend on the host's installed CLI or credentials.
+    antigravity_exec.available = lambda: False
+    delegate_router.lane_registry.lane_spec = lambda plan: (
+        {**original_lane_spec(plan), "creds": ()} if plan == "gemini" else original_lane_spec(plan))
     pricing.realtime_cost = lambda model, in_tok, out_tok, provider=None: (in_tok + out_tok) / 1000
     delegate_router._measured_claude_overage_ratio = lambda: 0.5
     guard.record_decision = lambda **kwargs: decision_calls.append(kwargs)
@@ -179,6 +186,8 @@ try:
         {"lane": "codex", "enabled": True, "cli": "/fake/codex", "auth": "ok", "activate": None}]}
     configured_models["gemini"] = {"cheap": "gemini-cheap", "strong": "gemini-strong"}
     classification.update(route=delegate_router.DELEGATE_ROUTE_CODEX, provider="gemini", self_contained=True, why="bounded")
+    check("configured Gemini is unavailable in the injected agentic fixture",
+          "gemini" in delegate_router.delegation_lanes_ready("agentic")["unavailable"])
     selected_unavailable = delegate_router.delegate_task("edit it")
     check("classifier cannot route to an unavailable configured plan and names ready alternatives",
           selected_unavailable["status"] in ("error", "refused") and "codex" in str(selected_unavailable))
@@ -288,6 +297,8 @@ finally:
     codex_exec.run_prompt = original_codex
     codex_exec.available = original_codex_available
     codex_exec.auth_status = original_codex_auth_status
+    antigravity_exec.available = original_gemini_available
+    delegate_router.lane_registry.lane_spec = original_lane_spec
     pricing.realtime_cost = original_price
     delegate_router._measured_claude_overage_ratio = original_ratio
     guard.record_decision = original_decision

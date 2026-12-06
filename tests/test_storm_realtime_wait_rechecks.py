@@ -1,0 +1,41 @@
+"""The coordinator keeps waiting when a timeout precedes the current deadline."""
+import threading
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from unittest.mock import patch
+
+from spendguard.manage.token_operations.storm_realtime_wait import await_realtime_attempt
+
+
+_RECHECK_COMPLETION_WAIT = 3
+_RECHECK_CLOCK_NOW = 0
+_RECHECK_QUEUE_DEADLINE = 1
+
+
+class RecheckingRealtimeFuture:
+    def __init__(self):
+        self.waits = 0
+
+    def result(self, timeout):
+        self.waits += 1
+        if self.waits < _RECHECK_COMPLETION_WAIT:
+            raise FutureTimeoutError()
+        return None
+
+    def done(self):
+        return False
+
+
+def verify_realtime_wait_rechecks():
+    future = RecheckingRealtimeFuture()
+    timed_out = set()
+    sequence = object()
+    with patch("spendguard.manage.token_operations.storm_realtime_wait.time.monotonic", return_value=_RECHECK_CLOCK_NOW):
+        reroute = await_realtime_attempt(future, threading.Lock(), {}, _RECHECK_QUEUE_DEADLINE, sequence, timed_out)
+    assert not reroute
+    assert not timed_out
+    assert future.waits == _RECHECK_COMPLETION_WAIT
+
+
+if __name__ == "__main__":
+    verify_realtime_wait_rechecks()
+    print("PASS: realtime coordinator rechecks the deadline until completion")

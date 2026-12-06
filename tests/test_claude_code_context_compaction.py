@@ -70,5 +70,33 @@ record_script_check(fails, "savings = recurring × (1 − 1/k) = 0.14 × 0.9 = $
 record_script_check(fails, "scan is transparent — examined == flagged + below_threshold + too_few_turns (no silently dropped conversation)",
    stats["examined"] == stats["flagged"] + stats["below_threshold"] + stats["too_few_turns"])
 
+# Exercise the actual hook against the seeded ledger, with a cap below the ledger's row count.
+from unittest.mock import patch
+from spendguard import config
+from spendguard.manage.admission import residency_gate
+from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTooLarge
+from spendguard.store.spend_search import ledger_read
+from spendguard.store.configuration import ledger_connection
+
+HOOK_TEST_ROW_CAP = 2
+hook_payload = {"tool_name": "fixture", "session_id": "bigconv", "tool_response": "fixture result"}
+with patch.object(ledger_connection, "LEDGER_READ_ROW_CAP", HOOK_TEST_ROW_CAP), \
+        patch.object(ledger_read, "DEFAULT_LEDGER_READ_ROW_CAP", HOOK_TEST_ROW_CAP), \
+        patch.object(config, "disabled", return_value=False), \
+        patch.object(residency_gate, "_residency_configured_boolean", return_value=True), \
+        patch.object(residency_gate, "residency_nudge_thresholds_met", return_value=True), \
+        patch.object(residency_gate, "_judge_residency_delegability", return_value={"delegable": True}), \
+        patch("spendguard.manage.admission.plan_admission.hosting_plan_in_near_cap_band", return_value=False):
+    hook_result = residency_gate.evaluate_posttooluse(hook_payload)
+    record_script_check(fails, "hook fires using real trajectory above the read cap",
+                        "classifier judged it delegable" in hook_result.get("systemMessage", ""))
+    try:
+        claudecode._cc_conv_rows()
+    except LedgerReadTooLarge:
+        old_hook_would_fail = True
+    else:
+        old_hook_would_fail = False
+    record_script_check(fails, "old whole-ledger trajectory path exceeds the fixture cap", old_hook_would_fail)
+
 print(("[OK]" if not fails else "[FAIL]") + " claude-code-context-compaction: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

@@ -25,7 +25,8 @@ import uuid
 from pathlib import Path
 
 from ... import config
-from .process_group_reaper import PROCESS_GROUP_LIVENESS_PROBE_SIGNAL, reap_process_group_bounded
+from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
+                                   reap_process_group_bounded)
 
 DELEGATE_JOBS_DATABASE_FILENAME = "delegate_jobs.db"
 DELEGATE_JOB_RUNNING_STATE = "running"
@@ -41,6 +42,7 @@ DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
+DELEGATE_JOB_MILLISECONDS_PER_SECOND = 1000
 DELEGATE_JOB_DEFAULT_RETENTION_S = 604800
 DELEGATE_JOB_DEFAULT_STALENESS_MARGIN_S = 60
 DELEGATE_JOB_DEFAULT_CODEX_TIMEOUT_S = 1800
@@ -127,6 +129,12 @@ def _ensure_delegate_jobs_schema(connection):
     connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_session_leases(
         thread_id TEXT NOT NULL, worker_pid INTEGER NOT NULL, worker_birth REAL NOT NULL,
         active INTEGER NOT NULL, PRIMARY KEY(thread_id,worker_pid,worker_birth))""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS delegate_codex_session_reap_claims(
+        thread_id TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL, owner_birth REAL NOT NULL,
+        owner_psutil_version TEXT)""")
+    lease_columns = {row[1] for row in connection.execute("PRAGMA table_info(delegate_codex_session_leases)")}
+    if "worker_psutil_version" not in lease_columns:
+        connection.execute("ALTER TABLE delegate_codex_session_leases ADD COLUMN worker_psutil_version TEXT")
 
 
 @contextlib.contextmanager
@@ -137,7 +145,6 @@ def _open_delegate_jobs_connection(job_id=None):
             "delegate_jobs", "busy_timeout_ms", DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS))
         if busy_timeout_ms < 0:
             raise ValueError("delegate_jobs.busy_timeout_ms must be nonnegative")
-
         def initialize_delegate_jobs_with_contention_policy(connection):
             config.run_ledger_setup_pragmas(connection, (f"busy_timeout={busy_timeout_ms}",))
             _ensure_delegate_jobs_schema(connection)
@@ -212,9 +219,14 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
             codex_thread_id = parse_execution_codex_thread(stdout.read_text(encoding="utf-8"))
     if row["execution_id"]:
         from .execution_journal import terminalize_durable_execution
+        from .execution_journal import recover_durable_execution
+        observed = recover_durable_execution(row["execution_id"])
         terminal = terminalize_durable_execution(
             row["execution_id"], DELEGATE_JOB_JOURNAL_STATES[state],
+            expected_state=observed["state"] if observed["state"] in DELEGATE_JOB_JOURNAL_STATES.values() else "running",
             terminal_recovery_result=result_payload)
+        if terminal.get("cas_conflict"):
+            return {"cas_conflict": terminal["cas_conflict"]}
         winner_state = next(job_state for job_state, journal_state in DELEGATE_JOB_JOURNAL_STATES.items()
                             if journal_state == terminal["state"])
         if winner_state != state:
@@ -238,22 +250,26 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
                                "WHERE job_id=?", (codex_thread_id, job_id))
         if existing_state != DELEGATE_JOB_RUNNING_STATE and not (
                 existing_state == DELEGATE_JOB_LOST_STATE and state != DELEGATE_JOB_LOST_STATE):
+            if existing_state != state:
+                return {"cas_conflict": {"expected": DELEGATE_JOB_RUNNING_STATE, "actual": existing_state}}
             return
         if payload is not None and len(payload.encode("utf-8")) > inline_limit:
             payload, archive_path = _archive_delegate_job_payload(job_id, payload.encode("utf-8"))
-        connection.execute(
+        updated = connection.execute(
             "UPDATE delegate_jobs SET state=?,updated_ts=?,result_payload=?,terminal_reason=?,error=?,"
             "codex_thread_id=COALESCE(?,codex_thread_id),payload_archive_path=? "
             "WHERE job_id=? AND (state=? OR (state=? AND ?!=?))",
             (state, _delegate_job_timestamp(), payload, terminal_reason, error, codex_thread_id, archive_path,
              job_id, DELEGATE_JOB_RUNNING_STATE,
              DELEGATE_JOB_LOST_STATE, state, DELEGATE_JOB_LOST_STATE))
+        if updated.rowcount != 1:
+            return {"cas_conflict": {"expected": existing_state, "actual": "changed"}}
     prune_delegate_jobs()
 
 
 def recover_delegate_job_execution(job_id):
     """Recover complete captured transport evidence and reconcile a dead executor."""
-    from .execution_journal import recover_durable_execution
+    from .execution_journal import _durable_execution_owner_alive, recover_durable_execution
     row = _delegate_job_row(job_id)
     if row is None:
         return {"error": "not-found", "job_id": job_id}
@@ -262,13 +278,7 @@ def recover_delegate_job_execution(job_id):
     terminal_state = reverse_states.get(recovered.get("state"))
     owner_alive = True
     if recovered.get("owner_pid"):
-        import psutil
-        try:
-            owner = psutil.Process(recovered["owner_pid"])
-            owner_alive = (owner.create_time() == recovered.get("owner_birth")
-                           and owner.status() != psutil.STATUS_ZOMBIE)
-        except psutil.NoSuchProcess:
-            owner_alive = False
+        owner_alive = _durable_execution_owner_alive(recovered)
     if (row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
             and terminal_state
             and (not owner_alive or terminal_state in (DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE))):
@@ -336,6 +346,13 @@ def read_delegate_job(job_id):
         row = _delegate_job_row(job_id)
     result = dict(row)
     result.update(_delegate_job_workspace_details(row))
+    if row["execution_id"]:
+        from .delegate_phase_evidence import summarize_delegate_phase_evidence
+        from .execution_journal import durable_execution_payload_paths
+        phases = summarize_delegate_phase_evidence(
+            durable_execution_payload_paths(row["execution_id"])["stdout"], row["codex_thread_id"])
+        if phases is not None:
+            result["phase_timings"] = phases
     result.pop("result_payload", None)
     result["dirty_before"] = json.loads(result["dirty_before"])
     if (result["state"] == DELEGATE_JOB_RUNNING_STATE
@@ -422,18 +439,25 @@ def cancel_delegate_job(job_id, force=False):
     if execution["state"] != DELEGATE_JOB_RUNNING_STATE:
         return read_delegate_job_result(job_id)
     worker_pid, worker_birth = execution.get("worker_pid"), execution.get("worker_birth")
+    worker_psutil_version = execution.get("worker_psutil_version")
     worker_process_group = None
     worker_group_proven_empty = False
     if worker_pid is not None:
         try:
+            from .owner_liveness import OWNER_LIVENESS_ALIVE, classify_recorded_owner_liveness
             worker = psutil.Process(worker_pid)
-            if worker.create_time() != worker_birth:
+            # Signal only an identity-CONFIRMED worker: a recycled pid (same-version create_time
+            # drift) or an unverifiable identity (psutil-version skew, so create_time is not
+            # comparable) must never be signalled — refusing a cancel is recoverable; killing the
+            # wrong process is not.
+            if classify_recorded_owner_liveness(
+                    worker_pid, worker_birth, worker_psutil_version, psutil) != OWNER_LIVENESS_ALIVE:
                 config.warn_once(
                     f"[spendguard] delegate cancel: refusing to signal worker {worker_pid} because its process "
-                    "identity did not match the governed worker")
+                    "identity could not be confirmed as the governed worker")
                 return {**status, "error": "delegate termination unconfirmed"}
             if worker.status() != psutil.STATUS_ZOMBIE:
-                observed_process_group = os.getpgid(worker_pid)
+                observed_process_group = observed_process_group_id(worker_pid)
                 if observed_process_group == worker_pid:
                     worker_process_group = observed_process_group
                 else:
@@ -445,8 +469,10 @@ def cancel_delegate_job(job_id, force=False):
                 raise psutil.NoSuchProcess(worker_pid)
         except (psutil.NoSuchProcess, ProcessLookupError):
             try:
-                os.killpg(worker_pid, PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-                worker_process_group = worker_pid
+                if owned_process_group_alive(worker_pid):
+                    worker_process_group = worker_pid
+                else:
+                    worker_group_proven_empty = True
             except ProcessLookupError:
                 worker_group_proven_empty = True
             except PermissionError as error:
@@ -460,19 +486,38 @@ def cancel_delegate_job(job_id, force=False):
             return {**status, "error": f"delegate worker identity verification failed: {error}"}
     if worker_process_group is None and not worker_group_proven_empty:
         return {**status, "error": "delegate process identity is not yet available; retry cancellation"}
-    terminal = execution_journal.terminalize_durable_execution(execution_id, DELEGATE_JOB_KILLED_STATE)
-    if terminal["state"] != DELEGATE_JOB_KILLED_STATE:
+    if worker_group_proven_empty:
         return read_delegate_job_result(job_id)
+    claim = execution_journal.claim_durable_execution_cancellation(execution_id)
+    if claim.get("cas_conflict"):
+        return {**read_delegate_job(job_id), "cas_conflict": claim["cas_conflict"]}
     grace = float(config._cfg_get("delegate", "cancel_grace_s", DELEGATE_JOB_CANCEL_GRACE_DEFAULT_S))
     poll_interval = float(config._cfg_get(
         "delegate", "cancel_group_poll_s", DELEGATE_JOB_CANCEL_GROUP_POLL_DEFAULT_S))
-    group_reaped = worker_group_proven_empty or reap_process_group_bounded(
+    group_reaped = reap_process_group_bounded(
         worker_process_group, terminate_grace_s=grace, force_kill_grace_s=grace,
         poll_interval_s=poll_interval, warning_context=DELEGATE_JOB_CANCEL_GROUP_WARNING_CONTEXT,
-        emit_warning=config.warn_once,
-        force_immediately=force)
+        emit_warning=config.warn_once, force_immediately=force, require_signal=True)
     if not group_reaped:
-        return {**status, "error": "delegate termination unconfirmed"}
+        if not owned_process_group_alive(worker_process_group):
+            terminal = execution_journal.terminalize_durable_execution(
+                execution_id, DELEGATE_JOB_LOST_STATE, expected_state=execution_journal.EXECUTION_CANCELLING_STATE,
+                terminal_reason="process-group-vanished-before-signal")
+            if terminal.get("cas_conflict"):
+                return {**read_delegate_job(job_id), "cas_conflict": terminal["cas_conflict"]}
+            finish_delegate_job(job_id, state=DELEGATE_JOB_LOST_STATE,
+                                terminal_reason=terminal.get("terminal_reason"))
+            return read_delegate_job_result(job_id)
+        released = execution_journal.release_durable_execution_cancellation(execution_id, claim)
+        return {**status, "error": "delegate termination unconfirmed",
+                **({"cas_conflict": released["cas_conflict"]} if released.get("cas_conflict") else {})}
+    terminal = execution_journal.terminalize_durable_execution(
+        execution_id, DELEGATE_JOB_KILLED_STATE, expected_state=execution_journal.EXECUTION_CANCELLING_STATE,
+        terminal_reason=DELEGATE_JOB_CANCEL_REASON)
+    if terminal.get("cas_conflict"):
+        return {**read_delegate_job(job_id), "cas_conflict": terminal["cas_conflict"]}
+    if terminal["state"] != DELEGATE_JOB_KILLED_STATE:
+        return read_delegate_job_result(job_id)
     finish_delegate_job(job_id, state=DELEGATE_JOB_KILLED_STATE, terminal_reason=DELEGATE_JOB_CANCEL_REASON)
     return read_delegate_job_result(job_id)
 
@@ -621,18 +666,25 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                         continue
                     report["reclaimed"].append(row["job_id"])
                     if execute:
-                        connection.execute(
+                        updated = connection.execute(
                             "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                             "WHERE job_id=? AND state=?",
                             (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_ORPHAN_REASON,
                              row["job_id"], DELEGATE_JOB_RUNNING_STATE))
+                        if updated.rowcount != 1:
+                            report["reclaimed"].remove(row["job_id"])
+                            report["errors"].append(f"{row['job_id']}: terminal state CAS conflict")
                     continue
                 try:
                     execution = recover_durable_execution(row["execution_id"])
                     identity_state = _warm_owner_identity_state(
-                        execution.get("owner_pid"), execution.get("owner_birth"))
+                        execution.get("owner_pid"), execution.get("owner_birth"),
+                        execution.get("owner_psutil_version"))
                 except Exception as error:
                     report["errors"].append(f"{row['job_id']}: liveness unavailable: {error}")
+                    continue
+                if execution.get("state") == "cancelling":
+                    report["skipped"].append(row["job_id"])
                     continue
                 execution_is_terminal = execution.get("state") in EXECUTION_TERMINAL_STATES
                 execution_has_live_process = _durable_execution_has_live_process(execution)
@@ -655,12 +707,15 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
             report["recovered"].append(job_id)
             continue
         with _open_delegate_jobs_connection() as connection:
-            connection.execute(
+            updated = connection.execute(
                 "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                 "WHERE job_id=? AND state=?",
                 (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_RECLAIM_REASON,
                  job_id, DELEGATE_JOB_RUNNING_STATE))
-        report["reclaimed"].append(job_id)
+        if updated.rowcount != 1:
+            report["errors"].append(f"{job_id}: terminal state CAS conflict")
+        else:
+            report["reclaimed"].append(job_id)
     with _open_delegate_jobs_connection() as connection:
         connection.row_factory = sqlite3.Row
         if retain_payloads:
@@ -716,12 +771,16 @@ def register_codex_session_lease(thread_id, worker_pid):
     import psutil
     birth = psutil.Process(worker_pid).create_time()
     with _open_delegate_jobs_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                              (thread_id,)).fetchone():
+            raise RuntimeError(f"codex session is reaping: {thread_id}")
         connection.execute("DELETE FROM delegate_codex_session_leases "
                            "WHERE worker_pid=? AND worker_birth=? AND active=0 AND thread_id!=?",
                            (worker_pid, birth, thread_id))
         connection.execute("INSERT OR REPLACE INTO delegate_codex_session_leases "
-                           "(thread_id,worker_pid,worker_birth,active) VALUES(?,?,?,1)",
-                           (thread_id, worker_pid, birth))
+                           "(thread_id,worker_pid,worker_birth,active,worker_psutil_version) VALUES(?,?,?,1,?)",
+                           (thread_id, worker_pid, birth, psutil.__version__))
 
 
 def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
@@ -738,9 +797,8 @@ def settle_codex_session_lease(thread_id, worker_pid, *, release=False):
 def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_state=None, dead_identity=None):
     """Bounded completion-driven session deletion, never touching Codex databases.
 
-    Hold the journal writer transaction from eligibility recheck through delete
-    and receipt so a concurrent resume cannot acquire a lease in between. A
-    crash after deletion retries the idempotent CLI primitive on the next tick.
+    A durable identity-bound claim excludes resumes while deletion runs without
+    a database transaction. Dead claim owners can be recovered on a later pass.
     """
     report = {"reaped": [], "skipped": [], "errors": []}
     try:
@@ -749,6 +807,10 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
             return report
         if not executable or owner_identity_state is None or dead_identity is None:
             return report
+        import psutil
+        reaper_pid = os.getpid()
+        reaper_birth = psutil.Process(reaper_pid).create_time()
+        reaper_version = psutil.__version__
         current = now or datetime.datetime.now(datetime.timezone.utc)
         success_cutoff = (current - datetime.timedelta(seconds=settings["success_grace_s"])).isoformat()
         failure_cutoff = (current - datetime.timedelta(seconds=settings["failure_grace_s"])).isoformat()
@@ -759,10 +821,18 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
         arguments = (*DELEGATE_JOB_TERMINAL_STATES, DELEGATE_JOB_DONE_STATE, success_cutoff,
                      DELEGATE_JOB_DONE_STATE, failure_cutoff)
         with _open_delegate_jobs_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            claims = connection.execute(
+                "SELECT thread_id,owner_pid,owner_birth,owner_psutil_version "
+                "FROM delegate_codex_session_reap_claims").fetchall()
+            for claimed_thread, pid, birth, version in claims:
+                if owner_identity_state(pid, birth, version) == dead_identity:
+                    connection.execute("DELETE FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                       (claimed_thread,))
             stale_leases = connection.execute(
-                "SELECT thread_id,worker_pid,worker_birth FROM delegate_codex_session_leases").fetchall()
-            for leased_thread, worker_pid, worker_birth in stale_leases:
-                if owner_identity_state(worker_pid, worker_birth) == dead_identity:
+                "SELECT thread_id,worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases").fetchall()
+            for leased_thread, worker_pid, worker_birth, worker_version in stale_leases:
+                if owner_identity_state(worker_pid, worker_birth, worker_version) == dead_identity:
                     connection.execute("DELETE FROM delegate_codex_session_leases "
                                        "WHERE thread_id=? AND worker_pid=? AND worker_birth=?",
                                        (leased_thread, worker_pid, worker_birth))
@@ -778,10 +848,11 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
                 continue
             handled_threads.add(thread_id)
             with _open_delegate_jobs_connection() as connection:
-                # The first write acquires the cross-process reservation before
-                # reads: lease registration cannot slip through the safety check.
-                connection.execute("UPDATE delegate_codex_session_leases SET active=active WHERE thread_id=?",
-                                   (thread_id,))
+                connection.execute("BEGIN IMMEDIATE")
+                if connection.execute("SELECT 1 FROM delegate_codex_session_reap_claims WHERE thread_id=?",
+                                      (thread_id,)).fetchone():
+                    report["skipped"].append(job_id)
+                    continue
                 shared = connection.execute(
                     "SELECT job_id,state,updated_ts,codex_session_reaped_at FROM delegate_jobs "
                     "WHERE codex_thread_id=?", (thread_id,)).fetchall()
@@ -794,28 +865,38 @@ def reap_terminal_codex_sessions(now=None, *, executable=None, owner_identity_st
                         safe = False
                     if reaped_at is None:
                         eligible.append(shared_id)
-                leases = connection.execute("SELECT worker_pid,worker_birth FROM delegate_codex_session_leases "
+                leases = connection.execute("SELECT worker_pid,worker_birth,worker_psutil_version FROM delegate_codex_session_leases "
                                             "WHERE thread_id=?", (thread_id,)).fetchall()
                 if (not safe or not eligible or any(
-                        owner_identity_state(pid, birth) != dead_identity
-                        for pid, birth in leases)):
+                        owner_identity_state(pid, birth, version) != dead_identity
+                        for pid, birth, version in leases)):
                     report["skipped"].append(job_id)
                     continue
-                attempts += 1
-                failure_reason = None
-                try:
-                    deleted = subprocess.run([executable, "delete", thread_id, "--force"],
-                                             capture_output=True, text=True,
-                                             env=config.lane_exec_env(executable),
-                                             timeout=settings["delete_timeout_s"])
-                    expected_missing = {template.format(thread_id=thread_id)
-                                        for template in CODEX_DELETE_MISSING_SESSION_TEMPLATES}
-                    missing = any(line.removeprefix("Error: ") in expected_missing
-                                  for line in (deleted.stderr or "").splitlines())
-                    if deleted.returncode != 0 and not missing:
-                        failure_reason = f"codex delete exited {deleted.returncode}: {deleted.stderr}"
-                except (OSError, subprocess.SubprocessError) as error:
-                    failure_reason = f"{type(error).__name__}: {error}"
+                connection.execute(
+                    "INSERT INTO delegate_codex_session_reap_claims VALUES(?,?,?,?)",
+                    (thread_id, reaper_pid, reaper_birth, reaper_version))
+            attempts += 1
+            failure_reason = None
+            try:
+                deleted = subprocess.run([executable, "delete", thread_id, "--force"],
+                                         capture_output=True, text=True,
+                                         env=config.lane_exec_env(executable),
+                                         timeout=settings["delete_timeout_s"])
+                expected_missing = {template.format(thread_id=thread_id)
+                                    for template in CODEX_DELETE_MISSING_SESSION_TEMPLATES}
+                missing = any(line.removeprefix("Error: ") in expected_missing
+                              for line in (deleted.stderr or "").splitlines())
+                if deleted.returncode != 0 and not missing:
+                    failure_reason = f"codex delete exited {deleted.returncode}: {deleted.stderr}"
+            except (OSError, subprocess.SubprocessError) as error:
+                failure_reason = f"{type(error).__name__}: {error}"
+            with _open_delegate_jobs_connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                removed_claim = connection.execute("DELETE FROM delegate_codex_session_reap_claims "
+                                                   "WHERE thread_id=? AND owner_pid=? AND owner_birth=?",
+                                                   (thread_id, reaper_pid, reaper_birth))
+                if removed_claim.rowcount != 1:
+                    raise RuntimeError(f"codex session reap claim lost: {thread_id}")
                 if failure_reason is not None:
                     connection.execute(
                         "UPDATE delegate_jobs SET codex_session_reap_attempts=codex_session_reap_attempts+1,"

@@ -13,6 +13,8 @@ import time
 import atexit
 import shutil
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 _HOME = tempfile.mkdtemp(prefix="sg-codexgc-")
 os.environ["CODEX_HOME"] = _HOME
@@ -65,6 +67,30 @@ atexit.register(shutil.rmtree, os.environ["CODEX_HOME"], ignore_errors=True)
 r4 = codex_exec.gc_shell_snapshots(max_age_days=7, apply=True)
 fails += report_check("no dir → examined 0, error None (distinguishable from a failed scan)",
                       r4["examined"] == 0 and r4["error"] is None and r4["deleted"] == 0)
+
+print("\n-- temporary spendguard homes cannot mutate the default Codex home --")
+from spendguard import config  # noqa: E402
+with tempfile.TemporaryDirectory() as directory:
+    host_codex = Path(directory) / "host-codex"
+    snapshots = host_codex / "shell_snapshots"
+    snapshots.mkdir(parents=True)
+    sentinel = snapshots / "sentinel"
+    sentinel.write_text("preserve")
+    with patch.object(codex_exec, "CODEX_DEFAULT_HOME", str(host_codex)), \
+            patch.object(config, "HOME", Path(directory) / "temporary-spendguard"), \
+            patch.object(config, "DEFAULT_SPENDGUARD_HOME", Path(directory) / "canonical-spendguard"), \
+            patch.dict(os.environ, {"CODEX_HOME": str(host_codex),
+                                    "SPENDGUARD_CODEX_DAEMON_POOL_HOME_ROOT": str(host_codex)}), \
+            patch.object(config, "codex_daemon_pool_settings", return_value={"isolate_homes": True}):
+        refused = []
+        for mutation in (lambda: codex_exec.gc_shell_snapshots(max_age_days=0, apply=True),
+                         lambda: codex_exec.codex_daemon_worker_home(0)):
+            try:
+                mutation()
+            except codex_exec.CodexHostHomeMutationRefused:
+                refused.append(True)
+        fails += report_check("snapshot and worker mutations refused; sentinel preserved",
+                              len(refused) == 2 and sentinel.read_text() == "preserve")
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_codex_gc: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

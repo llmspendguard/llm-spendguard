@@ -37,7 +37,7 @@ class _R:                                              # a stand-in for subproce
 def _run_with_cli_json(payload, prompt="classify this", system=None):
     """Drive run_prompt with the claude binary stubbed and subprocess.run returning one crafted CLI JSON line."""
     se._bin = lambda: "/fake/claude"                   # pretend the CLI is installed
-    se.subprocess.run = lambda *a, **k: _R(json.dumps(payload))
+    se.run_owned_lane_subprocess = lambda *a, **k: _R(json.dumps(payload))
     with patch.dict(os.environ):
         os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
         return se.run_prompt(prompt, system=system, model="claude-haiku-4-5")

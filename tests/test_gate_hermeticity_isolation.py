@@ -7,6 +7,10 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
+if __name__ == "__main__" and os.environ.get("SPENDGUARD_TEST_ISOLATED") != "1":
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
 import spendguard
 
 spendguard.require()
@@ -22,7 +26,36 @@ HERMETICITY_COVERAGE_PARALLEL_SUFFIX = "host.pid.random"
 sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
 from spendguard import config, conv  # noqa: E402
+from spendguard.store.configuration import ledger_connection  # noqa: E402
+from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 import test_runner as hermeticity_pytest_runner  # noqa: E402
+
+
+def verify_chunked_child_home_and_scheduler_roots():
+    """The child cannot inherit the operator's home or scheduler destination."""
+    with tempfile.TemporaryDirectory(dir=chunked_suite.GATE_SHORT_TMPDIR_BASE) as root:
+        child_root = Path(root).resolve()
+        scratch_home = child_root / "home"
+        scratch_tmpdir = child_root / "tmp"
+        scratch_home.mkdir()
+        scratch_tmpdir.mkdir()
+        environment = chunked_suite._child_env(
+            str(scratch_home), str(scratch_tmpdir), hermeticity_pytest_runner.MIN_RUNNER_SCALE
+        )
+        for key in ("HOME", "SPENDGUARD_HOME", HOST_SCHEDULER_REDIRECT_ENV):
+            assert Path(environment[key]).resolve().is_relative_to(child_root), key
+        assert Path(environment["HOME"]).resolve() == scratch_home
+        assert Path(environment["SPENDGUARD_HOME"]).resolve() == scratch_home
+        assert Path(environment[HOST_SCHEDULER_REDIRECT_ENV]).resolve() == scratch_tmpdir
+    with patch.object(chunked_suite.subprocess, "Popen") as child_process:
+        child_process.return_value.communicate.return_value = ("", "")
+        child_process.return_value.returncode = HERMETICITY_SUCCESS_RETURN_CODE
+        chunked_suite._run_one(__file__, hermeticity_pytest_runner.MIN_RUNNER_SCALE)
+    actual_environment = child_process.call_args.kwargs["env"]
+    actual_root = Path(actual_environment["HOME"]).resolve()
+    for key in ("HOME", "SPENDGUARD_HOME", HOST_SCHEDULER_REDIRECT_ENV):
+        assert Path(actual_environment[key]).resolve().is_relative_to(actual_root), key
+    assert not actual_root.exists()
 
 
 def verify_gate_hermeticity_isolation_contract():
@@ -46,6 +79,19 @@ def verify_gate_hermeticity_isolation_contract():
         with patch.dict(os.environ, environment):
             with sqlite3.connect(Path(scratch_home) / HERMETICITY_SQLITE_FILENAME) as isolated_connection:
                 isolated_connection.execute(HERMETICITY_SQLITE_PROOF_DDL)
+            alias_root = Path(external_tool_home) / "home-alias"
+            alias_root.symlink_to(scratch_home, target_is_directory=True)
+            escape_link = Path(scratch_home) / "outside-alias"
+            escape_link.symlink_to(external_tool_home, target_is_directory=True)
+            with patch.object(ledger_connection, "ISOLATED_SQLITE_IMPORT_HOME_ROOT", alias_root), patch.dict(
+                    os.environ, {key: external_tool_home for key in config.ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS}):
+                ledger_connection.validate_isolated_sqlite_open_path(Path(scratch_home) / HERMETICITY_SQLITE_FILENAME)
+            try:
+                ledger_connection.validate_isolated_sqlite_open_path(escape_link / HERMETICITY_SQLITE_FILENAME)
+            except config.IsolatedSQLitePathError:
+                print("[OK] SQLite symlink escape refused")
+            else:
+                raise AssertionError("SQLite symlink escape accepted")
             with tempfile.TemporaryDirectory() as redirected_home, patch.dict(
                     os.environ, {
                         config.LEDGER_HOME_EXPANSION_ENVIRONMENT_KEY: redirected_home,
@@ -120,4 +166,5 @@ def verify_gate_hermeticity_isolation_contract():
 
 
 if __name__ == "__main__":
+    verify_chunked_child_home_and_scheduler_roots()
     verify_gate_hermeticity_isolation_contract()

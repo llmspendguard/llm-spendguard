@@ -17,6 +17,7 @@ if os.environ.get("SPENDGUARD_TEST_ISOLATED") != "1":
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-protected-lane-"))
 
 from spendguard import cli  # noqa: E402
+from spendguard import config  # noqa: E402
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 TRIPWIRE_PATH = REPOSITORY_ROOT / "scripts" / "protected_lane_leak_tripwire.py"
@@ -44,9 +45,9 @@ def create_tripwire_ledger(path: Path, rows: list[tuple]) -> None:
     connection.close()
 
 
-def tripwire_row(*, provider: str, executor, cost: float = 0.0) -> tuple:
+def tripwire_row(*, provider: str, executor, cost: float = 0.0, intent: str = "tripwire-test") -> tuple:
     values = {column: None for column in tripwire.RECENT_CALL_READ_COLUMNS}
-    values.update(id="call-id", ts=TEST_TIMESTAMP, intent="tripwire-test", provider=provider,
+    values.update(id="call-id", ts=TEST_TIMESTAMP, intent=intent, provider=provider,
                   model="test-model", kind="subscription" if executor not in (None, "", "api") else "realtime",
                   in_tok="10", out_tok="2", cost=str(cost), executor=executor)
     return tuple(values[column] for column in tripwire.RECENT_CALL_READ_COLUMNS)
@@ -75,9 +76,9 @@ def run_tripwire_contract_tests() -> list[str]:
     cases = (
         ("CLEAN", [tripwire_row(provider=OTHER_PROVIDER, executor=OTHER_EXECUTOR)], 0, "CLEAN:"),
         ("LEAK metered", [tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST)],
-         1, "REAL DOLLARS"),
+         1, "UNDECLARED METERED"),
         ("LEAK plan", [tripwire_row(provider=PROTECTED_PROVIDER, executor=PROTECTED_EXECUTOR)],
-         1, "$0 in ledger but consumes the capped plan"),
+         1, "EXECUTOR LEAKS"),
         ("INCONCLUSIVE", [], 2, "INCONCLUSIVE:"),
     )
     with tempfile.TemporaryDirectory(prefix="sg-tripwire-ledgers-") as directory:
@@ -100,11 +101,32 @@ def run_tripwire_contract_tests() -> list[str]:
     return failures
 
 
+
+def test_declared_probe_ceiling_contract() -> None:
+    declarations = config.declared_metered_workloads()
+    declared_intent = next(intent for intent, declaration in declarations.items()
+                           if declaration.get("rate_per_hour") is not None)
+    other = tripwire_row(provider=OTHER_PROVIDER, executor=OTHER_EXECUTOR)
+    declared = tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST, intent=declared_intent)
+    undeclared = tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST)
+    with tempfile.TemporaryDirectory(prefix="sg-tripwire-probes-") as directory:
+        ceiling = int(declarations[declared_intent]["rate_per_hour"] * float(TEST_WINDOW_HOURS))
+        cases = (([other] + [declared] * ceiling, tripwire.CLEAN_EXIT),
+                 ([other] + [declared] * (ceiling + 1), tripwire.LEAK_EXIT),
+                 ([other, undeclared], tripwire.LEAK_EXIT))
+        for case_number, (rows, expected) in enumerate(cases):
+            path = Path(directory) / f"probe-{case_number}.sqlite"
+            create_tripwire_ledger(path, rows)
+            code, output, stderr = invoke_tripwire(path)
+            assert code == expected, (case_number, code, output, stderr)
+            if case_number != len(cases) - 1:
+                assert "DECLARED METERED" in output
+
 def test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes() -> None:
     cases = (
         ([tripwire_row(provider=OTHER_PROVIDER, executor=OTHER_EXECUTOR)], tripwire.CLEAN_EXIT, "CLEAN:"),
         ([tripwire_row(provider=PROTECTED_PROVIDER, executor=None, cost=TEST_COST)],
-         tripwire.LEAK_EXIT, "REAL DOLLARS"),
+         tripwire.LEAK_EXIT, "UNDECLARED METERED"),
         ([], tripwire.INCONCLUSIVE_EXIT, "INCONCLUSIVE:"),
     )
     with tempfile.TemporaryDirectory(prefix="sg-tripwire-cli-ledgers-") as directory:
@@ -118,6 +140,8 @@ def test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes() -> No
 
 if __name__ == "__main__":
     test_failures = run_tripwire_contract_tests()
+    test_declared_probe_ceiling_contract()
+    print("[OK] declared probe ceiling contract")
     try:
         test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes()
         print("[OK] CLI exit contract")

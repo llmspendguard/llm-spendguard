@@ -42,13 +42,16 @@
         "store.configuration.config_schema",
         "store.configuration.config",
         "store.configuration.config_store",
+        "store.configuration.declared_metered_config",
         "store.configuration.ledger_connection",
         "store.configuration.provider_keys",
         "store.configuration.cli_resolution",
         "store.configuration.lane_subprocess_env",
         "store.configuration.config_accessors",
         "store.configuration.ledger_connection_accessors",
-        "store.configuration.provider_key_env_registry"
+        "store.configuration.ledger_transient_connection",
+        "store.configuration.provider_key_env_registry",
+        "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
         "ConfigurationReadError",
@@ -90,6 +93,7 @@
         "escalation_ratio",
         "external_cap",
         "fresh_ledger_conn",
+        "get_config_value",
         "git_root_project",
         "grok_lane_concurrency",
         "identity_path",
@@ -134,6 +138,7 @@
         "reclaim_config_value",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
+        "report_ledger_connection_counts",
         "require_ledger_home_alignment",
         "reset_ledger_conn",
         "resolve_cli",
@@ -363,7 +368,8 @@
         "generate.execution.subscription_exec",
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
-        "generate.execution.zcode_exec"
+        "generate.execution.zcode_exec",
+        "generate.execution.lane_work_directories"
       ],
       "published_names": []
     },
@@ -488,6 +494,7 @@
         "manage.token_operations.lane_queue",
         "manage.token_operations.queue_planner",
         "manage.token_operations.storm_coalescer",
+        "manage.token_operations.storm_realtime_wait",
         "manage.token_operations.storm_submit",
         "manage.token_operations.storm_route",
         "manage.token_operations.delegate_router",
@@ -496,6 +503,7 @@
         "manage.token_operations.delegate_worker",
         "manage.token_operations.delegate_worktrees",
         "manage.token_operations.process_group_reaper",
+        "manage.token_operations.owner_liveness",
         "manage.token_operations.warm_stdio_daemon",
         "manage.token_operations.codex_daemon",
         "manage.token_operations.codex_daemon_broker",
@@ -505,10 +513,15 @@
         "manage.token_operations.kimi_daemon",
         "manage.token_operations.resource_state",
         "manage.token_operations.lane_recovery",
-        "manage.token_operations.comprehend"
+        "manage.token_operations.comprehend",
+        "manage.token_operations.mcp_launcher_identity",
+        "manage.token_operations.delegate_phase_evidence",
+        "manage.token_operations.lane_orphan_provenance",
+        "manage.token_operations.mcp_orphan_inventory"
       ],
       "published_names": [
-        "current_durable_execution_id"
+        "current_durable_execution_id",
+        "run_owned_lane_subprocess"
       ]
     },
     {
@@ -559,6 +572,7 @@
         "analyze.measurement.measurement_accessors",
         "analyze.measurement.measurement_resolver_bootstrap",
         "analyze.measurement.bakeoff",
+        "analyze.measurement.usage_bank",
         "analyze.measurement.compare",
         "analyze.measurement.experiment",
         "analyze.measurement.equivalence",
@@ -645,7 +659,8 @@
         "analyze.spend_reporting.receipt_emit",
         "analyze.spend_reporting.receipt_cli",
         "analyze.spend_reporting.spend_reporting_accessors",
-        "analyze.spend_reporting.spend_reporting_resolver_bootstrap"
+        "analyze.spend_reporting.spend_reporting_resolver_bootstrap",
+        "analyze.spend_reporting.stop_receipt_renderer"
       ],
       "published_names": [
         "ReceiptPlanAllocationRefused",
@@ -695,8 +710,8 @@
         "analyze.assurance.verify",
         "analyze.assurance.architectural_fitness",
         "analyze.assurance.capability_readiness",
-      "analyze.assurance.capability_readiness_gates",
-      "analyze.assurance.mcp_freshness_readiness",
+        "analyze.assurance.capability_readiness_gates",
+        "analyze.assurance.mcp_freshness_readiness",
         "analyze.assurance.external_standard_readiness",
         "analyze.assurance.ledger_performance_benchmark",
         "analyze.assurance.source_compact",
@@ -733,11 +748,13 @@
       "layer": "L4",
       "backing_modules": [
         "platform._version",
+        "platform.cli_launch_context_detection",
         "platform.platform_accessors",
         "platform.platform_resolver_bootstrap",
         "platform.release",
         "platform.distribution",
         "platform.distribution_daemon",
+        "platform.distribution_daemon_consumers",
         "platform.mcp_http_launchd",
         "platform.manifest",
         "platform.fleet",
@@ -748,7 +765,9 @@
         "platform.runner",
         "platform.remote",
         "platform.offline_python_build",
-        "platform.launchd_labels"
+        "platform.launchd_labels",
+        "platform.host_scheduler_boundary",
+        "platform.distribution_user_site"
       ],
       "published_names": [
         "RECLAIM_DEFAULT_CACHE_DIRECTORIES",
@@ -773,6 +792,7 @@
         "interface.cli",
         "__main__",
         "interface.mcp_server",
+        "interface.mcp_descriptor_controls",
         "interface.mcp_fd_lifecycle",
         "interface.serve",
         "interface.crossllm",

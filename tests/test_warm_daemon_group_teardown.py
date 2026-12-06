@@ -133,7 +133,7 @@ class WarmDaemonGroupTeardownGuard(unittest.TestCase):
                 patch.object(warm.config, "warn_once", side_effect=warnings.append), \
                 patch.object(warm, "_WARM_REAP_TIMEOUT_S", _WARM_TEST_GRACE_S):
             warm._WarmStdioJsonRpcDaemon._terminate(process)
-        resolve.assert_called_once_with(process.pid)
+        self.assertIn((process.pid,), [entry.args for entry in resolve.call_args_list])
         self.assertTrue(warnings)
         self.assertTrue(all("group denied" in warning for warning in warnings))
 

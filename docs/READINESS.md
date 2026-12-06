@@ -116,7 +116,7 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
 
 - [ ] **architecture-complexity-ratchet** — Radon cyclomatic complexity and maintainability index must not regress past measured per-file baselines.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "complexity"}`.
-  Review: Every current file is independently measured for Python 3.11 and 3.12 in architectural_fitness_baseline.json. New files and unsupported Python minors require reviewed measurements; no invented grade threshold.
+  Review: Every current file is independently measured for the declared Python minor, currently 3.11, in architectural_fitness_baseline.json. New files require reviewed measurements; undeclared minors are unreviewed.
 
 - [ ] **architecture-duplication-ratchet** — Pylint symilar duplicate significant lines and groups must not exceed measured current duplication.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "duplication"}`.

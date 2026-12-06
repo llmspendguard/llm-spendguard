@@ -87,4 +87,6 @@ def test_delegate_configured_history_window():
 
 if __name__ == "__main__":
     test_delegate_payload_finish_containment_and_retention()
+    print("PASS test_delegate_payload_finish_containment_and_retention")
     test_delegate_configured_history_window()
+    print("PASS test_delegate_configured_history_window")

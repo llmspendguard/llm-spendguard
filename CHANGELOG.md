@@ -4,6 +4,233 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Converge audited interpreters by structural identity, build wheels from the promoted commit, and preserve complete attestation reporting across transient failures.
+- Restore `python -m` execution for legacy module aliases and use the current CLI module in lane drainer launchd declarations.
+- Add a usage-shaped measurement bank for retained request contracts, with priced estimates and guarded replay.
+
+- `python -m spendguard` read-only commands (`fleet`, `doctor`, `distribute --check/--dry-run`) no longer install the gate or register the interpreter: runpy launches are now recognised as CLI launches, and those commands wire domain accessor resolvers without gate installation.
+
+- Preserve set-ID permissions on publish: the destination mode is restored after the write (a non-root write or group change clears set-ID bits).
+
+- Harden shared publication against descriptor swaps and preserve destination group ownership.
+
+
+- Preserve destination permissions and ownership when publishing distribution hooks and state.
+
+- Prevent symlink-following writes in private quarantine journals and restore audits.
+
+- Verify quarantine root ownership before retention and repair distribution probe compatibility.
+
+- Preserve foreign distribution artifacts, restore snapshots exactly, and bound locked user-site probes.
+- Isolate wheel builds and validate ownership before replacing local suite timing evidence.
+
+- Restore user-site snapshots through exclusive, audited temporary directories and preserve unrelated staging paths.
+
+- Preserve restore conflicts during backup retention and report abandoned user-site staging directories.
+
+- Audit incomplete user-site snapshots before copying, prune them under the site lock, and report legacy quarantine gaps.
+
+- Retry audited user-site backup retention on every apply and account for the scheduled queue maintenance interval in readiness.
+
+- Fail closed on unreviewed fleet inventory, preserve venv remediation paths, and bound audited user-site backup retention.
+
+- Finalize verified user-site convergence, bound suite and installation waits, and harden fleet and ledger diagnostics.
+
+- Resume interrupted user-site restores, quarantine conflicting artifacts, and serialize user-site writers across homes.
+
+- Restore architecture gates by removing the readiness root import and decomposing readiness and doctor checks; refresh capability reference.
+
+- Scope ledger descriptor accounting to its database, repair transient lifecycle accounting, and include checkout provenance in selfcheck.
+
+- Keep doctor and fleet inventory reads non-mutating, report stale registrations, and verify retirement volume identity.
+
+- Bracket MCP ledger descriptor samples with fresh daemon connection counts and measure SQLite WAL descriptor ownership.
+
+- Restore user-site snapshots after failed convergence; keep fleet status reads free of retirement writes and retain interpreters whose volume availability is unproven.
+
+- Keep doctor and distribution dry runs from registering their own interpreter in the fleet registry.
+
+- Sample MCP ledger descriptors against bracketed connection counts and descriptor headroom without adding locks to connection lifecycle paths.
+
+- Retire provably absent fleet processes and interpreters with a durable audit, isolate manifest probes, and include deploy consumer discovery in distribution coverage.
+- Guard manifest probes against startup-hook inventory pollution and assert the expected retirement count in summary coverage.
+- Plan and quarantine RECORD-owned user-site artifacts before convergence; route externally managed base interpreters through the user hook without pip.
+
+- Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
+- Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
+- Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
+
+## [0.16.46] — 2026-12-04
+
+- Start Codex pool recovery threads under the pool lock before publishing them to readers.
+
+- Fix a git-subprocess herd on the governed-call hot path that starved concurrent realtime calls. The first call in each
+  process registered the consumer synchronously, and that resolved the served identity with three `git` probes. The
+  identity cache did not single-flight, so N concurrent first callers each ran git: a 100-thread fan spawned 300 git
+  processes. And `git status --porcelain` walked every untracked and ignored file (~35K in a large checkout: 47 s for
+  100 concurrent probes, against 0.33 s with `-uno`). Realtime storm callbacks then missed their deadlines and were
+  rerouted to batch (`test_storm_submit` served=0 in the main checkout's full suite and the deploy gate).
+
+- Keep reviewed dynamic-import identities stable across unrelated line moves while reporting current locations.
+
+- Run consumer registration in the background, single-flight served identity probes, and skip untracked files
+  when checking tracked changes; wait at exit within a bounded budget and report abandoned registrations.
+
+- Measure connection-storm test duration and adapter connection-retry deadlines with a monotonic clock, so wall-clock
+  changes do not falsify elapsed-time checks.
+
+## [0.16.45] — 2026-12-04
+
+- Declare Python 3.11 as the measured complexity minor; other minors report unreviewed.
+
+Removes a hardcoded exemption from the protected-lane leak tripwire and replaces it with declared data.
+
+### Protected-lane leak tripwire — declared metered workloads
+- Extracted declared-metered configuration validation to restore the configuration store maintainability ratchet.
+- A metered call to a protected plan lane's provider is a leak unless its intent is **declared metered-by-design** in
+  `tripwire.declared_metered`. Each declaration carries an owner and a reason, plus an optional `rate_per_hour`.
+- The `spendguard:reliability-sweep` exemption moves out of the tripwire source into a shipped default declaration.
+  The tripwire no longer contains any intent literal, and an AST guard keeps it that way.
+- The probe ceiling is now `rate_per_hour × --hours`, and the output prints the arithmetic. It was a fixed 2 calls per
+  window, so a 6-hour window failed on harmless health pings.
+- Rows billed to the protected executor are always leaks, declared or not. The output now prints an explicit
+  `EXECUTOR LEAKS: n` line, 0 included.
+- Declared metered spend is reported next to the verdict (calls, API $, owner, reason) and is never silently dropped.
+- Each undeclared intent gets a per-entry command:
+  `spendguard config set tripwire.declared_metered.<intent> '{"owner":…,"reason":…}'`.
+  - The command merges one entry, so it is safe in any order and safe to repeat.
+  - Placeholder owner or reason values are rejected if the command is run unedited.
+- Guards cover: declared versus undeclared intents; executor leaks despite a declaration; a ceiling that scales with
+  the window; printed commands applied in forward and reverse order; placeholder rejection.
+
+### Storm coalescer — realtime no longer starved by scheduling latency
+- Each realtime callback's budget now starts when its attempt begins, not when the coordinator is entered. Under
+  CPU contention every item was rerouted to batch before any realtime callback ran (`served=0`), which failed the
+  deploy gate for 0.16.44. Workers that never start stay bounded by the pacing + pool-wave queue allowance, and a
+  hung callback is still rerouted. Guard: `tests/test_storm_coalescer_scheduling_latency_starvation.py`.
+
+## [0.16.44] — 2026-12-04
+
+An operations release. Makes the Stop-hook receipt, the hook broker, the context-cost tools, the health sweep and the
+warm codex pool fast and honest. Adds an in-repo MCP/lane orphan reaper that decides leaked versus live from the
+owning side, and routes every write of host-global scheduler state through one guarded boundary (#369).
+
+### Host-global state — one guarded scheduler boundary
+- Fixes an incident: a live test run from a temporary home made the codex broker client rewrite the host-wide
+  `com.spendguard.codex-broker-owner` LaunchAgent to point at a worktree interpreter. The broker client now only
+  connects to, or kickstarts, an existing job. A missing plist is a named "not installed — run `spendguard deploy`"
+  error, and `spendguard deploy` installs it.
+- `platform/host_scheduler_boundary` is the only module that runs `launchctl`/`crontab`/`schtasks` or writes
+  LaunchAgents. A mutation needs:
+  - operator authority minted by the CLI;
+  - the canonical account home, read from the OS rather than `$HOME`;
+  - an interpreter that imports spendguard from the same source tree.
+
+  Tests redirect it through `SPENDGUARD_LAUNCHAGENTS_DIR`, and execution is refused while redirected. The broker,
+  fleet, schedule (including Windows) and mcp-http installers all go through it, and their plist and crontab bytes are
+  unchanged in the canonical case.
+- Consumer-audit auto-arm, distribution convergence and the deploy gate refresh apply the same canonical-home and
+  source-tree checks.
+- `chunked_suite` gives every child its own `HOME`, `SPENDGUARD_HOME`, `TMPDIR` and scheduler redirect, so no test
+  can reach the real `~/.claude`, `~/.codex`, `~/.spendguard` or `~/Library/LaunchAgents`.
+
+### `spendguard reap-orphans` — leaked versus live, decided from the owner side
+- The configured-MCP and lane-orphan sections run independently, each with a named status:
+  - **LIVE** when the owning parent is alive or an external process holds the stdin pipe;
+  - **LEAKED** only when that is proven;
+  - **UNDETERMINED** otherwise.
+
+  It never signals on uncertainty. `--execute` re-checks a fresh snapshot and group containment before signalling;
+  volatile RSS is excluded from that comparison.
+- A ppid-1 process becomes a lane-orphan candidate only by positive attribution: a provenance record whose pid and
+  create_time match, or the inherited `SPENDGUARD_LANE_OWNER` marker. Other ppid-1 processes, such as macOS services,
+  app helpers and terminal shells, are reported only as `unattributed_ppid1_count`. Every lane spawn (codex exec,
+  delegate router, warm stdio daemon) goes through one spawn-and-record boundary, with a guard on it.
+- On Darwin, all group signal, liveness and membership operations go through one helper (`killpg(pgid, 0)` on a
+  zombie-only group returns EPERM). Exact argv is read from the kernel.
+- Closes the race between delegate cancel and recovery: cancel claims `cancelling` under the journal lock, and terminal
+  writes are expected-state compare-and-set.
+
+### Speed and honesty
+- Stop-hook receipt: a fast renderer (p50 116 ms) backed by a periodic leak-cache producer.
+- Hook broker: derives its capacity, waits on the measured hold time, and records every shed.
+- `context_trajectory`, `compaction_candidates` and `measured_compaction_ratio` aggregate in SQL instead of hitting the
+  row-read cap. Overage attribution resumes append-only transcripts from a per-file cache: warm runs went from 44.9 s
+  to 1.4 s.
+- Health sweep: probes run in parallel within a bounded deadline, and SDK import time is reported separately as
+  `cold_start_s`. Lane timeouts are reported as timeouts, never as login failures. Live: 25.2 s wall time, lanes 6/6,
+  metered 7/7.
+- Warm codex pool: keeps workers that still respond (only a wedged transport retires one), launches codex without
+  stdio MCP servers, and holds no lock across session delete. `codex_mcp_configuration` is the one validated reader of
+  `mcp_servers`.
+- CLI help is generated from the capability registry. The doctor names metadata lag, and a mypy crash is reported as
+  UNREVIEWED, never green.
+
+### Test-suite integrity
+- A static gate checks that each test file's direct run reaches its defined cases. Turning it on exposed 4 hidden
+  failures in `test_queue_manager.py`, which are fixed. The `/var` versus `/private/var` containment comparison is now
+  canonicalised.
+
+## [0.16.43] — 2026-12-03
+
+A feature release. Adds the public consumer **ledger-read accessors** a wheel-pinned consumer (honestreview) needs
+so it can stop opening `spend.db` directly, exposed at CLI/API/MCP parity under the C009 capability SSOT, plus the
+reviewed architectural baselines that record them.
+
+### store/spend_search — consumer read-boundary accessors A1–A5 (#368)
+- Five public, schema-tolerant ledger reads that each run on an independent `mode=ro` WAL snapshot (so a caller never
+  manages a connection nor races the writer): `read_intent_day_token_costs` (A1, per-`(day,intent)` token+cost
+  rollup), `read_intent_routing_calls` (A2, one row per call with routing/disposition columns),
+  `read_intent_day_model_billed_split` (A3, per-`(intent,day,model)` billed-vs-free split),
+  `read_intent_staged_run_evidence` (A4, batch-jobs + realtime evidence for one intent) and
+  `read_recorded_call_total` (A5, whole-ledger `SUM(calls.cost)` with `allow_unsettled`). Every read surfaces a
+  `cost_status` (`priced` / `unknown`) rather than coercing an absent cost to a false `0`, and tolerates an older
+  ledger missing the `cost` column.
+- A4/A5 raise typed errors (`LedgerSettlementIncomplete`, `LedgerReadError`) instead of returning a silently wrong
+  number.
+
+### interface — CLI/API/MCP parity for the new reads under the C009 SSOT (#368)
+- The accessors are declared once in the capability registry and generated onto all three surfaces: the Python API,
+  the `ledger_read` CLI, and the multiplexed `spendguard_ledger_read(operation=…)` MCP tool. The generated capability
+  reference doc is regenerated to match.
+- The MCP dispatcher consumes the four new reads through the existing late-binding `resolve_*` bridge (same path as
+  its eight sibling reads), so no new cross-context import edge is introduced.
+
+### architecture — record the reviewed complexity + boundary baselines for the above (#368)
+- Records the measured architectural-complexity baseline for the MCP `ledger_read` operation dispatcher under a
+  reviewed justification, and keeps the context-boundary baseline unchanged (the bridge refactor removes the edge
+  rather than recording it).
+
+## [0.16.42] — 2026-12-02
+
+A patch release. Two correctness fixes in the money-ledger writer and in owner-liveness classification, plus the
+measured complexity baseline that records them.
+
+### ledger — bound the no-request-scope writer-lock admission, name the holder on contention (#365)
+- The money-ledger writer-lock admission path taken when a write carries **no request scope** could wait on the
+  cross-process write lease **without a deadline**; it is now bounded by the same wall-clock budget as every other
+  admission, so a wedged holder can no longer hang an un-scoped writer indefinitely.
+- A `LedgerQueryDeadline` raised under lease contention now **names the current lease holder** (via a PEP 678
+  `add_note`, read from the on-disk `*.writer.lock.holder` sidecar), at **both** raise sites — the writer thread's
+  lease poll and the caller-side `remaining_writer_deadline()` race — so a contention timeout is diagnosable instead
+  of surfacing an empty-noted deadline. The annotation is dedup-guarded (added at most once).
+
+### manage/token_operations — fix psutil create_time version-skew owner-liveness misclassification (#364)
+- Judging whether a recorded owner PID is still the same live process compared psutil `create_time`, which can
+  **skew in representation across psutil/platform versions** and misclassify a live owner as dead (or vice-versa).
+  The check is now routed through a shared, version-aware `owner_liveness` classifier applied across the
+  token_operations / platform sites that previously each resolved it independently.
+- Records the measured architectural-complexity baseline for the new `owner_liveness` module and the one-branch
+  `codex_daemon` MI delta (CC unchanged), under a reviewed justification.
+
+### tests — make the raw-door storm COMBO test deterministic (eliminate a timing flake)
+- `test_storm_route_both_doors.py` asserted the storm coalescer bounds the realtime share and diverts the overflow to
+  batch, but the test's `FakeProvider` realtime wall drains instantly, so on a fast runner small sub-budget cohorts
+  could each ride realtime and nothing overflowed — the COMBO check (`0 < realtime < N and batch > 0`) flaked. The
+  test now holds its planner until the full concurrent fan is queued before the first cohort drains — mirroring a
+  saturated rate wall — so the split is a stable `realtime=40 batch=60` every run. The guarantee under test is
+  unchanged; only the harness timing was made deterministic.
+
 ## [0.16.41] — 2026-11-18
 
 A patch release. Makes per-vendor metered concurrency adaptive — discovered online instead of a flat cap — so a

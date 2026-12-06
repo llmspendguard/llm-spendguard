@@ -1,5 +1,4 @@
 """Fail-closed descriptor lifecycle for the supervised HTTP daemon."""
-import logging
 import math
 import resource
 import threading
@@ -9,17 +8,26 @@ from pathlib import Path
 import psutil
 
 from .. import config
+from .mcp_descriptor_controls import (
+    MCP_FD_CONFIG_SECTION as MCP_FD_CONFIG_SECTION,
+    MCP_FD_LOG as MCP_FD_LOG,
+    MCP_LEDGER_AUXILIARY_SUFFIXES as MCP_LEDGER_AUXILIARY_SUFFIXES,
+    PER_CONNECTION_LEDGER_FDS as PER_CONNECTION_LEDGER_FDS,
+    SHARED_LEDGER_FDS as SHARED_LEDGER_FDS,
+    MCPDescriptorPressureError as MCPDescriptorPressureError,
+    enforce_mcp_descriptor_headroom as enforce_mcp_descriptor_headroom,
+    raise_mcp_descriptor_soft_limit as raise_mcp_descriptor_soft_limit,
+    mcp_descriptor_policy as mcp_descriptor_policy,
+    evaluate_mcp_descriptor_samples,
+)
 
-MCP_FD_SOFT_LIMIT_DEFAULT = 4096
-MCP_FD_HIGH_WATER_DEFAULT = 0.75
-MCP_FD_POLL_DEFAULT_S = 1.0
 MCP_DEADLETTER_DRAIN_DEFAULT_S = 60.0
-MCP_FD_CONFIG_SECTION = "mcp"
-MCP_FD_LOG = logging.getLogger(__name__)
 _mcp_next_deadletter_drain_at = 0.0
 _mcp_deadletter_worker = None
 _mcp_deadletter_schedule_lock = threading.Lock()
 MCP_DEADLETTER_WORKER_NAME = "spendguard-mcp-deadletters"
+MCP_LEDGER_FD_SAMPLES_DEFAULT = 3
+MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S = 0.05
 
 
 def _reset_mcp_deadletter_scheduler_in_child():
@@ -82,63 +90,22 @@ def _run_mcp_deadletter_drain(paths, deadline):
         MCP_FD_LOG.info("MCP spend retries committed: %s", report["committed"])
 
 
-class MCPDescriptorPressureError(RuntimeError):
-    """The supervisor must replace a daemon that cannot recover descriptors."""
-
-
-def mcp_descriptor_policy():
-    """Read and validate operational policy before serving any requests."""
-    target = int(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_soft_limit", MCP_FD_SOFT_LIMIT_DEFAULT))
-    fraction = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_high_water_fraction", MCP_FD_HIGH_WATER_DEFAULT))
-    interval = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "fd_poll_interval_s", MCP_FD_POLL_DEFAULT_S))
-    if target <= 0 or not math.isfinite(fraction) or not 0 < fraction < 1:
-        raise ValueError("invalid MCP descriptor limit or high-water fraction")
-    if not math.isfinite(interval) or interval <= 0:
-        raise ValueError("invalid MCP descriptor polling interval")
-    return target, fraction, interval
-
-
-def raise_mcp_descriptor_soft_limit(target):
-    """Raise the soft limit within the inherited hard limit; never lower it."""
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    permitted = target if hard == resource.RLIM_INFINITY else min(target, hard)
-    if soft != resource.RLIM_INFINITY and permitted > soft:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (permitted, hard))
-    effective, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    MCP_FD_LOG.info("MCP descriptor soft limit requested=%s effective=%s", target, effective)
-    return effective
-
-
-def enforce_mcp_descriptor_headroom(fraction):
-    """Recycle idle handles, then stop serving if pressure remains."""
-    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft == resource.RLIM_INFINITY:
-        return
-    process = psutil.Process()
-    before = process.num_fds()
-    if before < soft * fraction:
-        return
-    config.recycle_idle_ledger_connections()
-    after = process.num_fds()
-    MCP_FD_LOG.warning("MCP descriptor pressure: before=%s after=%s soft=%s", before, after, soft)
-    if after >= soft * fraction:
-        raise MCPDescriptorPressureError(
-            f"MCP descriptor pressure persists after pool recycle: open={after} soft={soft}")
-
-
-def attest_mcp_process_descriptors(pid, ledger_path=None):
-    """Inspect the actual daemon, failing closed on unreadable or leaked ledger handles."""
+def attest_mcp_process_descriptors(pid, ledger_path=None, soft_limit=None, connection_counts_reader=None):
+    """Bracket each descriptor sample with the daemon's live connection accounting."""
     try:
         target, fraction, _interval = mcp_descriptor_policy()
+        if soft_limit == resource.RLIM_INFINITY:
+            soft_limit = target
+        if soft_limit is None or soft_limit <= 0:
+            raise ValueError("daemon descriptor soft limit unavailable")
+        samples = int(config._cfg_get(MCP_FD_CONFIG_SECTION, "ledger_fd_samples", MCP_LEDGER_FD_SAMPLES_DEFAULT))
+        spacing = float(config._cfg_get(MCP_FD_CONFIG_SECTION, "ledger_fd_sample_spacing_s",
+                                        MCP_LEDGER_FD_SAMPLE_SPACING_DEFAULT_S))
+        if samples <= 0 or not math.isfinite(spacing) or spacing < 0:
+            raise ValueError("invalid ledger descriptor sampling policy")
         process = psutil.Process(pid)
         ledger_path = Path(config.db_path() if ledger_path is None else ledger_path).resolve()
-        ledger_handles = [entry.fd for entry in process.open_files()
-                          if Path(entry.path).resolve() == ledger_path]
-        descriptor_count = process.num_fds()
-        # Request-owned ledger handles must be closed when an idle probe finishes.
-        okay = not ledger_handles and descriptor_count < target * fraction
-        return {"fd_ok": okay, "descriptor_count": descriptor_count,
-                "ledger_handles": ledger_handles, "ledger_path": str(ledger_path),
-                "reason": None if okay else "ledger handles remain open or descriptor headroom exhausted"}
+        return evaluate_mcp_descriptor_samples(
+            process, ledger_path, connection_counts_reader, samples, spacing, soft_limit, fraction)
     except Exception as exc:
-        return {"fd_ok": False, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}
+        return {"fd_ok": None, "reason": f"descriptor proof unavailable: {type(exc).__name__}: {exc}"}

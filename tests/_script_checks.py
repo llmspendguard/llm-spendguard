@@ -194,3 +194,15 @@ def scripted_process_results(results):
         return result
 
     return next_scripted_process_result, calls
+
+
+def require_script_core_sdk_packages(sdk_packages, *, require_all=True):
+    """Fail explicitly when a script's real SDK interception prerequisites are missing."""
+    import importlib.util
+
+    available_packages = {package for package in sdk_packages if importlib.util.find_spec(package) is not None}
+    if not available_packages:
+        raise AssertionError("no core LLM SDK installed in this venv")
+    missing_packages = set(sdk_packages) - available_packages
+    if require_all and missing_packages:
+        raise AssertionError("required core LLM SDK missing in this venv: " + ", ".join(sorted(missing_packages)))

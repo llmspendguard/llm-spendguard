@@ -1,0 +1,34 @@
+"""Offline regression for subprocess timeout metadata across lane executors."""
+
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from spendguard import config, execution_journal
+from spendguard.generate.execution import (
+    antigravity_exec, grok_exec, kimi_exec, subscription_exec, zcode_exec,
+)
+
+FIXTURE_EXECUTABLE = "offline-executable"
+FIXTURE_PROMPT = "offline prompt"
+FIXTURE_TIMEOUT = 1
+FIXTURE_DIRECTORY = "."
+
+
+class LaneExecutorTimeoutContractTests(unittest.TestCase):
+    def test_executor_subprocess_timeout_is_explicit(self):
+        executors = (antigravity_exec, grok_exec, kimi_exec, subscription_exec, zcode_exec)
+        for executor in executors:
+            with self.subTest(executor=executor.__name__):
+                options = {} if executor is subscription_exec else {"agentic": True, "cwd": FIXTURE_DIRECTORY}
+                with (patch.object(executor, "_bin", return_value=FIXTURE_EXECUTABLE),
+                      patch.object(config, "lane_exec_env", return_value={}),
+                      patch.object(execution_journal, "current_durable_execution_id", return_value=None),
+                      patch.object(executor, "run_owned_lane_subprocess", side_effect=subprocess.TimeoutExpired(
+                          FIXTURE_EXECUTABLE, FIXTURE_TIMEOUT))):
+                    result = executor.run_prompt(FIXTURE_PROMPT, timeout=FIXTURE_TIMEOUT, **options)
+                self.assertTrue(result.get("timed_out"), result)
+
+
+if __name__ == "__main__":
+    unittest.main()

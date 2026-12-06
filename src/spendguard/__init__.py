@@ -17,30 +17,10 @@ install_packaged_domain_legacy_path_finder()
 # measure-then-project path was unreachable by its obvious import, which is part of why a cost was quoted
 # from invented token counts instead. A module and a function cannot share a name in one namespace; the
 # function is the one that moves, since the module's name says exactly what it is.
-_CANONICAL_CLI_MODULE = "spendguard.interface.cli"
-_CANONICAL_CLI_PACKAGE = "spendguard.interface"
-_LEGACY_CLI_MODULE = "spendguard.cli"
+from .platform.cli_launch_context_detection import package_import_is_cli_launch
 
 
-def _cli_submodule_is_being_imported():
-    """True only while importlib is resolving a supported CLI module or ``spendguard.__main__``.
-
-    A package initializer runs before the requested submodule, so the CLI cannot set an environment flag before
-    this code executes.  Importlib does, however, carry the fully-qualified requested module in its loader frame.
-    Ordinary ``import spendguard`` has no such frame and keeps the historical eager auto-gate behaviour.
-    """
-    import sys
-    frame = sys._getframe()
-    while frame is not None:
-        requested = frame.f_locals.get("name")
-        if requested in (_CANONICAL_CLI_MODULE, _CANONICAL_CLI_PACKAGE,
-                         _LEGACY_CLI_MODULE, "spendguard.__main__"):
-            return True
-        frame = frame.f_back
-    return False
-
-
-_CLI_BOOTSTRAP_IS_LAZY = _cli_submodule_is_being_imported()
+_CLI_BOOTSTRAP_IS_LAZY = package_import_is_cli_launch()
 
 
 def _load_public_api_and_install_gate():
@@ -102,6 +82,17 @@ def _load_public_api_and_install_gate():
     _auto_install()
     from .capability_surface_generation import document_existing_capability_exports
     document_existing_capability_exports(globals())
+    _wire_every_domain_accessor_resolver()
+
+
+def _wire_every_domain_accessor_resolver():
+    """Register every lazy domain home's accessor resolvers, best-effort, WITHOUT installing the gate.
+
+    The eager `import spendguard` path calls this after gate installation. The lazy CLI bootstrap skips that path,
+    so its read-only commands (`doctor`, `distribute --check/--dry-run`, read-only `fleet`) call this directly: they
+    need the resolvers, but must not install the gate, because installation registers the process in the fleet
+    registry. Each wiring step is individually fail-open (see `_wire_execution_accessor_resolvers`).
+    """
     _wire_execution_accessor_resolvers()
     _wire_admission_accessor_resolvers()
     _wire_platform_accessor_resolvers()

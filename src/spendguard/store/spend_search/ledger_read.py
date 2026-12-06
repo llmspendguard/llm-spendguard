@@ -400,6 +400,10 @@ def effective_ledger_admission_deadline(deadline_at=None):
     """Bound admission by ledger operation time while inheriting cancellation.
 
     This reads context only and takes no locks, so admission keeps its lock order.
+    The no-scope, no-deadline result stays ``None`` on purpose: ``open_ledger_connection``
+    reads ``deadline_at is None`` as the signal to join connection reclamation
+    (``gc.collect``) before refusing a full ceiling, rather than bypass it. Bounding a
+    truly unbounded acquire belongs at the acquiring call site, not here.
     """
     scope = current_ledger_request_scope()
     if scope is not None:
@@ -868,17 +872,20 @@ def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerRea
     return result
 
 
-def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S):
+def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S,
+                             allow_unsettled=False):
     """Return raw SUM(calls.cost), never countable billed spend or an unknown zero.
 
     Missing/unreadable/locked/corrupt ledgers and missing schema raise
     LedgerReadError. Consumers may explicitly catch that and choose zero or None.
+    By default unsettled calls raise LedgerSettlementIncomplete; allow_unsettled
+    returns the raw sum while leaving that settlement state to the consumer.
     """
     try:
         with _ledger_read_connection(path, time_budget=time_budget) as recorded_connection:
             available = {column[1] for column in recorded_connection.execute("PRAGMA table_info(calls)")}
             incomplete_totals = _read_incomplete_settlement_totals(recorded_connection)
-            if incomplete_totals["n"]:
+            if incomplete_totals["n"] and not allow_unsettled:
                 raise LedgerSettlementIncomplete(
                     incomplete_totals["n"], incomplete_totals["input_cost_floor"])
             recorded_cost_column = _prefer_nano_else_legacy_column(
@@ -890,6 +897,105 @@ def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_
     except config.LedgerConnectionLimitError as exc:
         raise LedgerReadOpenError(f"Recorded-call total connection admission refused: {exc}") from exc
     return float(recorded_total)
+
+
+INTENT_STAGED_RUN_ROW_LIMIT = 20
+INTENT_STAGED_REALTIME_KIND = "realtime"
+INTENT_ROUTING_CALL_COLUMNS = (
+    "intent", "executor", "cost", "in_tok", "out_tok", "latency", "finish", "kind",
+    "disposition", "fell_from", "redirect_reason", "requested_model", "served_model",
+    "prompt_hash", "resolved_lane",
+)
+
+
+def _consumer_calls_columns(connection):
+    """Probe the actual snapshot schema before projecting optional call measures."""
+    return {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+
+
+def _consumer_call_measure_sum(column, available, *, predicate=None):
+    if column not in available:
+        return "NULL"
+    expression = f"SUM(COALESCE({column},0))"
+    return expression if predicate is None else f"SUM(CASE WHEN {predicate} THEN {column} END)"
+
+
+def _consumer_read_rows(connection, sql, parameters):
+    cursor = connection.execute(sql, parameters)
+    columns = tuple(description[0] for description in cursor.description)
+    return tuple(LedgerReadRow(columns, tuple(row)) for row in cursor)
+
+
+def read_intent_day_token_costs(intent_prefix, since_day, path=None):
+    """Read daily intent call tokens and cost, retaining unknown measures as NULL."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        measures = {name: _consumer_call_measure_sum(column, available)
+                    for name, column in (("in_tok", "in_tok"), ("out_tok", "out_tok"),
+                                         ("cost", "cost"))}
+        measures["cost"] = "SUM(cost)" if "cost" in available else "NULL"
+        priced = "COUNT(cost)=COUNT(*)" if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT substr(ts,1,10) AS day, intent, COUNT(*) AS n,
+                   {measures['in_tok']} AS in_tok, {measures['out_tok']} AS out_tok,
+                   {measures['cost']} AS cost, {priced} AS priced, {status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ?
+            GROUP BY substr(ts,1,10), intent ORDER BY day, intent
+        """, (since_day, intent_prefix))
+
+
+def read_intent_routing_calls(intent_prefix, since, path=None):
+    """Read routing evidence for every matching call with NULL for absent columns."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        projections = ", ".join(f'{column if column in available else "NULL"} AS {column}'
+                                for column in INTENT_ROUTING_CALL_COLUMNS)
+        cost_status = "CASE WHEN cost IS NULL THEN 'unknown' ELSE 'priced' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT {projections}, {cost_status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ? ORDER BY ts, rowid
+        """, (since, intent_prefix))
+
+
+def read_intent_day_model_billed_split(intent_prefix, since, path=None):
+    """Read billed calls and zero-cost token delivery by intent, day and model."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        cost = "SUM(cost)" if "cost" in available else "NULL"
+        billed = "SUM(CASE WHEN cost>0 THEN 1 ELSE 0 END)" if "cost" in available else "NULL"
+        free_in = _consumer_call_measure_sum("in_tok", available,
+                                             predicate="cost=0") if "cost" in available else "NULL"
+        free_out = _consumer_call_measure_sum("out_tok", available,
+                                              predicate="cost=0") if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT intent, substr(ts,1,10) AS day, model, COUNT(*) AS n,
+                   {cost} AS cost, {billed} AS billed_count,
+                   {free_in} AS free_in_tok, {free_out} AS free_out_tok,
+                   {status} AS cost_status
+            FROM calls WHERE intent LIKE ? AND ts>=?
+            GROUP BY intent, substr(ts,1,10), model ORDER BY intent, day, model
+        """, (intent_prefix, since))
+
+
+def read_intent_staged_run_evidence(intent, cap, path=None):
+    """Read bounded staged batches and realtime calls for one literal intent."""
+    with _ledger_read_connection(path) as connection:
+        connection.execute("BEGIN")
+        batch_rows = _consumer_read_rows(connection, """
+            SELECT n_rows, submitted_ts FROM batch_jobs
+            WHERE intent=? AND n_rows>0 AND n_rows<=?
+            ORDER BY submitted_ts DESC LIMIT ?
+        """, (intent, cap, INTENT_STAGED_RUN_ROW_LIMIT))
+        realtime_count, realtime_last_ts = connection.execute("""
+            SELECT COUNT(*), MAX(ts) FROM calls WHERE intent=? AND kind=?
+        """, (intent, INTENT_STAGED_REALTIME_KIND)).fetchone()
+    return {"batch_rows": batch_rows, "realtime_count": realtime_count,
+            "realtime_last_ts": realtime_last_ts}
 
 
 def read_spend_since(since, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
@@ -1478,29 +1584,140 @@ def read_calibration_summary(meta_pattern, label=None, path=None):
 
 
 
+def _read_complete_grouped_report(sql, parameters=(), path=None):
+    """Consume bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = DEFAULT_LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Grouped report page size must be positive")
+    result = []
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(sql, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                result.extend(LedgerReadRow(columns, tuple(row)) for row in page)
+        finally:
+            cursor.close()
+    return tuple(result)
+
+
+def read_cc_overage_tally_rows(path=None):
+    """Aggregate invoice and billed overflow rows by their reporting dimensions."""
+    return _read_complete_grouped_report(
+        "SELECT source,provider,substr(occurred_at,1,7) AS month,intent,"
+        "SUM(realtime_usd) AS amount FROM spend_events "
+        "WHERE (source LIKE ? OR (source LIKE ? AND COALESCE(billed,1)=1)) "
+        "AND COALESCE(status,'') NOT IN ('void','reversed') "
+        "GROUP BY source,provider,month,intent ORDER BY source,provider,month,intent",
+        ("%-invoice", "%-overflow"), path)
+
+
 def read_cc_overflow_conversations(path=None):
-    return read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_OVERFLOW_COLUMNS,
-        "source='claude-code-overflow'", group_by=("conv_id",)), path)
+    return _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_OVERFLOW_COLUMNS) + " FROM spend_events "
+        "WHERE source=? GROUP BY conv_id ORDER BY conv_id",
+        ("claude-code-overflow",), path)
 
 
 def read_cc_attribution_evidence(windows=(), path=None):
-    real = read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_MONTH_COLUMNS,
-        "source='anthropic-invoice' AND intent LIKE 'anthropic-invoice:cc-overage%'", group_by=("mo",)), path)
+    real = _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_ATTRIBUTION_MONTH_COLUMNS) + " "
+        "FROM spend_events WHERE source=? AND intent LIKE ? GROUP BY mo ORDER BY mo",
+        (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN), path)
     window_predicates = []
     window_parameters = []
     for window_start, window_end in windows:
         window_predicates.append("(occurred_at>=? AND occurred_at<?)")
         window_parameters.extend((datetime.datetime.fromtimestamp(window_start, datetime.timezone.utc).isoformat(),
                                   datetime.datetime.fromtimestamp(window_end, datetime.timezone.utc).isoformat()))
+    projection = ("SELECT " + ",".join(CC_ATTRIBUTION_WINDOW_COLUMNS) + " "
+                  "FROM spend_events WHERE " + CC_ESTIMATE_PREDICATE)
+    grouping = " GROUP BY mo,conv_id ORDER BY mo,conv_id"
     evidence = ()
     if window_predicates:
-        evidence = read_ledger_rows(LedgerReadRequest(
-            LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_WINDOW_COLUMNS,
-            CC_ESTIMATE_PREDICATE + " AND (" + " OR ".join(window_predicates) + ")",
-            tuple(window_parameters), group_by=("mo", "conv_id")), path)
-    fallback = read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_ATTRIBUTION_FALLBACK_COLUMNS,
-        CC_ESTIMATE_PREDICATE, group_by=("mo", "conv_id")), path)
+        evidence = _read_complete_grouped_report(projection + " AND (" + " OR ".join(window_predicates) + ")" + grouping,
+            tuple(window_parameters), path)
+    fallback = _read_complete_grouped_report(projection + grouping, (), path)
     return real, evidence, fallback
+
+
+CC_CONTEXT_EXPRESSION = "COALESCE(in_tok,0)+COALESCE(cache_read_tok,0)+COALESCE(cache_write_tok,0)"
+CC_CONTEXT_TRAJECTORY_SQL = f"""WITH turns AS (
+ SELECT {CC_CONTEXT_EXPRESSION} AS ctx, COALESCE(cache_read_tok,0) AS cache_read,
+ COALESCE(model,'?') AS model, ROW_NUMBER() OVER (ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND COALESCE(conv_id,'')=? )
+ SELECT COUNT(*) AS turns, COALESCE(MAX(ctx),0) AS maximum, COALESCE(AVG(ctx),0) AS mean,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns"""
+CC_CONTEXT_AGGREGATE_CTE = f"""WITH turns AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, {CC_CONTEXT_EXPRESSION} AS ctx,
+ COALESCE(cache_read_tok,0) AS cache_read, COALESCE(model,'?') AS model,
+ ROW_NUMBER() OVER (PARTITION BY COALESCE(conv_id,'') ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND (? IS NULL OR occurred_at>=?) ),
+ grouped AS (SELECT conv_id, COUNT(*) AS turns, MAX(ctx) AS maximum, AVG(ctx) AS mean,
+ MIN(CASE WHEN rn<=? THEN ctx END) AS recent_min,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns GROUP BY conv_id) """
+CC_CONTEXT_PAGED_SCAN_SQL = CC_CONTEXT_AGGREGATE_CTE + """, scan AS (
+ SELECT COUNT(*) AS examined,
+ COALESCE(SUM(CASE WHEN turns<? THEN 1 ELSE 0 END),0) AS too_few_turns,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min<? THEN 1 ELSE 0 END),0) AS below_threshold,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min>=? THEN 1 ELSE 0 END),0) AS flagged FROM grouped)
+ SELECT grouped.conv_id,grouped.turns,grouped.maximum,grouped.mean,grouped.current,
+ grouped.cache_read,grouped.model,scan.examined,scan.too_few_turns,scan.below_threshold,scan.flagged
+ FROM scan LEFT JOIN grouped ON grouped.turns>=? AND grouped.recent_min>=?
+ ORDER BY grouped.conv_id"""
+CC_COMPACTION_MEDIAN_SQL = f"""WITH positive AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, rowid AS event_id, {CC_CONTEXT_EXPRESSION} AS ctx
+ FROM spend_events WHERE source=? AND ({CC_CONTEXT_EXPRESSION})>0),
+ previous AS (SELECT ctx,LAG(ctx) OVER (PARTITION BY conv_id ORDER BY occurred_at,event_id) AS prev FROM positive),
+ ratios AS (SELECT CAST(prev AS REAL)/ctx AS ratio FROM previous WHERE CAST(prev AS REAL)/ctx>=?),
+ ranked AS (SELECT ratio,ROW_NUMBER() OVER (ORDER BY ratio) AS rn,COUNT(*) OVER () AS n FROM ratios)
+ SELECT AVG(ratio) AS median,COALESCE(MAX(n),0) AS events FROM ranked
+ WHERE rn IN ((n+1)/2,(n+2)/2)"""
+
+
+def read_cc_context_trajectory(conv_id, path=None):
+    """Aggregate one complete conversation without materializing its turns."""
+    return read_ledger_sql(LedgerSQLReadRequest(CC_CONTEXT_TRAJECTORY_SQL, (CC_RESIDENCY_SOURCE, conv_id)), path)[0]
+
+
+def read_cc_compaction_scan(min_context, min_turns, min_day=None, limit=None, path=None):
+    """Yield bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = limit if limit is not None else config.LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Compaction scan page size must be positive")
+    parameters = (CC_RESIDENCY_SOURCE, min_day, min_day, min_turns, min_turns,
+                  min_turns, min_context, min_turns, min_context, min_turns, min_context)
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(CC_CONTEXT_PAGED_SCAN_SQL, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                stats = {name: page[0][columns.index(name)] for name in
+                         ("examined", "too_few_turns", "below_threshold", "flagged")}
+                rows = tuple(LedgerReadRow(columns, tuple(row)) for row in page if row[0] is not None)
+                yield rows, stats
+        finally:
+            cursor.close()
+
+
+def read_cc_compaction_median(min_drop, path=None):
+    """Median of drops from the previous nonzero context, entirely in SQL."""
+    row = read_ledger_sql(LedgerSQLReadRequest(CC_COMPACTION_MEDIAN_SQL, (CC_RESIDENCY_SOURCE, min_drop)), path)[0]
+    return row['median'], row['events']
 
 
 def read_cc_conversation_turns(min_day=None, path=None):
@@ -1553,7 +1770,11 @@ _ledger_read_accessors.set_read_call_metered_intents_resolver(lambda *a, **k: re
 _ledger_read_accessors.set_read_call_output_means_resolver(lambda *a, **k: read_call_output_means(*a, **k))
 _ledger_read_accessors.set_read_cc_attribution_evidence_resolver(lambda *a, **k: read_cc_attribution_evidence(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_cost_resolver(lambda *a, **k: read_cc_conversation_cost(*a, **k))
+_ledger_read_accessors.set_read_cc_context_trajectory_resolver(lambda *a, **k: read_cc_context_trajectory(*a, **k))
+_ledger_read_accessors.set_read_cc_compaction_scan_resolver(lambda *a, **k: read_cc_compaction_scan(*a, **k))
+_ledger_read_accessors.set_read_cc_compaction_median_resolver(lambda *a, **k: read_cc_compaction_median(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_turns_resolver(lambda *a, **k: read_cc_conversation_turns(*a, **k))
+_ledger_read_accessors.set_read_cc_overage_tally_rows_resolver(lambda *a, **k: read_cc_overage_tally_rows(*a, **k))
 _ledger_read_accessors.set_read_cc_overflow_conversations_resolver(lambda *a, **k: read_cc_overflow_conversations(*a, **k))
 _ledger_read_accessors.set_read_cc_residency_totals_resolver(lambda *a, **k: read_cc_residency_totals(*a, **k))
 _ledger_read_accessors.set_read_cc_spend_overview_resolver(lambda *a, **k: read_cc_spend_overview(*a, **k))
@@ -1562,6 +1783,10 @@ _ledger_read_accessors.set_read_conversation_spend_since_resolver(lambda *a, **k
 _ledger_read_accessors.set_read_delegate_overage_evidence_resolver(lambda *a, **k: read_delegate_overage_evidence(*a, **k))
 _ledger_read_accessors.set_read_filtered_ledger_count_resolver(lambda *a, **k: read_filtered_ledger_count(*a, **k))
 _ledger_read_accessors.set_read_incomplete_call_settlements_resolver(lambda *a, **k: read_incomplete_call_settlements(*a, **k))
+_ledger_read_accessors.set_read_intent_day_model_billed_split_resolver(lambda *a, **k: read_intent_day_model_billed_split(*a, **k))
+_ledger_read_accessors.set_read_intent_day_token_costs_resolver(lambda *a, **k: read_intent_day_token_costs(*a, **k))
+_ledger_read_accessors.set_read_intent_routing_calls_resolver(lambda *a, **k: read_intent_routing_calls(*a, **k))
+_ledger_read_accessors.set_read_intent_staged_run_evidence_resolver(lambda *a, **k: read_intent_staged_run_evidence(*a, **k))
 _ledger_read_accessors.set_read_invoice_overage_months_resolver(lambda *a, **k: read_invoice_overage_months(*a, **k))
 _ledger_read_accessors.set_read_known_call_intents_resolver(lambda *a, **k: read_known_call_intents(*a, **k))
 _ledger_read_accessors.set_read_lane_cumulative_tokens_resolver(lambda *a, **k: read_lane_cumulative_tokens(*a, **k))

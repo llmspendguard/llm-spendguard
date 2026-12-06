@@ -108,7 +108,7 @@ def test_distribution_discovery_failure_retains_host_and_daemon_attestation():
             dist, "attest_distribution_host", return_value=healthy_host) as host:
         result = dist.distribute_fleet(check=True, settings={})
     assert result["exit_code"] != 0
-    assert set(result["summary"]["stragglers"]) == {"consumer-audit", "interpreter-discovery"}
+    assert set(result["summary"]["unreviewed"]) == {"consumer-audit", "interpreter-discovery"}
     assert {row["surface"] for row in result["surfaces"]} >= {"fixture-host", "fixture-daemon"}
     daemon.assert_called_once()
     host.assert_called_once()
@@ -123,6 +123,10 @@ def test_distribution_interpreter_gate_proof_red_then_green():
                 dist, "distribution_policy", return_value=POLICY_FIXTURE), patch.object(
                 dist.consumer_audit, "audit_consumer_workspaces", return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
                 dist.setup, "discover_distribution_interpreters", return_value=inventory), patch.object(
+                dist, "inspect_distribution_install", return_value={"install_kind": "editable"}), patch.object(
+                dist.distribution_user_site, "probe_distribution_user_site",
+                return_value={"site": str(Path(inventory["interpreters"][0]["python"]).absolute().parent)}), patch.object(
+                dist.distribution_user_site, "recorded_distribution_user_artifacts", return_value=[]), patch.object(
                 dist, "probe_distribution_interpreter", return_value={**GOOD_PROBE_FIXTURE, "gate_enforcing": enforcing}), patch.object(
                 dist, "attest_distribution_api_consumers", return_value=[]), patch.object(
                 dist, "attest_distribution_daemons", return_value=[]), patch.object(

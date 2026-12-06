@@ -102,6 +102,11 @@ def ledger_read_cli(argv):
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--table')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--event-id')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--since')
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--since-day')
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--intent-prefix')
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--intent')
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--cap', type=int)
+    add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--allow-unsettled')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--until')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--path')
     add_registered_cli_argument(parser, 'ledger-read/cli.ledger_read_cli/parser/--group-by')
@@ -165,11 +170,19 @@ def reap_orphaned_warm_servers_cli(argv):
                                   ("scanned", "orphans", "reaped", "cross_uid_skipped", "errors")},
                "unreadable": unreadable_sample, "unreadable_count": unreadable_count,
                "unreadable_truncated": unreadable_count > len(unreadable_sample)}
+    candidates = report.get("candidates", [])
+    payload["candidates"] = candidates
+    payload["sections"] = report.get("sections", [])
+    payload["verdict_counts"] = {verdict: sum(item["verdict"] == verdict for item in candidates)
+                                 for verdict in ("LIVE", "LEAKED", "UNDETERMINED")}
+    payload["killed"] = [item["root_pid"] for item in candidates if item["killed"]]
     if args.json or args.bounded_log:
         rendered = json.dumps(payload, sort_keys=True)
         if args.bounded_log:
             from ..fleet import append_bounded_fleet_log_record
-            append_bounded_fleet_log_record(args.bounded_log, rendered)
+            audit_payload = {key: payload[key] for key in
+                             ("mode", "lane_filter", "verdict_counts", "killed", "errors", "sections")}
+            append_bounded_fleet_log_record(args.bounded_log, json.dumps(audit_payload, sort_keys=True))
         else:
             print(rendered)
     else:
@@ -182,6 +195,8 @@ def reap_orphaned_warm_servers_cli(argv):
                   f"{lane_report['orphan_servers']} provably-dead orphan(s)")
             for owner in lane_report["owners"]:
                 print(f"    owner {owner['owner_pid']}: {owner['state']}; {owner['servers']} server(s)")
+        for candidate in candidates:
+            print("  MCP " + json.dumps(candidate, sort_keys=True))
         action_label = "reaped" if args.execute else "would reap"
         print(f"  {action_label}: {len(report['reaped'] if args.execute else report['orphans'])}; "
               f"errors: {len(report['errors'])}; unreadable: {unreadable_count}")
@@ -399,12 +414,24 @@ def _dispatch(argv=None):
 
         print(render_capability_cli_help(cmd), end="")
         return 0
-    # Verify-only distribution must reach attestation before gate hydration: even
+    # Read-only commands must reach inspection before gate hydration: even
     # gate installation registers this process in the persistent fleet database.
+    # A lazy CLI launch skips public-API hydration, so read-only paths wire the domain accessor
+    # resolvers they query (ledger, platform, ...) without installing the gate.
+    from .. import _wire_every_domain_accessor_resolver
     if cmd == "distribute":
         from ..distribution import distribute_command, parse_distribution_cli_arguments
-        if parse_distribution_cli_arguments(rest).check:
+        distribution_args = parse_distribution_cli_arguments(rest)
+        if distribution_args.check or distribution_args.dry_run:
+            _wire_every_domain_accessor_resolver()
             return distribute_command(rest)
+    if cmd == "doctor":
+        _wire_every_domain_accessor_resolver()
+        return cli_core_status(rest, cmd, argv)
+    if cmd == "fleet" and (not rest or rest == [registered_cli_option_token("fleet/--json")]
+                           or rest[0] == "consumers"):
+        _wire_every_domain_accessor_resolver()
+        return cli_core_fleet(rest, cmd, argv)
     from .. import _load_public_api_and_install_gate
     _load_public_api_and_install_gate()
     # ensure the gate is installed for this process so the advisor's OWN LLM calls (optimize/experiment/
@@ -547,7 +574,12 @@ def cli_core_deploy(rest, cmd, argv):
                 return 1
         from .. import fleet as _fleet
         try:
-            for _job in _fleet.install_periodic_launchd_fleet_jobs():
+            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+            authority = HostSchedulerAuthority()
+            if sys.platform == "darwin":
+                from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
+                install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
+            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority):
                 _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
                 print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
         except Exception as _job_error:
@@ -606,9 +638,11 @@ def cli_core_deploy(rest, cmd, argv):
         _host_install_failures = []
         if _refresh_deployments:
             from ..setup import install_hook as _install_host_gate
+            from ..platform.host_scheduler_boundary import require_host_installation_consistency
             for _escape in _host_install_audit["escapes"]:
                 _interpreter = _escape["python_executable"]
                 try:
+                    require_host_installation_consistency(sys.executable)
                     if _install_host_gate(user=True, python=_interpreter) != 0:
                         _host_install_failures.append({"python_executable": _interpreter,
                                                        "error": "install-hook did not establish enforcement"})
@@ -665,14 +699,17 @@ def cli_core_fleet(rest, cmd, argv):
             green_sha = (_release.green_pointer() or {}).get("sha") or "—"
             if registered_cli_option_token('fleet/--json') in rest:
                 print(_json.dumps(consumers, indent=2, default=str))
-                return 0
+                return 1 if any(row.get("classification") == "UNREVIEWED" for row in consumers) else 0
             for consumer in consumers:
+                if consumer.get("classification") == "UNREVIEWED":
+                    print("UNREVIEWED {}: {}".format(consumer.get("inventory_surface"), consumer.get("error")))
+                    continue
                 print(f"{consumer['pid']} identity={consumer.get('pid_create_time')} role={consumer.get('role')} "
                       f"supervision={consumer.get('supervision_mode') or 'none'} "
                       f"ref={consumer.get('supervision_ref') or '—'} served={consumer.get('served_sha') or '—'} "
                       f"green={green_sha} "
                       f"liveness={consumer.get('liveness')} classification={consumer.get('classification')}")
-            return 0
+            return 1 if any(row.get("classification") == "UNREVIEWED" for row in consumers) else 0
         if rest and rest[0] == "restart":
             selections = sum(flag in rest for flag in (registered_cli_option_token('fleet/--consumer'), registered_cli_option_token('fleet/--stale'), registered_cli_option_token('fleet/--all-supervised')))
             if selections != 1:
@@ -701,19 +738,22 @@ def cli_core_fleet(rest, cmd, argv):
         if registered_cli_option_token('fleet/--restart') in rest:
             res = _fleet.restart_stale(apply=registered_cli_option_token('fleet/--dry-run') not in rest)
             print(_json.dumps(res, indent=2))
-            return 0
+            return 1 if res.get(_fleet.FLEET_RESTART_FAILURE_KEY) else 0
         summ = _fleet.fleet_summary()
         if registered_cli_option_token('fleet/--json') in rest:
             print(_json.dumps(summ, indent=2, default=str))
-            return 0
-        print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE")
+            return 1 if summ.get("unreviewed") else 0
+        print(f"spendguard fleet — green pointer {summ['green']}; {summ['n']} live consumer(s), {summ['stale']} STALE; {summ['stale_rows_awaiting_prune']} stale rows awaiting prune")
         for c in summ["consumers"]:
+            if c.get("classification") == "UNREVIEWED":
+                print("  [UNREVIEWED] {}: {}".format(c.get("inventory_surface"), c.get("error")))
+                continue
             tag = "STALE" if c.get("stale") else ("?" if c.get("stale") is None else "ok")
             print(f"  [{tag:<5}] pid {c['pid']:<7} v{c.get('version')} @{c.get('served_short') or '—'}"
                   f"{' (dirty)' if c.get('dirty') else ''}  {str(c.get('cmdline'))[:60]}")
         if summ["stale"]:
             print("  → `spendguard fleet --restart` restarts the launchd-managed stale ones; others need a manual restart.")
-        return 0
+        return 1 if summ.get("unreviewed") else 0
 
 
 def cli_core_release(rest, cmd, argv):
@@ -865,6 +905,11 @@ def cli_core_dispatch(rest, cmd, argv):
             print(_json.dumps(st, indent=2, default=str))
             return 0
         print("manage_all (universal admission): %s" % ("ON" if st.get("manage_all") else "OFF"))
+        admission = st.get("admission") or {}
+        print("shared admission:")
+        for pool, details in admission.items():
+            import json as _json
+            print("  %s: %s" % (pool, _json.dumps(details, sort_keys=True, default=str)))
         gov = st.get("governor") or {}
         print("governor — %d active key(s):" % len(gov))
         for k, b in gov.items():
@@ -1196,9 +1241,12 @@ def cli_core_version(rest, cmd, argv):
         _s = _rel.served_sha()
         _tag = (f" ({_s['describe']})" + ("  [dirty]" if _s.get("dirty") else "")) if _s else ""
         print(f"llm-spendguard {__version__}{_tag}")
-        if _rel.stale_vs_green():                      # this process is behind the deployed green commit
+        _relation = _rel.green_ancestry_relation()
+        if _relation in ("behind", "ahead", "diverged"):
             _g = _rel.green_pointer() or {}
-            print(f"  ⚠ STALE vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
+            _label = {"behind": "STALE", "ahead": "undeployed / ahead of green",
+                      "diverged": "diverged from green"}[_relation]
+            print(f"  ⚠ {_label} vs green pointer {_g.get('short')} — `spendguard deploy` promotes; "
                   "MCP servers roll onto it on their next request. `spendguard release` for detail.")
         return 0
 

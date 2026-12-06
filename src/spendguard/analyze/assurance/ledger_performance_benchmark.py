@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import sqlite3
 import sys
 import time
 
@@ -186,7 +185,7 @@ def measure_hot_ledger_operations(*, iterations, warmups, volume, ledger_path, r
 def _open_retrospective_ledger_metadata_connection(ledger_path):
     if not ledger_path.is_file():
         return None
-    return sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True)
+    return config.open_ledger_maintenance_connection(ledger_path, timeout=config.LEDGER_CONNECT_TIMEOUT_S)
 
 
 def compare_ledger_performance_baseline(current, baseline, tolerance):

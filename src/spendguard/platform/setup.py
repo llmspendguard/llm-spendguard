@@ -8,6 +8,11 @@ from .platform_accessors import _PTH_SENTINEL, _SENTINEL
 
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
+import contextlib
+import fcntl
+from pathlib import Path
+import threading
+import time
 from .. import config, config_schema
 
 
@@ -16,6 +21,19 @@ from .. import config, config_schema
 # comment about it. --uninstall then deleted a hook we never created, and the install path treated it as
 # ours to overwrite. A distinctive marker we emit ourselves is the only honest test of authorship, and
 # deleting someone else's interpreter hook is not something they can recover from here.
+_LEGACY_SITECUSTOMIZE_BODY = '''# Auto-installs the spendguard cost gate for every process in this venv (the `spendguard` package).
+# Kill switches checked HERE first, before the import, so disabling works even if the package is broken:
+#   GATE_DISABLE=1 (per-run)  OR  `spendguard off` (persistent flag).  Nuclear option: delete this file.
+import os, sys
+from pathlib import Path
+_home = os.environ.get("SPENDGUARD_HOME") or str(Path.home() / ".spendguard")
+if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_home, "disabled")):
+    try:
+        import spendguard
+        spendguard.install()
+    except Exception as _e:  # never let the gate break a process
+        sys.stderr.write(f"[sitecustomize] spendguard not installed: {_e}\\n")
+'''
 _PTH_NAME = "spendguard_gate_hook.pth"
 _SITECUSTOMIZE_HOOK_NAME = "sitecustomize.py"
 _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
@@ -37,6 +55,8 @@ _NO_BUILD_ISOLATION_OPTION = "--no-build-isolation"
 _PIP_NO_INDEX_ENVIRONMENT_VARIABLE = "PIP_NO_INDEX"
 _PIP_FALSE_ENVIRONMENT_VALUES = frozenset(("", "0", "false", "no", "off"))
 _SETUPTOOLS_DISTRIBUTION_NAME = "setuptools"
+_CONSUMER_PIP_TIMEOUT_ATTEMPTS = 2
+_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS = 30
 _SETUPTOOLS_VERSION_PROBE = (
     "import importlib.metadata as m;"
     "import setuptools;"
@@ -107,6 +127,19 @@ def _consumer_editable_install_command(python_executable, repo_root, timeout, en
             _PEP517_EDITABLE_INSTALL_OPTION, *isolation_options, *_EDITABLE_INSTALL_OPTIONS]
 
 
+def run_consumer_pip_with_timeout_retry(command, timeout):
+    """Retry a timed-out pip process once; name exhaustion as retryable."""
+    import subprocess
+    for attempt in range(_CONSUMER_PIP_TIMEOUT_ATTEMPTS):
+        try:
+            return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if attempt + 1 == _CONSUMER_PIP_TIMEOUT_ATTEMPTS:
+                raise RuntimeError(
+                    f"pip install timeout: retryable after {_CONSUMER_PIP_TIMEOUT_ATTEMPTS} "
+                    f"attempts of {timeout} seconds each") from exc
+
+
 def refresh_consumer_editable_package(python_executable, repo_root, timeout):
     """Install this checkout into a consumer interpreter; shared by install-hook and fleet promotion."""
     import subprocess
@@ -119,7 +152,7 @@ def refresh_consumer_editable_package(python_executable, repo_root, timeout):
                 python_executable, _declared_setuptools_build_requirement(repo_root), timeout))):
         ensure_python_build_backend(repo_root, python_executable=python_executable, timeout=timeout)
     install_command = _consumer_editable_install_command(python_executable, repo_root, timeout)
-    result = subprocess.run(install_command, capture_output=True, text=True, timeout=timeout)
+    result = run_consumer_pip_with_timeout_retry(install_command, timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "pip install failed").strip())
     metadata_probe = subprocess.run([str(python_executable), "-c", _EDITABLE_METADATA_PROBE],
@@ -137,9 +170,8 @@ def consumer_wheel_install_command(python_executable, wheel_cache, version):
 
 def refresh_consumer_wheel_package(python_executable, wheel_cache, version, timeout):
     """Install one cached wheel without consulting an index."""
-    import subprocess
     command = consumer_wheel_install_command(python_executable, wheel_cache, version)
-    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    result = run_consumer_pip_with_timeout_retry(command, timeout)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "pip wheel install failed").strip())
 
@@ -491,6 +523,22 @@ def _probe(interp):
 _DISTRIBUTION_SCAN_DIRECTORY_BUDGET_DEFAULT = 65536
 
 
+def classify_distribution_interpreter_structure(python, venv=None):
+    """Classify a candidate by venv configuration, retaining venv executable identity."""
+    from pathlib import Path
+    from .. import consumer_audit
+
+    candidate = Path(python).expanduser().absolute()
+    venv_path = Path(venv).expanduser().absolute().resolve() if venv else candidate.parent.parent.resolve()
+    if not (venv_path / consumer_audit.CONSUMER_AUDIT_VENV_CONFIGURATION_NAME).is_file():
+        return {"python": str(candidate.resolve()), "venv": None, "kind": "framework-python"}
+    executable_paths = (*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS,
+                        consumer_audit.CONSUMER_AUDIT_WINDOWS_EXECUTABLE_PATH)
+    executable = next((venv_path.joinpath(*parts) for parts in executable_paths
+                       if venv_path.joinpath(*parts).is_file()), candidate)
+    return {"python": str(executable), "venv": str(venv_path), "kind": "venv"}
+
+
 def discover_distribution_interpreters(roots=None, settings=None, extra=None):
     """Union configured on-disk venvs, host installs and registrations by real identity.
 
@@ -507,17 +555,10 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
     candidates, gaps = {}, []
 
     def retain_distribution_interpreter(python, venv=None, kind="framework-python"):
-        executable = Path(python).expanduser().absolute().resolve()
-        venv_path = Path(venv).expanduser().absolute().resolve() if venv else None
-        if venv_path is None and (executable.parent.parent /
-                                 consumer_audit.CONSUMER_AUDIT_VENV_CONFIGURATION_NAME).is_file():
-            venv_path = executable.parent.parent
-        if venv_path is not None:
-            executable_paths = (*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS,
-                                consumer_audit.CONSUMER_AUDIT_WINDOWS_EXECUTABLE_PATH)
-            executable = next((venv_path.joinpath(*parts) for parts in executable_paths
-                               if venv_path.joinpath(*parts).is_file()), executable)
-            kind = "venv"
+        classified = classify_distribution_interpreter_structure(python, venv)
+        executable = Path(classified["python"])
+        venv_path = Path(classified["venv"]) if classified["venv"] else None
+        kind = classified["kind"]
         if consumer_audit._consumer_path_is_exempt(None, venv_path or executable, exemptions):
             return
         if not executable.is_file():
@@ -545,6 +586,19 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
             gaps.append({"surface": discovery_name, "reason": f"discovery failed: {exc}"})
     scan_roots = list(resolved_settings.get("workspace_roots", ()) if roots is None else roots)
     scan_roots.extend(resolved_settings.get("workspace_extra_venv_dirs", ()))
+    # Use the deploy audit's shallow repository inventory before the bounded deep walk:
+    # a large early subtree must not hide sibling repositories from distribution.
+    try:
+        repositories = consumer_audit.enumerate_consumer_repositories(
+            scan_roots, resolved_settings.get("workspace_scan_depth", config.WORKSPACE_SCAN_DEPTH_DEFAULT))
+        extra_dirs = tuple(Path(value).expanduser() for value in
+                           resolved_settings.get("workspace_extra_venv_dirs", ()))
+        for repository in repositories["repositories"]:
+            for venv in consumer_audit.enumerate_consumer_venvs(repository, extra_dirs):
+                retain_distribution_interpreter(venv / consumer_audit.CONSUMER_AUDIT_BIN_DIRECTORY_NAME /
+                                                consumer_audit.CONSUMER_AUDIT_PYTHON_EXECUTABLE_NAME, venv, "venv")
+    except OSError as exc:
+        gaps.append({"surface": "consumer repository inventory", "reason": f"enumeration failed: {exc}"})
     for value in extra or ():
         candidate = Path(value).expanduser().absolute()
         if candidate.is_file():
@@ -747,6 +801,7 @@ def gate_pth_hidden_diagnosis(target, timeout=10):
 def _startup_gate_active(target, timeout=10):
     """True only when startup itself loaded spendguard's existing public install path (no probe-side import)."""
     import subprocess
+    import sys
     import tempfile
     code = ("import sys;"
             "m=sys.modules.get('spendguard');"
@@ -758,8 +813,16 @@ def _startup_gate_active(target, timeout=10):
             probe_environment[_SPENDGUARD_HOME_ENVIRONMENT_VARIABLE] = probe_home
             r = subprocess.run([target, "-c", code], capture_output=True, text=True,
                                check=True, timeout=timeout, env=probe_environment)
-        return r.stdout.strip() == "1"
-    except Exception:
+        active = r.stdout.strip() == "1"
+        if not active and r.stderr:
+            print(r.stderr, file=sys.stderr, end="")
+        return active
+    except subprocess.CalledProcessError as exc:
+        if exc.stderr:
+            print(exc.stderr, file=sys.stderr, end="")
+        return False
+    except Exception as exc:
+        print(f"  ✗ startup gate probe failed: {exc}", file=sys.stderr)
         return False
 
 
@@ -832,14 +895,54 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
       --user [--python <interp>]  write a PATH-INJECTING usercustomize into that interpreter's user site —
                                NO pip, so it works on PEP668 'externally-managed' pythons (Homebrew/system).
     Closes the system-python bypass. `--uninstall` removes the hook."""
+    return _install_hook_source_path(_pkg_src(), venv, uninstall, install_pkg, user, python, prefer_installed)
+
+
+def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
+                              python=None, prefer_installed=False):
+    """Serialize user-site hook writes with distribution transactions."""
+    if not (user or python):
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
     import subprocess
+    import sys
+    target = python or sys.executable
+    try:
+        site = subprocess.run([target, '-S', '-c', 'import site;print(site.getusersitepackages())'],
+                              capture_output=True, text=True, check=True,
+                              timeout=_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
+    except Exception as exc:
+        print(f"  ✗ couldn't resolve {target}'s user site: {exc}")
+        return 1
+    try:
+        with lock_distribution_user_site_processes(site):
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+    except TimeoutError as exc:
+        print(f"  ✗ {exc}")
+        return 1
+
+
+def _run_user_site_locked_probe(command, *, check=False):
+    """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
+    import subprocess
+    from ..manage.token_operations import run_owned_lane_subprocess
+    timeout = config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS)
+    try:
+        return run_owned_lane_subprocess(command, capture_output=True, text=True, check=check, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"user_site_locked_probe_timeout: {command[0]} exceeded {timeout}s") from None
+
+
+
+def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
+                                     python=None, prefer_installed=False):
+    """Install and verify the gate using an explicitly selected source path."""
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
     if cross:
         target = python or __import__("sys").executable
         try:
-            sp = subprocess.run([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
-                                 "print(site.getusersitepackages())"], capture_output=True, text=True, check=True).stdout.strip()
+            sp = _run_user_site_locked_probe([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
+                                              "print(site.getusersitepackages())"], check=True).stdout.strip()
         except Exception as e:
             print(f"  ✗ couldn't resolve {target}'s user site: {e}"); return 1
         hook = os.path.join(sp, "usercustomize.py")
@@ -880,14 +983,19 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
             else:
                 print(f"  (no spendguard hook at {owned_hook})")
         return 1 if refused else 0
-    if os.path.exists(hook) and not any(
-            marker in _reads(hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
+    if Path(hook).is_symlink():
+        print(f"  ✗ {hook} is a symlink; refusing to overwrite it.")
+        return 1
+    if os.path.exists(hook) and not (
+            _reads(hook) == _LEGACY_SITECUSTOMIZE_BODY or any(
+                marker in _reads(hook) for marker in (_SENTINEL, _PTH_SENTINEL))):
         print(f"  ✗ {hook} exists and isn't ours — not overwriting. Merge the spendguard.install() snippet manually.")
         return 1
 
     if cross:                                       # path-injected — no pip (PEP668-safe)
-        body = _sitecustomize_hook_source(inject_src=_pkg_src(), prefer_installed=prefer_installed)
-        open(hook, "w").write(body)
+        body = _sitecustomize_hook_source(inject_src=inject_src, prefer_installed=prefer_installed)
+        from .distribution_user_site import publish_distribution_private_text
+        publish_distribution_private_text(Path(hook), body)
     else:
         pkg_root = str(Path(__file__).resolve().parents[3])
         from .manifest import MANIFEST_EDITABLE_KIND, inspect_current_interpreter_install_kind
@@ -898,23 +1006,23 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
                 refresh_consumer_editable_package(target, pkg_root, timeout=None)
             except RuntimeError as exc:
                 print("  ✗ pip install failed:\n" + str(exc)); return 1
-        open(hook, "w").write(_sitecustomize_hook_source(
-            inject_src=_pkg_src(), prefer_installed=prefer_installed))
+        from .distribution_user_site import publish_distribution_private_text
+        publish_distribution_private_text(Path(hook), _sitecustomize_hook_source(
+            inject_src=inject_src, prefer_installed=prefer_installed))
 
     print(f"  ✓ hook → {hook}")
+    if not cross:
+        if pth_hook.is_symlink():
+            print(f"  ✗ {pth_hook} is a symlink; refusing to overwrite it.")
+            return 1
+        if os.path.exists(pth_hook) and not any(
+                marker in _reads(pth_hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
+            print(f"  ✗ {pth_hook} is not ours; refusing to overwrite it.")
+            return 1
+        publish_distribution_private_text(pth_hook, _gate_hook_for_checkout_src(
+            inject_src, prefer_installed=prefer_installed))
+        print(f"  ✓ shadow-proof hook → {pth_hook}")
     active = _startup_gate_active(target)
-    if not active and not cross:
-        resolved = _resolved_sitecustomize(target)
-        if resolved and os.path.realpath(resolved) != os.path.realpath(hook):
-            if os.path.exists(pth_hook) and not any(
-                    marker in _reads(pth_hook) for marker in (_SENTINEL, _PTH_SENTINEL)):
-                print(f"  ✗ startup gate INACTIVE: {resolved} shadows {hook}, and {pth_hook} is not ours; "
-                      "refusing to overwrite it.")
-                return 1
-            pth_hook.write_text(_gate_hook_for_checkout_src(
-                _pkg_src(), prefer_installed=prefer_installed))
-            print(f"  ! {resolved} shadows {hook}; installed shadow-proof fallback → {pth_hook}")
-            active = _startup_gate_active(target)
     if not active:
         resolved = _resolved_sitecustomize(target)
         why = (f"sitecustomize resolves to {resolved}, not {hook}" if resolved and
@@ -935,10 +1043,14 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
         return 1
     # ensure setup is actually USABLE, not just installed: keys must resolve in this interpreter (the repo-move
     # break was silent because nothing checked this). Reconcile/report are dead without them.
-    kk = subprocess.run([target, "-c", "from spendguard import config as c;"
+    try:
+        kk = _run_user_site_locked_probe([target, "-c", "from spendguard import config as c;"
                          "print('  keys: openai='+('ok' if c.api_key('OPENAI_API_KEY') else 'MISSING')+"
                          "', anthropic='+('ok' if c.api_key('ANTHROPIC_API_KEY') else 'MISSING'))"],
-                        capture_output=True, text=True)
+                        )
+    except TimeoutError as exc:
+        print(f"  ✗ {exc}")
+        return 1
     print(kk.stdout.strip() or ("  keys: (check failed) " + kk.stderr.strip()[-120:]))
     if "patched" in sdk_gate_states.values():
         print("  that interpreter is now gated (kill switch: GATE_DISABLE=1 or `spendguard off`).")
@@ -1044,6 +1156,8 @@ def _write_store(s, value):
     store this command can't own (secrets live in keys.env / the real env, never in config.json)."""
     import json
     store = s["store"]
+    if store == "config.json:tripwire.declared_metered" and value is not None:
+        config.validate_declared_metered_workloads(value)
     if store.startswith("config.json:"):
         remainder = store[len("config.json:"):]
         if (store == "config.json:consumer_audit_exempt" and value is not None
@@ -1099,6 +1213,27 @@ def cmd_config(argv=None):
 
 def set_declared_configuration_value(dotted: str, raw: str) -> int:
     """Write one declared setting using its existing coercion and store policy."""
+    entry_prefix = "tripwire.declared_metered."
+    if dotted.startswith(entry_prefix):
+        intent = dotted[len(entry_prefix):]
+        try:
+            value = _coerce(raw, "json")
+            config.validate_declared_metered_workloads({intent: value})
+            def merge_metered_declaration(data):
+                declarations = data.setdefault("tripwire", {}).setdefault("declared_metered", {})
+                config.validate_declared_metered_workloads(declarations)
+                declarations[intent] = value
+                return data
+            config.update_json(config.CONFIG_JSON, merge_metered_declaration, required=True)
+            config._cfg._cache = None
+        except (ValueError, TypeError) as e:
+            print(f"cannot set {dotted}: {e}")
+            return 2
+        except Exception as e:
+            print(f"cannot set {dotted}: {e}")
+            return 1
+        print(f"{dotted} = {value}   → {config.CONFIG_JSON}")
+        return 0
     by_dotted = {f"{s['section']}.{s['key']}": s for s in config_schema.SETTINGS}
     s = by_dotted.get(dotted)
     if not s:
@@ -1609,3 +1744,64 @@ _platform_accessors.set_gate_pth_hidden_diagnosis_resolver(
     lambda *args, **kwargs: gate_pth_hidden_diagnosis(*args, **kwargs)
 )
 _platform_accessors.set_install_hook_resolver(lambda *args, **kwargs: install_hook(*args, **kwargs))
+
+
+
+
+_USER_SITE_THREAD_LOCKS = {}
+_USER_SITE_THREAD_LOCKS_GUARD = threading.Lock()
+_USER_SITE_LOCK_DEPTH = threading.local()
+_USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
+USER_SITE_LOCK_TIMEOUT_SECONDS = 30
+USER_SITE_LOCK_POLL_SECONDS = 0.05
+
+
+def acquire_distribution_site_file_lock(handle, root, deadline):
+    """Bound the cross-process flock wait and name its site on timeout."""
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"user-site lock straggler: {root}")
+            time.sleep(min(USER_SITE_LOCK_POLL_SECONDS, remaining))
+
+
+@contextlib.contextmanager
+def lock_distribution_user_site_processes(site, quarantine_root=None, *, timeout=USER_SITE_LOCK_TIMEOUT_SECONDS):
+    """Serialize all writers to a resolved user site, including nested calls."""
+    del quarantine_root  # Kept for compatibility with existing callers.
+    root = Path(site).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with _USER_SITE_THREAD_LOCKS_GUARD:
+        thread_lock = _USER_SITE_THREAD_LOCKS.setdefault(root, threading.RLock())
+    deadline = time.monotonic() + timeout
+    if not thread_lock.acquire(timeout=timeout):
+        raise TimeoutError(f"user-site lock straggler: {root}")
+    try:
+        depths = getattr(_USER_SITE_LOCK_DEPTH, 'sites', None)
+        if depths is None:
+            depths = _USER_SITE_LOCK_DEPTH.sites = {}
+        if depths.get(root, 0):
+            depths[root] += 1
+            try:
+                yield
+            finally:
+                depths[root] -= 1
+            return
+        lock_descriptor = os.open(root / _USER_SITE_LOCK_FILENAME,
+                                  os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(lock_descriptor, 'r') as handle:
+            acquire_distribution_site_file_lock(handle, root, deadline)
+            depths[root] = 1
+            try:
+                yield
+            finally:
+                del depths[root]
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        thread_lock.release()
+
+_platform_accessors.set_lock_distribution_user_site_processes_resolver(lock_distribution_user_site_processes)

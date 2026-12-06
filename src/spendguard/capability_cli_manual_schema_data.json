@@ -777,8 +777,8 @@
     "default": null,
     "cli_nargs": 1,
     "cli_action": "store",
-    "help": "--id presence selects strict argparse branch --id required int and --json store_true; otherwise --json membership, unknown tokens ignored",
-    "compatibility_policy": "--id presence selects strict argparse branch --id required int and --json store_true; otherwise --json membership, unknown tokens ignored"
+    "help": "Optional queue row ID; omit to show aggregate admission and queue state.",
+    "compatibility_policy": "When --id is present parse it as an integer; otherwise show aggregate state."
   },
   {
     "token_id": "dispatch/--json",

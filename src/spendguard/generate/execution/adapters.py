@@ -5,6 +5,8 @@ Most providers expose an OpenAI-compatible API, so adding one is a single regist
 with register_provider(...). Calls go through the openai/anthropic SDKs, so the spend gate
 already meters + budgets them.
 """
+import atexit
+import os
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 import time
 import json
@@ -53,7 +55,7 @@ from .providers import (  # noqa: F401  (compatibility re-exports remain public 
 
 
 def _executor():
-    v = __import__("os").environ.get("SPENDGUARD_ADVISOR_EXECUTOR")
+    v = os.environ.get("SPENDGUARD_ADVISOR_EXECUTOR")
     if v:
         return v.strip().lower()
     return str(config._cfg_get("advisor", "executor", "api")).lower()
@@ -488,8 +490,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                     str), cause (the underlying error behind a generic wrapper — 'Connection error.' ←
                     'ConnectTimeout'), retry_after (seconds, if the provider sent one)."""
     try:
-        from spendguard.platform import platform_accessors as _platform_accessors
-        _platform_accessors.resolve_register_consumer()
+        _start_consumer_registration()
     except Exception:
         pass
     _model_defaulted = not model
@@ -879,7 +880,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
     from ... import dispatch
     _governed = bool(aliases.pop("governed", False))
     _conn_tries = aliases.pop("_conn_tries", None)      # UNIVERSAL connection-429 retransmit budget (the serial/managed
-    _t_conn0 = aliases.pop("_t_conn0", None) or time.time()   # twin of the fan re-admit loop); _t_conn0 bounds it by deadline
+    _t_conn0 = aliases.pop("_t_conn0", None) or time.monotonic()   # twin of the fan re-admit loop); _t_conn0 bounds it by deadline
     _storm_deadline_at = aliases.pop("_storm_deadline_at", None)
     _adm = None
     # 4b — route an IMPLICIT concurrent fan (many independent labelled adapters.call at one vendor — the actual
@@ -1026,7 +1027,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             and not _no_guard and not _probe and not dispatch.holding()):
         from ... import config as _cfgm
         _ct = _conn_tries if _conn_tries is not None else int(_cfgm._cfg_get("dispatch", "conn_retry_max", 8))
-        if _ct > 0 and (not timeout_s or (time.time() - _t_conn0) < float(timeout_s)):
+        if _ct > 0 and (not timeout_s or (time.monotonic() - _t_conn0) < float(timeout_s)):
             return call(model, prompt, max_tokens=max_tokens, system=system, reasoning=reasoning, schema=schema,
                         timeout_s=timeout_s, sig=sig, intent=intent, retries=retries, files=files,
                         no_metered_fallback=no_metered_fallback, images=images, no_substitution=no_substitution,
@@ -1039,7 +1040,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                         _storm_deadline_at=_storm_deadline_at, **aliases)
         import sys as _sysc   # budget/deadline spent with the 429 UNCLEARED → SIGNAL it (never a silent drop), then surface
         print(f"[spendguard] connection rate-limit on {model} NOT cleared within the retransmit budget "
-              f"(tries_left={_ct}, elapsed={time.time() - _t_conn0:.0f}s / deadline {timeout_s}) — surfacing the 429; "
+              f"(tries_left={_ct}, elapsed={time.monotonic() - _t_conn0:.0f}s / deadline {timeout_s}) — surfacing the 429; "
               f"raise dispatch.conn_retry_max or the deadline.", file=_sysc.stderr)
     if base_fallback and not _no_guard and isinstance(r, dict) and r.get("error") and not r.get("truncated") \
             and not no_metered_fallback and r.get("status_code") not in (429, 529):
@@ -1547,6 +1548,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     _lane = None if (_skip_lane or images) else (
         _lane_for(prov, _eff_executor) if executor is not None else _lane_for(prov)
     )
+    # A configured lane can recover even after its shared cooldown.
     if _lane is None and not (_skip_lane or images):
         # A cooldown is a retry schedule, not permission to bill. The recovery ladder owns the
         # final paid transition even when a previous caller cooled the shared lane.
@@ -1973,15 +1975,20 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                           file=_scv.stderr)
             except Exception:
                 pass                                   # even the warning path must not break the dispatch
-    t0 = time.time()
+    t0 = None
     _cache_read = _cache_write = 0        # prompt-cache usage (read / write tokens), captured per provider below
     _effort_sent = None                   # the reasoning_effort ACTUALLY sent — OpenAI-compat only (set in that branch);
     #                                       anthropic uses a thinking BUDGET, not this param, so it stays None here.
     _eff_requested = None                  # the reasoning tier the CALLER asked for (for the per-call guardrail-A surface)
     _eff_unhonored = False                 # True when that pin could not be honored (minimal→a still-reasoning floor)
     try:
+        sdk_import_started = time.monotonic()
         if spec["kind"] == "anthropic":
             import anthropic
+        else:
+            import openai
+        base["cold_start_s"] = time.monotonic() - sdk_import_started
+        if spec["kind"] == "anthropic":
             anthropic_sdk_base_client = getattr(anthropic, "_base_client", None)
             # A CLIENT-SIDE TIMEOUT IS THE ONLY THING THAT ACTUALLY CANCELS A REQUEST. A caller that merely
             # stops waiting (thread.join(timeout=...)) leaves the request running to completion, and it BILLS:
@@ -2086,6 +2093,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     return _abox["m"]
                 with c.messages.stream(**_kw) as s:
                     return s.get_final_message()
+            t0 = time.time()
             try:
                 m = _anth_msg(kw)
             except _CallDeadline:
@@ -2120,7 +2128,6 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # every caller checking it learned nothing. Anthropic calls it stop_reason.
             _finish = getattr(m, "stop_reason", None)
         else:
-            import openai
             OpenAI = openai.OpenAI
             openai_sdk_base_client = getattr(openai, "_base_client", None)
             # Same fast-connect / no-SDK-retry discipline as the anthropic branch: a blackholed OpenAI-compatible
@@ -2320,6 +2327,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # ONE param-name authority (models.tokens_param) — the Batch door reads the SAME function via
             # apply_call_params, so the primary send can never drift from it again (the gpt-6.1-sol 400 storm). The
             # heal ladder below still tries the other spelling if the provider rejects this one.
+            t0 = time.time()
             try:                                              # chat dialect → max_completion_tokens; ladder heals exceptions
                 r = _bounded_create(**okw)
             except Exception as e:
@@ -2550,7 +2558,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.time() - t0, "error": str(e), "error_type": type(e).__name__,
+        return {**base, "latency": time.time() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "retry_after": _retry,
@@ -3013,3 +3021,74 @@ from .embeddings import (  # noqa: E402,F401
     gc_embed_checkpoints,
     migrate_cold_legacy_embed_checkpoints,
 )
+
+
+# Three sequential identity probes each have this timeout; allow additional time for the SQLite write.
+CONSUMER_REGISTRATION_GIT_PROBE_COUNT = 3
+CONSUMER_REGISTRATION_WRITE_ALLOWANCE_SECONDS = 5
+CONSUMER_REGISTRATION_EXIT_WAIT_SECONDS = (
+    config.GIT_PROBE_TIMEOUT_SECONDS * CONSUMER_REGISTRATION_GIT_PROBE_COUNT
+    + CONSUMER_REGISTRATION_WRITE_ALLOWANCE_SECONDS
+)
+_consumer_registration_start_lock = threading.Lock()
+_consumer_registration_started_pid = None
+_consumer_registration_workers = []
+_consumer_registration_exit_hook_registered = False
+
+
+def _wait_for_consumer_registration_at_exit():
+    """Bound shutdown even if a probe or registry operation becomes stuck."""
+    deadline = time.monotonic() + CONSUMER_REGISTRATION_EXIT_WAIT_SECONDS
+    for worker in _consumer_registration_workers:
+        worker.join(max(0, deadline - time.monotonic()))
+    from spendguard.platform import platform_accessors
+    if any(worker.is_alive() for worker in _consumer_registration_workers) or (
+        _consumer_registration_workers and not platform_accessors.resolve_consumer_registered_here()
+    ):
+        print("spendguard: consumer registration abandoned at exit", file=sys.stderr)
+
+
+def _finish_consumer_registration():
+    """Register in the worker and allow a later call to retry an unsuccessful insert."""
+    global _consumer_registration_started_pid
+    from spendguard.platform import platform_accessors
+    try:
+        platform_accessors.resolve_register_consumer()
+    finally:
+        if not platform_accessors.resolve_consumer_registered_here():
+            with _consumer_registration_start_lock:
+                _consumer_registration_started_pid = None
+
+
+def _start_consumer_registration():
+    """Start fleet bookkeeping once per process without charging request latency."""
+    global _consumer_registration_started_pid, _consumer_registration_exit_hook_registered
+    pid = os.getpid()
+    if _consumer_registration_started_pid == pid:
+        return
+    with _consumer_registration_start_lock:
+        if _consumer_registration_started_pid == pid:
+            return
+        if not _consumer_registration_exit_hook_registered:
+            atexit.register(_wait_for_consumer_registration_at_exit)
+            _consumer_registration_exit_hook_registered = True
+        # Daemon status lets the bounded exit hook abandon a stuck worker without blocking shutdown.
+        worker = threading.Thread(target=_finish_consumer_registration, daemon=True)
+        _consumer_registration_started_pid = pid
+        try:
+            worker.start()
+            _consumer_registration_workers.append(worker)
+        except Exception:
+            _consumer_registration_started_pid = None
+            raise
+
+
+def _reset_consumer_registration_after_fork():
+    global _consumer_registration_start_lock, _consumer_registration_started_pid, _consumer_registration_workers
+    _consumer_registration_start_lock = threading.Lock()
+    _consumer_registration_started_pid = None
+    _consumer_registration_workers = []
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_consumer_registration_after_fork)

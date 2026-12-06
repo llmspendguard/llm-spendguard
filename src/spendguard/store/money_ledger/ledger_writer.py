@@ -30,7 +30,62 @@ LEDGER_WRITER_QUEUE_CAPACITY = 256
 LEDGER_WRITER_IDLE_SECONDS = 60.0
 LEDGER_WRITER_THREAD_NAME = "spendguard-ledger-writer"
 LEDGER_WRITER_LOCK_SUFFIX = ".writer.lock"
+LEDGER_WRITER_LOCK_HOLDER_SUFFIX = ".writer.lock.holder"
 LEDGER_WRITER_DEADLINE_POLL_DIVISOR = 64
+
+
+def _ledger_writer_lock_holder_path(lock_path):
+    """The diagnostic sidecar naming the process that currently holds the writer lease.
+
+    Kept separate from the flock'd lock file so stamping the holder never changes the
+    lock fd's write semantics. Best-effort only: a reader never blocks the lease on it.
+    """
+    return pathlib.Path(str(lock_path) + LEDGER_WRITER_LOCK_HOLDER_SUFFIX)
+
+
+def stamp_ledger_writer_lock_holder(lock_path):
+    """Record this process as the writer-lease holder, for a blocked waiter to read.
+
+    Diagnostic only: any failure is swallowed so lock bookkeeping never breaks a write.
+    """
+    try:
+        _ledger_writer_lock_holder_path(lock_path).write_text(
+            f"pid {os.getpid()} ({LEDGER_WRITER_THREAD_NAME})")
+    except OSError:
+        pass
+
+
+def read_ledger_writer_lock_holder(lock_path):
+    """Read the current writer-lease holder stamp, or None when it cannot be read.
+
+    Diagnostic only: a missing, empty, or unreadable stamp yields None rather than raise.
+    """
+    try:
+        holder = _ledger_writer_lock_holder_path(lock_path).read_text().strip()
+    except OSError:
+        return None
+    return holder or None
+
+
+def annotate_ledger_writer_lock_holder(contended_error, lock_path):
+    """Name the current writer-lease holder on a contention deadline, at most once.
+
+    The caller's wait on the writer thread and the thread's own lease poll are a RACE:
+    either can raise the ``LedgerQueryDeadline`` the caller receives, and only one of
+    them held the holder note before. Routing BOTH raise sites through this helper means
+    a contended write names who holds the lock regardless of which site wins the race.
+    Best-effort/diagnostic: no-ops when the holder is unknown or already named, so a
+    missing stamp or a second pass never changes control flow.
+    """
+    holder = read_ledger_writer_lock_holder(lock_path)
+    if holder is None:
+        return
+    holder_note = f"ledger writer lock {lock_path} still held by {holder}"
+    if holder_note in getattr(contended_error, "__notes__", ()):
+        return
+    contended_error.add_note(holder_note)
+
+
 _ledger_writer_registry = {}
 _ledger_writer_registry_lock = threading.RLock()
 _ledger_writer_local = threading.local()
@@ -127,16 +182,25 @@ def require_ledger_writer_request_live():
 
 @contextlib.contextmanager
 def deadline_ledger_writer_lock(lock, *, deadline_at=None):
-    """Apply the request's absolute budget to every writer-side Python lock."""
+    """Apply the request's absolute budget to every writer-side Python lock.
+
+    With no request scope (the fire-and-forget spend path) the admission funnel
+    returns no deadline, so the acquire falls back to the ledger durability budget.
+    This keeps a writer lock held across a dispatch from wedging the caller
+    indefinitely, without disturbing the connection reclamation path that reads a
+    ``None`` admission deadline as its own signal.
+    """
     from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
     from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope, resolve_effective_ledger_admission_deadline as effective_ledger_admission_deadline
     scope = current_ledger_request_scope()
     require_ledger_writer_request_live()
     deadline_at = effective_ledger_admission_deadline(deadline_at)
-    acquired = (lock.acquire() if deadline_at is None else
-                lock.acquire(timeout=max(0, deadline_at - time.monotonic())))
+    if deadline_at is None:
+        deadline_at = time.monotonic() + config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S
+    acquired = lock.acquire(timeout=max(0, deadline_at - time.monotonic()))
     if not acquired:
-        raise LedgerQueryDeadline(scope.deadline_s if scope is not None else deadline_at)
+        raise LedgerQueryDeadline(scope.deadline_s if scope is not None
+                                  else config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S)
     try:
         require_ledger_writer_request_live()
         yield
@@ -319,16 +383,22 @@ class _LedgerWriteOwner:
                 lock_path.parent.mkdir(parents=True, exist_ok=True)
                 self.write_lock_handle = lock_path.open("a")
                 try:
+                    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
                     from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
                     scope = current_ledger_request_scope()
-                    while True:
-                        require_ledger_writer_request_live()
-                        try:
-                            fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            time.sleep(max(0, scope.deadline_at - time.monotonic())
-                                       / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
+                    try:
+                        while True:
+                            require_ledger_writer_request_live()
+                            try:
+                                fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                time.sleep(max(0, scope.deadline_at - time.monotonic())
+                                           / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
+                    except LedgerQueryDeadline as contended_admission:
+                        annotate_ledger_writer_lock_holder(contended_admission, lock_path)
+                        raise
+                    stamp_ledger_writer_lock_holder(lock_path)
                 except BaseException:
                     self.write_lock_handle.close()
                     self.write_lock_handle = None
@@ -399,30 +469,38 @@ def _run_admitted_ledger_write(callback, path=None):
         with isolate_nested_ledger_write(current_ledger_writer_connection(ledger_path)):
             return callback()
     result = Future()
-    with admit_live_ledger_writer(ledger_path) as owner:
-        if not owner.ready.wait(timeout=remaining_writer_deadline()):
-            raise LedgerQueryDeadline(request_scope.deadline_s)
-        if owner.failure is not None:
-            raise owner.failure
-        if not owner.thread.is_alive():
-            raise RuntimeError("ledger writer stopped before admission")
-        try:
-            owner.jobs.put((callback, contextvars.copy_context(), result),
-                           timeout=remaining_writer_deadline())
-        except queue.Full as exc:
-            raise LedgerQueryDeadline(request_scope.deadline_s) from exc
-        while True:
+    # The caller's wait and the writer thread's lease poll race to raise this scope's
+    # deadline; whichever wins, name the cross-process holder on the way out so a wedged
+    # write says who held the lock. (The thread-side poll annotates too; the helper dedups.)
+    writer_lock_path = pathlib.Path(ledger_path + LEDGER_WRITER_LOCK_SUFFIX)
+    try:
+        with admit_live_ledger_writer(ledger_path) as owner:
+            if not owner.ready.wait(timeout=remaining_writer_deadline()):
+                raise LedgerQueryDeadline(request_scope.deadline_s)
+            if owner.failure is not None:
+                raise owner.failure
+            if not owner.thread.is_alive():
+                raise RuntimeError("ledger writer stopped before admission")
             try:
-                remaining = remaining_writer_deadline()
-                value = result.result(timeout=remaining)
-                remaining_writer_deadline()
-                return value
-            except FutureTimeoutError:
-                remaining_writer_deadline()
-                if result.done():
-                    raise
-                if not owner.thread.is_alive():
-                    raise owner.failure or RuntimeError("ledger writer stopped with an unresolved write")
+                owner.jobs.put((callback, contextvars.copy_context(), result),
+                               timeout=remaining_writer_deadline())
+            except queue.Full as exc:
+                raise LedgerQueryDeadline(request_scope.deadline_s) from exc
+            while True:
+                try:
+                    remaining = remaining_writer_deadline()
+                    value = result.result(timeout=remaining)
+                    remaining_writer_deadline()
+                    return value
+                except FutureTimeoutError:
+                    remaining_writer_deadline()
+                    if result.done():
+                        raise
+                    if not owner.thread.is_alive():
+                        raise owner.failure or RuntimeError("ledger writer stopped with an unresolved write")
+    except LedgerQueryDeadline as contended_write:
+        annotate_ledger_writer_lock_holder(contended_write, writer_lock_path)
+        raise
 
 
 @contextlib.contextmanager

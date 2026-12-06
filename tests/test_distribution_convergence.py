@@ -42,6 +42,7 @@ def exercise_distribution_fixture():
             state.update(version=FIXTURE_CURRENT_VERSION, metadata_version=FIXTURE_CURRENT_VERSION)
 
         with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
             stack.enter_context(patch.object(distribution, "resolve_distribution_target", return_value=target))
             stack.enter_context(patch.object(distribution.config, "consumer_audit_settings", return_value={}))
             stack.enter_context(patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory))
@@ -111,7 +112,7 @@ def exercise_distribution_fixture():
             with patch.object(distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row("host", "host", True, False, reason="doctor failed")):
                 assert "host" in distribution.distribute_fleet(check=True)["summary"]["stragglers"]
             inventory["gaps"].append({"surface": "unreadable-subtree", "reason": "enumeration denied"})
-            assert "unreadable-subtree" in distribution.distribute_fleet(check=True)["summary"]["stragglers"]
+            assert "unreadable-subtree" in distribution.distribute_fleet(check=True)["summary"]["unreviewed"]
             inventory["gaps"].clear()
             # CLI returns the same nonzero contract and complete JSON.
             state["version"] = FIXTURE_PREVIOUS_VERSION
@@ -146,6 +147,7 @@ def exercise_distribution_wheel_live_probe_gate():
                              sha=None, confirmed=True, dirty=True)
 
             with contextlib.ExitStack() as stack:
+                stack.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
                 stack.enter_context(patch.object(distribution, "resolve_distribution_target", return_value=target))
                 stack.enter_context(patch.object(distribution.config, "consumer_audit_settings", return_value={}))
                 stack.enter_context(patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory))

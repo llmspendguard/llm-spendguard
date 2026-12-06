@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from decimal import Decimal
+import json
 from pathlib import Path
+import shlex
 import sys
 
+from spendguard import config
 from spendguard.ledger_read import (
     LEDGER_CALLS_TABLE,
     RECENT_CALL_READ_COLUMNS,
@@ -67,6 +70,38 @@ def protected_billing_groups(rows, protected_executor: str, protected_provider: 
     return metered_rows, plan_rows, other_call_count
 
 
+
+def separate_declared_metered_probes(metered_rows, declarations, hours):
+    declared, undeclared = [], []
+    for row in metered_rows:
+        (declared if row["intent"] in declarations else undeclared).append(row)
+    counts = defaultdict(int)
+    for row in declared:
+        counts[row["intent"]] += 1
+    exceeded = False
+    for intent, count in sorted(counts.items()):
+        declaration = declarations[intent]
+        cost = sum((Decimal(str(row["cost"] or 0)) for row in declared if row["intent"] == intent), ZERO_DOLLARS)
+        print(f"DECLARED METERED intent={intent!r}, calls={count}, API ${cost:.6f}, "
+              f"owner={declaration['owner']!r}, reason={declaration['reason']!r}")
+        rate = declaration.get("rate_per_hour")
+        if rate is not None:
+            ceiling = Decimal(str(rate)) * Decimal(str(hours))
+            print(f"  ceiling={rate} calls/hour × {hours:g} hours = {ceiling} calls")
+            exceeded |= count > ceiling
+    return declared, undeclared, exceeded
+
+
+def print_undeclared_metered_commands(undeclared, declarations):
+    for intent in sorted({row["intent"] for row in undeclared}, key=str):
+        print(f"UNDECLARED METERED intent={intent!r}")
+        if not isinstance(intent, str) or not intent:
+            print("  Cannot declare an empty intent; correct the workload's intent first.")
+            continue
+        key = f"tripwire.declared_metered.{intent}"
+        print("  Declare after replacing owner and reason: spendguard config set "
+              + shlex.quote(key) + " " + shlex.quote(json.dumps(config.DECLARED_METERED_PLACEHOLDERS)))
+
 def summarized_protected_rows(rows):
     grouped = defaultdict(lambda: {"in_tok": 0, "num_calls": 0, "last_ts": None})
     for row in rows:
@@ -91,15 +126,13 @@ def print_protected_group(label: str, rows) -> None:
 def print_leak_report(metered_rows, plan_rows, hours: float) -> None:
     metered_cost = sum((Decimal(str(row["cost"] or 0)) for row in metered_rows), ZERO_DOLLARS)
     if metered_rows:
-        print_protected_group(f"METERED API — REAL DOLLARS (billed cost ${metered_cost:.6f})", metered_rows)
+        print_protected_group(f"METERED API — REAL DOLLARS (API ${metered_cost:.6f})", metered_rows)
     if plan_rows:
         print_protected_group(
             "PLAN LANE — $0 in ledger but consumes the capped plan; a $0 plan-lane row is not free, it landed on the plan",
             plan_rows)
     daily_extrapolation = metered_cost / Decimal(str(hours)) * HOURS_PER_DAY
-    print(f"Daily metered API extrapolation from --hours {hours:g} h: ${daily_extrapolation:.6f}/day")
-    print(f"${metered_cost:.6f} = ${metered_cost:.6f} API + $0 Subscription + $0 Remote "
-          ":: Est sub value $0 (not derivable from call-ledger rows)")
+    print(f"Daily extrapolation from --hours {hours:g} h: API ${daily_extrapolation:.6f}/day")
 
 
 def run_protected_lane_probe(arguments: argparse.Namespace) -> int:
@@ -107,8 +140,14 @@ def run_protected_lane_probe(arguments: argparse.Namespace) -> int:
     rows = read_ledger_sql(request, path=arguments.ledger_path)
     metered_rows, plan_rows, other_call_count = protected_billing_groups(
         rows, arguments.protect_executor, arguments.protect_provider)
+    declarations = config.declared_metered_workloads()
+    _declared, undeclared, exceeded = separate_declared_metered_probes(metered_rows, declarations, arguments.hours)
+    print(f"EXECUTOR LEAKS: {len(plan_rows)}")
+    print_undeclared_metered_commands(undeclared, declarations)
     if metered_rows or plan_rows:
         print_leak_report(metered_rows, plan_rows, arguments.hours)
+    if undeclared or exceeded or plan_rows:
+        print("FAIL: protected lane or undeclared metered activity detected")
         return LEAK_EXIT
     if other_call_count < arguments.min_other_calls:
         print(f"INCONCLUSIVE: only {other_call_count} other-lane calls in the last {arguments.hours:g} h "

@@ -63,6 +63,9 @@ def populate_capability_cli_help_parser(parser: argparse.ArgumentParser, contrac
     """Replay declarative parser topology, then add manual compatibility controls."""
     from .capability_registry import CLI_ARGUMENT_PROJECTIONS, CLI_MANUAL_OPTION_PROJECTIONS
 
+    from .capability_registry import MCP_CONTRACTS
+
+    ledger_schema = next(item.schema for item in MCP_CONTRACTS if item.name == 'spendguard_ledger_read')
     registered_names: set[str] = set()
     graphs = contract['parser_graphs']
     # Composite commands use named provider/mode child grammars; normal commands
@@ -86,6 +89,11 @@ def populate_capability_cli_help_parser(parser: argparse.ArgumentParser, contrac
                     value = cli_projection_documented_value({'expression':expression})
                     if value is not None:
                         attributes[name] = value
+                if contract['command'] == 'ledger-read':
+                    parameter = projection.names[0].removeprefix('--').replace('-', '_')
+                    schema = ledger_schema['properties'].get(parameter, {})
+                    if 'enum' in schema:
+                        attributes['choices'] = schema['enum']
                 owner.add_argument(*projection.names, **attributes)
                 if owner is parser:
                     registered_names.update(projection.names)
@@ -108,6 +116,13 @@ def populate_capability_cli_help_parser(parser: argparse.ArgumentParser, contrac
             attributes['type']={'integer':int,'number':float}.get(parameter['json_type'],str)
         parser.add_argument(spelling, **attributes)
         registered_names.add(spelling)
+    if contract['command'] == 'ledger-read':
+        requirements = ledger_schema['x-operation-requirements']
+        parser.epilog = 'operation requirements:\n' + '\n'.join(
+            operation + ': ' + ', '.join('--' + name.replace('_', '-') for name in names)
+            for operation, names in requirements.items()
+        )
+        parser.formatter_class = argparse.RawDescriptionHelpFormatter
     if contract['takes_no_flags']:
         parser.epilog='Takes no flags. Positional arguments, when supported, retain the documented legacy grammar.'
     else:

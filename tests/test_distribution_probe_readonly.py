@@ -217,7 +217,7 @@ def test_fleet_registry_snapshot_access_time_and_content_evidence():
             content = original_read(path)
             if path == registry:
                 content_observations.append(content)
-                if len(content_observations) > 1:
+                if len(content_observations) % 2 == 0:
                     return content + temporary.encode()
             return content
 
@@ -228,7 +228,7 @@ def test_fleet_registry_snapshot_access_time_and_content_evidence():
                 assert str(error) == "consumer registry changed during read-only snapshot"
             else:
                 raise AssertionError("registry content change escaped snapshot consistency guard")
-        assert len(content_observations) > 1
+        assert len(content_observations) == 2 * fleet.FLEET_SNAPSHOT_ATTEMPTS
 
 
 if __name__ == "__main__":

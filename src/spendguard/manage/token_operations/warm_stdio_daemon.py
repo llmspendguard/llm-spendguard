@@ -44,7 +44,8 @@ import time
 import psutil
 
 from ... import config
-from .process_group_reaper import reap_process_group_bounded
+from .process_group_reaper import (observed_process_group_id, owned_process_group_alive,
+                                   reap_process_group_bounded, signal_owned_process_group)
 
 # A FIXED, non-external bootstrap directory for the server process. Each call carries its own explicit task cwd where
 # the protocol supports it; keeping the daemon SPAWN here means its startup directory can never be steered by content.
@@ -69,8 +70,8 @@ _WARM_FORCE_KILL_SIGNAL = getattr(signal, "SIGKILL", None)
 # not mistaken for the dead owner still being alive.
 WARM_OWNER_PID_ENV = "SPENDGUARD_WARM_OWNER_PID"
 WARM_OWNER_BOOT_ENV = "SPENDGUARD_WARM_OWNER_BOOT"       # owner psutil create_time(), repr() of a float
+WARM_OWNER_PSUTIL_VERSION_ENV = "SPENDGUARD_WARM_OWNER_PSUTIL_VERSION"
 WARM_OWNER_LANE_ENV = "SPENDGUARD_WARM_LANE"             # the lane label of the server (codex / kimi / …)
-WARM_OWNER_BOOT_EPSILON_S = 0.05                         # create_time() float-formatting tolerance
 WARM_OWNER_IDENTITY_ALIVE = "alive"
 WARM_OWNER_IDENTITY_DEAD = "dead"
 WARM_OWNER_IDENTITY_UNKNOWN = "unknown"
@@ -84,35 +85,24 @@ def _warm_owner_marker_env(lane):
     marker = {WARM_OWNER_LANE_ENV: str(lane), WARM_OWNER_PID_ENV: str(os.getpid())}
     try:
         marker[WARM_OWNER_BOOT_ENV] = repr(psutil.Process(os.getpid()).create_time())
+        marker[WARM_OWNER_PSUTIL_VERSION_ENV] = psutil.__version__
     except Exception:
         pass
     return marker
 
 
-def _warm_owner_identity_state(owner_pid, owner_boot_repr):
+def _warm_owner_identity_state(owner_pid, owner_boot_repr, owner_psutil_version=None):
     """Classify a recorded owner identity without ever conflating an unverifiable owner with a dead one."""
-    try:
-        owner = psutil.Process(owner_pid)
-    except psutil.NoSuchProcess:
-        return WARM_OWNER_IDENTITY_DEAD                 # the owner pid is gone → provably dead
-    except Exception:
-        return WARM_OWNER_IDENTITY_UNKNOWN              # cannot query the pid → never reap
-    if owner_boot_repr is None:
-        return WARM_OWNER_IDENTITY_UNKNOWN              # pid exists, no identity to confirm recycling
-    try:
-        recorded_boot = float(owner_boot_repr)
-    except (TypeError, ValueError):
-        return WARM_OWNER_IDENTITY_UNKNOWN              # malformed identity → never reap
-    try:
-        recycled = abs(owner.create_time() - recorded_boot) >= WARM_OWNER_BOOT_EPSILON_S
-        return WARM_OWNER_IDENTITY_DEAD if recycled else WARM_OWNER_IDENTITY_ALIVE
-    except Exception:
-        return WARM_OWNER_IDENTITY_UNKNOWN
+    from .owner_liveness import (OWNER_LIVENESS_ALIVE, OWNER_LIVENESS_DEAD,
+                                 classify_recorded_owner_liveness)
+    verdict = classify_recorded_owner_liveness(owner_pid, owner_boot_repr, owner_psutil_version, psutil)
+    return {OWNER_LIVENESS_ALIVE: WARM_OWNER_IDENTITY_ALIVE,
+            OWNER_LIVENESS_DEAD: WARM_OWNER_IDENTITY_DEAD}.get(verdict, WARM_OWNER_IDENTITY_UNKNOWN)
 
 
-def _warm_owner_provably_dead(owner_pid, owner_boot_repr):
+def _warm_owner_provably_dead(owner_pid, owner_boot_repr, owner_psutil_version=None):
     """True ONLY when the recorded recycle-proof owner identity is proven gone; unknown is never dead."""
-    return _warm_owner_identity_state(owner_pid, owner_boot_repr) == WARM_OWNER_IDENTITY_DEAD
+    return _warm_owner_identity_state(owner_pid, owner_boot_repr, owner_psutil_version) == WARM_OWNER_IDENTITY_DEAD
 
 
 def _warm_reap_process_group(pid):
@@ -132,17 +122,19 @@ def _warm_reap_process_group(pid):
         emit_warning=config.warn_once)
 
 
-def reap_orphaned_warm_servers(lane=None, execute=True):
-    """Reclaim warm-lane servers spendguard spawned whose spawning OWNER is no longer alive (the cross-session leak).
+def reap_orphaned_warm_servers(lane=None, execute=False, *, inventory_reader=None):
+    """Inventory warm servers, configured MCP trees, and spendguard lane children; optionally reap proven orphans.
 
-    Selection is STRUCTURAL: a candidate is only a process carrying spendguard's own owner-marker env (stamped at
+    Warm-server selection is STRUCTURAL: a candidate carries spendguard's own owner-marker env (stamped at
     spawn), and it is reaped ONLY when its recorded owner (pid, create_time) is not a currently-living process with
     that identity. A live pool's servers (owner alive) and the user's own codex/kimi processes (no marker) are never
     touched. Each orphan is a session leader, so its whole process group is signalled.
 
     lane: restrict to one lane label (e.g. "codex"); None reaps every warm lane.
     execute: False ⇒ dry run — return the orphans that WOULD be reaped without signalling any.
-    Returns {"scanned", "orphans", "reaped", "cross_uid_skipped", "unreadable", "errors", "marked"}. ``marked``
+    With no lane filter, ``candidates`` also reports configured MCP and attributable lane trees with owner evidence,
+    verdicts and signal outcomes. Uncertain ownership is kept. Returns {"scanned", "orphans", "reaped",
+    "cross_uid_skipped", "unreadable", "errors", "marked", "candidates"}. ``marked``
     exposes the lane and
     owner identity facts from THIS SAME authoritative scan for operator reporting; it does not add another selector.
     `cross_uid_skipped` counts permission-denied environments, which belong to another uid and therefore cannot be
@@ -151,6 +143,33 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
     """
     report = {"scanned": 0, "orphans": [], "reaped": [], "cross_uid_skipped": 0, "unreadable": [],
               "errors": [], "marked": []}
+    report["sections"] = []
+    try:
+        _scan_warm_marker_section(report, lane, execute)
+    except (OSError, ValueError, psutil.Error) as exc:
+        report["sections"].append({"name": "warm_servers", "status": "unavailable", "error": str(exc)})
+        report["errors"].append(f"warm_servers unavailable: {exc}")
+    else:
+        report["sections"].append({"name": "warm_servers", "status": "ok"})
+    report["candidates"] = []
+    if lane is None:
+        from .mcp_orphan_inventory import scan_configured_mcp_orphans
+        try:
+            report["candidates"] = (inventory_reader or scan_configured_mcp_orphans)(
+                execute=execute, sections=report["sections"])
+            report["errors"].extend(f"{section['name']} unavailable: {section['error']}"
+                                    for section in report["sections"] if section["status"] == "unavailable")
+            for candidate in report["candidates"]:
+                if candidate.get("kill_failed"):
+                    report["errors"].append(f"MCP reap failed for {candidate['root_pid']}")
+        except (OSError, ValueError, subprocess.SubprocessError, ImportError) as exc:
+            report["errors"].append(f"MCP inventory unavailable: {type(exc).__name__}: {exc}")
+            report["sections"].append({"name": "process_inventory", "status": "unavailable", "error": str(exc)})
+    return report
+
+
+def _scan_warm_marker_section(report, lane, execute):
+    """Scan warm markers within an independent failure boundary."""
     for proc in psutil.process_iter(["pid"]):
         try:
             environ = proc.environ()
@@ -176,7 +195,8 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
         except (TypeError, ValueError):
             report["unreadable"].append(f"{proc.pid}: unparseable owner pid {owner_pid_raw!r}")
             continue                                     # owner id corrupt → owner unknown → never reap
-        owner_state = _warm_owner_identity_state(owner_pid, environ.get(WARM_OWNER_BOOT_ENV))
+        owner_state = _warm_owner_identity_state(owner_pid, environ.get(WARM_OWNER_BOOT_ENV),
+                                                 environ.get(WARM_OWNER_PSUTIL_VERSION_ENV))
         marked_server = {"pid": proc.pid, "lane": environ.get(WARM_OWNER_LANE_ENV), "owner_pid": owner_pid,
                          "owner_state": owner_state, "orphan": owner_state == WARM_OWNER_IDENTITY_DEAD}
         report["marked"].append(marked_server)
@@ -189,7 +209,6 @@ def reap_orphaned_warm_servers(lane=None, execute=True):
             report["reaped"].append(proc.pid)
         else:
             report["errors"].append(f"reap({proc.pid}): group still alive after SIGKILL grace")
-    return report
 
 
 class _WarmStdioJsonRpcDaemon:
@@ -485,7 +504,7 @@ class _WarmStdioJsonRpcDaemon:
     def _warm_signal_owned_group(p, group_id, termination_signal):
         try:
             if group_id is not None:
-                os.killpg(group_id, termination_signal)
+                signal_owned_process_group(group_id, termination_signal)
             elif termination_signal == signal.SIGTERM:
                 p.terminate()
             else:
@@ -499,8 +518,7 @@ class _WarmStdioJsonRpcDaemon:
     @staticmethod
     def _warm_owned_group_alive(group_id):
         try:
-            os.killpg(group_id, _WARM_GROUP_PROBE_SIGNAL)
-            return True
+            return owned_process_group_alive(group_id)
         except ProcessLookupError:
             return False
         except Exception as exc:
@@ -517,7 +535,7 @@ class _WarmStdioJsonRpcDaemon:
             group_id = getattr(p, "_spendguard_process_group", None)
             if group_id is not None:
                 try:
-                    observed_group = os.getpgid(p.pid)
+                    observed_group = observed_process_group_id(p.pid)
                     if observed_group != group_id:
                         config.warn_once(f"[spendguard] warm daemon: process {p.pid} moved from owned group "
                                          f"{group_id} to {observed_group}; retaining the owned group")
@@ -592,12 +610,16 @@ class _WarmStdioJsonRpcDaemon:
                                          delete=False) as warm_stderr_archive:
             self._reference_warm_stderr_archive(warm_stderr_archive)
             try:
-                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
+                spawn_started = time.monotonic()
+                from .process_group_reaper import spawn_recorded_lane_process
+                p = spawn_recorded_lane_process(cmd, lane=self._LANE_LABEL, workdir=_SAFE_CWD,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=warm_stderr_archive,
                                  bufsize=0, cwd=_SAFE_CWD,
                                  start_new_session=hasattr(os, "killpg") and hasattr(os, "getpgid"),
                                  env={**config.lane_exec_env(launcher), **self._environment_overrides,
                                       **self._lease_marker_env(),
                                       **_warm_owner_marker_env(self._LANE_LABEL)})   # owner identity last: authoritative
+                p._spendguard_spawn_ms = (time.monotonic() - spawn_started) * 1000
             except Exception:
                 return None
         p._spendguard_stderr_archive = warm_stderr_archive.name
@@ -611,7 +633,9 @@ class _WarmStdioJsonRpcDaemon:
                 self._reader_threads_by_process[p] = reader_thread
             reader_thread.start()                              # the sole reader for THIS proc
             try:
+                handshake_started = time.monotonic()
                 ok = bool(self._handshake(p))
+                p._spendguard_handshake_ms = (time.monotonic() - handshake_started) * 1000
             except (BrokenPipeError, OSError):
                 ok = False
         except BaseException:

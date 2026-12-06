@@ -21,12 +21,13 @@ code reads the corpus and writes the sqlite; this executor never gets tool acces
 import json
 import shutil
 import subprocess
+from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
 from ...store.configuration.config import cli_resolver
 
 TIMEOUT_S = 300               # meta prompts are small; a hung CLI must not stall the daily report
-SUBSCRIPTION_WORK_DIRECTORY_PREFIX = "spendguard-subscription-"
+from .lane_work_directories import SUBSCRIPTION_WORK_DIRECTORY_PREFIX
 # MINIMAL COLD START — the claude CLI reloads MCP server schemas + settings sources on EVERY `-p` spawn, which the $0
 # plan pays for. Suppressing them is a MEASURED ~58% cut of the per-call cache-WRITE (2026-10-08 A/B: 18,874 → 7,866
 # tok; total in 48,655 → 37,647) with the OAuth plan login INTACT and the reply unchanged. EXCLUDED on purpose, with
@@ -183,7 +184,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     from ... import execution_journal
     subscription_exec_durable_dispatch_id = execution_journal.current_durable_execution_id()
     subscription_exec_delegate_process_runner = (execution_journal.run_durable_delegate_subprocess
-                               if subscription_exec_durable_dispatch_id else subprocess.run)
+                               if subscription_exec_durable_dispatch_id else run_owned_lane_subprocess)
     exe = _bin()
     if not exe:
         return {"error": "claude CLI not found"}
@@ -208,7 +209,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if subscription_exec_durable_dispatch_id:
                 raise
-            return {"error": f"subscription executor timeout ({timeout}s)"}
+            return {"error": f"subscription executor timeout ({timeout}s)", "timed_out": True}
         except Exception as e:
             if subscription_exec_durable_dispatch_id:
                 raise

@@ -41,8 +41,12 @@ from contextlib import contextmanager
 from http import HTTPStatus
 
 PROTOCOL_VERSION = "2024-11-05"     # echoed back to the client if it names one; this is the safe default
-LEDGER_READ_OPERATIONS = ("events", "event", "calls", "count", "aggregate",
-                          "recorded-call-total", "conversation-spend-since", "metrics")
+from .capability_registry import MCP_CONTRACTS
+
+LEDGER_READ_OPERATIONS = tuple(next(
+    contract.schema["properties"]["operation"]["enum"]
+    for contract in MCP_CONTRACTS if contract.name == "spendguard_ledger_read"
+))
 MCP_PEER_DISCONNECT_PEEK_BYTES = 1
 MCP_PEER_OBSERVER_THREAD_NAME = "spendguard-mcp-ledger-abandonment"
 JSON_RPC_ID_MEMBER = "id"
@@ -93,14 +97,38 @@ def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
     from spendguard.store.spend_search.ledger_read_contracts import LEDGER_EVENTS_TABLE
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_metrics as ledger_read_metrics, resolve_read_conversation_spend_since as read_conversation_spend_since, resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_intent_day_model_billed_split as read_intent_day_model_billed_split, resolve_read_intent_day_token_costs as read_intent_day_token_costs, resolve_read_intent_routing_calls as read_intent_routing_calls, resolve_read_intent_staged_run_evidence as read_intent_staged_run_evidence, resolve_read_ledger_event as read_ledger_event, resolve_read_recent_calls as read_recent_calls, resolve_read_recorded_call_total as read_recorded_call_total, resolve_read_spend_aggregates as read_spend_aggregates, resolve_read_spend_events as read_spend_events
     from ..ledger import USD_COLS
     operation = args.get("operation", LEDGER_READ_OPERATIONS[0])
     path = args.get("path")
     if operation not in LEDGER_READ_OPERATIONS:
         raise ValueError(f"expected operation in {LEDGER_READ_OPERATIONS}")
     if operation == "recorded-call-total":
-        return {"recorded_call_total": read_recorded_call_total(path=path)}
+        return {"recorded_call_total": read_recorded_call_total(
+            path=path, allow_unsettled=args.get("allow_unsettled", False))}
+    if operation in ("intent-day-token-costs", "intent-routing-calls",
+                     "intent-day-model-billed-split", "intent-staged-run-evidence"):
+        if operation == "intent-staged-run-evidence":
+            if not args.get("intent") or args.get("cap") is None:
+                raise ValueError("intent-staged-run-evidence requires intent and cap")
+            result = read_intent_staged_run_evidence(
+                args["intent"], args["cap"], path=path)
+            return {**result, "batch_rows": [dict(row) for row in result["batch_rows"]]}
+        if not args.get("intent_prefix"):
+            raise ValueError(f"{operation} requires intent_prefix")
+        if operation == "intent-day-token-costs":
+            if not args.get("since_day"):
+                raise ValueError("intent-day-token-costs requires since_day")
+            rows = read_intent_day_token_costs(
+                args["intent_prefix"], args["since_day"], path=path)
+        else:
+            if not args.get("since"):
+                raise ValueError(f"{operation} requires since")
+            reader = (read_intent_routing_calls
+                      if operation == "intent-routing-calls"
+                      else read_intent_day_model_billed_split)
+            rows = reader(args["intent_prefix"], args["since"], path=path)
+        return {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]}
     if operation == "conversation-spend-since":
         if path is not None:
             raise ValueError("conversation-spend-since uses configured ledger; set SPENDGUARD_HOME instead of path")
@@ -455,14 +483,15 @@ def capability_compaction_candidates_operation(args: dict):
     from .. import claudecode, compaction
     limit = int(args.get("limit") or 10)
     with contextlib.redirect_stdout(io.StringIO()):
-        cands, (k, _kn), stats = claudecode.compaction_candidates()
+        cands, (k, _kn), stats = claudecode.compaction_candidates(limit=limit)
         snippet = compaction.compact_snippet()
     titles = _cc_titles()
     return {"measured_compaction_ratio_k": k, "scanned": stats.get("examined"), "flagged": stats.get("flagged"),
+            "returned": len(cands),
             "candidates": [{"title": _cc_label(c["conv_id"], titles), "current_context_tokens": c["current"], "turns": c["turns"],
                             "reread_usd_per_turn": round(c["recurring_read_usd_per_turn"], 4) if c.get("recurring_read_usd_per_turn") is not None else None,
                             "compacting_saves_usd_per_turn": round(c["saved_usd_per_turn"], 4) if c.get("saved_usd_per_turn") is not None else None}
-                           for c in cands[:limit]],
+                           for c in cands],
             "effective_compact_command": snippet,
             "note": "for a tailored, conversation-specific decision run `spendguard claude-code compact --tailor` (gated)"}
 
@@ -508,10 +537,43 @@ def capability_config_operation(_args: dict):
 
 HEALTH_DEFAULT_RUN = True
 HEALTH_DEFAULT_TIMEOUT_S = 20
+# Leave time to serialize the completed sweep before the MCP response deadline.
+HEALTH_MCP_RESPONSE_RESERVE_S = 1.0
 
 
 # name → (description, JSON-Schema for arguments, handler)
 def capability_health_operation(args: dict):
+    """Bound the complete MCP operation, including persistence and ledger reads."""
+    import threading
+    import time
+    from .. import reliability
+
+    response_deadline = time.monotonic() + reliability.HEALTH_OVERALL_DEADLINE_S
+    deadline = max(time.monotonic(), response_deadline - HEALTH_MCP_RESPONSE_RESERVE_S)
+    progress = {"lanes": {}, "metered": {}, "actions": [], "partial": True,
+                "warmup_s": None, "lane_scheduling": {}, "partial_reason": "health operation deadline exceeded",
+                "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []},
+                "note": "Health operation exceeded its overall deadline; results are partial."}
+    completed = threading.Event()
+
+    def run_health_operation():
+        try:
+            progress.update(_health_operation_until_deadline(args, deadline, progress))
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Health MCP operation failed")
+            progress.update({"partial": True, "error": repr(exc)})
+        finally:
+            completed.set()
+
+    threading.Thread(target=run_health_operation, name="spendguard-mcp-health", daemon=True).start()
+    completed.wait(max(0.0, response_deadline - time.monotonic()))
+    if not completed.is_set():
+        return {**progress, "partial": True,
+                "note": "Health operation exceeded its overall deadline; results are partial."}
+    return dict(progress)
+
+
+def _health_operation_until_deadline(args, deadline, progress):
     from .. import reliability
     run = args.get("run", HEALTH_DEFAULT_RUN)
     timeout_s = int(args.get("timeout_s") or HEALTH_DEFAULT_TIMEOUT_S)
@@ -520,15 +582,19 @@ def capability_health_operation(args: dict):
     # a LABELLED internal-error result, not a raw exception that blanks the whole tool. sweep() is isolated below; the
     # remediate/persist steps are best-effort and never take down a sweep that already succeeded.
     try:
-        res = reliability.sweep(run=run, timeout_s=timeout_s)
+        res = reliability.sweep(run=run, timeout_s=timeout_s, deadline=deadline)
     except Exception as e:
         logging.getLogger(__name__).exception("Health-check sweep failed")
-        return {"error": f"health-check internal error: {e!r}",
+        return {"warmup_s": None, "lane_scheduling": {}, "partial": True,
+                "partial_reason": "health sweep internal error", "error": f"health-check internal error: {e!r}",
                 "diagnostic": {"exception": repr(e), "traceback": traceback.format_exc()},
                 "note": "the reachability surface hit an internal error and DEGRADED (it did not crash); fix the error "
                         "or update a skewed install, then re-run.",
                 "lanes": {}, "metered": {}, "actions": [],
                 "summary": {"lanes_up": 0, "lanes_total": 0, "metered_up": 0, "metered_total": 0, "down": []}}
+    progress.update({"lanes": res["lanes"], "metered": res["metered"], "partial": True,
+                     "warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
+                     "partial_reason": res.get("partial_reason")})
     lanes_up = sum(1 for d in res["lanes"].values() if d.get("reachable"))
     met_up = sum(1 for d in res["metered"].values() if d.get("reachable"))
     down = ([f"lane:{k}" for k, d in res["lanes"].items() if not d.get("reachable")]
@@ -537,7 +603,10 @@ def capability_health_operation(args: dict):
     health_diagnostic = None
     try:
         if run and down and args.get("remediate", True):
-            actions = reliability.remediate(res)          # agentic FIX per down resource (cached — $0 for a known failure)
+            actions = reliability.remediate(res, deadline=deadline)  # cached agentic fixes share the sweep deadline
+        progress.update({"actions": actions or [], "summary": {"lanes_up": lanes_up,
+                         "lanes_total": len(res["lanes"]), "metered_up": met_up,
+                         "metered_total": len(res["metered"]), "down": down}})
         if run:
             reliability._persist_health(res, actions)     # a health check from ANY surface feeds the receipt alert + notifier
     except Exception as e:
@@ -548,14 +617,18 @@ def capability_health_operation(args: dict):
     try:
         from .. import ledger_sync
         cached_ledger_health = ledger_sync.cached_leak_line()
-        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard reconcile`",
+        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard doctor --live`",
                           "age_s": None} if cached_ledger_health is None else
-                         {"status": "cached", "line": cached_ledger_health[0] or "nothing to compare",
+                         {"status": "stale" if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "cached",
+                          "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
                           "age_s": cached_ledger_health[1]})
     except Exception as exc:
         ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
                          "age_s": None, "error": repr(exc)}
-    return {**({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
+    return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
+            "partial_reason": res.get("partial_reason"),
+            "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or []))),
+            **({"diagnostic": health_diagnostic} if health_diagnostic is not None else {}),
             "note": ("live reachability + the FIX for each down resource (agentic, cached) — lanes $0, the metered "
                      "pings cost ~a few $0.0001; each probe is bounded by timeout_s so a dead endpoint fails fast. "
                      "The result is also cached so a down lane surfaces in the receipt" if run
@@ -563,6 +636,7 @@ def capability_health_operation(args: dict):
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
             "actions": [{"resource": a["resource"], "kind": a["kind"], "issue": a.get("issue"),
                          "fix": a.get("fix"), "command": a.get("command"),
+                         **({"timed_out": a["timed_out"]} if "timed_out" in a else {}),
                          **({"diagnostic": a["diagnostic"]} if "diagnostic" in a else {})} for a in (actions or [])],
             "summary": {"lanes_up": lanes_up, "lanes_total": len(res["lanes"]),
                         "metered_up": met_up, "metered_total": len(res["metered"]), "down": down}}
@@ -591,6 +665,7 @@ def capability_version_operation(args: dict):
     is STALE — the $0 signal behind 'always serve the latest with the best'. A git-SHA compare + a small file
     read; a stale server hands off to a fresh process on its next request (auto-respawn)."""
     import os
+    import resource
     from importlib import metadata
     from pathlib import Path
     from spendguard.platform._version import __version__
@@ -600,8 +675,13 @@ def capability_version_operation(args: dict):
     return {**_platform_accessors.resolve_release_status(), "pid": os.getpid(),
             "imported_version": __version__,
             "metadata_version": metadata.version("llm-spendguard"),
+            "http_tool_list_refresh": ("HTTP is stateless and cannot notify clients when tool schemas change. "
+                                       "After a server respawn, the tool list may have changed — reconnect "
+                                       "and request tools/list again."),
             "gate_enforcing": bool(not config.disabled() and gate.resolve__enforcement_armed()),
-            "ledger_path": str(Path(config.db_path()).resolve())}
+            "ledger_path": str(Path(config.db_path()).resolve()),
+            **config.report_ledger_connection_counts(),
+            "descriptor_soft_limit": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
 
 
 def capability_route_cost_operation(args: dict):
@@ -1056,6 +1136,13 @@ def _prewarm_codex_daemon():
               file=sys.stderr, flush=True)
 
 
+def mcp_http_transport_response(request, response):
+    """Do not promise notifications on stateless HTTP's request/response-only transport."""
+    if isinstance(request, dict) and request.get("method") == "initialize" and response:
+        response["result"]["capabilities"]["tools"]["listChanged"] = False
+    return response
+
+
 def build_mcp_http_handler():
     """The `POST /mcp` request handler for the warm HTTP daemon, as a module-level factory so the exact
     over-the-wire response SHAPE is testable without binding the real :4913 daemon or pre-warming codex. Routes
@@ -1112,7 +1199,7 @@ def build_mcp_http_handler():
                 self._send(json.dumps(_err(None, -32700, f"parse error: {e}")))
                 return
             with _mcp_http_request_ledger_lifetime(self.connection):
-                resp = handle(req)             # the ONE shared dispatch (stdio + http in lockstep)
+                resp = mcp_http_transport_response(req, handle(req))
             if isinstance(req, dict) and JSON_RPC_ID_MEMBER not in req:
                 self._send_accepted()          # NEVER a 200 with an empty application/json body (kills strict rmcp)
             else:
@@ -1189,8 +1276,10 @@ def cmd(argv=None, *, install_http=None, migrate_http=None):
     if args.install_http or args.migrate_http:
         if install_http is None or migrate_http is None:
             ap.error("HTTP service management requires the CLI entrypoint")
-        result = (install_http(port=args.port) if args.install_http
-                  else migrate_http(apply=args.apply))
+        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+        authority = HostSchedulerAuthority()
+        result = (install_http(port=args.port, authority=authority) if args.install_http
+                  else migrate_http(apply=args.apply, authority=authority))
         print(json.dumps(result, indent=2, default=str))
         return 0
     if args.http:

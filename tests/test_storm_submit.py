@@ -26,7 +26,7 @@ sys.path.insert(0, _HERE)
 import spendguard  # noqa: E402
 spendguard.require = lambda: None
 import storm_harness as H  # noqa: E402
-from spendguard import storm_submit  # noqa: E402
+from spendguard.manage.token_operations import storm_submit  # noqa: E402
 
 MODEL = "anthropic:claude-haiku-4-5"
 N = 20

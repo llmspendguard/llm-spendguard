@@ -194,9 +194,11 @@ ck("cli --json: machine-readable, keeps axes separate", '"actual"' in buf.getval
 
 # ── hook protocols: --stop-hook (systemMessage JSON) + --statusline (stdin JSON → line) ──
 import json as _json
+import unittest.mock
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    receipt.cli(["--stop-hook"])
+with unittest.mock.patch.object(receipt_cli.sys, "stdin", io.StringIO('{"session_id":"test-session"}')):
+    with contextlib.redirect_stdout(buf):
+        receipt.cli(["--stop-hook"])
 hk = _json.loads(buf.getvalue())   # MUST be valid JSON — Claude Code parses it
 ck("--stop-hook: valid JSON, systemMessage carries the tally", "systemMessage" in hk and "real" in hk["systemMessage"] and "est value" in hk["systemMessage"])
 

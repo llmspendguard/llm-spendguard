@@ -1557,11 +1557,11 @@
       "--id"
     ],
     "attributes": {
-      "required": {
-        "literal": true
-      },
       "type": {
         "expression": "int"
+      },
+      "help": {
+        "literal": "Show one queue row by ID; omit for aggregate admission and queue state."
       }
     },
     "evidence": "src/spendguard/interface/cli.py:1018"
@@ -5555,5 +5555,68 @@
       }
     },
     "evidence": "src/spendguard/manage/token_operations/comprehend.py:cmd"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--since-day",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--since-day"
+    ],
+    "attributes": {},
+    "evidence": "src/spendguard/interface/cli.py"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--intent-prefix",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--intent-prefix"
+    ],
+    "attributes": {},
+    "evidence": "src/spendguard/interface/cli.py"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--intent",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--intent"
+    ],
+    "attributes": {},
+    "evidence": "src/spendguard/interface/cli.py"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--cap",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--cap"
+    ],
+    "attributes": {
+      "type": {
+        "expression": "int"
+      }
+    },
+    "evidence": "src/spendguard/interface/cli.py"
+  },
+  {
+    "declaration_id": "ledger-read/cli.ledger_read_cli/parser/--allow-unsettled",
+    "commands": [
+      "ledger-read"
+    ],
+    "names": [
+      "--allow-unsettled"
+    ],
+    "attributes": {
+      "action": {
+        "literal": "store_true"
+      }
+    },
+    "evidence": "src/spendguard/interface/cli.py"
   }
 ]

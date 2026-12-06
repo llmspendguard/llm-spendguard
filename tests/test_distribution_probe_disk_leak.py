@@ -70,7 +70,7 @@ def test_distribution_ledger_mutations_preserve_snapshot_fingerprint():
 
 def test_distribution_abandoned_builds_swept_but_live_owners_preserved():
     with isolated_distribution_disk_leak_home() as home:
-        cache = home.parent / (home.name + "-cache")
+        cache = home / "cache"
         base = cache / str(distribution.distribution_config_value("probe_cache_base_name"))
         record = cache / str(distribution.distribution_config_value("probe_cache_record_name"))
         marker = str(distribution.distribution_config_value("probe_temp_marker_name"))
@@ -90,7 +90,7 @@ def test_distribution_abandoned_builds_swept_but_live_owners_preserved():
                 distribution.sweep_stale_distribution_probe_base_builds(cache, base)
             assert not stale.exists()
             assert live.exists()
-            classify.assert_called_once_with(dead_pid, PROBE_DISK_LEAK_STALE_CREATE_TIME)
+            classify.assert_called_once_with(dead_pid, PROBE_DISK_LEAK_STALE_CREATE_TIME, None)
             distribution.shutil.rmtree(live)
             real_copytree = distribution.shutil.copytree
 
@@ -98,6 +98,7 @@ def test_distribution_abandoned_builds_swept_but_live_owners_preserved():
                 owner = json.loads((Path(destination) / marker).read_text())
                 assert owner[distribution.DISTRIBUTION_PROBE_OWNER_PID_KEY] == os.getpid()
                 assert owner[distribution.DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY]
+                assert owner[distribution.DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY] == distribution.fleet.psutil.__version__
                 return real_copytree(source, destination, **kwargs)
 
             with patch.object(distribution, "distribution_probe_cache_paths", return_value=(cache, base, record)), \
@@ -134,7 +135,8 @@ def test_distribution_probe_base_allows_only_required_policy_files():
         backup = Path(tempfile.mkdtemp(dir=home))
         nested = Path(tempfile.mkdtemp(dir=backup))
         (nested / ledger.name).write_bytes(PROBE_DISK_LEAK_INITIAL_CONTENT)
-        cache = Path(temporary)
+        cache = home / Path(temporary).name
+        cache.mkdir()
         base = cache / str(distribution.distribution_config_value("probe_cache_base_name"))
         record = cache / str(distribution.distribution_config_value("probe_cache_record_name"))
         policy = home / distribution.config.CONFIG_JSON.name

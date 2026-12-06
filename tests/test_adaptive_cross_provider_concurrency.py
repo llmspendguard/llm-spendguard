@@ -101,6 +101,14 @@ ck("grow seeds at the floor then additively climbs to the ceiling and stops",
 print("-- end-to-end: tolerant vendor ramps above the old cap of 8 --")
 MODEL, VENDOR = "claude-haiku-4-5", "anthropic"
 TOLERANT_CEILING = dispatch._vendor_ceiling(VENDOR)   # == 16 (env override above)
+OLD_FLAT_CAP = 8  # historical fixed vendor cap that this proof must exceed live
+RUNNER_SCALE_ENV = "SPENDGUARD_RUNNER_BUDGET_SCALE"   # set by test_runner.py / chunked_suite.py
+CALL_OVERHEAD_ENV = "SPENDGUARD_TEST_ADAPTIVE_CALL_OVERHEAD_S"  # optional slow-runner simulation
+RUNNER_SCALE = float(os.environ.get(RUNNER_SCALE_ENV, "1"))
+CALL_OVERHEAD_S = float(os.environ.get(CALL_OVERHEAD_ENV, "0"))
+# Each success must be spaced beyond the grow debounce; the first seeds at 8, the next grows to 9.
+DRIVER_LATENCY_S = dispatch._GROW_WIN
+DEADLINE_S = 60.0 * RUNNER_SCALE  # original end-to-end budget, scaled like the script runner's budgets
 
 
 class _ConnCountingProvider:
@@ -110,12 +118,20 @@ class _ConnCountingProvider:
         self.ceiling, self.latency = ceiling, latency
         self.lock = threading.Lock()
         self.inflight = self.max_inflight = self.conn_429s = 0
+        self.entered = 0
+        self.ninth_entered = threading.Event()
 
     def __call__(self, model, prompt, max_tokens=None, **kw):
+        if CALL_OVERHEAD_S:
+            time.sleep(CALL_OVERHEAD_S)
         with self.lock:
+            self.entered += 1
+            entry = self.entered
             self.inflight += 1
             self.max_inflight = max(self.max_inflight, self.inflight)
             over = self.inflight > self.ceiling
+            if self.max_inflight > OLD_FLAT_CAP:
+                self.ninth_entered.set()
         try:
             if over:
                 with self.lock:
@@ -125,7 +141,11 @@ class _ConnCountingProvider:
                         "cost": 0.0, "latency": 0.002, "finish_reason": None, "truncated": False,
                         "status_code": 429, "outcome": "overloaded",
                         "error": "rate_limit_error: Number of concurrent connections has exceeded your rate limit"}
-            time.sleep(self.latency)
+            if entry < OLD_FLAT_CAP or dispatch.learned_limits(VENDOR).get("conn", 0) > OLD_FLAT_CAP:
+                # Seven holders preserve overlap; after growth to nine, two more wait until both are live.
+                self.ninth_entered.wait(timeout=DEADLINE_S)
+            else:
+                time.sleep(self.latency)  # one cycling slot supplies clean ACKs past the debounce
             return {"provider": VENDOR, "model": model, "text": "ok", "parsed": None, "in_tok": 12, "out_tok": 8,
                     "cost": 0.00001, "latency": self.latency, "finish_reason": "stop", "truncated": False, "error": None}
         finally:
@@ -134,20 +154,20 @@ class _ConnCountingProvider:
 
 
 dispatch.reset_connection_window(VENDOR)
-# Mock ceiling 20 is ABOVE the configured cap 16, so a clean ramp to 16 never 429s. Latency 0.1s keeps the burst
-# saturated long enough (300 tasks) for the additive climb (one step / _GROW_WIN=0.2s) to rise well past 8.
-prov = _ConnCountingProvider(ceiling=20, latency=0.1)
+# The mock ceiling exceeds the configured ceiling, so a clean ramp cannot 429. Seven held calls plus
+# one cycling slot force the ninth live entry after the admission window grows, independent of host speed.
+prov = _ConnCountingProvider(ceiling=TOLERANT_CEILING + 1, latency=DRIVER_LATENCY_S)
 _real_once, _real_lane_for = adapters._call_once, adapters._lane_for
 adapters._call_once = prov
 adapters._lane_for = lambda v: None                  # force the METERED (vendor:) path
 adapters._resolve_guard.on = True                    # no served-substitute resolver (no network / model swap)
-burst = 300
+burst = TOLERANT_CEILING * 2  # enough queued work to fill the ceiling after the first seven are held
 rows, err = [], None
 t0 = time.time()
 try:
     rows = lane_balance.bulk_delegate(["hello"] * burst, "adaptive:probe",
                                       model_for=lambda t: f"{VENDOR}:{MODEL}", metered_only=True,
-                                      max_workers=burst, deadline_s=60.0, force=True)
+                                      max_workers=burst, deadline_s=DEADLINE_S, force=True)
 except Exception as e:
     err = f"{type(e).__name__}: {e}"
 finally:
@@ -159,7 +179,7 @@ print(f"  burst={burst} max_inflight={prov.max_inflight} conn_429s={prov.conn_42
       f"client_fail={client_fail} learned_conn={learned} {time.time()-t0:.1f}s ceiling={TOLERANT_CEILING}")
 ck("every result returned (no client failure)", client_fail == 0 and err is None, f"client_fail={client_fail} err={err}")
 ck("a tolerant vendor ramps live concurrency ABOVE the old flat cap of 8",
-   prov.max_inflight > 8, f"max_inflight={prov.max_inflight}")
+   prov.max_inflight > OLD_FLAT_CAP, f"max_inflight={prov.max_inflight}")
 ck("live concurrency stays BOUNDED by the vendor's ceiling",
    prov.max_inflight <= TOLERANT_CEILING, f"max_inflight={prov.max_inflight} ceiling={TOLERANT_CEILING}")
 ck("a healthy ramp trips ZERO 429s (it grew INTO the limit, it did not storm it)",

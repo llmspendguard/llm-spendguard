@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import ExitStack
 from pathlib import Path
 import sys
+import subprocess
 import tomllib
 from threading import Barrier, Lock, get_ident
 from types import SimpleNamespace
@@ -76,9 +77,11 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
         return original_attestation(*args, **kwargs)
 
     with ExitStack() as patches:
+        patches.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
         replacements = [
             (distribution, "resolve_distribution_target", {"return_value": target}),
             (distribution, "distribution_policy", {"return_value": WHEEL_FIXTURE_POLICY}),
+            (distribution, "review_distribution_pending_restores", {"return_value": []}),
             (distribution.config, "_cfg_get", {"return_value": EDITABLE_POOL_FIXTURE_WORKERS}),
             (distribution.consumer_audit, "audit_consumer_workspaces",
              {"return_value": {"consumers": [], "pruned_at_depth": []}}),
@@ -170,6 +173,16 @@ def test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(tm
             stale_install, target_probe, target) == (True, None)
 
 
+def test_distribution_wheel_attestation_rejects_src_first_hook(tmp_path):
+    target = wheel_fixture_target(tmp_path)
+    install = {"install_kind": manifest.MANIFEST_WHEEL_KIND,
+               "wheel_version": WHEEL_FIXTURE_VERSION, "prefer_installed": False}
+    probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
+             "metadata_version": WHEEL_FIXTURE_VERSION, "loaded_from_distribution": False}
+    assert distribution.distribution_install_attestation(install, probe, target) == (
+        False, "hook_loads_other_source")
+
+
 def test_distribution_unreadable_worktree_metadata_is_unknown(tmp_path):
     checkout = tmp_path / "checkout"
     (checkout / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir(parents=True)
@@ -184,8 +197,17 @@ def test_distribution_unreadable_worktree_metadata_is_unknown(tmp_path):
 def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     target = wheel_fixture_target(tmp_path)
     wheel_name = f"llm_spendguard-{WHEEL_FIXTURE_VERSION}-py3-none-any.whl"
+    preserved = tmp_path / distribution.DISTRIBUTION_BUILD_DIRECTORY_NAME / "foreign"
+    preserved.parent.mkdir()
+    preserved.write_bytes(b"foreign build evidence")
     convergence_project_manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
     (tmp_path / convergence_project_manifest.name).write_bytes(convergence_project_manifest.read_bytes())
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", convergence_project_manifest.name], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+    target["sha"] = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    real_run = subprocess.run
     convergence_build_requirements = tomllib.loads(convergence_project_manifest.read_text())["build-system"]["requires"]
     convergence_backend_install = [
         "-m", "pip", "install", "--upgrade", "--no-index", "--find-links",
@@ -194,6 +216,8 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     ]
 
     def fixture_build(command, **options):
+        if command[0] == "git":
+            return real_run(command, **options)
         if command[1:] == list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if command[1:] == convergence_backend_install:
@@ -207,10 +231,12 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
         first = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
         second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
     assert first == second
-    assert [invocation.args[0][1:] for invocation in builder.call_args_list] == [
+    assert preserved.read_bytes() == b"foreign build evidence"
+    assert [invocation.args[0][1:] for invocation in builder.call_args_list if invocation.args[0][0] != "git"] == [
         list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND),
         convergence_backend_install,
-        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent), str(tmp_path)],
+        [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent),
+         builder.call_args_list[-1].args[0][-1]],
     ]
 
     wrong_target = {**target, "version": WHEEL_FIXTURE_OLD_VERSION}
@@ -224,6 +250,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
 
 
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
+    tmp_path = tmp_path.resolve()
     (tmp_path / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir()
     dev_python = str(tmp_path / "dev" / "bin" / "python")
     consumer_python = str(tmp_path / "consumer" / "bin" / "python")
@@ -267,7 +294,8 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
         return 0
 
     healthy_host = distribution.distribution_surface_row("host", "host", True, True)
-    with patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
+    with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+            patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
             distribution, "distribution_policy", return_value=WHEEL_FIXTURE_POLICY), patch.object(
             distribution.consumer_audit, "audit_consumer_workspaces",
             return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
@@ -286,6 +314,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
             distribution, "attest_distribution_host", return_value=healthy_host):
         result = distribution.distribute_fleet()
     assert result["exit_code"] == 0, result
+    assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
+                                 "stragglers": [], "retired_dead": 0, "unreviewed": [],
+                                 "declared_non_probeable": 0}
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True
@@ -293,7 +324,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert ("wheel", default_consumer_python, WHEEL_FIXTURE_VERSION) in installs
     assert ("editable", dev_python, str(tmp_path)) in installs
     assert hook_modes[str(tmp_path / "consumer")] is True
-    assert hook_modes[str(tmp_path / "default-consumer")] is False
+    assert hook_modes[str(tmp_path / "default-consumer")] is True
     assert not any(event[0] == "wheel" and event[1] == dev_python for event in installs)
 
 
@@ -305,6 +336,10 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
     correct_python = str(tmp_path / "correct" / "bin" / "python")
     wrong_python = str(tmp_path / "wrong" / "bin" / "python")
     editable_python = str(tmp_path / "editable" / "bin" / "python")
+    for executable in (correct_python, wrong_python, editable_python):
+        executable_path = Path(executable)
+        executable_path.parent.mkdir(parents=True, exist_ok=True)
+        executable_path.touch()
     verified_at = datetime.now(timezone.utc).isoformat()
     persisted = {"schema_version": manifest.MANIFEST_SCHEMA_VERSION,
                  "writer_version": manifest.SPENDGUARD_WRITER_VERSION,
@@ -365,4 +400,8 @@ if __name__ == "__main__":
         test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(Path(temporary_directory))
     with tempfile.TemporaryDirectory() as temporary_directory:
         test_distribution_check_reports_install_kind_reasons(Path(temporary_directory))
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(Path(temporary_directory))
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        test_distribution_wheel_attestation_rejects_src_first_hook(Path(temporary_directory))
     print("PASS distribution wheel convergence")

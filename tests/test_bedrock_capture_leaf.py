@@ -104,4 +104,4 @@ def test_bedrock_capture_leaf():
 
 
 if __name__ == "__main__":
-    main()
+    test_bedrock_capture_leaf()

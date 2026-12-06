@@ -47,7 +47,8 @@ def distribution_inventory_fixture():
 
 
 def assert_distribution_inventory_named_red(result, surface):
-    assert result["exit_code"] != 0 and surface in result["summary"]["stragglers"], result
+    summary = result["summary"]
+    assert result["exit_code"] != 0 and surface in summary["stragglers"] + summary["unreviewed"], result
 
 
 def test_distribution_external_symlinked_venv_is_named_consumer():
@@ -87,7 +88,7 @@ def test_missing_pipx_preserves_path_installation_and_names_reconciliation_gap()
             discovery = fleet.discover_host_spendguard_installations(cli_paths=[launcher])
         assert discovery["installations"] == [{
             "source": str(launcher.resolve()),
-            "python_executable": str(python_executable.resolve()),
+            "python_executable": str(python_executable.absolute()),
         }]
         assert discovery["gaps"] and discovery["gaps"][0]["source"] == fleet.FLEET_PIPX_INVENTORY_SOURCE
         with patch.object(fleet, "registered_interpreters", return_value=[]):
@@ -113,14 +114,14 @@ def test_distribution_check_empty_registry_is_read_only():
             writer.commit()
             active_snapshot = {path: path.read_bytes() for path in state.iterdir()}
             with patch.object(fleet, "_classify_fleet_pid_identity", return_value=fleet._FLEET_PID_GONE):
-                assert [row["pid"] for row in fleet.running_consumers(prune=False)] == [INVENTORY_PID]
+                assert [row["pid"] for row in fleet.running_consumers(prune=False, include_gone=True)] == [INVENTORY_PID]
                 result = distribution.distribute_fleet(check=True, settings=settings)
             assert result["exit_code"] == 0, result
             assert {path: path.read_bytes() for path in state.iterdir()} == active_snapshot
 
 
 def test_distribution_failed_consumer_row_is_named_gap():
-    def classify_inventory_fixture_pid(pid, _created):
+    def classify_inventory_fixture_pid(pid, _created, _version):
         if pid == INVENTORY_HEALTHY_PID:
             return fleet._FLEET_PID_VERIFIED_LIVE
         raise RuntimeError("stale API row unreadable")
@@ -195,8 +196,9 @@ def test_distribution_inventory_guards_are_load_bearing():
         (fleet, "_fleet_db", "if read_only", "if False",
          test_distribution_check_empty_registry_is_read_only),
         (fleet, "running_consumers",
-         'raise inventory_error from exc',
-         'pass', test_distribution_failed_consumer_row_is_named_gap),
+         'out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE',
+         'if False: out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE',
+         test_distribution_failed_consumer_row_is_named_gap),
         (fleet, "discover_host_spendguard_installations",
          'raise RuntimeError(f"installation {cli_path} has no interpreter shebang; identity unproven")',
          'pass', test_distribution_unidentified_host_launcher_is_named_gap),

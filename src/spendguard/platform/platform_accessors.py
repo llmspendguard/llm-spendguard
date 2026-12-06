@@ -3,6 +3,7 @@
 import threading
 
 import functools
+import importlib
 import sys
 import types
 
@@ -43,6 +44,12 @@ _PTH_SENTINEL = "spendguard-gate-hook/v2"
 
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}
+_platform_resolver_providers = {"review_distribution_pending_restores": "spendguard.platform.distribution",
+                                "distribution_probe_environment": "spendguard.platform.distribution",
+                                "served_sha": "spendguard.platform.release",
+                                "consumer_registered_here": "spendguard.platform.fleet",
+                                "register_consumer": "spendguard.platform.fleet",
+                                "lock_distribution_user_site_processes": "spendguard.platform.setup"}
 
 
 def __getattr__(attribute_name):
@@ -62,6 +69,10 @@ def __getattr__(attribute_name):
 
         def resolve_platform_symbol(*args, **kwargs):
             resolver = _platform_resolvers.get(symbol_name)
+            provider = _platform_resolver_providers.get(symbol_name)
+            if resolver is None and provider is not None:
+                importlib.import_module(provider)
+                resolver = _platform_resolvers.get(symbol_name)
             if resolver is None:
                 raise RuntimeError(f"platform_accessors.{symbol_name} resolver not wired")
             return resolver(*args, **kwargs)

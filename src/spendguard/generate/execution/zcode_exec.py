@@ -4,6 +4,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+from ...manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 import tempfile
 import time
 from ...store.configuration.config import cli_resolver
@@ -14,7 +15,7 @@ ZCODE_BIN_ENV = "SPENDGUARD_ZCODE_BIN"
 ZCODE_CONFIG_PATH = pathlib.Path.home() / ".zcode" / "cli" / "config.json"
 ZCODE_COMPLETION_MODE = "plan"
 ZCODE_AGENTIC_MODE = "build"
-ZCODE_WORK_DIRECTORY_PREFIX = "spendguard-zcode-"
+from .lane_work_directories import ZCODE_WORK_DIRECTORY_PREFIX
 
 
 _bin = cli_resolver("zcode", ZCODE_BIN_ENV)
@@ -33,7 +34,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     """Run a headless ZCode turn; its coding plan selects the model and output budget."""
     from ... import execution_journal
     durable_id = execution_journal.current_durable_execution_id()
-    process_runner = execution_journal.run_durable_delegate_subprocess if durable_id else subprocess.run
+    process_runner = execution_journal.run_durable_delegate_subprocess if durable_id else run_owned_lane_subprocess
     executable = _bin()
     if agentic and cwd is None:
         return {"error": "agentic ZCode execution requires an explicit workspace"}
@@ -61,7 +62,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         except subprocess.TimeoutExpired:
             if durable_id:
                 raise
-            return {"error": f"zcode lane timeout ({timeout}s)"}
+            return {"error": f"zcode lane timeout ({timeout}s)", "timed_out": True}
         except Exception as error:
             if durable_id:
                 raise

@@ -132,6 +132,13 @@ from spendguard.store.configuration.config_store import (  # absolute so runpy.r
     spend_daily_rollup_audit_interval_seconds as spend_daily_rollup_audit_interval_seconds,
 )
 
+from spendguard.store.configuration.declared_metered_config import (
+    DECLARED_METERED_WORKLOADS_DEFAULT as DECLARED_METERED_WORKLOADS_DEFAULT,
+    DECLARED_METERED_PLACEHOLDERS as DECLARED_METERED_PLACEHOLDERS,
+    declared_metered_workloads as declared_metered_workloads,
+    validate_declared_metered_workloads as validate_declared_metered_workloads,
+)
+
 from spendguard.store.configuration.ledger_connection import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
     ISOLATED_TEST_ENVIRONMENT_KEY as ISOLATED_TEST_ENVIRONMENT_KEY,
     ISOLATED_TEST_ENABLED_VALUE as ISOLATED_TEST_ENABLED_VALUE,
@@ -191,6 +198,7 @@ from spendguard.store.configuration.ledger_connection import (  # absolute so ru
     recycle_idle_ledger_connections as recycle_idle_ledger_connections,
     managed_ledger_read_connection as managed_ledger_read_connection,
     open_ledger_maintenance_connection as open_ledger_maintenance_connection,
+    report_ledger_connection_counts as report_ledger_connection_counts,
     pooled_ledger_conn as pooled_ledger_conn,
     rollback_ledger_conn as rollback_ledger_conn,
     reset_ledger_conn as reset_ledger_conn,
@@ -241,3 +249,12 @@ set_ledger_connection_accessors(
 
 
 # Cache publication never waits behind a spend writer; the authoritative heap is available.
+
+
+# Cached provider verdicts older than this are reported as stale.
+LEAK_CACHE_STALE_AFTER_SECONDS = 24 * 60 * 60
+QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
+
+
+# Shared budget for individual Git identity probes.
+GIT_PROBE_TIMEOUT_SECONDS = 3

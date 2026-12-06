@@ -53,7 +53,7 @@
       "description": "Radon cyclomatic complexity and maintainability index must not regress past measured per-file baselines.",
       "gate": "spendguard.architectural_fitness:run_architectural_fitness_gate",
       "arguments": {"invariant": "complexity"},
-      "reason": "Every current file is independently measured for Python 3.11 and 3.12 in architectural_fitness_baseline.json. New files and unsupported Python minors require reviewed measurements; no invented grade threshold."
+      "reason": "Every current file is independently measured for the declared Python minor, currently 3.11, in architectural_fitness_baseline.json. New files require reviewed measurements; undeclared minors are unreviewed."
     },
     {
       "id": "architecture-duplication-ratchet",

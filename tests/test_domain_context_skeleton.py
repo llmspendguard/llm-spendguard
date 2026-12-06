@@ -17,8 +17,8 @@ REGISTRY_PATH = PACKAGE_ROOT / "domain_context_registry.json"
 EXPECTED_CONTEXT_COUNT = 21
 EXPECTED_KIND_COUNT = 7
 EXPECTED_UNIQUE_PACKAGE_DIRECTORY_COUNT = 25
-EXPECTED_TAXONOMY_CORPUS_COUNT = 288
-EXPECTED_LIVE_CORPUS_COUNT = 290
+EXPECTED_TAXONOMY_CORPUS_COUNT = 305
+EXPECTED_LIVE_CORPUS_COUNT = 307
 FIXTURE_BACKING_MODULE_NAME = "domain_context_lazy_fixture_backing"
 FIXTURE_PUBLISHED_NAME = "public_value"
 FIXTURE_BACKING_ATTRIBUTE_NAME = "BACKING_VALUE"
@@ -28,6 +28,9 @@ FIXTURE_PRIVATE_PUBLISHED_NAME = "_private_value"
 SANCTIONED_INFRASTRUCTURE_GAPS = {"domain_context_surface", "domain_legacy_path_shim"}
 CORRECTED_CONFIGURATION_MODULE = "store.configuration.config"
 CORRECTED_TOKEN_OPERATIONS_MODULE = "manage.token_operations.execution_journal"
+DECLARED_METERED_CONFIGURATION_MODULE = "store.configuration.declared_metered_config"
+USAGE_BANK_MEASUREMENT_MODULE = "analyze.measurement.usage_bank"
+STORM_REALTIME_WAIT_MODULE = "manage.token_operations.storm_realtime_wait"
 
 
 def load_domain_context_registry():
@@ -168,6 +171,9 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert gaps.keys() == SANCTIONED_INFRASTRUCTURE_GAPS
     assert assignments[CORRECTED_CONFIGURATION_MODULE] == "configuration"
     assert assignments[CORRECTED_TOKEN_OPERATIONS_MODULE] == "token_operations"
+    assert assignments[DECLARED_METERED_CONFIGURATION_MODULE] == "configuration"
+    assert assignments[USAGE_BANK_MEASUREMENT_MODULE] == "measurement"
+    assert assignments[STORM_REALTIME_WAIT_MODULE] == "token_operations"
 
 
 def test_context_imports_leave_sdk_and_gate_state_unchanged():

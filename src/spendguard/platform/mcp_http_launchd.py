@@ -2,13 +2,13 @@
 import datetime
 import pathlib
 import plistlib
-import shutil
 import subprocess
 import sys
 from typing import TypedDict
 from urllib.parse import urlparse
 
 from . import distribution_daemon, fleet, manifest, release
+from . import host_scheduler_boundary as host_scheduler
 from .launchd_labels import MCP_HTTP_LAUNCHD_LABEL
 
 # launchd plists are authored for Apple's lenient plist parser, which accepts constructs the XML
@@ -45,12 +45,11 @@ def mcp_http_install_pythonpath():
 
 
 def mcp_http_launchd_plist_path():
-    return (pathlib.Path.home().joinpath(*fleet.FLEET_LAUNCHD_DIRECTORY_PARTS)
-            / (MCP_HTTP_LAUNCHD_LABEL + fleet.FLEET_LAUNCHD_PLIST_SUFFIX))
+    return host_scheduler.host_scheduler_path(MCP_HTTP_LAUNCHD_LABEL + fleet.FLEET_LAUNCHD_PLIST_SUFFIX)
 
 
 def mcp_http_launchctl(*arguments):
-    return subprocess.run([distribution_daemon.MCP_LAUNCHCTL_COMMAND, *arguments], capture_output=True,
+    return host_scheduler.run_host_scheduler_command(distribution_daemon.MCP_LAUNCHCTL_COMMAND, *arguments, capture_output=True,
                           text=True, timeout=fleet.FLEET_LAUNCHD_OPERATION_TIMEOUT_S, check=False)
 
 
@@ -60,7 +59,7 @@ def mcp_http_gui_domain():
     return LAUNCHD_GUI_DOMAIN_TEMPLATE % os.getuid()
 
 
-def install_mcp_http_launchd_daemon(*, port=None, apply=True, settings=None) -> McpHttpInstallResult:
+def install_mcp_http_launchd_daemon(*, port=None, apply=True, settings=None, authority=None) -> McpHttpInstallResult:
     """Install a KeepAlive service, preserving an already healthy owner without interruption."""
     from ..receipt import _spendguard_bin
 
@@ -92,6 +91,7 @@ def install_mcp_http_launchd_daemon(*, port=None, apply=True, settings=None) -> 
                   {"action": "kickstart", "label": MCP_HTTP_LAUNCHD_LABEL}]}
     if not apply:
         return result
+    host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
     if sys.platform != "darwin":
         return {**result, "status": "failed", "reason": "launchd is unavailable on this platform"}
     if not fleet.fleet_control_restarts_enabled():
@@ -107,8 +107,7 @@ def install_mcp_http_launchd_daemon(*, port=None, apply=True, settings=None) -> 
     elif service.get("listener_present") is not False:
         return {**result, "status": "failed", "reason": service.get("reason", "listener ownership is unproven")}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(plistlib.dumps(document))
+        host_scheduler.write_host_scheduler_bytes(path, plistlib.dumps(document), authority, interpreter=sys.executable)
         fleet.bootout_declared_launchd_consumer(MCP_HTTP_LAUNCHD_LABEL)
         bootstrap = mcp_http_launchctl("bootstrap", mcp_http_gui_domain(), str(path))
         if bootstrap.returncode:
@@ -148,7 +147,7 @@ def mcp_http_foreign_plist_path(label):
     return path
 
 
-def migrate_mcp_http_to_package_owned(*, apply=False, settings=None) -> McpHttpMigrationResult:
+def migrate_mcp_http_to_package_owned(*, apply=False, settings=None, authority=None) -> McpHttpMigrationResult:
     """Retire a foreign job only after the replacement proves its source identity."""
     result = {"migrated": False, "verified": False, "restored": False, "reason": "", "plan": []}
     service = distribution_daemon.inspect_live_mcp_service(settings)
@@ -176,14 +175,13 @@ def migrate_mcp_http_to_package_owned(*, apply=False, settings=None) -> McpHttpM
             return {**result, "reason": "migration planned"}
         if not fleet.fleet_control_restarts_enabled():
             return {**result, "reason": "control-plane restarts disabled by kill switch"}
-        with path.open("rb") as source, backup.open("xb") as destination:
-            shutil.copyfileobj(source, destination)
-        shutil.copystat(path, backup)
+        host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
+        host_scheduler.copy_host_scheduler_path(path, backup, authority)
         bootout = fleet.bootout_declared_launchd_consumer(label)
         if not bootout.get("ok"):
             return {**result, "reason": f"foreign bootout failed: {bootout.get('detail')}"}
         try:
-            installed = install_mcp_http_launchd_daemon(port=port, settings=settings)
+            installed = install_mcp_http_launchd_daemon(port=port, settings=settings, authority=authority)
             if installed["status"] not in ("installed", "unchanged"):
                 raise RuntimeError(installed["reason"])
             verification = distribution_daemon.restart_and_verify_live_mcp(
@@ -192,12 +190,12 @@ def migrate_mcp_http_to_package_owned(*, apply=False, settings=None) -> McpHttpM
                 raise RuntimeError(verification.get("reason") or "replacement ownership or verification failed")
             if path.read_bytes() != backup.read_bytes():
                 raise RuntimeError("foreign plist changed during migration")
-            path.unlink()
+            host_scheduler.remove_host_scheduler_path(path, authority)
             return {**result, "migrated": True, "verified": True, "reason": "replacement verified; foreign plist retired"}
         except Exception as exc:
             fleet.bootout_declared_launchd_consumer(MCP_HTTP_LAUNCHD_LABEL)
             if not path.exists():
-                shutil.copy2(backup, path)
+                host_scheduler.copy_host_scheduler_path(backup, path, authority)
             restored = mcp_http_launchctl("bootstrap", mcp_http_gui_domain(), str(path))
             kicked = fleet.kickstart_declared_launchd_consumer(label) if restored.returncode == 0 else {"ok": False}
             return {**result, "restored": bool(kicked.get("ok")), "reason": f"replacement failed: {exc}"}

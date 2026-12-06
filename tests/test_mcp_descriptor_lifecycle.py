@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from spendguard import mcp_fd_lifecycle as lifecycle
 from spendguard import mcp_server
+from spendguard.interface import mcp_descriptor_controls as controls
 
 TEST_DESCRIPTOR_SOFT = 100
 TEST_DESCRIPTOR_HARD = 200
@@ -57,7 +58,7 @@ def verify_mcp_descriptor_lifecycle():
                                           (TEST_DESCRIPTOR_TARGET, TEST_DESCRIPTOR_HARD))
     with patch.object(lifecycle.resource, "getrlimit", return_value=(TEST_DESCRIPTOR_SOFT, TEST_DESCRIPTOR_HARD)), \
          patch.object(lifecycle.psutil, "Process") as process_factory, \
-         patch.object(lifecycle.config, "recycle_idle_ledger_connections", create=True) as recycle:
+         patch.object(controls, "recycle_idle_ledger_connections") as recycle:
         process_factory.return_value.num_fds = Mock(side_effect=[TEST_DESCRIPTOR_HIGH, TEST_DESCRIPTOR_RECOVERED])
         lifecycle.enforce_mcp_descriptor_headroom(TEST_DESCRIPTOR_FRACTION)
         recycle.assert_called_once()
@@ -68,7 +69,7 @@ def verify_mcp_descriptor_lifecycle():
             pass
         else:
             raise AssertionError("persistent pressure must stop HTTP serving")
-    with patch.object(lifecycle.config, "_cfg_get", return_value=0):
+    with patch.object(controls, "get_config_value", return_value=0):
         try:
             lifecycle.mcp_descriptor_policy()
         except ValueError:
@@ -78,6 +79,19 @@ def verify_mcp_descriptor_lifecycle():
     print("[OK] MCP descriptor startup, recycle, and fail-closed restart")
 
 
+def verify_incomplete_mcp_descriptor_evidence_is_unreviewed():
+    process = Mock()
+    process.open_files.return_value = []
+    process.num_fds.return_value = TEST_DESCRIPTOR_RECOVERED
+    valid = {key: 0 for key in controls.MCP_CONNECTION_COUNT_KEYS}
+    reader = Mock(side_effect=[valid, valid, None, None])
+    result = controls.evaluate_mcp_descriptor_samples(
+        process, __file__, reader, 2, 0, TEST_DESCRIPTOR_SOFT, TEST_DESCRIPTOR_FRACTION)
+    assert result["fd_ok"] is None, result
+    print("[OK] incomplete descriptor evidence is unreviewed")
+
+
 if __name__ == "__main__":
+    verify_incomplete_mcp_descriptor_evidence_is_unreviewed()
     verify_mcp_descriptor_lifecycle()
     verify_idle_mcp_pressure_stops_serving()

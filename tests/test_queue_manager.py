@@ -1,10 +1,14 @@
 """Offline contract tests for structural queue cleanup and bounded conditional processing."""
+import contextlib
 import datetime
+import functools
+import io
 import json
 import os
 import plistlib
 import sys
 import tempfile
+from unittest.mock import Mock
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -91,7 +95,7 @@ def test_stale_retirement_is_archive_first_and_excludes_fresh_terminal_and_live_
     assert _queue_manager_state(failed_id)[0] == "failed"
     assert _queue_manager_state(live_lease_id)[0] == "leased"
     with lane_queue._queue_op() as queue_connection:
-        queue_connection.execute("UPDATE lane_queue SET updated_ts=? WHERE id IN (?,?)", (old, deadline_id, age_id))
+        queue_connection.execute("UPDATE lane_queue SET terminal_ts=? WHERE id IN (?,?)", (old, deadline_id, age_id))
     terminal = lane_queue.purge(retain_days=TEST_RETAIN_DAYS, stale_days=TEST_STALE_DAYS,
                                 archive_path=str(archive), chunk=1)
     assert terminal["terminal"] == {"archived": 2, "deleted": 2}
@@ -142,7 +146,7 @@ def test_queue_row_status_all_dispositions_and_unknown(tmp_path):
                                        str(tmp_path / TEST_ARCHIVE_FILENAME))["disposition"] == "not_found"
 
 
-def test_queue_row_status_distinguishes_unreadable_archive_from_clean_absence(tmp_path, capsys):
+def test_queue_row_status_distinguishes_unreadable_archive_from_clean_absence(tmp_path):
     now = _queue_manager_timestamp(0)
     corrupt_absent_id = _insert_queue_manager_row("done", now)
     corrupt_found_id = _insert_queue_manager_row("done", now)
@@ -153,11 +157,13 @@ def test_queue_row_status_distinguishes_unreadable_archive_from_clean_absence(tm
     archive = tmp_path / TEST_ARCHIVE_FILENAME
 
     archive.write_text(TEST_CORRUPT_ARCHIVE_LINE + "\n", encoding="utf-8")
-    unreadable_status = lane_queue.queue_row_status(corrupt_absent_id, str(archive))
+    captured_error = io.StringIO()
+    with contextlib.redirect_stderr(captured_error):
+        unreadable_status = lane_queue.queue_row_status(corrupt_absent_id, str(archive))
     assert unreadable_status == {"id": corrupt_absent_id, "disposition": "indeterminate",
                                  "reason": "archive_unreadable", "undecodable": TEST_UNDECODABLE_LINE_COUNT,
                                  "archive": str(archive)}
-    assert "lane_queue.queue_row_status" in capsys.readouterr().err
+    assert "lane_queue.queue_row_status" in captured_error.getvalue()
 
     archive.write_text(TEST_CORRUPT_ARCHIVE_LINE + "\n" +
                        json.dumps({"id": corrupt_found_id, "state": "done"}) + "\n", encoding="utf-8")
@@ -198,11 +204,13 @@ def test_manager_bounded_processing_gates(monkeypatch):
     assert len(calls) == 1
 
 
-def test_queue_manager_cli_exit_contract(monkeypatch, capsys):
+def test_queue_manager_cli_exit_contract(monkeypatch):
     monkeypatch.setattr(lane_queue, "manage_queue_tick",
                         lambda **kwargs: {"mode": "dry-run", "plan": {}, "process": {}})
-    assert cli.manage_lane_queue_cli(["--json"]) == 0
-    json.loads(capsys.readouterr().out)
+    captured_output = io.StringIO()
+    with contextlib.redirect_stdout(captured_output):
+        assert cli.manage_lane_queue_cli(["--json"]) == 0
+    json.loads(captured_output.getvalue())
     monkeypatch.setattr(lane_queue, "manage_queue_tick",
                         lambda **kwargs: {"mode": "dry-run", "plan": {}, "process": {}, "error": "real failure"})
     assert cli.manage_lane_queue_cli(["--json"]) == 1
@@ -211,6 +219,7 @@ def test_queue_manager_cli_exit_contract(monkeypatch, capsys):
 def test_periodic_registry_contains_both_bounded_log_jobs():
     jobs = fleet.periodic_launchd_job_registry()
     assert {job["Label"] for job in jobs} == {
+        fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
         fleet.ORPHAN_REAP_LAUNCHD_LABEL,
         fleet.QUEUE_MANAGE_LAUNCHD_LABEL,
         fleet.LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL,
@@ -227,7 +236,7 @@ def test_periodic_registry_contains_both_bounded_log_jobs():
 def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_idempotent(monkeypatch, tmp_path):
     monkeypatch.delenv(fleet.FLEET_TEST_ISOLATION_ENV, raising=False)
     monkeypatch.setattr(fleet.sys, "platform", "darwin")
-    monkeypatch.setattr(fleet.pathlib.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv(fleet.host_scheduler.HOST_SCHEDULER_REDIRECT_ENV, str(tmp_path))
     monkeypatch.setattr(fleet.config, "HOME", tmp_path / "spendguard-home")
     clean_calls = []
     monkeypatch.setattr(lane_queue, "manage_queue_tick",
@@ -238,23 +247,27 @@ def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_
         launchctl_calls.append(command)
         return type("Result", (), {"returncode": 0})()
 
-    monkeypatch.setattr(fleet.subprocess, "run", record_queue_scheduler_launchctl)
-    fleet.install_periodic_launchd_fleet_jobs()
-    queue_plist = tmp_path.joinpath(*fleet.FLEET_LAUNCHD_DIRECTORY_PARTS) / (
+    scheduler = Mock(wraps=fleet.host_scheduler)
+    scheduler.host_scheduler_redirect.return_value = None
+    scheduler.run_host_scheduler_command.side_effect = (
+        lambda program, *args, **kwargs: record_queue_scheduler_launchctl([program, *args], **kwargs))
+    monkeypatch.setattr(fleet, "host_scheduler", scheduler)
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
+    queue_plist = tmp_path / (
         fleet.QUEUE_MANAGE_LAUNCHD_LABEL + fleet.FLEET_LAUNCHD_PLIST_SUFFIX)
     emitted = plistlib.loads(queue_plist.read_bytes())
     assert emitted["ProgramArguments"][1:3] == ["queue-manage", "--execute"]
     assert emitted["ProgramArguments"][0] == str(fleet.pathlib.Path(sys.executable).with_name("spendguard"))
     assert emitted["StartInterval"] == fleet.QUEUE_MANAGE_LAUNCHD_INTERVAL_S
     installed_stat = queue_plist.stat()
-    fleet.install_periodic_launchd_fleet_jobs()
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
     assert queue_plist.stat().st_mtime_ns == installed_stat.st_mtime_ns
     assert not any(command[1] == "bootout" for command in launchctl_calls)
     assert clean_calls == [{"execute": True, "process": False}]
     emitted["ProgramArguments"].remove("--execute")
     queue_plist.write_bytes(plistlib.dumps(emitted))
     launchctl_calls.clear()
-    fleet.install_periodic_launchd_fleet_jobs()
+    fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
     queue_commands = [command for command in launchctl_calls
                       if any(fleet.QUEUE_MANAGE_LAUNCHD_LABEL in argument for argument in command)]
     assert [command[1] for command in queue_commands] == ["bootout", "bootstrap", "kickstart"]
@@ -274,11 +287,17 @@ def test_fleet_install_guards_skip_clean_pass(monkeypatch):
 
 
 if __name__ == "__main__":
-    from pathlib import Path
+    from _pytest_fixture_bridge import run_pytest_style
 
-    from pytest import MonkeyPatch
+    def queue_manager_isolated_case(original_case):
+        @functools.wraps(original_case)
+        def run_queue_manager_isolated_case(*args, **kwargs):
+            with lane_queue._queue_op() as queue_connection:
+                queue_connection.execute("DELETE FROM lane_queue")
+            return original_case(*args, **kwargs)
+        return run_queue_manager_isolated_case
 
-    with tempfile.TemporaryDirectory() as queue_scheduler_test_directory, MonkeyPatch.context() as scheduler_patches:
-        test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_idempotent(
-            scheduler_patches, Path(queue_scheduler_test_directory))
-    print("queue scheduler emitted plist, idempotence, and update reload: PASS")
+    for queue_manager_case_name, queue_manager_case in list(globals().items()):
+        if queue_manager_case_name.startswith("test_") and callable(queue_manager_case):
+            globals()[queue_manager_case_name] = queue_manager_isolated_case(queue_manager_case)
+    raise SystemExit(run_pytest_style(globals()))

@@ -43,7 +43,7 @@ def subscription_invocation_result(cmd, capture_output=None, text=None, timeout=
 with patch.dict(os.environ):
     os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
     shutil.which = lambda name: "/usr/local/bin/claude"
-    se.subprocess.run = subscription_invocation_result
+    se.run_owned_lane_subprocess = subscription_invocation_result
     os.environ[KEY_ENV] = "sk-test-not-real"
 
     r = se.run_prompt("evidence table…", system="You are the advisor.")
@@ -67,9 +67,9 @@ with patch.dict(os.environ):
     record_script_check(fails, "unknown family → no --model (degrade to CLI default, never error)", "--model" not in seen["cmd"])
 
     # failure shapes → {error}, never raises
-    se.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="rate limited by plan")
+    se.run_owned_lane_subprocess = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="rate limited by plan")
     record_script_check(fails, "non-zero exit → error (caller falls back)", "rate limited" in se.run_prompt("x")["error"])
-    se.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="not json", stderr="")
+    se.run_owned_lane_subprocess = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="not json", stderr="")
     record_script_check(fails, "unparseable output → error", se.run_prompt("x")["error"] is not None)
     shutil.which = lambda name: None
     os.environ["SPENDGUARD_CLAUDE_BIN"] = "/nonexistent/claude"   # explicit pin that's missing = fail LOUD, no
@@ -88,7 +88,7 @@ with patch.dict(os.environ):
 
     # ── adapters.call routing: plan first, corpus row at $0 billed, API fallback on error ──
     os.environ["SPENDGUARD_ADVISOR_EXECUTOR"] = "claude-code"
-    se.subprocess.run = subscription_invocation_result
+    se.run_owned_lane_subprocess = subscription_invocation_result
     recorded = []
     calls.record_call = lambda provider, model, kind, cost, **k: recorded.append((provider, model, kind, cost))
     out = adapters.call("claude-opus-4-8", "prompt", max_tokens=400, system="sys")
@@ -100,7 +100,7 @@ with patch.dict(os.environ):
     # executor fails ("plan window exhausted") → the call must FALL THROUGH to the API path. Under the
     # suite's dead proxy the API attempt dies with ITS OWN error (connection/no-key) — either proves the
     # fall-through happened: the executor's error is never what the caller sees.
-    se.subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="plan window exhausted")
+    se.run_owned_lane_subprocess = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="plan window exhausted")
     out2 = adapters.call("claude-opus-4-8", "prompt", sig="test:subscription-exec")
     record_script_check(fails, "executor failure FALLS BACK to the API path (the API path's own error surfaces, tagged executor='api')",
        out2.get("error") and "plan window" not in out2["error"] and out2.get("executor") == "api")

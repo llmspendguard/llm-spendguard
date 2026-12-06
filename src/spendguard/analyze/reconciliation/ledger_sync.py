@@ -21,6 +21,10 @@ RECONCILE_GAP_MONEY_PRECISION = 6
 RECONCILE_GAP_REPORT_PRECISION = 2
 RECONCILE_GAP_MIN_PROJECT_USD = 0.01
 RECONCILE_GAP_MIN_DAY_USD = 0.005
+LEAK_CACHE_STALE_AFTER_SECONDS = config.LEAK_CACHE_STALE_AFTER_SECONDS
+LEAK_REFRESH_FAILURE_LOG_BASENAME = "leak-cache-refresh.log"
+LEAK_REFRESH_FAILURE_LOG_MAX_BYTES = 5 * 1024 * 1024
+LEAK_REFRESH_FAILURE_LOG_BACKUPS = 1
 
 
 def _warn_fetch(provider, e):
@@ -35,7 +39,11 @@ def _warn_fetch(provider, e):
         pass
 
 
-def _provider_batch_by_day(since):
+class LeakProviderFetchError(RuntimeError):
+    """A provider pull failed, so no complete leak verdict exists."""
+
+
+def _provider_batch_by_day(since, strict=False):
     from ..spend_reporting import spend_reporting_accessors
     from . import reconcile_anthropic as anth
     prov = {}
@@ -43,11 +51,16 @@ def _provider_batch_by_day(since):
         oai, pending = spend_reporting_accessors.resolve_openai_by_day(
             since=since)                                  # page-bound the pull to the window (was all-history)
     except Exception as e:
+        if strict:
+            raise LeakProviderFetchError(f"openai provider fetch failed: {e}") from e
         oai, pending = {}, 0
         _warn_fetch("openai", e)
     try:
-        an, _models = anth.cost_by_day(since=since)
+        an, _models = (anth.cost_by_day(since=since, strict_fetch=True) if strict
+                       else anth.cost_by_day(since=since))
     except Exception as e:
+        if strict:
+            raise LeakProviderFetchError(f"anthropic provider fetch failed: {e}") from e
         an = {}
         _warn_fetch("anthropic", e)
     for d, v in list(oai.items()) + list(an.items()):
@@ -56,7 +69,7 @@ def _provider_batch_by_day(since):
     return prov, pending
 
 
-def _compute(since=None):
+def _compute(since=None, strict_provider_fetch=False):
     """Local-vs-provider batch reconciliation WITHOUT printing. Answers TWO questions that must NOT be conflated:
       • LEAK = provider batch truth that is NOT in the ledger AT ALL (neither gate-recorded NOR already reconciled/
         backfilled). This is the alarm — genuinely ungoverned spend — so it is measured vs local INCLUDING the
@@ -69,7 +82,8 @@ def _compute(since=None):
     history and mislabel it as a leak. Provider batch before the batch cutoff is pre-ledger (expected)."""
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
-    prov, pending = _provider_batch_by_day(since)
+    prov, pending = (_provider_batch_by_day(since, strict=True) if strict_provider_fetch
+                     else _provider_batch_by_day(since))
     accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + backfill = what the ledger accounts for
     gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate signal)
     cutoff = budget.resolve_ledger_start("batch") or budget.resolve_ledger_start() or since
@@ -594,7 +608,7 @@ def _leak_cache_path():
 def cached_leak_line():
     """(line_or_None, age_seconds) from the LAST computed leak line, or None if never computed.
     Data efficiency: the provider pull behind leak_line() takes minutes; it already runs in the daily
-    report / reconcile / close, and each run persists its verdict here as a byproduct. Fast readers
+    report / close, and each successful run persists its verdict here as a byproduct. Fast readers
     (`spendguard doctor`) reuse that knowledge with its age instead of re-pulling 30 days of billing."""
     import json
     import time
@@ -694,7 +708,7 @@ def _render_leak_line(c):
     return f"ledger batch: ✓ {c['coverage']:.0f}% accounted, no material leak — {cap_s}{pre_s}."
 
 
-def leak_line(since=None):
+def leak_line(since=None, strict_provider_fetch=False):
     """One-line batch status for the report (or None if nothing to compare). Distinguishes:
       • a real LEAK — provider truth NOT in the ledger at all (alarm, ungoverned spend);
       • a capture-rate gap — gate didn't record it live, but reconcile backfilled it (accounted, just not captured
@@ -705,8 +719,10 @@ def leak_line(since=None):
     Every SUCCESSFUL computation (including a 'nothing to compare' None — that too is knowledge) persists to
     leak_line.json for cached_leak_line() readers; a failed compute is NOT cached (failure isn't knowledge)."""
     try:
-        c = _compute(since)
+        c = (_compute(since, strict_provider_fetch=True) if strict_provider_fetch else _compute(since))
     except Exception:
+        if strict_provider_fetch:
+            raise
         return None
     line = _render_leak_line(c)
     from ...ledger_writer import ledger_bulk_scope_matches
@@ -718,7 +734,8 @@ def leak_line(since=None):
         import time
         config.update_json(_leak_cache_path(), lambda _d: {"line": line, "ts": time.time()})
     except Exception:
-        pass
+        if strict_provider_fetch:
+            raise
     return line
 
 
@@ -947,3 +964,22 @@ def main(argv=None):
 from . import reconciliation_accessors
 reconciliation_accessors.set_LLMSource_resolver(LLMSource)
 reconciliation_accessors.set_RealtimeSource_resolver(RealtimeSource)
+
+
+def run_periodic_leak_cache_refresh():
+    """Record a bounded failure or refresh the cache from complete provider data."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+    try:
+        leak_line(strict_provider_fetch=True)
+    except Exception as error:
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(config.HOME / LEAK_REFRESH_FAILURE_LOG_BASENAME,
+                                      maxBytes=LEAK_REFRESH_FAILURE_LOG_MAX_BYTES,
+                                      backupCount=LEAK_REFRESH_FAILURE_LOG_BACKUPS)
+        try:
+            handler.emit(logging.LogRecord(__name__, logging.ERROR, __file__, 0,
+                                           f"leak cache refresh FAILED: {type(error).__name__}: {error}", (), None))
+        finally:
+            handler.close()
+        raise

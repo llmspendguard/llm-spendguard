@@ -91,4 +91,4 @@ def test_budget_accessors_leaf():
 
 
 if __name__ == "__main__":
-    main()
+    test_budget_accessors_leaf()

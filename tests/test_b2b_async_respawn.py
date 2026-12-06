@@ -91,8 +91,9 @@ def test_b2b_install_kind_ssot_agrees_in_process_and_cross_interpreter():
                 name=manifest.MANIFEST_DISTRIBUTION_NAME, version=B2B_INSTALLED_VERSION))
             (metadata_root / "direct_url.json").write_text(json.dumps(direct_url))
             environment = {"PYTHONPATH": str(root)}
+            # Disable site so editable .pth files cannot put ambient metadata ahead of the fixture.
             completed = subprocess.run(
-                [sys.executable, "-c", manifest.MANIFEST_INTERPRETER_PROBE,
+                [sys.executable, "-S", "-c", manifest.MANIFEST_INTERPRETER_PROBE,
                  manifest.MANIFEST_DISTRIBUTION_NAME, B2B_UNRESOLVED_IMPORT_PACKAGE],
                 capture_output=True, text=True, check=True, env=environment,
             )
@@ -139,8 +140,9 @@ def test_b2b_source_egg_metadata_keeps_install_kind():
             (metadata_root / B2B_EGG_METADATA_FILENAME).write_text(B2B_METADATA.format(
                 name=manifest.MANIFEST_DISTRIBUTION_NAME, version=B2B_INSTALLED_VERSION))
             environment = {"PYTHONPATH": str(source_root)}
+            # Disable site so editable .pth files cannot put ambient metadata ahead of the fixture.
             completed = subprocess.run(
-                [sys.executable, "-c", manifest.MANIFEST_INTERPRETER_PROBE,
+                [sys.executable, "-S", "-c", manifest.MANIFEST_INTERPRETER_PROBE,
                  manifest.MANIFEST_DISTRIBUTION_NAME, B2B_FIXTURE_IMPORT_PACKAGE],
                 capture_output=True, text=True, check=True, env=environment,
             )
@@ -155,7 +157,7 @@ def test_b2b_source_egg_metadata_keeps_install_kind():
             expected_kind = manifest.MANIFEST_EDITABLE_KIND if is_checkout else manifest.MANIFEST_WHEEL_KIND
             assert in_process["install_kind"] == expected_kind, (source_directory, in_process)
             if is_checkout:
-                assert in_process["editable_origin"] == str(project)
+                assert in_process["editable_origin"] == str(project.resolve())
 
 
 def test_b2b_complete_supervised_daemon_inventory_has_respawn_safe_points():

@@ -12,6 +12,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import config, fleet, release
+from spendguard.manage.token_operations import owner_liveness
 
 
 class _FakeNoSuchProcess(Exception):
@@ -44,21 +45,21 @@ NONFINITE_FLEET_CREATE_TIMES = ("nan", "inf", "-inf")
 def assert_fleet_nonfinite_birth_proofs_are_unverifiable():
     for recorded_birth in NONFINITE_FLEET_CREATE_TIMES:
         with patch.object(fleet.psutil, "Process", return_value=_FakeProcess(RECORDED_CREATE_TIME)):
-            assert fleet._classify_fleet_pid_identity(VERIFIED_STALE_PID, recorded_birth) == fleet._FLEET_PID_UNVERIFIABLE
+            assert fleet._classify_fleet_pid_identity(VERIFIED_STALE_PID, recorded_birth, fleet.psutil.__version__) == fleet._FLEET_PID_UNVERIFIABLE
     for observed_birth in NONFINITE_FLEET_CREATE_TIMES:
         with patch.object(fleet.psutil, "Process", return_value=_FakeProcess(float(observed_birth))):
-            assert fleet._classify_fleet_pid_identity(VERIFIED_STALE_PID, RECORDED_CREATE_TIME) == fleet._FLEET_PID_UNVERIFIABLE
+            assert fleet._classify_fleet_pid_identity(VERIFIED_STALE_PID, RECORDED_CREATE_TIME, fleet.psutil.__version__) == fleet._FLEET_PID_UNVERIFIABLE
 
 
 def test_fleet_nonfinite_birth_proofs_and_guard_mutation():
     assert_fleet_nonfinite_birth_proofs_are_unverifiable()
-    original = fleet._classify_fleet_pid_identity
+    original = owner_liveness.classify_recorded_owner_liveness
     source = inspect.getsource(original)
-    guard = "        if not math.isfinite(recorded) or not math.isfinite(observed):\n            return _FLEET_PID_UNVERIFIABLE\n"
+    guard = "        if not math.isfinite(recorded) or not math.isfinite(observed):\n            return OWNER_LIVENESS_UNKNOWN\n"
     assert guard in source
-    namespace = dict(vars(fleet))
+    namespace = dict(vars(owner_liveness))
     exec(compile(source.replace(guard, ""), inspect.getfile(original), "exec"), namespace)
-    with patch.object(fleet, original.__name__, namespace[original.__name__]):
+    with patch.object(owner_liveness, original.__name__, namespace[original.__name__]):
         try:
             assert_fleet_nonfinite_birth_proofs_are_unverifiable()
         except AssertionError:
@@ -69,9 +70,9 @@ def test_fleet_nonfinite_birth_proofs_and_guard_mutation():
 def _insert_consumer(pid, create_time, label):
     with sqlite3.connect(str(config.HOME / "fleet.db")) as connection:
         connection.execute(
-            "INSERT INTO consumers(pid,served_sha,cmdline,pid_create_time,supervision_mode,supervision_ref) "
-            "VALUES(?,?,?,?,?,?)",
-            (pid, STALE_SHA, "fixture consumer", create_time, fleet.SUPERVISION_LAUNCHD, label),
+            "INSERT INTO consumers(pid,served_sha,cmdline,pid_create_time,pid_psutil_version,supervision_mode,supervision_ref) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (pid, STALE_SHA, "fixture consumer", create_time, fleet.psutil.__version__, fleet.SUPERVISION_LAUNCHD, label),
         )
 
 
@@ -105,7 +106,7 @@ def test_fleet_pid_identity_controls_reporting_pruning_and_kickstarts():
     fake_psutil = type(
         "_FakePsutil",
         (),
-        {"NoSuchProcess": _FakeNoSuchProcess, "Process": staticmethod(fake_process)},
+        {"NoSuchProcess": _FakeNoSuchProcess, "Process": staticmethod(fake_process), "__version__": real_psutil.__version__},
     )
     fleet.psutil = fake_psutil
     fleet.kickstart_declared_launchd_consumer = fake_kickstart
@@ -113,7 +114,7 @@ def test_fleet_pid_identity_controls_reporting_pruning_and_kickstarts():
     fleet.launchd_consumer_label_loaded = lambda _label: False
     release.green_pointer = lambda: {"sha": GREEN_SHA, "short": GREEN_SHA}
     try:
-        consumers = fleet.running_consumers()
+        consumers = fleet.running_consumers(prune=True)
         by_pid = {consumer["pid"]: consumer for consumer in consumers}
         assert VANISHED_PID not in by_pid
         assert RECYCLED_PID not in by_pid

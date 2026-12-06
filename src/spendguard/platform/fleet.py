@@ -21,7 +21,6 @@ import atexit
 import os
 import hashlib
 import json
-import math
 import pathlib
 import plistlib
 import sqlite3
@@ -32,7 +31,9 @@ import threading
 from contextlib import closing
 
 from .. import config
+from ..config import QUEUE_MANAGE_LAUNCHD_INTERVAL_S
 from spendguard.platform import platform_accessors
+from . import host_scheduler_boundary as host_scheduler
 
 _registered_pid = None                               # successful once-per-process register() guard, fork-safe by PID
 _consumer_deregister_hook_pid = None
@@ -45,13 +46,20 @@ ORPHAN_REAP_LAUNCHD_INTERVAL_S = 900
 ORPHAN_REAP_LOG_BASENAME = "codex-orphan-reap.log"
 ORPHAN_REAP_BOUNDED_LOG_FLAG = "--bounded-log"
 QUEUE_MANAGE_LAUNCHD_LABEL = "com.spendguard.queue-manage"
-QUEUE_MANAGE_LAUNCHD_INTERVAL_S = 300
 QUEUE_MANAGE_LOG_BASENAME = "queue-manage.log"
 QUEUE_MANAGE_BOUNDED_LOG_FLAG = "--bounded-log"
 LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL = "com.spendguard.lane-leak-tripwire"
 LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S = 60 * 60
 LANE_LEAK_TRIPWIRE_LOG_BASENAME = "lane-leak-tripwire.log"
 LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG = "--bounded-log"
+LEAK_CACHE_REFRESH_LAUNCHD_LABEL = "com.spendguard.leak-cache-refresh"
+LEAK_CACHE_REFRESH_LOG_BASENAME = "leak-cache-refresh.log"
+# Two opportunities per stale window, leaving time to recover from one failed pull.
+LEAK_CACHE_REFRESH_INTERVAL_S = config.LEAK_CACHE_STALE_AFTER_SECONDS // 2
+LEAK_CACHE_REFRESH_COMMAND = (
+    "from spendguard.analyze.reconciliation.ledger_sync import run_periodic_leak_cache_refresh; "
+    "run_periodic_leak_cache_refresh()"
+)
 FLEET_SECONDS_PER_HOUR = 60 * 60
 FLEET_LOG_MAX_BYTES = 5 * 1024 * 1024
 FLEET_LOG_KEEP = 1
@@ -67,8 +75,16 @@ FLEET_TEST_ISOLATION_ENV = "SPENDGUARD_TEST_ISOLATED"
 FLEET_WHICH_NO_INSTALLATIONS_EXIT_CODE = 1
 FLEET_PIPX_INVENTORY_SOURCE = "pipx"
 FLEET_PIPX_INVENTORY_COMMAND = ("pipx", "list", "--json")
+FLEET_SNAPSHOT_ATTEMPTS = 3
+FLEET_SNAPSHOT_CHANGED = "consumer registry changed during read-only snapshot"
 _INTERPRETER_REGISTRATION_TABLE = "registered_interpreters"
 CONSUMER_TABLE_NAME = "consumers"
+FLEET_RETIREMENT_TABLE = "fleet_retirement_audit"
+# Retire immediately when the recorded process identity or installation is proven absent;
+# retain the complete evidence indefinitely in the audit table.
+FLEET_RETIRED_GONE_REASON = "process identity gone"
+FLEET_RETIRED_INTERPRETER_REASON = "interpreter or environment missing"
+FLEET_CONSUMER_PSUTIL_VERSION_INDEX = 9
 CONSUMER_ROLE_COLUMN = "role"
 CONSUMER_GATE_ENFORCING_COLUMN = "gate_enforcing"
 CONSUMER_ROLE_UNSPECIFIED = "unspecified"
@@ -78,6 +94,7 @@ from .platform_accessors import (
     FLEET_RESTARTS_ENABLED_DEFAULT,
     FLEET_RESTARTS_ENABLED_ENV,
     SUPERVISION_LAUNCHD,
+    resolve_consumer_registered_here as consumer_registered_here,  # noqa: F401 (home re-export)
 )
 CONSUMER_SUPERVISION_MODE_COLUMN = "supervision_mode"
 CONSUMER_SUPERVISION_REF_COLUMN = "supervision_ref"
@@ -118,7 +135,11 @@ def periodic_launchd_job_registry():
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
     lane_leak_log_path = config.HOME / LANE_LEAK_TRIPWIRE_LOG_BASENAME
-    return ({"Label": ORPHAN_REAP_LAUNCHD_LABEL,
+    return ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
+             "ProgramArguments": [sys.executable, "-c", LEAK_CACHE_REFRESH_COMMAND],
+             "RunAtLoad": True, "StartInterval": LEAK_CACHE_REFRESH_INTERVAL_S,
+             "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
+            {"Label": ORPHAN_REAP_LAUNCHD_LABEL,
              "ProgramArguments": [str(spendguard_binary), *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS,
                                   ORPHAN_REAP_BOUNDED_LOG_FLAG, str(orphan_log_path)],
              "RunAtLoad": True, "StartInterval": ORPHAN_REAP_LAUNCHD_INTERVAL_S,
@@ -160,27 +181,31 @@ def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BY
         stream.write(encoded)
 
 
-def install_periodic_launchd_fleet_jobs():
+def install_periodic_launchd_fleet_jobs(*, authority=None):
     """Idempotently install and kickstart every registered periodic fleet job on macOS."""
     if sys.platform != "darwin" or os.environ.get(FLEET_TEST_ISOLATION_ENV):
         return []
-    launchd_directory = pathlib.Path.home().joinpath(*FLEET_LAUNCHD_DIRECTORY_PARTS)
-    launchd_directory.mkdir(parents=True, exist_ok=True)
+    host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
     config.HOME.mkdir(parents=True, exist_ok=True)
     domain = "gui/%d" % os.getuid()
     installed = []
     for document in periodic_launchd_job_registry():
-        path = launchd_directory / (document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
+        path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
         encoded = plistlib.dumps(document)
         try:
             current = path.read_bytes()
         except FileNotFoundError:
             current = None
         if current != encoded:
-            path.write_bytes(encoded)
+            host_scheduler.write_host_scheduler_bytes(path, encoded, authority, interpreter=sys.executable)
+            if host_scheduler.host_scheduler_redirect() is not None:
+                installed.append({"label": document["Label"], "path": str(path),
+                                  "bootstrap_rc": None, "kickstart_rc": None,
+                                  "error": "scheduler execution refused: redirect is active"})
+                continue
             if current is not None:
                 # launchd retains the loaded definition after a plist changes; bootstrap alone cannot update it.
-                subprocess.run(["launchctl", "bootout", "%s/%s" % (domain, document["Label"])],
+                host_scheduler.run_host_scheduler_command("launchctl", "bootout", "%s/%s" % (domain, document["Label"]),
                                capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         clean_report = None
         if document["Label"] == QUEUE_MANAGE_LAUNCHD_LABEL and current is None:
@@ -190,9 +215,9 @@ def install_periodic_launchd_fleet_jobs():
                 installed.append({"label": document["Label"], "path": str(path),
                                   "clean_only": clean_report, "install_skipped": True})
                 continue
-        bootstrap = subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True,
+        bootstrap = host_scheduler.run_host_scheduler_command("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True,
                                    timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
-        kickstart = subprocess.run(["launchctl", "kickstart", "%s/%s" % (domain, document["Label"])],
+        kickstart = host_scheduler.run_host_scheduler_command("launchctl", "kickstart", "%s/%s" % (domain, document["Label"]),
                                    capture_output=True, text=True, timeout=FLEET_LAUNCHD_OPERATION_TIMEOUT_S)
         installed.append({"label": document["Label"], "path": str(path),
                           "bootstrap_rc": bootstrap.returncode, "kickstart_rc": kickstart.returncode,
@@ -219,26 +244,28 @@ def _fleet_db(read_only=False):
         # files. Reconstruct its complete committed snapshot in temporary storage
         # instead; preserve WAL and reject any source change during the copy.
         source_paths = (pathlib.Path(p), pathlib.Path(p + "-wal"))
-        source_snapshot = {path: sqlite_snapshot_source_evidence(path)
-                           for path in source_paths}
-        with tempfile.TemporaryDirectory() as registry_snapshot_directory:
-            snapshot_path = pathlib.Path(registry_snapshot_directory) / pathlib.Path(p).name
-            for source_path, evidence in source_snapshot.items():
-                if evidence is not None:
-                    (snapshot_path.parent / source_path.name).write_bytes(evidence[1])
-            if any(sqlite_snapshot_source_evidence(path) != evidence
-                   for path, evidence in source_snapshot.items()):
-                raise RuntimeError("consumer registry changed during read-only snapshot")
-            with closing(sqlite3.connect(str(snapshot_path))) as snapshot_connection:
-                snapshot_connection.execute("PRAGMA query_only=ON")
-                snapshot_connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
-                snapshot_memory = sqlite3.connect(":memory:")
-                try:
-                    snapshot_connection.backup(snapshot_memory)
-                except Exception:
-                    snapshot_memory.close()
-                    raise
-            return snapshot_memory
+        for snapshot_attempt in range(FLEET_SNAPSHOT_ATTEMPTS):
+            source_snapshot = {path: sqlite_snapshot_source_evidence(path)
+                               for path in source_paths}
+            with tempfile.TemporaryDirectory() as registry_snapshot_directory:
+                snapshot_path = pathlib.Path(registry_snapshot_directory) / pathlib.Path(p).name
+                for source_path, evidence in source_snapshot.items():
+                    if evidence is not None:
+                        (snapshot_path.parent / source_path.name).write_bytes(evidence[1])
+                if any(sqlite_snapshot_source_evidence(path) != evidence
+                       for path, evidence in source_snapshot.items()):
+                    continue
+                with closing(sqlite3.connect(str(snapshot_path))) as snapshot_connection:
+                    snapshot_connection.execute("PRAGMA query_only=ON")
+                    snapshot_connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+                    snapshot_memory = sqlite3.connect(":memory:")
+                    try:
+                        snapshot_connection.backup(snapshot_memory)
+                    except Exception:
+                        snapshot_memory.close()
+                        raise
+                return snapshot_memory
+        raise RuntimeError(FLEET_SNAPSHOT_CHANGED)
     if read_only:
         p = ":memory:"
     else:
@@ -251,15 +278,23 @@ def _fleet_db(read_only=False):
     c.execute(f"""CREATE TABLE IF NOT EXISTS consumers(
         pid INTEGER PRIMARY KEY, version TEXT, served_sha TEXT, served_short TEXT, dirty INTEGER,
         cmdline TEXT, launchd_label TEXT, registered_ts TEXT, venv_root TEXT, python_executable TEXT,
-        pid_create_time TEXT, {CONSUMER_ROLE_COLUMN} TEXT,
+        pid_create_time TEXT, pid_psutil_version TEXT, {CONSUMER_ROLE_COLUMN} TEXT,
         {CONSUMER_SUPERVISION_MODE_COLUMN} TEXT, {CONSUMER_SUPERVISION_REF_COLUMN} TEXT)""")
     c.execute(f"""CREATE TABLE IF NOT EXISTS {_INTERPRETER_REGISTRATION_TABLE}(
         python_executable TEXT PRIMARY KEY, venv_root TEXT NOT NULL, code_version TEXT,
-        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)""")
+        metadata_version TEXT, catalog_verified TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, venv_device INTEGER, venv_fsid TEXT)""")
+    c.execute(f"""CREATE TABLE IF NOT EXISTS {FLEET_RETIREMENT_TABLE}(
+        retired_ts TEXT NOT NULL, inventory TEXT NOT NULL, identity TEXT NOT NULL,
+        reason TEXT NOT NULL, evidence TEXT NOT NULL)""")
+    interpreter_columns = {row[1] for row in c.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
+    if "venv_device" not in interpreter_columns:
+        c.execute(f"ALTER TABLE {_INTERPRETER_REGISTRATION_TABLE} ADD COLUMN venv_device INTEGER")
+    if "venv_fsid" not in interpreter_columns:
+        c.execute(f"ALTER TABLE {_INTERPRETER_REGISTRATION_TABLE} ADD COLUMN venv_fsid TEXT")
     # Existing registries predate install-refresh metadata. Keep migration additive so every consumer can continue
     # registering while a newer spendguard gradually rolls through the fleet.
     columns = {row[1] for row in c.execute("PRAGMA table_info(consumers)").fetchall()}
-    for name in ("venv_root", "python_executable", "pid_create_time", "registered_ts"):
+    for name in ("venv_root", "python_executable", "pid_create_time", "pid_psutil_version", "registered_ts"):
         if name not in columns:
             c.execute("ALTER TABLE consumers ADD COLUMN %s TEXT" % name)
     if CONSUMER_ROLE_COLUMN not in columns:
@@ -286,7 +321,7 @@ def register_enforcing_interpreter():
     try:
         import importlib.metadata
         from .. import _version, pricing
-        python_executable = str(pathlib.Path(sys.executable).resolve())
+        python_executable = str(pathlib.Path(sys.executable).absolute())
         now = _fleet_iso()
         try:
             metadata_version = importlib.metadata.version("llm-spendguard")
@@ -296,13 +331,13 @@ def register_enforcing_interpreter():
             with connection:
                 connection.execute(
                     f"INSERT INTO {_INTERPRETER_REGISTRATION_TABLE}"
-                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen) "
-                    "VALUES(?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
+                    "(python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,venv_device,venv_fsid) "
+                    "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(python_executable) DO UPDATE SET "
                     "venv_root=excluded.venv_root,code_version=excluded.code_version,"
                     "metadata_version=excluded.metadata_version,catalog_verified=excluded.catalog_verified,"
-                    "last_seen=excluded.last_seen",
+                    "last_seen=excluded.last_seen,venv_device=excluded.venv_device,venv_fsid=excluded.venv_fsid",
                     (python_executable, str(pathlib.Path(sys.prefix).resolve()), _version.__version__,
-                     metadata_version, pricing.PRICING_VERIFIED, now, now))
+                     metadata_version, pricing.PRICING_VERIFIED, now, now, pathlib.Path(sys.prefix).stat().st_dev, str(os.statvfs(sys.prefix).f_fsid)))
         _registration_failure = None
         return True
     except Exception as exc:
@@ -324,11 +359,46 @@ def record_enforcing_interpreter_registration_failure(exception=None, captured_s
 
 def enforcing_interpreter_registration_status():
     """Doctor-facing invariant status; a failed mandatory registration is never silently forgotten."""
-    return {"registered": _registration_failure is None, "error": _registration_failure,
-            "python_executable": str(pathlib.Path(sys.executable).resolve())}
+    executable = str(pathlib.Path(sys.executable).resolve())
+    try:
+        with closing(_fleet_db(read_only=True)) as connection:
+            present = connection.execute(
+                f"SELECT 1 FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root=?",
+                (executable, str(pathlib.Path(sys.executable).absolute()), str(pathlib.Path(sys.prefix).resolve()))).fetchone() is not None
+        return {"registered": present and not _registration_failure, "error": _registration_failure, "python_executable": executable}
+    except Exception as exc:
+        return {"registered": False, "error": "; ".join(filter(None, (_registration_failure, str(exc)))),
+                "python_executable": executable}
 
 
-def registered_interpreters(repo_root=None):
+
+def _fleet_interpreter_path_is_missing(entry):
+    """Retire only a missing environment on its recorded, still-mounted device."""
+    root = pathlib.Path(entry["venv_root"])
+    try:
+        root.lstat()
+    except FileNotFoundError:
+        ancestor = root.parent
+        while True:
+            try:
+                device = ancestor.stat().st_dev
+                fsid = str(os.statvfs(ancestor).f_fsid)
+                break
+            except FileNotFoundError:
+                if ancestor == ancestor.parent:
+                    return False
+                ancestor = ancestor.parent
+            except OSError:
+                return False
+        recorded_device = entry.get("venv_device")
+        return (recorded_device is not None and device == recorded_device
+                and entry.get("venv_fsid") is not None and fsid == entry["venv_fsid"])
+    except OSError:
+        return False
+    return False
+
+
+def registered_interpreters(repo_root=None, retire=False):
     """Persistent deployment inventory, optionally scoped by recorded venv path containment.
 
     Registrations store the venv root, not an owning repository. An external/shared venv's
@@ -336,12 +406,40 @@ def registered_interpreters(repo_root=None):
     With no scope, preserve the complete inventory independent of live process lifetime.
     """
     with closing(_fleet_db(read_only=True)) as connection:
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({_INTERPRETER_REGISTRATION_TABLE})")}
+        device_column = "venv_device" if "venv_device" in columns else "NULL"
+        fsid_column = "venv_fsid" if "venv_fsid" in columns else "NULL"
         rows = connection.execute(
-            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen "
+            f"SELECT python_executable,venv_root,code_version,metadata_version,catalog_verified,first_seen,last_seen,{device_column},{fsid_column} "
             f"FROM {_INTERPRETER_REGISTRATION_TABLE} ORDER BY python_executable").fetchall()
     keys = ("python_executable", "venv_root", "code_version", "metadata_version", "catalog_verified",
-            "first_seen", "last_seen")
+            "first_seen", "last_seen", "venv_device", "venv_fsid")
     inventory = [dict(zip(keys, row)) for row in rows]
+    active, missing = [], []
+    for entry in inventory:
+        if _fleet_interpreter_path_is_missing(entry):
+            missing.append(entry)
+        else:
+            active.append(entry)
+    if missing and retire:
+        with closing(_fleet_db()) as connection:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                for entry in missing:
+                    current = connection.execute(
+                        f"SELECT {','.join(keys)} FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=? AND venv_root=?",
+                        (entry["python_executable"], entry["venv_root"])).fetchone()
+                    if current is None:
+                        continue
+                    current_entry = dict(zip(keys, current))
+                    if current_entry != entry or not _fleet_interpreter_path_is_missing(current_entry):
+                        active.append(current_entry)
+                        continue
+                    _audit_fleet_retirement(connection, _INTERPRETER_REGISTRATION_TABLE,
+                                            entry["python_executable"], FLEET_RETIRED_INTERPRETER_REASON, current_entry)
+                    connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=? AND venv_root=?",
+                                       (entry["python_executable"], entry["venv_root"]))
+    inventory = active if retire else inventory
     if repo_root is None:
         return inventory
     resolved_repo_root = pathlib.Path(repo_root).expanduser().resolve()
@@ -350,14 +448,23 @@ def registered_interpreters(repo_root=None):
             and pathlib.Path(interpreter["venv_root"]).expanduser().resolve().is_relative_to(resolved_repo_root)]
 
 
+def fleet_interpreter_environment_root(executable):
+    """Infer the environment root from conventional bin paths or standalone executables."""
+    parent = pathlib.Path(executable).absolute().parent
+    return str((parent.parent if parent.name in ("bin", "Scripts") else parent).resolve())
+
+
 def deregister_interpreter(python_executable):
     """Forget one explicitly retired deployment without changing that interpreter's gate installation."""
-    resolved_executable = str(pathlib.Path(python_executable).resolve())
+    requested_path = pathlib.Path(python_executable).absolute()
+    resolved_executable = str(requested_path.resolve())
+    requested_root = fleet_interpreter_environment_root(requested_path)
     with closing(_fleet_db()) as connection:
         with connection:
             cursor = connection.execute(
-                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=?",
-                (resolved_executable,))
+                f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable IN (?,?) AND venv_root IN (?,?)",
+                (str(requested_path), resolved_executable, requested_root,
+                 str(requested_path.parent.parent if requested_path.parent.name in ("bin", "Scripts") else requested_path.parent)))
             remaining = connection.execute(
                 f"SELECT COUNT(*) FROM {_INTERPRETER_REGISTRATION_TABLE}").fetchone()[0]
     return {"removed": cursor.rowcount > 0, "python_executable": resolved_executable, "remaining": remaining}
@@ -379,38 +486,18 @@ def _cmdline(pid=None):
         return ""
 
 
-def _classify_fleet_pid_identity(pid, recorded_create_time):
-    """Classify a registered (pid, create_time) without ever treating uncertainty as death."""
+def _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version=None):
+    """Classify a registered identity without treating uncertainty as death."""
+    from spendguard.manage.token_operations.owner_liveness import (
+        OWNER_LIVENESS_ALIVE, OWNER_LIVENESS_DEAD, classify_recorded_owner_liveness,
+    )
     try:
-        psutil = globals()["psutil"]
+        process_provider = globals()["psutil"]
     except KeyError:
-        try:
-            import psutil
-        except ImportError:
-            return _FLEET_PID_UNVERIFIABLE
-    from ..warm_stdio_daemon import WARM_OWNER_BOOT_EPSILON_S
-
-    try:
-        process = psutil.Process(pid)
-    except psutil.NoSuchProcess:
-        return _FLEET_PID_GONE
-    except Exception:
-        return _FLEET_PID_UNVERIFIABLE
-    if recorded_create_time is None:
-        return _FLEET_PID_UNVERIFIABLE
-    try:
-        recorded = float(recorded_create_time)
-    except (TypeError, ValueError):
-        return _FLEET_PID_UNVERIFIABLE
-    try:
-        observed = float(process.create_time())
-        if not math.isfinite(recorded) or not math.isfinite(observed):
-            return _FLEET_PID_UNVERIFIABLE
-        if abs(observed - recorded) >= WARM_OWNER_BOOT_EPSILON_S:
-            return _FLEET_PID_GONE
-    except Exception:
-        return _FLEET_PID_UNVERIFIABLE
-    return _FLEET_PID_VERIFIED_LIVE
+        import psutil as process_provider
+    verdict = classify_recorded_owner_liveness(pid, recorded_create_time, recorded_psutil_version, process_provider)
+    return {OWNER_LIVENESS_ALIVE: _FLEET_PID_VERIFIED_LIVE,
+            OWNER_LIVENESS_DEAD: _FLEET_PID_GONE}.get(verdict, _FLEET_PID_UNVERIFIABLE)
 
 
 def _resolve_current_process_supervision(supervision_mode, supervision_ref):
@@ -478,6 +565,12 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
     __version__, so staleness is read off the real loaded code, not a start-time guess. Supervision is caller-declared;
     no command-line or process inspection is used to infer it. ``label`` remains a legacy storage alias only."""
     global _consumer_deregister_hook_pid, _registered_pid
+    if supervision_mode not in (None, SUPERVISION_LAUNCHD):
+        return
+    try:
+        served_identity = (platform_accessors.resolve_served_sha() or {}) if _registered_pid != os.getpid() else {}
+    except Exception:
+        return
     _consumer_registration_lock.acquire()
     try:
         current_pid = os.getpid()
@@ -499,7 +592,7 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
                 consumer_gate_enforcing = not gate.resolve__disabled() and gate.resolve__enforcement_armed()
             except Exception:
                 consumer_gate_enforcing = False
-            s = platform_accessors.resolve_served_sha() or {}
+            s = served_identity
             now = _fleet_iso()
             try:
                 try:
@@ -508,20 +601,22 @@ def register_consumer(label=None, role=None, supervision_mode=None, supervision_
                     import psutil
 
                 pid_create_time = repr(psutil.Process(current_pid).create_time())
+                pid_psutil_version = psutil.__version__
             except Exception:
                 pid_create_time = None
+                pid_psutil_version = None
             with closing(_fleet_db()) as c:
                 with c:
                     c.execute("INSERT OR REPLACE INTO consumers "
                               "(pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts,"
-                              f"venv_root,python_executable,pid_create_time,{CONSUMER_ROLE_COLUMN},"
+                              f"venv_root,python_executable,pid_create_time,pid_psutil_version,{CONSUMER_ROLE_COLUMN},"
                               f"{CONSUMER_SUPERVISION_MODE_COLUMN},{CONSUMER_SUPERVISION_REF_COLUMN},"
                               f"{CONSUMER_GATE_ENFORCING_COLUMN}) "
-                              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (current_pid, getattr(_version, "__version__", None), s.get("sha"), s.get("short"),
                                1 if s.get("dirty") else 0, _cmdline(), discovered_launchd_label or label, now,
                                sys.prefix, sys.executable,
-                               pid_create_time, resolved_role, supervision_mode, supervision_ref,
+                               pid_create_time, pid_psutil_version, resolved_role, supervision_mode, supervision_ref,
                                int(consumer_gate_enforcing)))
             if _consumer_deregister_hook_pid != current_pid:
                 atexit.register(_deregister_consumer_at_exit, current_pid, pid_create_time)
@@ -562,10 +657,27 @@ def _fleet_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def running_consumers(prune=True):
+def _audit_fleet_retirement(connection, inventory, identity, reason, evidence):
+    """Record full evidence in the same transaction that retires an identity."""
+    connection.execute(f"INSERT INTO {FLEET_RETIREMENT_TABLE} VALUES(?,?,?,?,?)",
+                       (_fleet_iso(), inventory, str(identity), reason, json.dumps(evidence)))
+
+
+def fleet_retired_identity_count(inventory):
+    """Count durable retirements, including zero for registries predating the audit schema."""
+    with closing(_fleet_db(read_only=True)) as connection:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE type=? AND name=?",
+                                    (SQLITE_TABLE_OBJECT_TYPE, FLEET_RETIREMENT_TABLE)).fetchone()
+        if not exists:
+            return 0
+        return connection.execute(f"SELECT COUNT(*) FROM {FLEET_RETIREMENT_TABLE} WHERE inventory=?",
+                                  (inventory,)).fetchone()[0]
+
+
+def running_consumers(prune=False, include_gone=False):
     """The live fleet: one dict per registered process that is still alive, each with `stale` (its served_sha differs
     from the current green pointer — it is running code older/other than what deploy promoted). Dead pids are pruned
-    from the registry (default). `stale` is None when it cannot be told (no green pointer, or a consumer with no
+    from the registry only when explicitly requested. `stale` is None when it cannot be told (no green pointer, or a consumer with no
     served_sha — a pinned, non-git install — in which case `version` is the only signal). $0, never raises."""
     g = platform_accessors.resolve_green_pointer() or {}
     green_sha = g.get("sha")
@@ -576,24 +688,22 @@ def running_consumers(prune=True):
             consumer_columns = {column[1] for column in c.execute("PRAGMA table_info(consumers)")}
             enforcement_expression = (CONSUMER_GATE_ENFORCING_COLUMN
                                       if CONSUMER_GATE_ENFORCING_COLUMN in consumer_columns else "NULL")
+            version_expression = "pid_psutil_version" if "pid_psutil_version" in consumer_columns else "NULL"
             rows = c.execute(
                 "SELECT pid,version,served_sha,served_short,dirty,cmdline,launchd_label,registered_ts,"
-                f"pid_create_time,{CONSUMER_ROLE_COLUMN},{CONSUMER_SUPERVISION_MODE_COLUMN},"
+                f"pid_create_time,{version_expression},{CONSUMER_ROLE_COLUMN},{CONSUMER_SUPERVISION_MODE_COLUMN},"
                 f"{CONSUMER_SUPERVISION_REF_COLUMN},python_executable,{enforcement_expression} FROM consumers"
             ).fetchall()
             for inventory_row in rows:
                 inventory_surface = f"consumer row:{inventory_row!r}"
-                (pid, ver, sha, short, dirty, cmd, label, reg, recorded_create_time, role,
+                (pid, ver, sha, short, dirty, cmd, label, reg, recorded_create_time, recorded_psutil_version, role,
                  supervision_mode, supervision_ref, python_executable, recorded_enforcement) = inventory_row
                 inventory_surface = f"consumer pid:{pid}"
-                identity_state = _classify_fleet_pid_identity(pid, recorded_create_time)
+                identity_state = _classify_fleet_pid_identity(pid, recorded_create_time, recorded_psutil_version)
                 if identity_state == _FLEET_PID_GONE:
-                    label_loaded = (launchd_consumer_label_loaded(supervision_ref)
-                                    if supervision_mode == SUPERVISION_LAUNCHD else False)
-                    if label_loaded is False:
-                        gone.append((pid, recorded_create_time))
-                        if prune:
-                            continue
+                    gone.append((pid, recorded_create_time, inventory_row))
+                    if not include_gone:
+                        continue
                 identity_verified = identity_state == _FLEET_PID_VERIFIED_LIVE
                 if not identity_verified or not green_sha or not sha:
                     stale = None                      # cannot establish from a sha compare (no pointer / pinned install)
@@ -604,7 +714,7 @@ def running_consumers(prune=True):
                     "supervised" if declared_supervised else "unsupervised")
                 out.append({"pid": pid, "version": ver, "served_sha": sha, "served_short": short,
                             "dirty": bool(dirty), "cmdline": cmd, "launchd_label": label, "registered_ts": reg,
-                            "pid_create_time": recorded_create_time, "identity_verified": identity_verified,
+                            "pid_create_time": recorded_create_time, "pid_psutil_version": recorded_psutil_version, "identity_verified": identity_verified,
                             "liveness": identity_state,
                             "role": role or CONSUMER_ROLE_DAEMON, "stale": stale,
                             "supervision_mode": supervision_mode, "supervision_ref": supervision_ref,
@@ -612,13 +722,22 @@ def running_consumers(prune=True):
                             "python_executable": python_executable,
                             "gate_enforcing": (None if recorded_enforcement is None else recorded_enforcement == 1)})
             if prune and gone:
-                c.executemany("DELETE FROM consumers WHERE pid=? AND pid_create_time IS ?", gone)
-                c.commit()
+                with c:
+                    c.execute("BEGIN IMMEDIATE")
+                    for pid, create_time, evidence in gone:
+                        current = c.execute("SELECT pid_create_time,pid_psutil_version FROM consumers WHERE pid=?",
+                                            (pid,)).fetchone()
+                        if (current is None or current != (create_time, evidence[FLEET_CONSUMER_PSUTIL_VERSION_INDEX]) or
+                                _classify_fleet_pid_identity(pid, *current) != _FLEET_PID_GONE):
+                            continue
+                        _audit_fleet_retirement(c, CONSUMER_TABLE_NAME, pid, FLEET_RETIRED_GONE_REASON, evidence)
+                        c.execute("DELETE FROM consumers WHERE pid=? AND pid_create_time IS ?", (pid, create_time))
     except Exception as exc:
-        if not prune:
-            inventory_error = RuntimeError(f"{inventory_surface} enumeration failed: {exc}")
-            inventory_error.surface = inventory_surface
-            raise inventory_error from exc
+        out.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
+                    "stale": None, "classification": "UNREVIEWED", "role": CONSUMER_ROLE_DAEMON,
+                    "python_executable": None, "supervision_mode": None, "supervision_ref": None,
+                    "inventory_surface": inventory_surface,
+                    "error": f"{inventory_surface} enumeration failed: {exc}"})
     return out
 
 
@@ -656,6 +775,12 @@ def launchd_consumer_label_loaded(label):
     return result.returncode == 0
 
 
+def fleet_restart_inventory_failures(inventory):
+    """Name every inventory gap that prohibits restarting any consumer."""
+    return [{"why": row.get("error"), "inventory_surface": row.get("inventory_surface")}
+            for row in inventory if row.get("classification") == "UNREVIEWED"]
+
+
 def restart_stale(apply=False, consumer_id=None, all_supervised=False):
     """Bring the fleet onto the green commit. For each STALE live consumer, resolve its launchd label; a
     launchd-MANAGED one is kickstarted (`launchctl kickstart -k` → it respawns onto the latest code). An unsupervised
@@ -671,7 +796,14 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
     except Exception:
         pass
     enabled = fleet_control_restarts_enabled()
-    for c in running_consumers():
+    inventory = running_consumers(prune=apply)
+    failed.extend(fleet_restart_inventory_failures(inventory))
+    if failed:
+        return {"restarted": restarted, FLEET_RESTART_CONFIRMED_KEY: confirmed,
+                FLEET_RESTART_REQUESTED_KEY: requested, FLEET_RESTART_FAILURE_KEY: failed,
+                "warn": warn, FLEET_RESTART_TRANSIENT_KEY: transient, "dry_run": not apply,
+                "disabled": apply and not enabled}
+    for c in inventory:
         if consumer_id is not None and str(c["pid"]) != str(consumer_id):
             continue
         if not c.get("identity_verified"):
@@ -729,7 +861,12 @@ def restart_stale(apply=False, consumer_id=None, all_supervised=False):
 
 def stop_supervised_consumer(consumer_id, apply=False):
     """Plan or boot out one identity-verified, explicitly launchd-supervised consumer."""
-    consumer = next((row for row in running_consumers(prune=False) if str(row["pid"]) == str(consumer_id)), None)
+    inventory = running_consumers(prune=False)
+    gap = next((row for row in inventory if row.get("classification") == "UNREVIEWED"), None)
+    if gap:
+        return {"ok": False, "consumer": consumer_id, "why": gap.get("error"),
+                "inventory_surface": gap.get("inventory_surface")}
+    consumer = next((row for row in inventory if str(row["pid"]) == str(consumer_id)), None)
     if consumer is None or not consumer.get("identity_verified"):
         return {"ok": False, "consumer": consumer_id, "why": "consumer identity is absent or not verified"}
     if not consumer.get("supervised"):
@@ -793,13 +930,14 @@ def _refresh_editable_install(python_executable, repo_root, timeout=_CONSUMER_ED
 def _consumer_install_state(python_executable, repo_root, source_version,
                             timeout=_CONSUMER_INSTALL_PROBE_TIMEOUT_S):
     """Resolve one interpreter's package provenance without importing it into this process."""
-    result = subprocess.run([str(python_executable), "-c", _CONSUMER_INSTALL_PROBE],
-                            capture_output=True, text=True, timeout=timeout)
+    with platform_accessors.resolve_distribution_probe_environment(timeout) as environment:
+        result = subprocess.run([str(python_executable), "-c", _CONSUMER_INSTALL_PROBE],
+                                capture_output=True, text=True, timeout=timeout, env=environment)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "install probe failed").strip())
     details = json.loads(result.stdout)
-    module_path = pathlib.Path(details["module_path"])
-    source_root = repo_root / "src"
+    module_path = pathlib.Path(details["module_path"]).resolve()
+    source_root = (repo_root / "src").resolve()
     if not details.get("distribution_present", True):
         details["state"] = (
             "pathinjected_managed" if module_path.is_relative_to(source_root)
@@ -838,9 +976,10 @@ def consumer_install_drift():
     from spendguard.platform.manifest import MANIFEST_DISTRIBUTION_NAME
     from .. import pricing
     repo_root = pathlib.Path(__file__).resolve().parents[3]
+    checkout_available = (repo_root / "pyproject.toml").is_file()
     drift = []
     try:
-        with closing(_fleet_db()) as connection:
+        with closing(_fleet_db(read_only=True)) as connection:
             consumers = connection.execute(
                 "SELECT DISTINCT venv_root,python_executable FROM consumers WHERE venv_root IS NOT NULL "
                 "AND venv_root != '' ORDER BY venv_root").fetchall()
@@ -853,15 +992,16 @@ def consumer_install_drift():
             if not _consumer_install_is_verified_fresh(details, __version__, pricing.PRICING_VERIFIED):
                 if details["state"] == "editable_shadowed_by_egg_info":
                     remediation = "remove stale in-tree metadata: %s" % details.get("selected_metadata_path")
-                elif details["state"] == "noneditable_pinned":
+                elif details["state"] == "noneditable_pinned" or not checkout_available:
                     remediation = f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}"
                 else:
                     remediation = f"{python_executable} -m pip install -e {repo_root}"
                 drift.append({"venv": venv, **details,
                               "remediation": remediation})
         except Exception as exc:
-            drift.append({"venv": venv, "error": str(exc),
-                          "remediation": f"{python_executable} -m pip install -e {repo_root}"})
+            remediation = (f"{python_executable} -m pip install -e {repo_root}" if checkout_available
+                           else f"{python_executable} -m pip install --upgrade {MANIFEST_DISTRIBUTION_NAME}")
+            drift.append({"venv": venv, "error": str(exc), "remediation": remediation})
     return drift
 
 
@@ -928,14 +1068,18 @@ def reconcile_registered_host_installations(discovered=None):
     else:
         installations = discovery
         gaps = []
-    registered = {str(pathlib.Path(row["python_executable"]).resolve()) for row in registered_interpreters()}
+    registered = {(str(pathlib.Path(row["python_executable"]).resolve()),
+                   str(pathlib.Path(row["venv_root"]).resolve())) for row in registered_interpreters()}
     escapes = []
     for installation in installations:
-        executable = str(pathlib.Path(installation["python_executable"]).resolve())
-        if executable in registered:
+        executable_path = pathlib.Path(installation["python_executable"]).absolute()
+        executable = str(executable_path.resolve())
+        identity = (executable, fleet_interpreter_environment_root(executable_path))
+        if identity in registered:
             continue
-        escapes.append({**installation, "python_executable": executable,
-                        "remediation": f"spendguard install-hook --user --python {executable}"})
+        unresolved_executable = str(executable_path)
+        escapes.append({**installation, "python_executable": unresolved_executable,
+                        "remediation": f"spendguard install-hook --user --python {unresolved_executable}"})
     return {"complete": not escapes and not gaps, "discovered": installations,
             "escapes": escapes, "gaps": gaps}
 
@@ -994,7 +1138,7 @@ def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
             raise RuntimeError("pipx spendguard installation has no interpreter location; identity unproven")
     unique = {}
     for candidate in candidates:
-        executable = str(pathlib.Path(candidate["python_executable"]).resolve())
+        executable = str(pathlib.Path(candidate["python_executable"]).absolute())
         unique.setdefault(executable, {**candidate, "python_executable": executable})
     return {"installations": list(unique.values()), "gaps": gaps}
 
@@ -1036,11 +1180,25 @@ def verify_and_refresh_registered_interpreters(apply=False):
 
 def fleet_summary():
     """One dict for `spendguard fleet` / doctor, including any identity-verification gap. $0."""
-    procs = running_consumers()
+    inventory = running_consumers(include_gone=True)
+    procs = [row for row in inventory if row["liveness"] != _FLEET_PID_GONE]
+    gone_count = len(inventory) - len(procs)
     g = platform_accessors.resolve_green_pointer() or {}
-    return {"green": g.get("short") or g.get("sha"), "n": len(procs),
+    try:
+        retired = fleet_retired_identity_count(CONSUMER_TABLE_NAME)
+    except Exception as exc:
+        retired = None
+        procs.append({"pid": 0, "liveness": _FLEET_PID_UNVERIFIABLE, "identity_verified": False,
+                      "stale": None, "classification": "UNREVIEWED",
+                      "error": f"fleet retirement audit enumeration failed: {exc}"})
+    return {"green": g.get("short") or g.get("sha"),
+            "n": sum(1 for p in procs if p.get("classification") != "UNREVIEWED"),
             "stale": sum(1 for p in procs if p.get("stale")),
-            "unverifiable": sum(1 for p in procs if not p.get("identity_verified")), "consumers": procs}
+            "unverifiable": sum(1 for p in procs if not p.get("identity_verified")),
+            "converged": sum(1 for p in procs if p.get("stale") is False),
+            "real_stragglers": sum(1 for p in procs if p.get("stale") is True),
+            "retired_dead": retired, "stale_rows_awaiting_prune": gone_count,
+            "unreviewed": sum(1 for p in procs if p.get("stale") is None), "consumers": procs}
 
 
 from . import platform_accessors as _platform_accessors
@@ -1055,6 +1213,7 @@ _platform_accessors.set_reconcile_registered_host_installations_resolver(
 _platform_accessors.set_record_enforcing_interpreter_registration_failure_resolver(
     lambda *args, **kwargs: record_enforcing_interpreter_registration_failure(*args, **kwargs)
 )
+_platform_accessors.set_consumer_registered_here_resolver(lambda: _registered_pid == os.getpid())
 _platform_accessors.set_register_consumer_resolver(lambda *args, **kwargs: register_consumer(*args, **kwargs))
 _platform_accessors.set_register_enforcing_interpreter_resolver(
     lambda *args, **kwargs: register_enforcing_interpreter(*args, **kwargs)

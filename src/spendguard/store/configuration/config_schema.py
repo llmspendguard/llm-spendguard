@@ -39,6 +39,12 @@ def configured_agent_near_cap_threshold():
     return float(config._cfg_get("agent_spawn_gate", "near_cap_remaining_pct", declared["default"]))
 
 SETTINGS = [
+    # Operator declarations overlay shipped metered-workload defaults.
+    # Validation rejects placeholders before a declaration can be persisted.
+    dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",
+         env=None, default=config.DECLARED_METERED_WORKLOADS_DEFAULT, kind="json", secret=False,
+         desc="Metered-by-design intents: JSON object mapping intent to owner, reason, and optional rate_per_hour. "
+              "Configured entries overlay shipped defaults; rates bound probe calls per hour."),
     # Ledger connection policy is owner-tunable through the same registry as
     # setup/config, rather than hidden in connection-specific PRAGMA literals.
     # The reset wait is independently constrained against the live maintenance
@@ -63,6 +69,12 @@ SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("user_site_runtime_root", str(config.HOME / "distribution-user-runtimes"), "str",
+           "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
+          ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
+           "Restorable audit and artifacts retired from interpreter user sites."),
+          ("user_site_backup_retention_count", 5, "int",
+           "Maximum committed user-site backups retained per site; pending restores are always preserved."),
           ("probe_cache_dirname", "distribution-probe-cache", "str",
            "Spendguard-home directory containing the content-addressed probe base snapshot."),
           ("probe_cache_root", str(Path(tempfile.gettempdir()) / "spendguard-distribution-probe-cache"), "str",
@@ -433,6 +445,9 @@ SETTINGS = [
     dict(section="advisor", key="codex_daemon_socket_path", store="config.json:advisor.codex_daemon_socket_path",
          env=None, default=None, kind="str|null", secret=False,
          desc="Override the single host-wide Codex broker socket path."),
+    dict(section="advisor", key="codex_delegate_mcp_allowlist",
+         store="config.json:advisor.codex_delegate_mcp_allowlist", env=None, default=[], kind="list", secret=False,
+         desc="Names of configured Codex MCP servers permitted in delegated workers; empty disables all."),
     dict(section="advisor", key="codex_daemon_pool_size", store="config.json:advisor.codex_daemon_pool_size",
          env="SPENDGUARD_CODEX_DAEMON_POOL_SIZE", default=CODEX_POOL_SIZE_DEFAULT, kind="int", secret=False,
          desc="Always-warm exclusive Codex workers behind the single host broker; one restores single-child capacity."),
@@ -686,6 +701,11 @@ SETTINGS = [
               "that actually 429s) via dispatch.tpm_<vendor> (e.g. SPENDGUARD_DISPATCH_TPM_OPENAI=2000000); both 0 = "
               "concurrency-only. A managed serial call NEVER sheds a $0 lane to the paid API (shed=False — no surprise "
               "spend); it queues within its deadline. SPENDGUARD_DISPATCH_OFF=1 disables all admission underneath."),
+    dict(section="dispatch", key="admit_wait_s", store="config.json:dispatch.admit_wait_s",
+         env="SPENDGUARD_DISPATCH_ADMIT_WAIT_S", default=None, kind="float", secret=False,
+         desc="Shared admission wait budget in seconds. When unset, use the pool's measured median hold time; "
+              "until measurements exist, use the documented review-duration bootstrap. Explicit per-call wait_s "
+              "overrides this setting."),
     dict(section="dispatch", key="cooldown_cap_s", store="config.json:dispatch.cooldown_cap_s",
          env="SPENDGUARD_DISPATCH_COOLDOWN_CAP_S", default=300, kind="int", secret=False,
          desc="Ceiling (seconds) on any single vendor cooldown set from a 429's Retry-After (self-calibration). The "

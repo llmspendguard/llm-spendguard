@@ -80,8 +80,13 @@ def test_a_measured_provider_total_of_zero_is_not_treated_as_absence():
 
 def test_missing_pipx_is_named_without_discarding_path_inventory():
     with tempfile.TemporaryDirectory() as temporary:
-        root = pathlib.Path(temporary)
+        workspace = pathlib.Path(temporary)
+        target = workspace / "target"
+        target.mkdir()
+        root = workspace / "alias"
+        root.symlink_to(target, target_is_directory=True)
         interpreter = root / "python"
+        check("discovery fixture preserves an unresolved symlink", interpreter.absolute() != interpreter.resolve())
         launcher = root / "spendguard"
         interpreter.touch()
         launcher.write_text(f"#!{interpreter}\n")
@@ -91,7 +96,7 @@ def test_missing_pipx_is_named_without_discarding_path_inventory():
         check("missing pipx is a named inventory gap",
               discovery["gaps"][0]["source"] == reviewed_fleet.FLEET_PIPX_INVENTORY_SOURCE)
         check("PATH inventory survives missing pipx",
-              discovery["installations"][0]["python_executable"] == str(interpreter.resolve()))
+              discovery["installations"][0]["python_executable"] == str(interpreter.absolute()))
 
 
 if __name__ == "__main__":

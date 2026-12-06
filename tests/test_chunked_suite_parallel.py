@@ -1,6 +1,6 @@
 """Offline scheduling, complete timing evidence, and deliberate promotion checks."""
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
@@ -34,12 +34,22 @@ def verify_chunked_parallel_evidence():
             return int(path == files[-1]), "probe output", ""
 
         with (patch.object(runner, "_test_files", return_value=files),
+              patch.object(runner, "defined_case_reachability_failures", return_value={}) as reachability,
               patch.object(runner, "_run_one", side_effect=execute_chunked_parallel_probe),
               patch.object(runner, "LOCAL_DURATION_CACHE", str(cache)),
               patch.object(runner, "REPO", str(root)),
               patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)),
               patch.dict(os.environ, {"SPENDGUARD_COVERAGE": "0"}),
               redirect_stdout(io.StringIO())):
+            failure_output = io.StringIO()
+            missing_case = "test_parallel_probe_missing"
+            reachability.return_value = {root / PARALLEL_CHECK_NAMES[0]: [missing_case]}
+            with redirect_stderr(failure_output):
+                assert runner.main([]) == 1
+            assert missing_case in failure_output.getvalue()
+            assert PARALLEL_CHECK_NAMES[0] in failure_output.getvalue()
+            assert not seen
+            reachability.return_value = {}
             assert runner.main(["--chunk", "1/2"]) == 0
             assert not cache.exists()
             verdicts = []
@@ -65,6 +75,14 @@ def verify_chunked_parallel_evidence():
             evidence["durations"].pop(next(iter(evidence["durations"])))
             cache.write_text(json.dumps(evidence))
             assert runner.main(promote) == 1
+            cache.unlink()
+            foreign_bytes = b"foreign duration data"
+            cache.write_bytes(foreign_bytes)
+            warning = io.StringIO()
+            with redirect_stderr(warning):
+                runner.main([])
+            assert cache.read_bytes() == foreign_bytes
+            assert "duration_cache_ownership_gap" in warning.getvalue()
             cache.unlink()
             assert runner.main(promote) == 1
             with patch.object(runner, "_run_one", return_value=(0, "", "")):

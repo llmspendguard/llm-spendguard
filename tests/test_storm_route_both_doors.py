@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-4b-combo-")
+os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-4b-combo-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 os.environ["SPENDGUARD_DISPATCH_MANAGE_ALL"] = "1"
@@ -25,6 +25,7 @@ import spendguard  # noqa: E402
 spendguard.require = lambda: None
 import storm_harness as H  # noqa: E402
 from spendguard import adapters, storm_route, submit as S, callio as C  # noqa: E402
+from spendguard.manage.token_operations.storm_coalescer import StormCoalescer  # noqa: E402
 from spendguard.store.call_corpus import call_corpus_accessors  # noqa: E402
 
 MODEL = "anthropic:claude-haiku-4-5"
@@ -54,6 +55,18 @@ S.submit_message_batch = _fake_submit_msg
 C.collect_message_batch = _fake_collect_msg
 call_corpus_accessors.set_collect_message_batch_resolver(_fake_collect_msg)
 
+_original_drain_full_fan = StormCoalescer._drain_cohort
+
+
+def _drain_full_raw_fan(self):
+    # A saturated wall keeps the raw fan together; the instant fake wall otherwise lets small cohorts drain
+    # between arrivals. Hold only this test's planner until every raw call is queued, then use the real drain.
+    with self._cond:
+        self._cond.wait_for(lambda: len(self._queue) >= N or self._stop)
+    return _original_drain_full_fan(self)
+
+
+StormCoalescer._drain_cohort = _drain_full_raw_fan
 fp = H.FakeProvider(cap=100000, window_s=1.0).install()
 col = H.CallerCollector()
 try:
@@ -64,6 +77,7 @@ try:
         col.record(r)
 finally:
     storm_route.reset_registry()
+    StormCoalescer._drain_cohort = _original_drain_full_fan
     fp.uninstall()
 
 ok_n = sum(1 for r in out if isinstance(r, dict) and r.get("text") and not r.get("error"))

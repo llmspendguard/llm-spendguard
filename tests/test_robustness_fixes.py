@@ -23,6 +23,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-robust-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+os.environ["SPENDGUARD_LAUNCHAGENTS_DIR"] = tempfile.mkdtemp(prefix="sg-robust-launchagents-")
+
 from spendguard import schedule, realized, resources, brief, config, guard   # noqa: E402
 
 fails = []
@@ -44,8 +46,9 @@ def _fake_run(cmd, **kw):
     return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
-schedule.subprocess.run = _fake_run
-r = schedule._linux("daily", remove=False)
+os.environ.pop("SPENDGUARD_LAUNCHAGENTS_DIR")
+schedule.host_scheduler.subprocess.run = _fake_run
+r = schedule._linux("daily", remove=False, authority=None)
 ck("crontab -l failing (not 'no crontab') → aborts with an error", isinstance(r, dict) and bool(r.get("error")))
 ck("...and CRUCIALLY never runs `crontab -` to rewrite (no wipe of existing jobs)", ["crontab", "-"] not in calls)
 
@@ -59,8 +62,8 @@ def _fake_run_empty(cmd, **kw):
     return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
-schedule.subprocess.run = _fake_run_empty
-schedule._linux("daily", remove=False)
+schedule.host_scheduler.subprocess.run = _fake_run_empty
+schedule._linux("daily", remove=False, authority=None)
 ck("a genuine 'no crontab' user still proceeds to install (crontab - IS run)", ["crontab", "-"] in calls)
 
 

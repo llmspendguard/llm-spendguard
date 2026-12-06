@@ -1,6 +1,5 @@
 """Target the governed lifecycle using real local workers; no provider calls."""
 import contextlib
-import errno
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,8 @@ os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from spendguard import delegate_jobs, delegate_router, execution_journal, process_group_reaper  # noqa: E402
+from spendguard.manage.token_operations import (delegate_jobs, delegate_router, execution_journal,
+                                                process_group_reaper)  # noqa: E402
 from test_delegate_cancel_process_group import (  # noqa: E402
     PROCESS_GROUP_TEST_EPERM_SKIP_REASON,
     host_permits_foreign_session_killpg,
@@ -138,12 +138,8 @@ def assert_controls_cancel_reaps_orphaned_worker_group():
         with mutation_context:
             cancelled = delegate_jobs.cancel_delegate_job(orphaned_job_id)
         assert isinstance(cancelled, dict) and cancelled["state"] == "killed", cancelled
-        try:
-            os.killpg(worker.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-        except ProcessLookupError as error:
-            assert error.errno == errno.ESRCH
-        else:
-            raise AssertionError("cancel returned while an orphaned process-group descendant survived")
+        assert not process_group_reaper.owned_process_group_alive(worker.pid), (
+            "cancel returned while an orphaned process-group descendant survived")
         shutil.rmtree(repository)
         assert not repository.exists()
     finally:
@@ -177,6 +173,35 @@ def assert_controls_pid_reuse_protected():
         finally:
             unrelated.kill()
             unrelated.wait(timeout=CONTROLS_PROCESS_BOUND_S)
+
+
+def assert_controls_cancel_refuses_under_worker_psutil_skew():
+    """A worker stamped by a different psutil version is UNVERIFIABLE, never false-killed.
+
+    On macOS different psutil versions read Process.create_time() with a constant offset, so a
+    worker_birth stamped by the broker's psutil is not comparable to a create_time read by a
+    cancelling process on a different version. The cancel path must refuse (identity unconfirmed)
+    rather than risk signalling a recycled pid — the live governed worker stays alive.
+    """
+    import psutil
+    with subprocess.Popen([sys.executable, "-c", CONTROLS_IDLE_PROCESS_CODE],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          start_new_session=True) as worker:
+        try:
+            assert worker.stdout.readline().strip() == "ready"
+            skewed_job_id = create_controls_fixture_job()
+            execution_id = delegate_jobs._delegate_job_row(skewed_job_id)["execution_id"]
+            execution_journal.adopt_durable_execution_owner(execution_id, worker.pid)
+            with execution_journal._locked_durable_execution(execution_id) as directory:
+                record = json.loads((directory / execution_journal.EXECUTION_STATE_FILENAME).read_text())
+                assert record.get("worker_psutil_version") == psutil.__version__, record
+            with mock.patch.object(psutil, "__version__", psutil.__version__ + "-skew"):
+                refused = delegate_jobs.cancel_delegate_job(skewed_job_id)
+            assert refused.get("error") and worker.poll() is None, (refused, worker.poll())
+            delegate_jobs.finish_delegate_job(skewed_job_id, state="failed")
+        finally:
+            worker.kill()
+            worker.wait(timeout=CONTROLS_PROCESS_BOUND_S)
 
 
 def assert_controls_canonical_terminal_key():
@@ -226,7 +251,8 @@ with contextlib.ExitStack() as mutations:
         else:
             print(PROCESS_GROUP_TEST_EPERM_SKIP_REASON)
         assert_controls_pid_reuse_protected()
+        assert_controls_cancel_refuses_under_worker_psutil_skew()
     if mutation in (None, "collect-without-state"):
         assert_controls_canonical_terminal_key()
 
-print("governed delegate controls: 8 targeting contracts passed")
+print("governed delegate controls: 9 targeting contracts passed")

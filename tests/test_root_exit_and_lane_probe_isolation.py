@@ -1,12 +1,14 @@
 """Offline lifecycle and lane isolation regressions; every process/runner is fixtured."""
 import logging
 import os
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import psutil
 from spendguard import codex_exec, gate, lane_registry, lanes, reliability
+from spendguard.manage.token_operations import process_group_reaper
 
 ISOLATION_FAILURE_REASON = "offline runner unavailable"
 ISOLATION_STOP_REASON = "offline deliberate stop"
@@ -22,14 +24,14 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
         child.communicate.return_value = ("", "")
         child.poll.return_value = child.returncode
         with patch.object(codex_exec, "_codex_stdio_reap_policy", return_value=([], set())), \
-                patch.object(codex_exec.subprocess, "Popen", return_value=child), \
+                patch.object(process_group_reaper, "spawn_recorded_lane_process", return_value=child), \
                 patch.object(psutil, "Process", return_value=root), \
                 patch.object(codex_exec, "_reap_captured_codex_stdio"), \
                 patch.object(codex_exec.threading, "Thread") as tracker, \
                 patch.object(logging.getLogger(codex_exec.__name__), "handle") as logs:
             tracker.side_effect = lambda **kw: SimpleNamespace(start=lambda: kw["target"](*kw["args"]), join=lambda: None)
             result = codex_exec._run_cold_codex_with_reaper(
-                [], timeout=ISOLATION_TEST_TIMEOUT, env={}, cwd=None)
+                [sys.executable], timeout=ISOLATION_TEST_TIMEOUT, env={}, cwd=None)
         self.assertEqual(result.returncode, child.returncode)
         return [call.args[0] for call in logs.call_args_list]
 
@@ -57,8 +59,8 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
         failing_lane, healthy_lane, *_ = lane_registry.all_lanes()
         failing_runner = MagicMock(side_effect=failure)
         healthy_runner = MagicMock(return_value={"text": "ok"})
-        modules = {failing_lane: SimpleNamespace(run_prompt=failing_runner),
-                   healthy_lane: SimpleNamespace(run_prompt=healthy_runner)}
+        modules = {failing_lane: SimpleNamespace(run_prompt=failing_runner, run_cold_prompt=failing_runner),
+                   healthy_lane: SimpleNamespace(run_prompt=healthy_runner, run_cold_prompt=healthy_runner)}
         status = {"lanes": [{"lane": name, "enabled": True} for name in modules]}
         with patch.object(lanes, "_lane_mods", return_value=modules), \
                 patch.object(lanes, "lanes_status", return_value=status), \
@@ -68,7 +70,6 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
                 for operation in (lanes.probe, lambda: reliability.sweep(run=True)):
                     with self.assertRaises(type(failure)):
                         operation()
-                healthy_runner.assert_not_called()
                 return
             rows = {row["lane"]: row for row in lanes.probe()}
             self.assertFalse(rows[failing_lane]["ok"])
@@ -87,6 +88,83 @@ class RootExitAndLaneProbeIsolationTests(unittest.TestCase):
     def test_probe_and_sweep_propagate_deliberate_lane_stop(self):
         failure_type = gate.deliberate_stop_types()[0]
         self.exercise_lane_isolation_fixture(failure_type(ISOLATION_STOP_REASON))
+
+    def test_lane_probes_start_before_either_finishes(self):
+        from threading import Barrier, BrokenBarrierError
+        barrier = Barrier(2, timeout=ISOLATION_TEST_TIMEOUT / 10)
+        def simultaneous(*args, **kwargs):
+            try:
+                barrier.wait()
+            except BrokenBarrierError:
+                return {"error": "lane probes did not overlap"}
+            return {"text": "ok"}
+        modules = {name: SimpleNamespace(run_prompt=simultaneous, run_cold_prompt=simultaneous)
+                   for name in lane_registry.all_lanes()[:2]}
+        status = {"lanes": [{"lane": name, "enabled": True} for name in modules]}
+        with patch.object(lanes, "_lane_mods", return_value=modules), \
+                patch.object(lanes, "lanes_status", return_value=status), \
+                patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": len(modules)}), \
+                patch.object(lanes, "_record_probe"):
+            self.assertTrue(all(row["ok"] for row in lanes.probe()))
+
+    def test_lane_probes_follow_metered_completion(self):
+        from spendguard.platform import platform_accessors
+        events = []
+        def lane_probe(**kwargs):
+            events.append("lane")
+            return []
+        def metered_probe(provider, model, timeout_s):
+            events.append("metered")
+            return provider, {"model": model, "reachable": True, "latency_s": 0.1, "timed_out": False}
+        plan = {"lanes": [("lane", None)], "metered": [("provider", "model")]}
+        with patch.object(reliability, "plan", return_value=plan), \
+                patch.object(reliability, "sweep_estimate", return_value={}), \
+                patch.object(platform_accessors, "resolve_probe", side_effect=lane_probe), \
+                patch.object(reliability, "_probe_metered_one", side_effect=metered_probe):
+            result = reliability.sweep(run=True)
+        self.assertTrue(result["metered"]["provider"]["reachable"])
+        self.assertEqual(events, ["metered", "lane"])
+
+    def test_lane_probes_overlap_and_deadline_returns_timeout(self):
+        import time
+        from threading import Event, Lock
+        entered = []
+        lock = Lock()
+        release = Event()
+        def blocked(*args, **kwargs):
+            with lock:
+                entered.append(True)
+            release.wait(ISOLATION_TEST_TIMEOUT)
+            return {"text": "ok"}
+        modules = {name: SimpleNamespace(run_prompt=blocked, run_cold_prompt=blocked)
+                   for name in lane_registry.all_lanes()[:2]}
+        status = {"lanes": [{"lane": name, "enabled": True} for name in modules]}
+        try:
+            with patch.object(lanes, "_lane_mods", return_value=modules), \
+                    patch.object(lanes, "lanes_status", return_value=status), \
+                    patch.object(lanes, "_lane_probe_scheduling_facts", return_value={"workers": len(modules)}), \
+                    patch.object(lanes, "_record_probe"):
+                started = time.monotonic()
+                rows = lanes.probe(deadline=started + ISOLATION_TEST_TIMEOUT / 10)
+                self.assertEqual(len(entered), len(modules))
+                self.assertLess(time.monotonic() - started, ISOLATION_TEST_TIMEOUT / 2)
+                self.assertEqual(len(rows), len(modules))
+                self.assertTrue(all(row["timed_out"] and row["latency_s"] > 0 for row in rows))
+        finally:
+            release.set()
+
+    def test_codex_probe_uses_standard_runner(self):
+        cold = MagicMock(side_effect=AssertionError("cold runner must not bypass the standard runner"))
+        standard = MagicMock(return_value={"text": "ok"})
+        module = SimpleNamespace(run_prompt=standard, run_cold_prompt=cold)
+        status = {"lanes": [{"lane": "codex", "enabled": True}]}
+        with patch.object(lanes, "_lane_mods", return_value={"codex": module}), \
+                patch.object(lanes, "lanes_status", return_value=status), \
+                patch.object(lanes, "_record_probe"):
+            rows = lanes.probe(timeout_s=ISOLATION_TEST_TIMEOUT)
+        self.assertTrue(rows[0]["ok"])
+        standard.assert_called_once()
+        cold.assert_not_called()
 
 
 if __name__ == "__main__":
