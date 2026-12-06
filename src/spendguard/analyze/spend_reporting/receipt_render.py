@@ -66,16 +66,10 @@ def _lane_seg(t: dict) -> str:
     return " · ".join(f"{ln} {d['calls']}×" for ln, d in act[:4])
 
 
-def _queue_seg() -> str:
-    """Durable lane-queue backlog for the receipt: 'N pending · M leased' when work is waiting to drain onto idle
-    lanes, else '' (nothing queued). Guarded — a queue read never breaks the receipt."""
-    try:
-        from ... import lane_queue
-        d = lane_queue.queue_depth() or {}
-        bits = [f"{d[k]} {k}" for k in ("pending", "leased", "failed") if d.get(k)]
-        return " · ".join(bits)
-    except Exception:
-        return ""
+def _queue_seg():
+    """Return the durable queue backlog segment."""
+    from ... import lane_queue
+    return lane_queue.queue_receipt_segment()
 
 
 def _tally_lines(t: dict) -> list:
@@ -388,9 +382,12 @@ def _two_axis_table(t: dict) -> list:
     seg = _lane_seg(t)
     if seg:
         out.append(f"lanes serving spendguard's work (mo): {seg}  ($0 billed — plan-served, not the metered API)")
-    qseg = _queue_seg()
+    from ... import lane_queue
+    qseg = lane_queue.queue_receipt_segment()
     if qseg:
         out.append(f"lane queue: {qseg}  (drain onto idle lanes: spendguard lanes --drain)")
+    out += lane_queue.queue_gate_warning_lines()
+    out += lane_queue.queue_overload_warning_lines()
     out += _basis_line()
     out += _unpriced_lines()
     out += _truncated_lines()

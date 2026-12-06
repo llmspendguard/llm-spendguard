@@ -16,6 +16,8 @@ import spendguard  # noqa: E402
 spendguard.require = lambda: None
 import _durable_mock_provider as M  # noqa: E402
 from spendguard import batch_tracker as bt, lane_queue as lq  # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates
+install_queue_fixture_gates(lq)
 
 
 def main():

@@ -32,6 +32,9 @@ from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import batch_tracker, lane_queue, callio         # noqa: E402
 from spendguard import models as _models                         # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+
+install_queue_fixture_gates(lane_queue)
 
 MODEL = "gpt-5-nano"                                             # a real OpenAI batch model (priced) — no source default
 INTENT = "batch-offload-exactly-once-test"

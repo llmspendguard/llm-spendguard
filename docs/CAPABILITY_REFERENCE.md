@@ -1752,7 +1752,7 @@ Takes no parameters.
 
 ### C226: Read split real-dollar and subscription-value receipt
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported.
 
 Takes no parameters.
 

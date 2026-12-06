@@ -14,6 +14,8 @@ from _script_checks import raise_test_exception, ScriptCheckAccumulator as Check
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-planloop-")
 
 from spendguard import queue_planner as qp, lane_queue as lq, gate   # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lq)
 
 
 def main():

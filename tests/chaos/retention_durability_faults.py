@@ -5,6 +5,8 @@ import datetime
 import json
 import os
 import stat
+import sys
+from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
@@ -16,7 +18,11 @@ os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 import spendguard  # noqa: E402
 from spendguard import config, lane_queue  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+
 spendguard.require()
+install_queue_fixture_gates(lane_queue)
 
 RETENTION_CHAOS_INTENT = "chaos:retention-durability"
 RETENTION_CHAOS_TASK = "terminal history must survive power loss"

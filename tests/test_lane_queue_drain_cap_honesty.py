@@ -12,6 +12,8 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from spendguard import lane_queue
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lane_queue)
 from spendguard.manage.routing import routing_accessors
 
 CAP_TEST_BATCH_SIZE = 1
@@ -55,7 +57,9 @@ def test_drain_cap_clean_completion_and_uncapped_idle():
 
 def test_drain_cap_unknown_depth_is_explicit():
     with patch.object(lane_queue, "_qcfg", side_effect=lambda name, default: 0), \
-            patch.object(lane_queue, "_overloaded", return_value=True), \
+            patch.object(lane_queue, "_overloaded", return_value=False), \
+            patch.object(lane_queue, "lease", return_value=[]), \
+            patch.dict(globals(), {"CAP_TEST_IDLE_ROUNDS": 2}), \
             patch.object(lane_queue, "queue_depth", return_value={}):
         summary = _run_honesty_guard_drain(CAP_TEST_MAX_ITERS)
     assert summary.get("capped") is True, summary

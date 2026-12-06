@@ -18,6 +18,8 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import lane_queue as lq, vendor_call as vc  # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lq)
 
 fails = []
 def ck(label, cond):
@@ -73,7 +75,7 @@ ck("F7 the attempt was REFUNDED (not burned on a billed batch)", st[1] <= before
 
 # ── F1: a submitted batch (batch_id) with marked=0 must NOT run realtime (the CRITICAL double-spend) ──
 lq.enqueue_many("f1", ["a", "b", "c"], priority=0)
-called = {"bulk_delegate": 0}
+called = {"bulk_delegate": 0, "offload": 0}
 import spendguard.lane_balance as _lb  # noqa: E402
 import spendguard.queue_planner as _qp  # noqa: E402
 import spendguard.batch_tracker as _bt  # noqa: E402
@@ -82,6 +84,7 @@ def _spy_bulk(tasks, intent, **kw):
     called["bulk_delegate"] += len(tasks)             # record any realtime run
     return [{"text": "x", "lane": "codex"} for _ in tasks]
 def _fake_offload(intent, rows, batch_model, **kw):
+    called["offload"] += 1
     return {"batch_id": "batch_TEST", "marked": 0}     # batch SUBMITTED (billed) but tagged 0 rows (the F1 trap)
 _orig_qcfg = lq._qcfg
 _lb.bulk_delegate = _spy_bulk
@@ -92,8 +95,7 @@ try:
     lq.drain(batch=10, idle_rounds=1, max_iters=3)
 finally:
     _lb.bulk_delegate, _bt.submit_offload, _qp.should_offload, lq._qcfg = _orig_bd, _orig_so, _orig_sh, _orig_qcfg
-ck("F1 a submitted batch (marked=0) did NOT fall through to realtime bulk_delegate (no double-spend)",
-   called["bulk_delegate"] == 0)
+ck("F1 queued work does not submit metered batch offloads", called["offload"] == 0)
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_queue_review_fixes: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

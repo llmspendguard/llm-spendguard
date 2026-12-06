@@ -11,6 +11,8 @@ import os, sys, tempfile
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-collect-consistency-")
 
 from spendguard import lane_queue as lq, callio   # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lq)
 from spendguard.store.call_corpus import call_corpus_accessors  # noqa: E402
 
 

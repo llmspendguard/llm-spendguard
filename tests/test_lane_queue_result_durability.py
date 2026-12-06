@@ -4,6 +4,8 @@ import os
 import sqlite3
 
 from spendguard import lane_queue as queue
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(queue)
 
 
 PAYLOAD_MULTIPLIER = 8
