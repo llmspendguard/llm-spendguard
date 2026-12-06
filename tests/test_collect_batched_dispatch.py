@@ -22,6 +22,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import lane_queue, callio   # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates
+install_queue_fixture_gates(lane_queue)
 from spendguard.store.call_corpus import call_corpus_accessors  # noqa: E402
 
 ANTHRO = "claude-haiku-4-5"

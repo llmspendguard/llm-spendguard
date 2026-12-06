@@ -248,6 +248,8 @@ def manage_lane_queue_cli(argv):
             action = "would invoke" if process_report.get("would_invoke") else "would not invoke"
         print(f"  bounded drain: {action}; ready pending: {plan.get('ready_pending', 0)}; "
               f"overloaded: {process_report.get('overloaded', False)}")
+        if process_report.get("skipped"):
+            print(f"  skipped: {process_report['skipped']}")
         if report.get("error"):
             print(f"  error: {report['error']}")
     return 1 if report.get("error") else 0

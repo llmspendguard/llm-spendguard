@@ -32,7 +32,6 @@ WORK_REVIEWED = {
     ("src/spendguard/manage/token_operations/lane_queue.py", "hold_free_recovery", "record_close"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "collect_batched", "_call_corpus_accessors.resolve_collect_message_batch"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "collect_batched", "_call_corpus_accessors.resolve_collect_chat_tasks"): 1,
-    ("src/spendguard/manage/token_operations/lane_queue.py", "_drain_locked", "_execution_accessors.resolve_submit_offload"): 1,
     ("src/spendguard/manage/token_operations/storm_submit.py", "_run_durable_batch", "_bt.submit_offload"): 1,
     ("src/spendguard/manage/token_operations/storm_submit.py", "_run_durable_batch", "_lq.collect_batched"): 1,
     ("src/spendguard/generate/execution/submit.py", "module", "submit_chat_tasks"): 1,
@@ -44,6 +43,8 @@ WORK_REVIEWED = {
     ("src/spendguard/manage/routing/whole_job.py", "run_jobs", "_persist_pending"): 1,
 }
 STATE_WRITES_REVIEWED = {
+    ("src/spendguard/manage/token_operations/lane_queue.py", "_record_blocked_queue_rows"): 1,
+    ("src/spendguard/manage/token_operations/lane_queue.py", "reauthorize_queue_intent"): 1,
     ("src/spendguard/generate/execution/batch_tracker.py", "_set_status"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "dedup_pending_against_done"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "settle"): 2,

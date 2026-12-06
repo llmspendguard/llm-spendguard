@@ -14,6 +14,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import lane_queue as lq, batch_tracker as bt, callio   # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lq)
 from spendguard.store.call_corpus import call_corpus_accessors  # noqa: E402
 
 

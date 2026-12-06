@@ -18,6 +18,8 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import lane_queue, config  # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+install_queue_fixture_gates(lane_queue)
 
 fails = []
 def ck(label, cond):

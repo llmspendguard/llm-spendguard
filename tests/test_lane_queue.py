@@ -19,6 +19,8 @@ os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from spendguard import lane_queue as q                                                 # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates
+install_queue_fixture_gates(q)
 q.RETRY_BACKOFF_S_DEFAULT = 0.0   # this end-to-end test drives the retry→drain→purge FLOW via immediate re-lease; the
 #                                   F4 retry backoff (defer before re-lease) is guarded in test_queue_review_fixes.py
 from spendguard import lane_balance                                                    # noqa: E402
@@ -44,7 +46,10 @@ def _raise_queue_write_error(error):
 
 print("-- queue writes: guard/logic errors propagate; sqlite operational errors degrade loudly --")
 _orig_queue_op = q._queue_op
+_orig_gate_binding = q.queue_intent_gate_bound
+q.enqueue_many("fail-loud-intent", [])  # Seed the fixture binding before injecting storage faults.
 try:
+    q.queue_intent_gate_bound = lambda intent, sig: True
     for _operation_name, _operation, _arguments in (
             ("enqueue_many", q.enqueue_many, ("fail-loud-intent", ["task"])),
             ("lease", q.lease, (1,))):
@@ -69,6 +74,7 @@ try:
                     and _TRANSIENT_FAILURE_MESSAGE in _diagnostic)
 finally:
     q._queue_op = _orig_queue_op
+    q.queue_intent_gate_bound = _orig_gate_binding
 
 print("-- enqueue accepts work without running it; depth reflects pending --")
 i1 = q.enqueue("intentA", "task-a1", priority=1)

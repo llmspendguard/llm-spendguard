@@ -33,6 +33,8 @@ from unittest.mock import patch
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-scale-")   # isolate BEFORE importing spendguard
 
 from spendguard import lane_queue as lq, vendor_call as vc   # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates
+install_queue_fixture_gates(lq)
 
 # This test models transient RECOVERY by ATTEMPT COUNT (clear_at), driving retries via immediate re-lease in a
 # zero-wait drain loop that exits the instant lease() returns empty. The F4 retry backoff (a transient failure defers

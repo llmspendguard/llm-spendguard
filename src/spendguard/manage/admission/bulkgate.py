@@ -34,8 +34,7 @@ GATE_ESTIMATE_NANO_COLUMNS = {column: f"{column}_nano" for column in ("est_usd",
 
 def _gate_estimate_nano_amounts(est_usd):
     # Fixed-signature writers accept only raw amounts; nano mirrors are derived.
-    return tuple(None if amount is None else real_usd_to_nano_usd(float(amount))
-                 for amount in (est_usd,))
+    return (None if est_usd is None else real_usd_to_nano_usd(float(est_usd)),)
 
 
 def _backfill_gate_estimate_nano_columns(connection, missing_columns):
@@ -1190,6 +1189,7 @@ _cost_estimation_accessors.set_bulk_reasoning_out_estimate_resolver(
 
 from . import admission_accessors as _admission_accessors
 
+_admission_accessors.set_GateBlocked_resolver(lambda: GateBlocked)
 _admission_accessors.set__log_block_resolver(lambda *a, **k: _log_block(*a, **k))
 _admission_accessors.set__reasoning_out_estimate_resolver(lambda *a, **k: _reasoning_out_estimate(*a, **k))
 _admission_accessors.set__runaway_factor_resolver(lambda *a, **k: _runaway_factor(*a, **k))

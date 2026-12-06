@@ -21,6 +21,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import spendguard  # noqa: E402
 spendguard.require = lambda: None
 from spendguard import config, lane_queue  # noqa: E402
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+
+install_queue_fixture_gates(lane_queue)
 
 N = 24
 QUEUE_SCHEMA_RACE_WAIT_S = config.LEDGER_WRITE_TIMEOUT_S

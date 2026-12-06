@@ -833,6 +833,7 @@ def main(argv=None):
         else:
             s = lane_queue.drain(batch=int(batch_p) if batch_p else None,
                                  load_ceiling=float(ceil_p) if ceil_p else None, forever=forever)
+            print("drain status: %s" % s.get("skipped", "processed"))
             spread = ", ".join(f"{k}:{v}" for k, v in sorted(s["by_lane"].items(), key=lambda kv: -kv[1]))
             print(f"drained: {s['ran']} ran · {s['done']} done · {s['failed']} failed · "
                   f"{s['billed']} billed(API-fallback) · lanes {spread or '—'}")
