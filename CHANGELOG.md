@@ -6,6 +6,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- Enforce rolling intent-family caps across all matching metered calls.
+
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
 - Require fresh gate evidence for queued lane work, isolate blocked rows, and report overload skips.
 - Report installed spendguard launchd job health and freshness in doctor and receipts.

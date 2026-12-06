@@ -325,3 +325,49 @@ def set_calls_tested_recently_resolver(resolver):
 
 def resolve_calls_tested_recently(*args, **kwargs):
     return _resolve_calls_provider("_calls_tested_recently_resolver", _calls_tested_recently_resolver_lock, "tested_recently", args, kwargs)
+
+
+
+
+# Family accounting reads each matching intent separately because incomplete
+# settlements make the entire aggregate unknowable, including when another
+# member of the family has a complete and otherwise usable ledger entry.
+# The query uses SQLite's prefix comparison to preserve literal prefix matching;
+# wildcard characters in an intent do not acquire LIKE-pattern semantics.
+# Exact intent accounting retains its original equality predicate.
+# Nano-dollar rows take precedence over their legacy floating-point value,
+# while older rows fall back to the corresponding legacy cost column.
+# Callers supply the schema and conversion factor from the owning corpus so
+# this module remains independent of ledger and configuration imports.
+
+def check_family_intent_settlements(connection, since, intent, family, read_totals, settlement_error):
+    """Reject a partial settlement for every intent included in the requested window."""
+    labels = [intent]
+    if family:
+        labels = [row[0] for row in connection.execute(
+            "SELECT DISTINCT intent FROM calls WHERE substr(intent, 1, length(?)) = ? AND ts>=?",
+            (intent, intent, since))]
+    for label in labels:
+        incomplete = read_totals(connection, since=since, intent=label)
+        if incomplete["n"]:
+            raise settlement_error(incomplete["n"], incomplete["input_cost_floor"])
+
+
+
+def query_intent_spend_total(connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column, nano_columns, nano_per_usd):
+    legacy_cost_column, nano_cost_column = next(iter(nano_columns.items()))
+    selected_cost_column = _prefer_nano_else_legacy_column(
+        available_columns, nano_cost_column, legacy_cost_column)
+    if selected_cost_column is None:
+        raise RuntimeError("Calls ledger has no cost column")
+    if selected_cost_column == nano_cost_column:
+        cost_expression = (
+        f"COALESCE({nano_cost_column}, ROUND({legacy_cost_column} * {nano_per_usd}))")
+        total_expression = f"COALESCE(SUM({cost_expression}),0)/{nano_per_usd}.0"
+    else:
+        total_expression = f"COALESCE(SUM({legacy_cost_column}),0)"
+    predicate = "substr(intent, 1, length(?)) = ?" if family else "intent=?"
+    parameters = (intent, intent, cut) if family else (intent, cut)
+    total = connection.execute(
+        f"SELECT {total_expression} FROM calls WHERE {predicate} AND ts>=?", parameters).fetchone()[0]
+    return total

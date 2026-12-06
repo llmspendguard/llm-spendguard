@@ -170,8 +170,8 @@ Each absence below carries the registry's reviewed reason.
 | C144 | Mine quality evidence from repository commit history | mine-history | spendguard.history.mine_git(repo, apply=False, max_commits=400) | capability_mine_history__3_history_mine_git | [spendguard.history:mine_git](#core-9cbbef118f87cd2e3444bdb0045c43b976d481c04f7ea9840a93d050f809915e) |
 | C145 | Index transcript evidence for historical runs | mine-conv | spendguard.conv.index_cmd(tdir=None, apply=False, rebuild=False) | capability_mine_conv__1_conv_index_cmd | [spendguard.conv:index_cmd](#core-375b25629b9594d6d293a155faa4f6ae0cbc653ab9bdb726fbc15824ab87cda8) |
 | C146 | Synthesize cost lessons from transcript evidence | mine-conv | spendguard.conv.synth(tdir=None, run=False, limit=40) | capability_mine_conv__2_conv_synth | [spendguard.conv:synth](#core-596687b43ad44be8bcb8426454ea5dc8c1aabbb5dd9710370fb70f20b4d4e9ea) |
-| C147 | Read effective spendguard configuration | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
-| C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
+| C147 | Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
+| C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
 | C149 | Deregister one interpreter from the serving fleet | fleet | spendguard.fleet.deregister_interpreter(python_executable) | ABSENT (DELIBERATE): Interpreter deregistration belongs to host fleet lifecycle ownership. | [spendguard.fleet:deregister_interpreter](#core-28c5e1c4cb6e8e2bf76f2c4d1e5c3b5ed56904cd9e3a9e77c6d29df0da0d1f63) |
 | C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=False) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
 | C151 | Inspect or restart selected supervised consumers | fleet | spendguard.fleet.restart_stale(apply=False, consumer_id=None, all_supervised=False) | ABSENT (DELIBERATE): Restarting supervised consumers belongs to external host process supervision. | [spendguard.fleet:restart_stale](#core-09b69dcbd2f4b678c431485c83c989e895508d30bbc61146b4a152dd8f0d04d9) |
@@ -1262,13 +1262,13 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C147: Read effective spendguard configuration
+### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
 Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list].
 
 Takes no parameters.
 
-### C148: Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders
+### C148: Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
 Extract set branch: SETTINGS lookup/suggestions, _coerce by kind, _write_store, _resolve_setting after write, secret masking. Existing CLI raw joins trailing tokens with spaces. Audited CLI invocation: spendguard config set <dotted.key> <value>; governing flags: see command inventory `config`.
 
@@ -7459,7 +7459,7 @@ Returns: `Any`
 
 Source: `src/spendguard/setup.py:980 (setup.cmd_config)`
 
-Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Extract set branch: SETTINGS lookup/suggestions, _coerce by kind, _write_store, _resolve_setting after write, secret masking. Existing CLI raw joins trailing tokens with spaces. Audited CLI invocation: spendguard config set <dotted.key> <value>; governing flags: see command inventory `config`.
+Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Extract set branch: SETTINGS lookup/suggestions, _coerce by kind, _write_store, _resolve_setting after write, secret masking. Existing CLI raw joins trailing tokens with spaces. Audited CLI invocation: spendguard config set <dotted.key> <value>; governing flags: see command inventory `config`. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -7474,7 +7474,7 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/setup.py:980 (setup.cmd_config)`
 
-Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list].
+Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
 Takes no parameters.
 
