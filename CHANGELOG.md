@@ -4,6 +4,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve sibling development checkout environments during distribution and report specific host and interpreter proof gaps.
 - Restore ledger benchmark baseline lookup in source checkouts and installed wheels.
 - Detect test-attributable fleet registry writes outside isolated state homes.
 
