@@ -140,27 +140,57 @@ record_script_check(fails, "SHIP GATE: calibrated MAPE beats naive on held-out r
    bt["overall"]["ship"] and bt["overall"]["calibrated_mape"] < bt["overall"]["naive_mape"])
 
 # ── wiring: CLI dispatch, report auto-pair, advise surfacing, estimate.py --label hook ──
-import inspect
 import importlib
+from unittest.mock import patch
+from types import SimpleNamespace
+import io
+import contextlib
 from spendguard import cli, report, advise
 naive_est = importlib.import_module("spendguard.estimate")   # __init__ exports estimate() the function
 from _script_checks import cli_dispatch_preserves_owner_call
 record_script_check(fails, "CLI wired: `spendguard calibrate`",
                     cli_dispatch_preserves_owner_call("calibrate", "spendguard.calibrate:main", "rest"))
-record_script_check(fails, "report auto-pairs predictions each run", "calibrate" in inspect.getsource(report.generate_report))
-record_script_check(fails, "advise surfaces calibration confidence", "summary_lines" in inspect.getsource(advise.advise))
-record_script_check(fails, "naive `spendguard estimate --label` prints the learned correction",
-   "--label" in inspect.getsource(naive_est.main) and "calibrate" in inspect.getsource(naive_est.main))
+from spendguard.manage.admission import admission_accessors
+from spendguard import review, realized
+with (patch.object(report, "_fetch_sources_concurrently", return_value=({}, 0, {}, {}, {}, None)),
+      patch.object(admission_accessors, "resolve_realtime_by_day", return_value=({}, {})),
+      patch.object(admission_accessors, "resolve_meta_spent_since", return_value=0),
+      patch.object(calibrate, "pair", return_value={}) as report_pair,
+      patch.object(calibrate, "push_shared", return_value={}) as report_push,
+      patch.object(calibrate, "fetch_shared", return_value={}) as report_fetch,
+      patch.object(realized, "sync_to_guarded", return_value={}),
+      patch.object(review, "auto_fresh", return_value={}),
+      contextlib.redirect_stdout(io.StringIO())):
+    report.generate_report(SimpleNamespace(alert_threshold=None))
+record_script_check(fails, "report pairs predictions each run", report_pair.call_count == 1)
+record_script_check(fails, "report pushes and fetches org calibration", report_push.call_count == report_fetch.call_count == 1)
+
+advisor_row = {"id": MODEL, "jobs": 1, "cost": 1, "per_m_out": 1, "good_rate": None,
+               "per_good": None, "valuation_complete": True}
+advisor_ranking = {"scope": LABEL, "models": [advisor_row], "labeled": False, "metric": "cost",
+                   "pick": MODEL, "unmeasured_for_intent": []}
+with (patch.object(advise, "ranked", return_value=advisor_ranking),
+      patch.object(calibrate, "calibration_summary_lines", return_value=[LABEL]) as confidence,
+      contextlib.redirect_stdout(io.StringIO())):
+    advise.advise()
+record_script_check(fails, "advise surfaces calibration confidence", confidence.call_count == 1)
+with (patch.object(calibrate, "predict_cost", return_value={"p50_usd": 1, "p90_usd": 2,
+        "basis": "fill", "level": "exact", "n_obs": 1}) as prediction,
+      patch.object(sys, "argv", ["estimate", "--items", "10", "--prefix-tok", "1", "--in-per-item", "1",
+        "--out-per-item", "1", "--models", MODEL, "--packs", "1", "--label", LABEL]),
+      contextlib.redirect_stdout(io.StringIO())):
+    naive_est.main()
+record_script_check(fails, "estimate label reaches learned estimator", prediction.call_count == 1 and
+                    prediction.call_args.args == (LABEL,))
+
 # the CLI dispatch must reach the SUBMODULE's main — __init__ re-exports pricing.estimate (a function)
 # that shadows `from . import estimate`, which broke `spendguard estimate` silently (found 2026-07-11)
-import io
-import contextlib
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
+with patch.object(naive_est, "main", wraps=naive_est.main) as estimate_entry, contextlib.redirect_stdout(buf):
     rc = cli.main(["estimate", "--items", "10", "--prefix-tok", "1", "--in-per-item", "1",
                    "--out-per-item", "1", "--models", MODEL, "--packs", "1"])
 record_script_check(fails, "`spendguard estimate` CLI dispatch actually runs (shadowed-submodule regression guard)",
-   rc in (0, None) and "CHEAPEST" in buf.getvalue())
+   rc in (0, None) and estimate_entry.call_count == 1)
 
 # ── ORG-SHARED learning: stats package up, aggregate prior down, local stats on top ──
 stats = calibrate.cell_stats()
@@ -194,13 +224,21 @@ r_local = calibrate.estimate(LABEL, n=100, model=MODEL, transport="batch",
                              est_in_tokens=IN_TOK, est_out_max=CAP)
 record_script_check(fails, "a locally-rich cell KEEPS its local evidence on top of the org prior (level stays exact)",
    r_local["level"] == "exact" and abs(r_local["p50_usd"] - r["p50_usd"]) / r["p50_usd"] < 0.15)
-record_script_check(fails, "report wires the org loop (push + fetch ride the daily report)",
-   "push_shared" in inspect.getsource(report.generate_report) and "fetch_shared" in inspect.getsource(report.generate_report))
+
 
 # ── rails: pricing only via pricing.py — no $/token literals in the module ──
-src = inspect.getsource(calibrate)
-record_script_check(fails, "no hardcoded prices in calibrate.py (rates only via pricing.price/_cost)",
-   "1e6" in src and not any(tok in src for tok in ("2.50", "15.00", "$/1M", "PRICE =")))
+CATALOG_PRICE_SCALE = 2.0
+catalog_baseline = calibrate.estimate("catalog_swap_probe", n=3, model=MODEL, transport="realtime",
+                                      est_in_tokens=IN_TOK, est_out_max=CAP)
+saved_price = pricing.price
+with patch.object(pricing, "price", side_effect=lambda model: {
+        key: value * CATALOG_PRICE_SCALE if isinstance(value, (int, float)) else value
+        for key, value in saved_price(model).items()}):
+    catalog_swapped = calibrate.estimate("catalog_swap_probe", n=3, model=MODEL, transport="realtime",
+                                         est_in_tokens=IN_TOK, est_out_max=CAP)
+record_script_check(fails, "calibration uses catalog prices",
+   catalog_swapped["naive_usd"] > catalog_baseline["naive_usd"]
+   and catalog_swapped["p50_usd"] > catalog_baseline["p50_usd"])
 
 print(("[OK]" if not fails else "[FAIL]") + " calibrate: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

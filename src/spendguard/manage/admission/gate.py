@@ -1054,7 +1054,6 @@ def _rt_precheck_usd(provider, model, est):
         raise MeteredCallRefused("metered call refused (refuse_metered active): %s %s" % (provider, model))
     if _meta_intent():
         from ... import config as _scoped_config
-        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
         _scoped_label = _call_corpus_accessors.resolve_calls_current().get("intent")
         if _scoped_config.scoped_intent_authorizations(_scoped_label):
             _intent_door_gate(_scoped_label, est, provider, model)

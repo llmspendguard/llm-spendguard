@@ -16,8 +16,14 @@ Two causes, and both were mine:
 
 Concurrency added for SPEED silently destroyed the only attribution there was.
 """
-import inspect
+import os
 import sys
+import tempfile
+
+if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-attribution-thread-")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import calls, vendor_call as vc
 
@@ -32,17 +38,35 @@ def check(label, ok, extra=""):
 
 
 def test_call_tags_the_ledger_with_its_purpose():
-    src = inspect.getsource(vc.call)
-    check("vendor_call.call opens a calls.context from `purpose`",
-          "calls as _calls" in src and "context(intent=purpose" in src,
-          "a purpose recorded only on the vendor_call log explains nothing in the ledger")
+    seen = []
+    original_attempt = vc._attempt
+    vc._attempt = lambda *args, **kwargs: (
+        seen.append((calls.current() or {}).get("intent")) or
+        {"text": "ok", "out_tok": 1, "finish_reason": "stop", "cost": 0.0})
+    try:
+        vc.call("anthropic", "attribution-probe", "p", deadline_s=60,
+                purpose="ledger-purpose", max_tokens=32)
+    finally:
+        vc._attempt = original_attempt
+    check("vendor_call.call exposes `purpose` as the active ledger intent",
+          seen == ["ledger-purpose"], str(seen))
 
 
 def test_the_context_is_carried_onto_the_worker_thread():
-    src = inspect.getsource(vc._attempt)
-    check("_attempt captures the parent context before starting the thread", "_parent_ctx" in src)
-    check("...and re-establishes it INSIDE the worker", "set_context(intent=_parent_ctx" in src,
-          "otherwise the row is written on a thread whose thread-local context is empty")
+    from spendguard import adapters
+
+    seen = []
+    original_call = adapters.call
+    adapters.call = lambda *args, **kwargs: (
+        seen.append((calls.current() or {}).get("intent")) or
+        {"text": "ok", "out_tok": 1, "finish_reason": "stop", "cost": 0.0})
+    try:
+        with calls.context(intent="parent-intent"):
+            vc._attempt("anthropic", "worker-probe", "p", None, 32, 60)
+    finally:
+        adapters.call = original_call
+    check("_attempt carries and re-establishes the parent intent inside its worker",
+          seen == ["parent-intent"], str(seen))
 
 
 def test_context_really_does_not_cross_threads_by_itself():

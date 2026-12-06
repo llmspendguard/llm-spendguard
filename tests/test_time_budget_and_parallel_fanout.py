@@ -34,7 +34,6 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-timebudget-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import inspect                                                    # noqa: E402
 from spendguard import bulkgate, vendor_call as vc                # noqa: E402
 
 failures = 0
@@ -86,17 +85,17 @@ check("timed-out calls are excluded from the percentiles but still COUNTED", d["
 check("...and the hit rate is reported, so 'reliable' is a number you can see", abs(d["hit_rate"] - 0.5) < 1e-9)
 
 # ── the panel runs CONCURRENTLY ──────────────────────────────────────────────────────────────────────
-src = inspect.getsource(vc.fan_out)
-check("fan_out no longer calls vendors in a sequential comprehension",
-      "ThreadPoolExecutor" in src and "for v, m in vendors]" not in src)
-check("fan_out gives each vendor its OWN measured budget", "time_budget(" in src)
-
 _orig = vc.call
+_orig_budget = vc.time_budget
+measured_budgets = {vendor: float(index + 1) for index, vendor in enumerate("abcd")}
+delivered_budgets = {}
 panel_concurrent_start = threading.Barrier(PANEL_VENDOR_COUNT)
 first_ok_release = threading.Event()
 first_ok_slow_finished = threading.Event()
 try:
+    vc.time_budget = lambda vendor, model, **kw: (measured_budgets[vendor], "measured:test")
     def _slow_call(vendor, model, prompt, **kw):
+        delivered_budgets[vendor] = kw.get("deadline_s")
         panel_concurrent_start.wait(PANEL_SYNC_SECONDS)
         time.sleep(PANEL_WORK_SECONDS)
         return vc.Result(vc.OK, vendor, model, text="hi", out_tok=3)
@@ -106,6 +105,8 @@ try:
     el = time.monotonic() - t0
     check("...and every vendor's result is present", fan["n_ok"] == 4 and fan["complete"])
     check("all vendors rendezvoused concurrently", not panel_concurrent_start.broken)
+    check("fan_out gives each vendor its own measured budget", delivered_budgets == measured_budgets)
+    vc.time_budget = _orig_budget
     check("panel completes within the scheduling-tolerant hang guard",
           el < PANEL_PROMPTNESS_SECONDS * runner_budget_scale, f"{el:.2f}s")
 
@@ -127,6 +128,7 @@ try:
 finally:
     first_ok_release.set()
     vc.call = _orig
+    vc.time_budget = _orig_budget
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_time_budget_and_parallel_fanout: {failures} failure(s)")
 sys.exit(1 if failures else 0)

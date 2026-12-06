@@ -5,18 +5,22 @@ the hole that let warden's 2026-09-23/24 fan spend ~$96 on gpt-5.5 before anythi
 INSIDE bulk_delegate, which a hand-rolled fan never enters. Offline: no network, no model call — drives the door helper
 directly against a ledger the test populates."""
 import datetime
+import contextlib
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-gd-")
-os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
+if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-gd-")
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 os.environ.pop("GATE_ALLOW", None)                 # the cap must NOT be globally bypassed
 os.environ["GATE_INTENT_CAP_GD_CAP_TEST"] = "0.05"   # per-intent cap for intent 'gd-cap-test' (non-alnum → _, upper)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from spendguard import gate, calls, bulkgate, dispatch  # noqa: E402
+from spendguard import adapters, gate, calls, bulkgate, dispatch, lane_balance  # noqa: E402
 
 _fails = []
 def ck(label, cond):
@@ -84,11 +88,42 @@ ck("admission_state carries ungated_fans reflecting the raw fan",
 
 # ── (5) PATH-INDEPENDENCE: the ONE door every metered call passes invokes the gate ──
 print("-- (5) the control is at the door, not only in bulk_delegate --")
-import inspect  # noqa: E402
+_door_observations = []
+
+
+def _record_intent_door(intent, est_cost, provider, model):
+    _door_observations.append((intent, est_cost, provider, model))
+
+
+with patch.object(gate, "_intent_door_gate", side_effect=_record_intent_door), \
+     patch.object(gate, "_budget_check", return_value=None), \
+     patch.object(bulkgate, "check_realtime", return_value=None), \
+     calls.context(intent="gd-door-probe"):
+    gate._rt_precheck_usd("openai", "gpt-5.5", 0.0)
 ck("gate._rt_precheck_usd (the metered-call door) invokes _intent_door_gate",
-   "_intent_door_gate(" in inspect.getsource(gate._rt_precheck_usd))
+   _door_observations == [("gd-door-probe", 0.0, "openai", "gpt-5.5")])
+
+_governed_entries = []
+
+
+@contextlib.contextmanager
+def _record_governed_bulk():
+    _governed_entries.append("entered")
+    yield
+
+
+with patch.object(gate, "governed_bulk", new=_record_governed_bulk), \
+     patch.object(adapters, "provider_for", return_value="openai"), \
+     patch.object(adapters, "_est_call_tokens", return_value=1), \
+     patch.object(adapters, "call", return_value={"text": "served", "provider": "openai",
+                                                    "model": "gpt-5.5", "cost": 0.0}), \
+     patch.object(dispatch, "acquire_or_none", return_value=0.0), \
+     patch.object(dispatch, "release", return_value=None):
+    _bulk_rows = lane_balance.bulk_delegate(
+        ["probe"], "gd-bulk-probe", force=True, model_for=lambda task: "openai:gpt-5.5"
+    )
 ck("bulk_delegate marks its fan governed_bulk (so its own calls aren't mis-flagged as un-gated)",
-   "governed_bulk()" in inspect.getsource(__import__("spendguard.lane_balance", fromlist=["bulk_delegate"]).bulk_delegate))
+   _governed_entries == ["entered"] and len(_bulk_rows) == 1)
 
 print(f"\n{'[FAIL]' if _fails else 'OK'} test_guardrail_d_path_independence: {len(_fails)} failure(s)")
 sys.exit(1 if _fails else 0)

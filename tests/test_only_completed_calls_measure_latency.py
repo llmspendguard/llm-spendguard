@@ -20,7 +20,6 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-latcensor-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import inspect                                                    # noqa: E402
 from spendguard import bulkgate, vendor_call as vc                # noqa: E402
 
 failures = 0
@@ -33,10 +32,32 @@ def check(label, ok, extra=""):
     print(f"  [{'OK' if ok else 'FAIL'}] {label}" + (f"  — {extra}" if not ok and extra else ""))
 
 
-src = inspect.getsource(vc.call)
+_latency_samples = []
+_original_attempt, _original_note_latency = vc._attempt, bulkgate.note_latency
+bulkgate.note_latency = lambda *args, **kwargs: _latency_samples.append((args, kwargs))
+try:
+    vc._attempt = lambda *args, **kwargs: {"error": "policy refusal", "text": None}
+    vc.call("moonshot", "latency-failure-probe", "p", deadline_s=60,
+            purpose="latency-failure", attempts=1)
+    _after_failure = len(_latency_samples)
+
+    vc._attempt = lambda *args, **kwargs: {
+        "error": None, "text": "ok", "out_tok": 1, "finish_reason": "stop", "cost": 0.0}
+    vc.call("moonshot", "latency-success-probe", "p", deadline_s=60,
+            purpose="latency-success", attempts=1)
+    _after_success = len(_latency_samples)
+
+    vc._attempt = lambda *args, **kwargs: {
+        "error": "deadline", "text": None, "deadline": True, "finish_reason": None}
+    vc.call("moonshot", "latency-deadline-probe", "p", deadline_s=60,
+            purpose="latency-deadline", attempts=1)
+    _after_deadline = len(_latency_samples)
+finally:
+    vc._attempt, bulkgate.note_latency = _original_attempt, _original_note_latency
 check("only OK and DEADLINE_EXCEEDED results feed the timing distribution",
-      "last.ok or last.kind == DEADLINE_EXCEEDED" in src,
-      "a fast failure recorded as a completed observation is what collapsed a 564s budget to 30s")
+      (_after_failure, _after_success, _after_deadline) == (0, 1, 2)
+      and _latency_samples[-1][1].get("hit_deadline") is True,
+      str((_after_failure, _after_success, _after_deadline)))
 
 MODEL = "kimi-k3"
 sig = bulkgate.sig(MODEL, template_id="ratchet-probe")

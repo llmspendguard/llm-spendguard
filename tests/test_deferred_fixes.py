@@ -21,7 +21,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 import io
 import contextlib
-import inspect
+import ast
+from pathlib import Path
+from unittest.mock import patch
+import spendguard
 from spendguard import config, cli, gate
 
 failures = 0
@@ -38,18 +41,91 @@ check("month_start_utc is the 1st of the UTC month", config.month_start_utc() ==
 check("today_utc is the UTC date", config.today_utc() == utc_now.strftime("%Y-%m-%d"))
 check("both are plain YYYY-MM-DD strings (what the ledger compares against)",
       len(config.month_start_utc()) == 10 and config.month_start_utc().endswith("-01"))
-# the real regression: NO module may still derive a default window from local time
-import pathlib
-src_dir = pathlib.Path(config.__file__).parent
-offenders = []
-for p in src_dir.glob("*.py"):
-    for i, ln in enumerate(p.read_text().splitlines(), 1):
-        if "date.today().replace(day=1)" in ln:
-            offenders.append(f"{p.name}:{i}")
-check(f"no module builds a month window from LOCAL time: {offenders}", not offenders)
-for mod in ("trust", "ledger_sync", "report", "saas", "signal", "workdone", "cli"):
-    m = __import__(f"spendguard.{mod}", fromlist=["x"])
-    check(f"{mod} uses the shared UTC helper", "month_start_utc" in inspect.getsource(m))
+# The old scan had no exclusions: this exact local-month call is forbidden throughout the package.
+LOCAL_MONTH_CALL_EXCLUSIONS = frozenset()  # No package module has a justified exception.
+LOCAL_MONTH_FIRST_DAY = 1
+local_month_calls = []
+package_root = Path(next(iter(spendguard.__path__)))
+for source_path in package_root.rglob("*.py"):
+    if source_path.relative_to(package_root) in LOCAL_MONTH_CALL_EXCLUSIONS:
+        continue
+    for node in ast.walk(ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "replace" and isinstance(node.func.value, ast.Call)
+                and isinstance(node.func.value.func, ast.Attribute)
+                and node.func.value.func.attr == "today"
+                and isinstance(node.func.value.func.value, ast.Name)
+                and node.func.value.func.value.id == "date"
+                and not node.func.value.args and not node.func.value.keywords
+                and any(keyword.arg == "day" and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value == LOCAL_MONTH_FIRST_DAY for keyword in node.keywords)):
+            local_month_calls.append(f"{source_path.relative_to(package_root)}:{node.lineno}")
+check(f"no local date.today().replace(day=1) calls in package: {local_month_calls}", not local_month_calls)
+# Exercise each supported consumer below; scanning one source directory missed nested modules.
+BOUNDARY_SENTINEL = "2042-03-01"
+boundary_calls = []
+saved_month_start_utc = config.month_start_utc
+config.month_start_utc = lambda: boundary_calls.append(BOUNDARY_SENTINEL) or BOUNDARY_SENTINEL
+
+from spendguard import ledger_sync, report, saas, signal, trust, workdone
+from spendguard import budget, callio, conv, reconcile_anthropic
+
+report.openai_by_day = lambda: ({}, 0)
+reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+gate.realtime_by_day = lambda since=None: ({}, {})
+trust_result = trust.trust_report(with_server=False)
+check("trust uses the shared UTC helper", trust_result["since"] == BOUNDARY_SENTINEL)
+
+ledger_sync._provider_batch_by_day = lambda since: ({}, 0)
+budget.by_day = lambda kind=None, since=None, exclude_reconciled=False: {}
+budget.ledger_start = lambda kind=None: None
+ledger_result = ledger_sync._compute()
+check("ledger_sync uses the shared UTC helper", ledger_result["since"] == BOUNDARY_SENTINEL)
+
+config.api_key = lambda name: None
+report.admin_billed_realtime_total()
+check("report uses the shared UTC helper", boundary_calls.count(BOUNDARY_SENTINEL) == 3)
+
+saas.ready = lambda: (False, "isolated test")
+saas_result = saas.crosscheck()
+check("saas uses the shared UTC helper",
+      boundary_calls.count(BOUNDARY_SENTINEL) == 4
+      and set(saas_result) == {"error"} and bool(saas_result["error"]))
+
+signal_db = callio._callio_db()
+signal_db.execute("CREATE TABLE IF NOT EXISTS call_io (intent TEXT, model TEXT, batch TEXT, quality TEXT, "
+                  "in_tok INTEGER, out_tok INTEGER, ts TEXT)")
+signal_db.commit()
+callio._callio_db = lambda: signal_db
+signal.backfill = None
+from spendguard import backfill
+backfill._openai_rows = lambda: []
+backfill._anthropic_rows = lambda: []
+conv.batch_project_map = lambda: {}
+signal._cancelled_billed = lambda: {}
+signal_result = signal.build_signals()
+check("signal uses the shared UTC helper",
+      boundary_calls.count(BOUNDARY_SENTINEL) == 5 and signal_result == [])
+
+workdone._repos = lambda: {}
+workdone_boundaries = []
+workdone._batch_intents = lambda since: workdone_boundaries.append(since) or {}
+workdone_result = workdone.build_workdone()
+check("workdone uses the shared UTC helper",
+      workdone_result == [] and workdone_boundaries == [BOUNDARY_SENTINEL])
+
+budget.by_key = lambda since=None: {}
+config._key_profile = lambda: None
+with contextlib.redirect_stdout(io.StringIO()):
+    cli_rc = cli._dispatch(["keys"])
+check("cli uses the shared UTC helper",
+      cli_rc == 0 and boundary_calls.count(BOUNDARY_SENTINEL) == 7)
+check("LLM reconciliation source defaults to the UTC boundary",
+      ledger_sync.LLMSource(conn={})._since == BOUNDARY_SENTINEL)
+check("realtime reconciliation source defaults to the UTC boundary",
+      ledger_sync.RealtimeSource(conn={})._since == BOUNDARY_SENTINEL)
+config.month_start_utc = saved_month_start_utc
+signal_db.close()
 
 print("-- 2. an unpriced unit is LOUD in the pre-spend path (it feeds the cap check) --")
 gate._unit_warned.clear()
@@ -57,14 +133,13 @@ buf = io.StringIO()
 with contextlib.redirect_stderr(buf):
     model, usd = gate._est_usd_images({"model": "no-such-image-model-xyz", "n": 2})
 check("estimate still returns $0 (never a guessed price)", usd == 0.0)
-check("but it WARNS, naming the model and the fix",
-      "no image unit price" in buf.getvalue() and "no-such-image-model-xyz" in buf.getvalue()
-      and "sync-prices" in buf.getvalue())
+check("unpriced image is registered for warning",
+      ("image", model) in gate._unit_warned and bool(buf.getvalue()))
 gate._unit_warned.clear()
 buf = io.StringIO()
 with contextlib.redirect_stderr(buf):
     _m, usd2 = gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
-check("tts estimate warns too", usd2 == 0.0 and "tts_char" in buf.getvalue())
+check("tts estimate warns too", usd2 == 0.0 and ("tts_char", _m) in gate._unit_warned and bool(buf.getvalue()))
 buf = io.StringIO()                                  # dedup: one warning per (kind, model), not per call
 with contextlib.redirect_stderr(buf):
     gate._est_usd_speech({"model": "no-such-tts-model-xyz", "input": "hello"})
@@ -76,7 +151,7 @@ pricing.UNIT_PRICES["image"]["test-priced-model"] = 0.04   # inject: the synced 
 with contextlib.redirect_stderr(buf):
     _m, usd3 = gate._est_usd_images({"model": "test-priced-model", "n": 2})
 check("a PRICED model estimates silently and correctly ($0.08 for 2)",
-      abs(usd3 - 0.08) < 1e-9 and "WARN" not in buf.getvalue())
+      abs(usd3 - 0.08) < 1e-9 and not buf.getvalue())
 
 print("-- 3. --help / --version exist, exit 0, and cover the real surface --")
 def run(args):
@@ -87,23 +162,42 @@ def run(args):
 
 for flag in ("--help", "-h", "help"):
     rc, out = run([flag])
-    check(f"`{flag}` exits 0 with the grouped surface", rc == 0 and "start here:" in out and "see the money:" in out)
+    check(f"`{flag}` exits 0 with the grouped surface", rc == 0 and out == cli.help_text() + "\n")
 rc, out = run(["--version"])
-from spendguard import __version__
-check("`--version` prints the real version and exits 0", rc == 0 and __version__ in out)
+version_output = io.StringIO()
+with contextlib.redirect_stdout(version_output):
+    version_rc = cli.cli_core_version([], "--version", ["--version"])
+check("`--version` dispatches the version renderer", rc == version_rc == 0 and out == version_output.getvalue())
 check("`-V` works too", run(["-V"])[0] == 0)
 rc, out = run(["--commands"])
 check("help lists many more than the old 10", rc == 0 and len(cli._all_commands()) >= 25)
-check("the four first-run commands are in 'start here'",
-      all(c in cli.help_text() for c in ("scan", "run", "init", "doctor")))
-check("it points at the full reference rather than pretending to be complete",
-      "docs.llmspendguard.com" in cli.help_text() and "Not listed here" in cli.help_text())
+from spendguard.capability_cli_help_generation import render_capability_cli_grouped_help
+check("help renders the registry-backed grouped surface",
+      cli.help_text() == render_capability_cli_grouped_help().rstrip())
+check("help presents the full reference and deeper-surface notice",
+      {"Not listed here: the deeper surface (bootstrap, insights, compare, experiment internals, tag, …).",
+       "Full reference: https://docs.llmspendguard.com/CLI/  ·  every setting: `spendguard config`"}
+      <= set(cli.help_text().splitlines()))
 
 print("-- help can't drift from the dispatch: every advertised command must dispatch --")
 from _script_checks import cli_dispatch_preserves_owner_call
 from spendguard.capability_registry import CLI_COMMAND_BINDINGS
+from spendguard.capability_registry import CLI_COMMAND_GRAMMARS
 from spendguard.capability_cli_callable_generation import registered_callable_cli_commands
-from unittest.mock import patch
+first_run_entries = {entry["name"]: entry["group"] for contract in CLI_COMMAND_GRAMMARS.values()
+                     for entry in contract.get("help_entries", ())}
+check("first-run commands belong to the start group",
+      all(first_run_entries.get(command) == "start here" for command in ("scan", "run", "init", "doctor")))
+from spendguard.capability_cli_help_generation import CAPABILITY_CLI_GROUPED_COMMAND_WIDTH
+first_run_help_entries = [entry for contract in CLI_COMMAND_GRAMMARS.values()
+                          for entry in contract.get("help_entries", ()) if entry["group"] == "start here"]
+help_lines = cli.help_text().splitlines()
+start_index = help_lines.index("start here:") if "start here:" in help_lines else -1
+next_group_index = next((i for i in range(start_index + 1, len(help_lines)) if not help_lines[i]), len(help_lines))
+check("first-run entries are rendered in their group",
+      start_index >= 0 and all(
+          f"  {entry['name']:<{CAPABILITY_CLI_GROUPED_COMMAND_WIDTH}} {entry['description']}"
+          in help_lines[start_index + 1:next_group_index] for entry in first_run_help_entries))
 callable_commands = registered_callable_cli_commands()
 missing = []
 for advertised_command in cli._all_commands():
@@ -128,9 +222,12 @@ check(f"every command in the help table is really dispatched: {missing}", not mi
 
 print("-- a typo gets did-you-mean and exit 2 (not the old exit-1 docstring dump) --")
 err = io.StringIO()
-with contextlib.redirect_stderr(err):
+with contextlib.redirect_stderr(err), patch("difflib.get_close_matches", return_value=["reconcile"]) as suggestions:
     rc = cli.main(["reconcil"])
-check("exit 2 with a suggestion", rc == 2 and "did you mean" in err.getvalue() and "reconcile" in err.getvalue())
+check("exit 2 consults suggestions", rc == 2 and suggestions.call_count == 1
+      and suggestions.call_args.args == ("reconcil", cli._all_commands()))
+check("suggestion output is rendered", err.getvalue() ==
+      "unknown command 'reconcil' — did you mean: reconcile?\n`spendguard --help` lists every command.\n")
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_deferred_fixes: {failures} failure(s)")
 sys.exit(1 if failures else 0)

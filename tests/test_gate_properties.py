@@ -31,6 +31,8 @@ fails = []
 # Keep the properties about CONTROL FLOW (passthrough + fail-open), not ledger writes: no-op the recorder by default
 # so Hypothesis stays fast + hermetic. Recording correctness is covered by test_stream_capture.py.
 gate._record_rt = lambda *a, **k: None
+# These properties exercise wrapper behavior, not the independent burst policy.
+bulkgate.check_realtime = lambda *a, **k: None
 
 def est_ok(kw):
     return (kw.get("model") or "m", 10, 20)

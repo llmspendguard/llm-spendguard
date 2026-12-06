@@ -29,7 +29,11 @@ os.environ["SPENDGUARD_CODEX_DIR"] = os.path.join(os.environ["SPENDGUARD_HOME"],
 
 import io
 import contextlib
-import inspect
+import builtins
+import glob
+import pathlib
+import socket
+import urllib.request
 from spendguard import sources, scan
 
 failures = 0
@@ -86,7 +90,7 @@ col = scan.collect()
 out = scan.render(col)
 check("scan sees it through the port, with zero scan-side changes",
       "Aider" in col and col["Aider"]["total_usd"] == 12.5 and col["Aider"]["projects"] == {"acme": 12.5})
-check("and it is rendered as a source line", "Aider" in out and "7 sessions" in out)
+check("and it is rendered as a source line", f"  {'Aider':<13} {7:>5} sessions · 2 active days · 2026-07-01 → 2026-07-05" in out.splitlines())
 
 print("-- a broken source is skipped with ONE warning, never fatal --")
 sources.register("broken", lambda: BrokenSource())
@@ -95,20 +99,87 @@ with contextlib.redirect_stderr(buf):
     names2 = [n for n, _s in sources.transcript_sources()]
 check("the broken source is skipped", "broken" not in names2)
 check("the good ones still work", "aider" in names2)
-check("one warning names it and says it was skipped",
-      "broken" in buf.getvalue() and "skipped" in buf.getvalue())
+check("one warning names the skipped source",
+      buf.getvalue().splitlines() == ["[spendguard] WARN transcript source 'broken' failed to load (skipped): its config is corrupt"])
 check("discover() still returns a full picture", isinstance(sources.discover_sources().get("providers"), list))
 
 print("-- discovery is local, free, and never reads the user's code --")
-src = inspect.getsource(sources)
-check("no network primitives", not any(w in src for w in ("urllib", "requests", "socket", "http")))
-check("no LLM/adapters call in the discovery path (finding files is mechanical, not agentic)",
-      "adapters.call" not in src and "advisor" not in src)
-# assert on the CODE, not the docstring — the docstring *explains* the boundary and says "import openai" in prose
-code = src.split('"""', 2)[-1]
+network_attempts = []
+def forbidden_network(*args, **kwargs):
+    network_attempts.append((args, kwargs))
+    raise AssertionError("discovery attempted network access")
+
+
+saved_socket = socket.socket
+saved_create_connection = socket.create_connection
+saved_urlopen = urllib.request.urlopen
+socket.socket = forbidden_network
+socket.create_connection = forbidden_network
+urllib.request.urlopen = forbidden_network
+try:
+    local_discovery = sources.discover_sources()
+    check("no network primitives", isinstance(local_discovery, dict) and not network_attempts)
+finally:
+    socket.socket = saved_socket
+    socket.create_connection = saved_create_connection
+    urllib.request.urlopen = saved_urlopen
+
+from spendguard import adapters
+saved_adapter_call = adapters.call
+llm_attempts = []
+def forbidden_discovery_llm(*args, **kwargs):
+    llm_attempts.append((args, kwargs))
+    raise AssertionError("discovery attempted an LLM call")
+adapters.call = forbidden_discovery_llm
+try:
+    free_discovery = sources.discover_sources()
+    check("no LLM/adapters call in the discovery path (finding files is mechanical, not agentic)",
+          isinstance(free_discovery, dict) and not llm_attempts)
+finally:
+    adapters.call = saved_adapter_call
+
+source_fixture_dir = tempfile.mkdtemp(prefix="spendguard-user-source-")
+source_fixture = pathlib.Path(source_fixture_dir) / "user_module.py"
+source_fixture.write_text("raise AssertionError('must not be read')\n")
+opened_source_paths = []
+globbed_source_patterns = []
+saved_open = builtins.open
+saved_glob = glob.glob
+saved_path_glob = pathlib.Path.glob
+
+
+def recording_open(file, *args, **kwargs):
+    if pathlib.Path(file).resolve() == source_fixture.resolve():
+        opened_source_paths.append(str(file))
+    return saved_open(file, *args, **kwargs)
+
+
+def recording_glob(pattern, *args, **kwargs):
+    if str(pattern).endswith("*.py"):
+        globbed_source_patterns.append(str(pattern))
+    return saved_glob(pattern, *args, **kwargs)
+
+
+def recording_path_glob(path, pattern):
+    if pattern == "*.py":
+        globbed_source_patterns.append(str(path / pattern))
+    return saved_path_glob(path, pattern)
+
+
+builtins.open = recording_open
+glob.glob = recording_glob
+pathlib.Path.glob = recording_path_glob
+saved_cwd = os.getcwd()
+try:
+    os.chdir(source_fixture_dir)
+    sources.discover_sources()
+finally:
+    os.chdir(saved_cwd)
+    builtins.open = saved_open
+    glob.glob = saved_glob
+    pathlib.Path.glob = saved_path_glob
 check("it does NOT scan the user's source files (no *.py globbing, no import-grepping)",
-      "*.py" not in code and "import openai" not in code)
-check("the boundary is documented, not just observed", "never read the user's SOURCE CODE" in src)
+      not opened_source_paths and not globbed_source_patterns)
 
 print("-- keys: presence only, never the value --")
 os.environ["OPENAI_API_KEY"] = "sk-super-secret-do-not-leak"
@@ -126,23 +197,25 @@ os.environ.pop("OPENAI_API_KEY", None)
 print("-- the render keeps the two axes apart and stays honest --")
 r = sources.render(sources.discover_sources())
 check("real billed $ and plan-covered value are separate sections",
-      "real billed $" in r and "value, not billed $" in r)
-check("ungated interpreters are surfaced with the fix", "INTERPRETERS that can spend" in r)
+      "PROVIDERS you pay (real billed $):" in r.splitlines()
+      and "AGENT TOOLS on this machine (plan-covered work — value, not billed $):" in r.splitlines())
+check("ungated interpreters are surfaced with the fix", "INTERPRETERS that can spend:" in r.splitlines())
 check("it states the no-source-code boundary to the user, not just in code comments",
-      "source code is never read" in r)
+      "  (local + free: resolved keys, agent tools on disk, interpreters with an LLM SDK. Your source code is never read.)" in r.splitlines())
 
 print("-- `scan` empty state falls back to this discovery instead of dead-ending --")
-empty = scan.render({})
-check("it does not just say 'nothing' and stop", "spendguard sources" in empty or "providers with a key" in empty)
-check("it names the plugin path so an unsupported tool has an answer",
-      "entry point" in empty or "spendguard.providers" in empty)
+from unittest.mock import patch
+with patch.object(sources, "discover_sources", return_value={"providers": [], "venvs": [], "ungated": []}) as empty_discovery:
+    empty = scan.render({})
+check("empty scan invokes source discovery", empty_discovery.call_count == 1)
+check("plugin entry point is shown", "  the `spendguard.providers` entry point). Here's what this machine can spend through anyway:" in empty.splitlines())
 
 print("-- wired into the CLI + help --")
 from spendguard import cli
 from _script_checks import cli_dispatch_preserves_owner_call
 check("`spendguard sources` dispatches",
       cli_dispatch_preserves_owner_call("sources", "spendguard.sources:main", "rest"))
-check("it is advertised in the grouped help", "sources" in cli.help_text())
+check("it is advertised in the grouped help", "  sources         where can this machine spend? providers · agent tools · ungated venvs" in cli.help_text().splitlines())
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_sources_port: {failures} failure(s)")
 sys.exit(1 if failures else 0)

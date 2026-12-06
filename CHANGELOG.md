@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Replace brittle source-text wiring checks with behavioral test coverage.
+- Enforce intent admission for ordinary realtime calls when call context is available.
 - Preserve and report the effective Codex sandbox policy for warm delegated turns.
 - Preserve foundation layer checks with import-linter 2.17 by listing each application package only once.
 - Preserve sibling development checkout environments during distribution and report specific host and interpreter proof gaps.

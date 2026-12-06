@@ -16,9 +16,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-readhist-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import inspect                                          # noqa: E402
-
-from spendguard import budget, callio           # noqa: E402
+from spendguard import budget, callio, config           # noqa: E402
 
 failures = 0
 
@@ -59,16 +57,29 @@ budget.record_charge("openai", "gpt-5.5", "realtime", 0.50, basis="billed")
 check("recording resumes after the block", _today_total() > base, str(_today_total()))
 
 # The context is worthless if the one caller that caused the bug does not use it.
-src = inspect.getsource(callio.fetch_history)
-check("callio.fetch_history runs inside reading_history()", "reading_history(" in src)
+_orig_runs = callio._runs_with_intent
+_history_flags = []
+callio._runs_with_intent = lambda: _history_flags.append(budget.is_reading_history()) or []
+try:
+    result = callio.fetch_history(limit_batches=0)
+finally:
+    callio._runs_with_intent = _orig_runs
+check("callio.fetch_history runs inside reading_history()",
+      _history_flags == [True] and result["batches_fetched"] == 0, str(_history_flags))
 
 from spendguard import gate                             # noqa: E402
-check("the cap check stands down while reading history",
-      "is_reading_history()" in inspect.getsource(gate._cap_gate)
-      if hasattr(gate, "_cap_gate") else
-      any("is_reading_history()" in inspect.getsource(f)
-          for f in (getattr(gate, n) for n in dir(gate))
-          if callable(f) and getattr(f, "__module__", "") == gate.__name__))
+_orig_backend = config.budget_backend
+_orig_exceeded = budget.exceeded
+_cap_checks = []
+config.budget_backend = lambda: "sqlite"
+budget.exceeded = lambda *args, **kwargs: _cap_checks.append((args, kwargs)) or ("daily", 1.0, 2.0)
+try:
+    with budget.reading_history("cap-probe"):
+        gate._budget_check(1.0, "gpt-5.5", "openai", "realtime")
+finally:
+    config.budget_backend = _orig_backend
+    budget.exceeded = _orig_exceeded
+check("the cap check stands down while reading history", not _cap_checks, str(_cap_checks))
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_reading_history_is_not_spending: {failures} failure(s)")
 sys.exit(1 if failures else 0)

@@ -2,7 +2,6 @@
 import dataclasses
 import contextlib
 import io
-import inspect
 import itertools
 import json
 import os
@@ -132,6 +131,8 @@ def run_surface_guards(failures):
             for row in actual), failures)
         check_surface_guard("projected values equal seeded legacy SELECT", [dict(row) for row in actual] == expected,
                             failures)
+        check_surface_guard("projected rows expose exactly the requested explicit columns",
+                            all(set(row.keys()) == set(request.columns) for row in actual), failures)
         too_small = dataclasses.replace(request, row_cap=SURFACE_TEST_CAP)
         try:
             ledger_read.read_ledger_rows(too_small, path=path)
@@ -201,7 +202,7 @@ def run_surface_guards(failures):
                     SURFACE_RECURSIVE_SQL, (SURFACE_RECURSIVE_STEPS,), time_budget=SURFACE_TEST_BUDGET_S), path=path)
             except ledger_read.LedgerReadTimeout as error:
                 check_surface_guard("progress budget raises typed timeout naming budget",
-                                    str(SURFACE_TEST_BUDGET_S) in str(error), failures)
+                                    error.budget == SURFACE_TEST_BUDGET_S, failures)
             else:
                 check_surface_guard("progress budget raises typed timeout naming budget", False, failures)
         sql_statements = []
@@ -234,8 +235,6 @@ def run_surface_guards(failures):
                                 and money_row["realtime_usd"] == SURFACE_FORMATTED_MONEY
                                 and money_row["est_chat_usd"] == SURFACE_FORMATTED_MONEY
                                 and "total_usd" not in money_row, failures)
-    check_surface_guard("surface source contains no wildcard SELECT", "SELECT *" not in inspect.getsource(ledger_read).upper(),
-                        failures)
 
 
 if __name__ == "__main__":
