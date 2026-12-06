@@ -397,35 +397,8 @@ def _codex_thread_from_events(stdout):
 
 
 def _usage_from_events(stdout):
-    """Best-effort (input_tokens, output_tokens) from the --json event stream: scan every JSON line for
-    the usage field names wherever they appear, keep the LARGEST seen (events report cumulative totals).
-    Mechanical extraction only — absent/unparseable usage is (0, 0), never invented."""
-    in_tok = out_tok = 0
-
-    def _scan(d):
-        nonlocal in_tok, out_tok
-        if isinstance(d, list):                       # usage can sit inside ARRAYS too (a choices/items/events list) —
-            for it in d:                               # the contract is "field names ANYWHERE in the stream", so descend
-                _scan(it)                              # into lists as well as dicts, else array-nested usage reads 0.
-            return
-        if not isinstance(d, dict):
-            return
-        for k, v in d.items():
-            if isinstance(v, (dict, list)):
-                _scan(v)
-            elif k == "input_tokens" and isinstance(v, (int, float)):
-                in_tok = max(in_tok, int(v))
-            elif k == "output_tokens" and isinstance(v, (int, float)):
-                out_tok = max(out_tok, int(v))
-    for ln in (stdout or "").splitlines():
-        s = ln.strip()
-        if not s.startswith("{"):
-            continue
-        try:
-            _scan(json.loads(s))
-        except Exception:
-            continue
-    return in_tok, out_tok
+    from ...manage.token_operations import token_operations_accessors
+    return token_operations_accessors.resolve_codex_event_stream_usage(stdout)
 
 
 def _plugin_disable_flags():
@@ -766,10 +739,10 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     working-tree guard, and honestreview may run it from any directory (measured: /tmp tripped the guard).
     `sandbox` defaults to the historical read-only behavior; callers deliberately delegating an agentic repository
     task may pass workspace-write. Any other value is refused before the CLI is touched."""
-    if sandbox not in ("read-only", "workspace-write"):
+    if sandbox is not None and sandbox not in ("read-only", "workspace-write", "danger-full-access"):
         return {"error": f"unsupported codex sandbox {sandbox!r}"}
-    if sandbox == "workspace-write" and cwd is None:
-        return {"error": "workspace-write codex execution requires an explicit trusted cwd (target repo path)"}
+    if sandbox != "read-only" and cwd is None:
+        return {"error": "writable codex execution requires an explicit trusted cwd (target repo path)"}
     neutral_cwd = None
     try:
         if sandbox == "read-only":
@@ -877,7 +850,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         except Exception as _e:
             _r = {"error": f"codex daemon raised: {_e}"}
         if _r.get("text") and not _r.get("error"):
-            if sandbox == "workspace-write" and not (
+            if sandbox != "read-only" and not (
                     _r.get("thread") and _r.get("turn") and _r.get("process_pid")):
                 return {"error": "codex execution start unconfirmed: broker supplied no thread/turn/process evidence",
                         "thread": _r.get("thread")}
@@ -885,17 +858,30 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
             return {"text": _txt, "in_tok": len(_full) // 4, "out_tok": len(_txt) // 4,   # est: the tool returns no usage
                     "execution_started": bool(_r.get("thread") and _r.get("turn") and _r.get("process_pid")),
                     "thread": _r.get("thread"), "turn": _r.get("turn"), "process_pid": _r.get("process_pid"),
-                    "latency": round(time.time() - _t0, 2), "effort": _eff, "error": None}
+                    "latency": round(time.time() - _t0, 2), "effort": _eff, "error": None,
+                    "sandbox": _r.get("sandbox"), "sandbox_policy": _r.get("sandbox_policy")}
         _derr = _r.get("error") or "codex warm admission returned no final message"
         provider_error = _r.get("provider_error")
         structured_status = _codex_structured_http_status(provider_error)
         return {"error": _derr, "thread": _r.get("thread"), "status_code": structured_status if structured_status is not None
                 else _codex_error_status(_derr), "error_code": _codex_structured_error_code(provider_error),
-                "provider_error": provider_error}
+                "provider_error": provider_error, "sandbox": _r.get("sandbox"),
+                "sandbox_policy": _r.get("sandbox_policy")}
     return {"error": "codex broker admission disabled; uncounted cold execution refused"}
 
 
 def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, cwd=None):
+    try:
+        from ...manage.token_operations import token_operations_accessors
+        sandbox = token_operations_accessors.resolve_codex_delegate_sandbox(cwd)
+    except (OSError, RuntimeError, ValueError) as error:
+        return {"error": f"codex effective sandbox configuration unavailable: {error}"}
+    result = _run_agentic_codex_exec_inner(prompt, system=system, model=model, timeout=timeout,
+                                           reasoning=reasoning, cwd=cwd)
+    return {**result, **sandbox}
+
+
+def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=None, cwd=None):
     """Run a workspace task through cold ``codex exec`` with reviewed approvals."""
     executable = _bin()
     if not executable:
@@ -908,7 +894,7 @@ def _run_agentic_codex_exec(prompt, system=None, model=None, timeout=TIMEOUT_S, 
         dispatch_id = execution_journal.begin_durable_execution({"provider": "codex", "cwd": os.fspath(cwd)})
         with execution_journal.durable_execution_scope(dispatch_id):
             try:
-                result = _run_agentic_codex_exec(prompt, system=system, model=model, timeout=timeout,
+                result = _run_agentic_codex_exec_inner(prompt, system=system, model=model, timeout=timeout,
                                                 reasoning=reasoning, cwd=cwd)
                 execution_journal.terminalize_durable_execution(
                     dispatch_id, "failure" if result.get("error") else "success", envelope=result)

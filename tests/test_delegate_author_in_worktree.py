@@ -46,13 +46,13 @@ try:
     cwd = tempfile.mkdtemp(prefix="sg-wt-")
     codex_plan = next((p for p in ("codex",) if (lane_registry.lane_spec(p) or {}).get("exec") == "codex_exec"), None)
     ck("a codex plan with the codex_exec lane exists", codex_plan is not None)
-    dr._route_agentic(codex_plan, "refactor the parser", "gpt-6-sol", None, cwd)
+    dr._route_agentic(codex_plan, "refactor the parser", "gpt-6-sol", None, cwd, warm=True)
     p = _sent.get("prompt", "")
     ck("constraint present: edit files directly, no git", "Do NOT run git" in p and "EDITING FILES DIRECTLY" in p)
     ck("constraint present: no PR / no push", "do NOT open a PR" in p)
     ck("constraint present: host hooks not required, do not bail", "hooks" in p.lower() and "bail" in p.lower())
     ck("the task itself is preserved ahead of the constraints", p.startswith("refactor the parser"))
-    ck("codex gets workspace-write + the explicit cwd", _sent["kw"].get("sandbox") == "workspace-write" and _sent["kw"].get("cwd") == cwd)
+    ck("codex inherits configured sandbox + the explicit cwd", _sent["kw"].get("sandbox") is None and _sent["kw"].get("cwd") == cwd)
 finally:
     codex_exec.run_prompt = _real_run
     delegate_worktrees.run_isolated_delegate = _author_contract_real_isolation

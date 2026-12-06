@@ -286,6 +286,7 @@ def check_session_reaper_transport_capture():
     assert codex_exec._codex_thread_from_events(events) == session_id
     assert codex_exec._codex_thread_from_events("") is None
     with patch.object(codex_exec, "_bin", return_value=REAPER_TEST_BINARY), \
+            patch.object(token_operations_accessors, "resolve_codex_delegate_sandbox", return_value={}), \
             patch.object(config, "lane_exec_env", return_value={}), \
             patch.object(codex_exec, "_run_cold_codex_with_reaper",
                          return_value=SimpleNamespace(returncode=1, stdout=events, stderr="fixture failure")):
@@ -293,6 +294,7 @@ def check_session_reaper_transport_capture():
     assert result["thread"] == session_id and result["error"]
     timeout_error = codex_exec.subprocess.TimeoutExpired("mock-codex", REAPER_TEST_SETTINGS["delete_timeout_s"], output=events)
     with patch.object(codex_exec, "_bin", return_value=REAPER_TEST_BINARY), \
+            patch.object(token_operations_accessors, "resolve_codex_delegate_sandbox", return_value={}), \
             patch.object(config, "lane_exec_env", return_value={}), \
             patch.object(codex_exec, "_run_cold_codex_with_reaper", side_effect=timeout_error):
         result = codex_exec._run_agentic_codex_exec("fixture task", cwd=REAPER_TEST_HOME)
@@ -310,6 +312,7 @@ def check_session_reaper_transport_capture():
         return SimpleNamespace(returncode=0, stdout=events, stderr="")
 
     with patch.object(codex_exec, "_bin", return_value=REAPER_TEST_BINARY), \
+            patch.object(token_operations_accessors, "resolve_codex_delegate_sandbox", return_value={}), \
             patch.object(config, "lane_exec_env", return_value={}), \
             patch.object(codex_exec, "_run_cold_codex_with_reaper", side_effect=complete_reaper_cold_fixture):
         result = codex_exec._run_agentic_codex_exec("fixture task", cwd=REAPER_TEST_HOME)

@@ -309,8 +309,9 @@ Each absence below carries the registry's reviewed reason.
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
 | C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
+| C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 
-Counts: ABSENT 106; DELIBERATE 106; PRESENT 749
+Counts: ABSENT 106; DELIBERATE 106; PRESENT 752
 
 ## Capability parameter contracts
 
@@ -2148,6 +2149,12 @@ Read the current broker owner without starting workers.
 
 Takes no parameters.
 
+### C286: Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement.
+
+Metered execution requires a separate estimate receipt and budget.
+
+Takes no parameters.
+
 ## Programmatic core contracts
 
 <a id="core-a03c9815845a6ed20a964a37c103c6b63fe691be8ac9e6050aa38130f17c9db5"></a>
@@ -2858,6 +2865,24 @@ Merge or remove only spendguard's Agent|Task PreToolUse hook; back up before eve
 | executable | Any | no | None | Merge or remove only spendguard's Agent\|Task PreToolUse hook; back up before every changed write. |
 
 Returns: `Any`
+
+<a id="core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78"></a>
+
+### `spendguard.analyze.measurement.usage_bank:usage_bank_measurement`
+
+Source: `src/spendguard/analyze/measurement/usage_bank.py`
+
+Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| action | string | no | 'estimate' | Select estimate, replay, or execute. |
+| estimate_receipt | any | no | None | Receipt from a separate zero-spend estimate; required for metered execution. |
+| budget_usd | number | no | None | Maximum metered API spend for execution. |
+| stability_runs | integer | no | DEFAULT_STABILITY_RUNS | Number of measurements per cell. |
+| cell_limit | integer | no | None | Optional maximum number of replay cells. |
+
+Returns: `dict`
 
 <a id="core-8712d8c9d2166d496e41346685492f107557eb2d7793d41a82aca1b60f18a7c3"></a>
 

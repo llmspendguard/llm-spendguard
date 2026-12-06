@@ -37,7 +37,7 @@
           },
           "src/spendguard/analyze/assurance/consumer_audit.py": {
             "max_cc": 42,
-            "mi": 5.893489845622149
+            "mi": 5.393618462153534
           },
           "src/spendguard/analyze/assurance/coverage.py": {
             "max_cc": 16,
@@ -165,7 +165,7 @@
           },
           "src/spendguard/analyze/measurement/bakeoff.py": {
             "max_cc": 70,
-            "mi": 36.82035525144429
+            "mi": 36.34087958438073
           },
           "src/spendguard/analyze/measurement/cacheaudit.py": {
             "max_cc": 14,
@@ -357,7 +357,7 @@
           },
           "src/spendguard/domain_legacy_path_shim.py": {
             "max_cc": 6,
-            "mi": 41.66662944278332
+            "mi": 38.635601888477204
           },
           "src/spendguard/egress/__init__.py": {
             "max_cc": 0,
@@ -1330,6 +1330,10 @@
           "src/spendguard/platform/cli_launch_context_detection.py": {
             "max_cc": 6,
             "mi": 60.30251282726619
+          },
+          "src/spendguard/analyze/measurement/usage_bank.py": {
+            "max_cc": 21,
+            "mi": 22.79046839083974
           }
         },
         "measured_extremes": {
@@ -1430,7 +1434,10 @@
     "reviewed_distribution_convergence_v15_quarantine_lifecycle": "Quarantine publication and durable removal auditing add necessary lifecycle logic; maximum cyclomatic complexity is unchanged.",
     "reviewed_distribution_convergence_v16_restore_conflicts_and_staging_visibility": "Retain user-owned restore conflicts and identify pre-audit staging sites for read-only lock checks; measured maintainability decrease does not increase max cyclomatic complexity.",
     "reviewed_distribution_convergence_v19_quarantine_root_ownership": "Reviewed MI decrease from adding a configuration accessor for quarantine root ownership; maximum cyclomatic complexity does not increase.",
-    "reviewed_pr374_cli_launch_detection_module": "New module platform/cli_launch_context_detection.py: CLI-launch detection moved out of spendguard/__init__.py (which failed the MI ratchet) and extended with the runpy branch so python -m spendguard read-only commands do not register the interpreter (PR #374 ungated-CI fix). Measured, reviewed."
+    "reviewed_pr374_cli_launch_detection_module": "New module platform/cli_launch_context_detection.py: CLI-launch detection moved out of spendguard/__init__.py (which failed the MI ratchet) and extended with the runpy branch so python -m spendguard read-only commands do not register the interpreter (PR #374 ungated-CI fix). Measured, reviewed.",
+    "reviewed_legacy_module_execution_loader": "Legacy alias execution requires a loader get_code implementation and explicit missing-loader failure; maximum cyclomatic complexity does not increase.",
+    "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity.",
+    "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged."
   },
   "dead_allowlist": [
     {
@@ -2679,6 +2686,46 @@
     [
       "spendguard.analyze.measurement.stability",
       "spendguard.interface.capability_cli_parsing"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.egress.share"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.generate.execution.adapters"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.generate.execution.schema"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.generate.work_integrity.output_contract"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.store.call_corpus.call_corpus_accessors"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.store.configuration.config"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.store.reference_data.lane_catalog"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.store.reference_data.model_catalog"
+    ],
+    [
+      "spendguard.analyze.measurement.usage_bank",
+      "spendguard.store.reference_data.pricing"
     ],
     [
       "spendguard.analyze.reconciliation.attribution",
@@ -6367,5 +6414,6 @@
   "reviewed_zcode_lane_executor_sibling_boundary_edges": "zcode_exec is a new grok-class agentic CLI executor built mirroring grok_exec. Like every sibling executor (antigravity, codex, grok, kimi, subscription), it imports store.configuration.config (lane_exec_env and the cli_resolver re-export) and manage.token_operations.execution_journal (durable-run journaling). These two cross-context non-surface edges are the established, already-recorded sibling pattern -- a new sibling joining it, not new architectural debt. The six *_exec -> store.configuration.cli_resolution edges introduced by the _bin merge were eliminated by rerouting the shared cli_resolver import through the config re-export (config.py re-exports cli_resolver, the adjudicated config.resolve_cli home), so only zcode's two sibling edges are recorded here. Measured under the 3.11 gated venv via the architecture-context-boundaries gate.",
   "reviewed_owner_liveness_fleet_boundary_edge": "fleet.py imports classify_recorded_owner_liveness from manage/token_operations/owner_liveness to resolve psutil create_time skew when judging recorded owner liveness; this platform->token_operations liveness-classifier edge is deliberate and shared.",
   "reviewed_integration_v17_boundary_edges": "analyze.assurance.consumer_audit \u2192 platform.host_scheduler_boundary: Checks host installation consistency during consumer environment audit.\ngenerate.execution.antigravity_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Antigravity lane process group.\ngenerate.execution.codex_exec \u2192 manage.token_operations.delegate_phase_evidence: Persists phase evidence for the spawned Codex delegate process.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_launcher_identity: Matches captured Codex MCP launchers against configured commands before reaping.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_orphan_inventory: Inventories captured Codex MCP processes before conservative orphan cleanup.\ngenerate.execution.codex_exec \u2192 manage.token_operations.process_group_reaper: Spawns Codex lane processes with tracked ownership and cleanup.\ngenerate.execution.codex_exec \u2192 platform.host_scheduler_boundary: Checks canonical home before mutating Codex host state.\ngenerate.execution.codex_exec \u2192 store.configuration.codex_mcp_configuration: Shares the validated Codex MCP configuration reader with orphan discovery.\ngenerate.execution.grok_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Grok lane process group.\ngenerate.execution.kimi_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Kimi lane process group.\ngenerate.execution.subscription_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned subscription lane process group.\ngenerate.execution.zcode_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned ZCode lane process group.\ninterface.cli \u2192 manage.token_operations.codex_broker_owner: Operator deploy command installs the dedicated Codex broker owner.\ninterface.cli \u2192 platform.host_scheduler_boundary: Operator deploy command obtains scheduler authority and verifies installation consistency.\ninterface.mcp_server \u2192 platform.host_scheduler_boundary: MCP operator initialization obtains scheduler authority for installation.\nmanage.admission.gate \u2192 analyze.spend_reporting.receipt_cli: Gate shutdown stops its receipt upgrade notice.\nmanage.token_operations.codex_broker_owner \u2192 platform.host_scheduler_boundary: Broker owner uses the guarded scheduler API for launchd installation and start.\nmanage.token_operations.lane_orphan_provenance \u2192 store.configuration.config: Stores and reads group provenance under the configured spendguard home.\nmanage.token_operations.mcp_orphan_inventory \u2192 platform.host_scheduler_boundary: Inventory reads protected launchd jobs through the guarded scheduler boundary.\nmanage.token_operations.mcp_orphan_inventory \u2192 store.configuration.codex_mcp_configuration: Inventory uses the same validated Codex MCP configuration reader as execution.\nplatform.host_scheduler_boundary \u2192 store.configuration.config: Validates configured and default homes before authorizing host scheduler changes.",
-  "reviewed_pr374_cli_launch_detection_boundaries": "PR #374 ungated-CI fix: (1) package __init__ imports platform.cli_launch_context_detection, the CLI-launch detector moved out of __init__ for the MI ratchet. Reviewed."
+  "reviewed_pr374_cli_launch_detection_boundaries": "PR #374 ungated-CI fix: (1) package __init__ imports platform.cli_launch_context_detection, the CLI-launch detector moved out of __init__ for the MI ratchet. Reviewed.",
+  "reviewed_usage_bank_measurement_boundaries": "Reviewed usage-bank measurement dependencies: gate enforcement, retained call corpus and scrubbing, provider catalogs and pricing, execution adapters and schema validation, and output contract checks are needed for faithful, gated reliability replay. These existing internal APIs are currently the available integration points."
 }

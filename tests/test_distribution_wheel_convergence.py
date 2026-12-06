@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from contextlib import ExitStack
 from pathlib import Path
 import sys
+import subprocess
 import tomllib
 from threading import Barrier, Lock, get_ident
 from types import SimpleNamespace
@@ -140,7 +141,7 @@ def test_distribution_dev_venv_inside_checkout_worktree_is_dev(tmp_path):
         f"{distribution.DISTRIBUTION_GITDIR_PREFIX} {worktree_git_directory}")
     venv = worktree / "venv" / "bin" / "python"
     assert distribution.distribution_dev_venv_status(
-        editable_fixture_install(checkout), wheel_fixture_target(checkout), venv) == (True, None)
+        editable_fixture_install(checkout), wheel_fixture_target(checkout), venv) == ("development_checkout", None)
 
 
 def test_distribution_editable_consumer_outside_working_tree_is_not_dev(tmp_path):
@@ -172,6 +173,16 @@ def test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(tm
             stale_install, target_probe, target) == (True, None)
 
 
+def test_distribution_wheel_attestation_rejects_src_first_hook(tmp_path):
+    target = wheel_fixture_target(tmp_path)
+    install = {"install_kind": manifest.MANIFEST_WHEEL_KIND,
+               "wheel_version": WHEEL_FIXTURE_VERSION, "prefer_installed": False}
+    probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
+             "metadata_version": WHEEL_FIXTURE_VERSION, "loaded_from_distribution": False}
+    assert distribution.distribution_install_attestation(install, probe, target) == (
+        False, "hook_loads_other_source")
+
+
 def test_distribution_unreadable_worktree_metadata_is_unknown(tmp_path):
     checkout = tmp_path / "checkout"
     (checkout / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir(parents=True)
@@ -191,6 +202,12 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     preserved.write_bytes(b"foreign build evidence")
     convergence_project_manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
     (tmp_path / convergence_project_manifest.name).write_bytes(convergence_project_manifest.read_bytes())
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", convergence_project_manifest.name], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], check=True)
+    target["sha"] = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    real_run = subprocess.run
     convergence_build_requirements = tomllib.loads(convergence_project_manifest.read_text())["build-system"]["requires"]
     convergence_backend_install = [
         "-m", "pip", "install", "--upgrade", "--no-index", "--find-links",
@@ -199,6 +216,8 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
     ]
 
     def fixture_build(command, **options):
+        if command[0] == "git":
+            return real_run(command, **options)
         if command[1:] == list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if command[1:] == convergence_backend_install:
@@ -213,7 +232,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
         second = distribution.ensure_distribution_wheel(target, tmp_path, WHEEL_FIXTURE_POLICY)
     assert first == second
     assert preserved.read_bytes() == b"foreign build evidence"
-    assert [invocation.args[0][1:] for invocation in builder.call_args_list] == [
+    assert [invocation.args[0][1:] for invocation in builder.call_args_list if invocation.args[0][0] != "git"] == [
         list(distribution.DISTRIBUTION_PIP_PROBE_COMMAND),
         convergence_backend_install,
         [*distribution.DISTRIBUTION_WHEEL_BUILD_COMMAND, "--wheel-dir", str(first.parent),
@@ -231,6 +250,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
 
 
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
+    tmp_path = tmp_path.resolve()
     (tmp_path / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir()
     dev_python = str(tmp_path / "dev" / "bin" / "python")
     consumer_python = str(tmp_path / "consumer" / "bin" / "python")
@@ -304,7 +324,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert ("wheel", default_consumer_python, WHEEL_FIXTURE_VERSION) in installs
     assert ("editable", dev_python, str(tmp_path)) in installs
     assert hook_modes[str(tmp_path / "consumer")] is True
-    assert hook_modes[str(tmp_path / "default-consumer")] is False
+    assert hook_modes[str(tmp_path / "default-consumer")] is True
     assert not any(event[0] == "wheel" and event[1] == dev_python for event in installs)
 
 
@@ -382,4 +402,6 @@ if __name__ == "__main__":
         test_distribution_check_reports_install_kind_reasons(Path(temporary_directory))
     with tempfile.TemporaryDirectory() as temporary_directory:
         test_distribution_prefer_installed_attestation_accepts_target_wheel_probe(Path(temporary_directory))
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        test_distribution_wheel_attestation_rejects_src_first_hook(Path(temporary_directory))
     print("PASS distribution wheel convergence")

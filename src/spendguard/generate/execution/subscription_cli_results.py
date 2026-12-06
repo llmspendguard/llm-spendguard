@@ -66,5 +66,3 @@ def kimi_assistant_response_text(stdout):
         if isinstance(c, str) and c.strip():
             text = c                                          # keep the latest non-empty assistant message (final answer)
     return text
-
-

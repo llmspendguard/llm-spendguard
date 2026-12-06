@@ -24,6 +24,17 @@ class DomainLegacyPathAliasLoader(importlib.abc.Loader):
         self.current_dotted = current_dotted
         self.current_module_spec = None
 
+    def _resolved_current_module_spec(self):
+        if self.current_module_spec is None:
+            self.current_module_spec = importlib.util.find_spec(self.current_dotted)
+        if self.current_module_spec is None or self.current_module_spec.loader is None:
+            raise ImportError(f"cannot resolve loader for {self.current_dotted!r}")
+        return self.current_module_spec
+
+    def get_code(self, _fullname):
+        current_spec = self._resolved_current_module_spec()
+        return current_spec.loader.get_code(current_spec.name)
+
     def create_module(self, spec):
         current_module = importlib.import_module(self.current_dotted)
         self.current_module_spec = current_module.__spec__
