@@ -63,6 +63,7 @@ DISTRIBUTION_BUILD_PROJECT_FILENAME = offline_python_build.PYTHON_BUILD_PROJECT_
 DISTRIBUTION_BUILD_DIRECTORY_NAME = "build"
 DISTRIBUTION_SOURCE_DIRECTORY_NAME = "src"
 DISTRIBUTION_EGG_INFO_GLOB = "*.egg-info"
+DISTRIBUTION_EDITABLE_PTH_GLOB = "**/site-packages/__editable__.llm_spendguard*.pth"
 DISTRIBUTION_GIT_METADATA_NAME = ".git"
 DISTRIBUTION_GITDIR_PREFIX = "gitdir:"
 DISTRIBUTION_WORKTREES_DIRECTORY = "worktrees"
@@ -693,6 +694,18 @@ def compare_distribution_wheel_record(probe, target):
         return False, f"UNREVIEWED: wheel RECORD comparison failed: {exc}"
 
 
+def distribution_framework_on_target(probe, target):
+    """Accept a git identity or the exact selected wheel's installed RECORD."""
+    if distribution_interpreter_on_target(probe, target):
+        return True, None
+    if not distribution_wheel_interpreter_on_target(probe, target):
+        return False, "identity_not_green: imported or metadata version differs"
+    if probe.get("loaded_from_distribution") is not True:
+        return False, "identity_not_green: loaded source differs from installed distribution"
+    matches, reason = compare_distribution_wheel_record(probe, target)
+    return matches, None if matches else f"identity_not_green: {reason}"
+
+
 def distribution_install_attestation(install, probe, target, *, dev_venv=False):
     """Return install-kind-aware target status and a stable machine reason."""
     from . import manifest
@@ -753,25 +766,41 @@ def distribution_enclosing_working_tree(venv_path):
 
 
 def distribution_dev_venv_status(install, target, venv_path):
-    """Classify dev from the venv's own membership in this repository's working trees."""
+    """Classify an editable by its source checkout and shared git metadata."""
     from . import manifest
     if install.get("install_kind") != manifest.MANIFEST_EDITABLE_KIND:
         return False, None
     canonical_checkout = Path(target.get("checkout", Path(__file__).resolve().parents[3])).resolve()
-    enclosing_working_tree, working_tree_error = distribution_enclosing_working_tree(venv_path)
+    origin = install.get("editable_origin")
+    if not origin:
+        return None, "editable_source_unknown"
+    if install.get("editable_provenance_error"):
+        return None, install["editable_provenance_error"]
+    enclosing_working_tree, working_tree_error = distribution_enclosing_working_tree(origin)
     if working_tree_error:
         return None, working_tree_error
     if enclosing_working_tree is None:
         return False, None
     if enclosing_working_tree == canonical_checkout:
-        return True, None
+        venv_tree, venv_error = distribution_enclosing_working_tree(venv_path)
+        if venv_error or venv_tree is None:
+            return False, venv_error
+        if venv_tree == canonical_checkout:
+            return True, None
+        source_git, source_error = distribution_common_git_directory(canonical_checkout)
+        venv_git, venv_git_error = distribution_common_git_directory(venv_tree)
+        if source_error or venv_git_error:
+            return None, "canonical_source_unknown" if source_error else "venv_working_tree_unknown"
+        return ("development_checkout" if source_git == venv_git else False), None
     canonical_common_git, canonical_git_error = distribution_common_git_directory(canonical_checkout)
     if canonical_git_error:
         return None, "canonical_source_unknown"
     venv_common_git, venv_git_error = distribution_common_git_directory(enclosing_working_tree)
     if venv_git_error:
         return None, "venv_working_tree_unknown"
-    return venv_common_git == canonical_common_git, None
+    if venv_common_git == canonical_common_git:
+        return "development_checkout", None
+    return False, None
 
 
 def inspect_distribution_install(python, policy):
@@ -781,8 +810,34 @@ def inspect_distribution_install(python, policy):
     with distribution_probe_environment(timeout) as environment:
         install = manifest.inspect_interpreter_install_kind(
             python, timeout_seconds=timeout, environment=environment)
+    if install.get("install_kind") == manifest.MANIFEST_EDITABLE_KIND:
+        venv = Path(python).parent.parent
+        markers = tuple(venv.glob(DISTRIBUTION_EDITABLE_PTH_GLOB))
+        if not markers:
+            install["editable_provenance_error"] = "editable_pth_missing_or_unsupported"
+        else:
+            try:
+                origins = {str(Path(line.strip()).resolve()) for marker in markers
+                           for line in marker.read_text().splitlines()
+                           if line.strip() and not line.startswith(("#", "import "))}
+                expected = Path(install.get("editable_origin") or "").resolve()
+                if origins != {str(expected / DISTRIBUTION_SOURCE_DIRECTORY_NAME)} and origins != {str(expected)}:
+                    install["editable_provenance_error"] = "editable_pth_direct_url_disagree"
+            except OSError as exc:
+                install["editable_provenance_error"] = f"editable_pth_unreadable: {exc}"
     install["prefer_installed"] = setup.interpreter_gate_hook_prefers_installed(python)
     return install
+
+
+def distribution_consumer_arm_allowed(venv, target, policy):
+    """Recheck source provenance at the point where consumer audit may arm a venv."""
+    executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
+    identity = setup.classify_distribution_interpreter_structure(executable, venv)
+    install = inspect_distribution_install(identity["python"], policy)
+    status, error = distribution_dev_venv_status(install, target, venv)
+    if error:
+        raise ValueError(f"consumer arm source unproven: {error}")
+    return status != "development_checkout"
 
 
 def distribution_surface_row(surface, kind, on_version=False, healthy=False, fd_ok=None, action="none", reason=None, **evidence):
@@ -802,7 +857,10 @@ def attest_distribution_host(target, settings):
                                     timeout=timeout_seconds, check=False)
         healthy = bool(result.returncode == 0 and probe.get("confirmed") and probe.get("gate_enforcing"))
         reason = ("host gate proof unconfirmed" if not probe.get("confirmed") else
-                  "host gate not enforcing" if not probe.get("gate_enforcing") else None)
+                  "host gate not enforcing" if not probe.get("gate_enforcing") else
+                  f"host doctor exited {result.returncode}" if result.returncode else
+                  "host identity differs from deployed target" if not distribution_interpreter_on_target(probe, target)
+                  else None)
         return distribution_surface_row("host", "host", distribution_interpreter_on_target(probe, target),
                                         healthy, reason=reason, probe=probe, doctor_exit_code=result.returncode,
                                         doctor_output=result.stdout + result.stderr)
@@ -906,7 +964,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 live_probe = probe_distribution_interpreter(python, policy)
                 committed = distribution_user_site.has_committed_distribution_user_backup(
                     user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
-                if (not artifacts or committed) and distribution_interpreter_on_target(live_probe, target) and live_probe.get("gate_enforcing"):
+                if (not artifacts or committed) and distribution_framework_on_target(live_probe, target)[0] and live_probe.get("gate_enforcing"):
                     try:
                         distribution_user_site.prune_distribution_user_site_backups(
                             user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
@@ -943,7 +1001,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 raise RuntimeError(f"gate arm exited {hook_code}")
             if quarantine:
                 verified = probe_distribution_interpreter(python, policy)
-                if not distribution_interpreter_on_target(verified, target) or not verified.get("gate_enforcing"):
+                if not distribution_framework_on_target(verified, target)[0] or not verified.get("gate_enforcing"):
                     raise RuntimeError(f"user-site convergence verification failed: {verified}")
                 distribution_user_site.commit_distribution_user_quarantine(quarantine)
                 committed_quarantine = True
@@ -1020,6 +1078,10 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
         try:
+            if dev_status == "development_checkout":
+                rows.append(distribution_surface_row(python, "development_checkout", True, True,
+                                                     action="development_checkout", install=install))
+                continue
             error = classification_error
             if dev_status is True and not check and not dry_run and checkout:
                 action, error, _live_probe, _moved = editable_results[python]
@@ -1036,8 +1098,7 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                 on_target, attestation_reason = distribution_install_attestation(
                     refreshed_install, probe, target, dev_venv=dev_status is True)
             else:
-                on_target = distribution_interpreter_on_target(probe, target)
-                attestation_reason = None if on_target else "identity_not_green"
+                on_target, attestation_reason = distribution_framework_on_target(probe, target)
             rows.append(distribution_surface_row(python, item["kind"], on_target,
                                                  probe.get("confirmed") and probe.get("gate_enforcing") and not error,
                                                  action=action, reason=error or attestation_reason, probe=probe,
@@ -1267,7 +1328,9 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         if not check and not dry_run:
             try:
                 consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=True,
-                                                          dry_run=False, settings=audit_settings)
+                                                          dry_run=False, settings=audit_settings,
+                                                          arm_allowed=lambda venv: distribution_consumer_arm_allowed(
+                                                              venv, target, policy))
             except Exception as exc:
                 rows.append(distribution_surface_row("consumer-arming", "gate", reason=str(exc)))
         for surface, proof in (("api-inventory", attest_distribution_api_consumers),

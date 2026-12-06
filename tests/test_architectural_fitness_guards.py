@@ -501,6 +501,11 @@ def test_layer_contract_foundation_move_is_resolved_and_stale_path_goes_red():
     assert applications == {ARCHITECTURAL_FIXTURE_APPLICATION}
     with pytest.raises(ValueError, match="missing a declared foundation"):
         resolve_architectural_layer_contract(edges, contract, "spendguard", {})
+    parent = ARCHITECTURAL_FIXTURE_APPLICATION
+    child = parent + ".child"
+    edges[child] = set()
+    _, applications = resolve_architectural_layer_contract(edges, contract, "spendguard", shim_map)
+    assert parent in applications and child not in applications
 
 
 def test_shim_collapse_merges_split_module_and_restores_presplit_magnitude():

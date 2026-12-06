@@ -1,6 +1,5 @@
 """Prove a clean offline wheel contains exactly the recursive source module set."""
 from pathlib import Path
-import importlib.util
 import shutil
 import subprocess
 import sys
@@ -14,7 +13,7 @@ BUILD_DIRECTORY = REPOSITORY_ROOT / "build"
 WHEEL_ARCHIVE_SUFFIX = ".whl"
 PYTHON_MODULE_SUFFIX = ".py"
 OFFLINE_BUILD_SKIP_MARKER = "[SKIP] unbuildable offline — run in CI"
-REQUIRED_OFFLINE_BUILD_MODULES = ("pip", "setuptools", "wheel")
+REQUIRED_OFFLINE_BUILD_MODULES = ("setuptools", "wheel", "pip")
 RED_PROOF_STALE_STEM_SUFFIX = "_wheel_conformance_stale_probe"
 
 
@@ -71,13 +70,17 @@ def prove_wheel_conformance_check_rejects_stale_module(source_modules):
     raise AssertionError("wheel conformance assertion passed despite an injected stale module")
 
 
-def offline_build_tooling_is_available():
+def offline_build_tooling_is_available(builder_python):
     """Report whether this interpreter already has every tool needed without network access."""
-    return all(importlib.util.find_spec(module_name) is not None
-               for module_name in REQUIRED_OFFLINE_BUILD_MODULES)
+    return subprocess.run(
+        [str(builder_python), "-c", "import importlib, sys; "
+         "[importlib.import_module(name) for name in sys.argv[1:]]",
+         *REQUIRED_OFFLINE_BUILD_MODULES],
+        capture_output=True, text=True, check=False,
+    ).returncode == 0
 
 
-def build_clean_offline_wheel(wheel_directory, quarantine_directory):
+def build_clean_offline_wheel(wheel_directory, quarantine_directory, builder_python):
     """Quarantine stale setuptools output and build one wheel without isolation or network."""
     quarantined_build = quarantine_directory / BUILD_DIRECTORY.name
     build_was_present = BUILD_DIRECTORY.exists()
@@ -86,7 +89,7 @@ def build_clean_offline_wheel(wheel_directory, quarantine_directory):
         BUILD_DIRECTORY.replace(quarantined_build)
     try:
         completed = subprocess.run(
-            [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
+            [str(builder_python), "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
              "--wheel-dir", str(wheel_directory), str(REPOSITORY_ROOT)],
             cwd=REPOSITORY_ROOT,
             capture_output=True,
@@ -112,13 +115,15 @@ def run_wheel_source_conformance_proof():
     source_modules = collect_recursive_source_module_paths()
     assert source_modules, f"source module set is empty: {SOURCE_PACKAGE_DIRECTORY}"
     prove_wheel_conformance_check_rejects_stale_module(source_modules)
-    if not offline_build_tooling_is_available():
-        print(f"{OFFLINE_BUILD_SKIP_MARKER}: missing "
-              f"{[name for name in REQUIRED_OFFLINE_BUILD_MODULES if importlib.util.find_spec(name) is None]!r}")
-        return
     with tempfile.TemporaryDirectory(prefix="spendguard-wheel-conformance-") as temporary_directory:
         temporary_root = Path(temporary_directory)
-        wheel_path = build_clean_offline_wheel(temporary_root / "wheels", temporary_root / "quarantine")
+        builder = temporary_root / "builder"
+        subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(builder)], check=True)
+        builder_python = builder / "bin" / "python"
+        if not offline_build_tooling_is_available(builder_python):
+            print(f"{OFFLINE_BUILD_SKIP_MARKER}: builder missing required tooling {REQUIRED_OFFLINE_BUILD_MODULES!r}")
+            return
+        wheel_path = build_clean_offline_wheel(temporary_root / "wheels", temporary_root / "quarantine", builder_python)
         wheel_modules = collect_built_wheel_module_paths(wheel_path)
         assert wheel_modules, f"built wheel contains no {SOURCE_PACKAGE_DIRECTORY.name} Python modules: {wheel_path}"
         assert_wheel_source_module_sets_equal(source_modules, wheel_modules)
