@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory() as temporary_directory:
     with plist_path.open("rb") as plist_file:
         arguments = plistlib.load(plist_file)["ProgramArguments"]
     assert arguments[1:3] == [MODULE_SWITCH, CURRENT_CLI_MODULE], arguments
-    assert Path(arguments[0]) == Path(sys.executable), arguments
+    assert Path(arguments[0]).parent == Path(sys.executable).parent, arguments
+    assert Path(arguments[0]).parent.parent == Path(sys.prefix), arguments
+    assert os.path.samefile(arguments[0], sys.executable), arguments
     assert execution.returncode == 0, execution.stderr
     assert execution.stdout
 

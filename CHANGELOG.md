@@ -4,6 +4,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
+
 - Make the ledger deadline snapshot mutation proof establish its WAL pin before forcing expiry.
 - Prevent background threads from entering admission and setup prompts.
 
