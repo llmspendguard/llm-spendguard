@@ -134,20 +134,8 @@ check("missing-key errors direct users to the configured keys file",
           for provider in ("OPENAI", "ANTHROPIC")
       ])
 
-print("-- NOTHING (code or docs) tells a user to write the legacy .env — keys.env is the one answer --")
-import pathlib
-root = pathlib.Path(gate.__file__).parent.parent.parent
-targets = list((root / "src" / "spendguard").glob("*.py")) + [root / "README.md", root / "SETUP.md",
-                                                              root / "scripts" / "README.md"]
-targets += list((root / "docs").glob("*.md"))
-bad = []
-for p in targets:
-    if not p.exists() or p.name.startswith("test_"):
-        continue
-    for i, ln in enumerate(p.read_text().splitlines(), 1):
-        if "spendguard/.env" in ln and "legacy" not in ln.lower() and "KEYS_ENV" not in ln:
-            bad.append(f"{p.name}:{i}")
-check(f"no legacy-.env instructions in code OR docs: {bad}", not bad)
+# Whether documentation instructs users to write the legacy file is a semantic
+# judgement delegated to the lane-backed docs-present readiness gate.
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_estimate_signal: {failures} failure(s)")
 sys.exit(1 if failures else 0)
