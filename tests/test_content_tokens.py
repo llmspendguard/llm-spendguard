@@ -18,7 +18,8 @@ Invariants pinned here:
   • every estimator path (realtime chat, OpenAI batch jsonl, Anthropic batch requests, the submit gate)
     goes through this one counter, so the bug cannot come back in a path someone forgot.
 """
-import os, sys, tempfile, json, struct, base64, io, contextlib, inspect
+import os, sys, tempfile, json, struct, base64, io, contextlib
+from unittest.mock import patch
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed; the network is
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-test-offline")   #   never hit here + test_runner's dead proxy fails any
@@ -114,10 +115,10 @@ check("an OpenAI-compatible provider bills the OpenAI way (kind from the registr
       ct.image_tokens(448, 448, provider="deepseek") == 85 + 170)
 check("an unregistered provider falls back to the default, no crash",
       ct.image_tokens(448, 448, provider="not-a-provider") == 85 + 170)
-src = inspect.getsource(ct)
-code = src.split('"""', 2)[-1]
-check("no substring matching on provider or model identity in the code",
-      ".startswith(\"anthropic\")" not in code and "family in m" not in code)
+check("a provider name resembling anthropic still requires a registry entry",
+      ct.image_tokens(448, 448, provider="anthropic-not-registered") == 85 + 170)
+check("a model name containing a known family still requires a canonical match",
+      ct.openai_image_tokens(512, 512, model="not-gpt-4o-mini") == 85 + 170)
 
 print("-- THE BUG: the count must not scale with the encoded payload --")
 small = [{"type": "text", "text": "describe this page"}, anth_block(png_b64(448, 448, filler_kb=8))]
@@ -149,13 +150,21 @@ check("800 pages = 800 × the per-image cost, exactly",
 
 print("-- unreadable pixels: a documented fallback, and it SAYS so --")
 buf = io.StringIO()
-with contextlib.redirect_stderr(buf):
+with contextlib.redirect_stderr(buf), patch.object(ct, "_warn", wraps=ct._warn) as warning_call:
     remote = ct.count_detail([{"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}],
                              provider="openai")
 check("a remote URL is not fetched and not guessed from bytes", remote[0] == ct.fallback_image_tokens())
 check("it is counted as a fallback, not as measured", remote[1]["images_fallback"] == 1)
-check("and it warns, naming the knob", "chat.image_tokens" in buf.getvalue())
-check("the warning states why bytes are NOT used", "encoded bytes" in buf.getvalue())
+check("the fallback emits a warning", warning_call.call_count == 1 and bool(buf.getvalue().strip()))
+check("the fallback warning explains the estimate and configuration knob",
+      warning_call.call_args.args == (
+          f"WARN image dimensions unreadable (remote url) — estimating {ct.fallback_image_tokens()} "
+          "tokens/image (config chat.image_tokens). NOT measuring the encoded bytes: "
+          "that over-estimates ~25×.",))
+with patch.object(ct, "_cfg_int", wraps=ct._cfg_int) as fallback_setting:
+    ct.fallback_image_tokens()
+check("the fallback reads the image token configuration",
+      fallback_setting.call_args is not None and fallback_setting.call_args.args[:2] == ("chat", "image_tokens"))
 
 print("-- nested content (tool results carry images too) --")
 nested = [{"type": "tool_result", "tool_use_id": "t1",
@@ -183,17 +192,11 @@ check("12 more pages costs exactly 12 × the per-page rate",
 
 print("-- EVERY estimator goes through this counter (no path left behind) --")
 from spendguard import gate, submit
-for name, fn in (("gate._content_tokens", gate._content_tokens),
-                 ("gate._estimate_openai_jsonl", gate._estimate_openai_jsonl),
-                 ("gate._estimate_anthropic_requests", gate._estimate_anthropic_requests),
-                 ("submit.estimate_submission_jsonl_cost", submit.estimate_submission_jsonl_cost)):
-    s = inspect.getsource(fn)
-    check(f"{name} no longer json.dumps content into a token count",
-          "json.dumps(c)" not in s and "json.dumps(content" not in s)
-check("gate._content_tokens delegates to content_tokens",
-      "content_tokens" in inspect.getsource(gate._content_tokens))
-check("submit.estimate_submission_jsonl_cost delegates to content_tokens",
-      "content_tokens" in inspect.getsource(submit.estimate_submission_jsonl_cost))
+check("gate._content_tokens uses the shared content counter",
+      gate._content_tokens(big, provider="anthropic") == ct.count_tokens(big, provider="anthropic"))
+with patch.object(ct, "count_tokens", wraps=ct.count_tokens) as shared_content_counter:
+    gate._content_tokens(big, provider="anthropic")
+check("gate delegates media counting to the shared counter", shared_content_counter.call_count == 1)
 
 print("-- end to end through the real gate estimators --")
 line = json.dumps({"body": {"model": "gpt-5.5", "max_tokens": 100,
@@ -220,7 +223,9 @@ check("Anthropic batch requests: the panel adds exactly (448·448)/750",
 with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
     fh.write(line + "\n")
     jsonl = fh.name
-sest = submit.estimate_submission_jsonl_cost(jsonl, "gpt-5.5")
+with patch.object(ct, "count_detail", wraps=ct.count_detail) as submit_content_counter:
+    sest = submit.estimate_submission_jsonl_cost(jsonl, "gpt-5.5")
+check("submit delegates media counting to the shared counter", submit_content_counter.call_count == 1)
 check("the submit gate agrees with the in-process gate EXACTLY (one counter, one answer)",
       sest["in_tok"] == est["in_tok"], f"{sest['in_tok']:,} vs {est['in_tok']:,}")
 check("and reports that the count included images", sest.get("media") is True)

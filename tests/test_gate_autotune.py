@@ -127,9 +127,16 @@ record_script_check(fails, "end-to-end: the SDK receives the FLOORED max_tokens 
    seen and seen[0] == FLOOR)
 
 # honest accounting: autotune records NO counterfactual saving
-import inspect
-src = inspect.getsource(spend_gate._autotune)
-record_script_check(fails, "no counterfactual 'saving' recorded by autotune", "record_saving" not in src)
+from spendguard import guard
+_orig_record_saving = guard.record_saving
+_saving_calls = []
+guard.record_saving = lambda *args, **kwargs: _saving_calls.append((args, kwargs))
+try:
+    with calls.context(intent="clean2"):
+        spend_gate._autotune(dict(model=MODEL, max_tokens=BIG), MODEL)
+finally:
+    guard.record_saving = _orig_record_saving
+record_script_check(fails, "no counterfactual saving recorded by autotune", not _saving_calls)
 
 print(("[OK]" if not fails else "[FAIL]") + " gate autotune: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

@@ -14,7 +14,14 @@ Both are the same failure in different clothes: money moved, and the number the 
 That is the exact thing this whole project exists to prevent, and it was in our own call layer.
 """
 import inspect
+import os
 import sys
+import tempfile
+
+if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-abandoned-")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import adapters, vendor_call as vc
 
@@ -30,21 +37,27 @@ def check(label, ok, extra=""):
 
 def test_the_sdk_gets_a_real_timeout_so_abandonment_cancels():
     check("adapters.call accepts timeout_s", "timeout_s" in inspect.signature(adapters.call).parameters)
-    # THE REQUEST BUILDER MOVED. `adapters.call` is now the guarded entry point (input-size check +
-    # truncation retry) and `_call_once` builds and sends the request. These checks are about the
-    # request, so they read the builder. Reading `call` here would inspect the guard wrapper and
-    # pass vacuously — a source-reading test silently detaches from its subject when code moves.
-    src = inspect.getsource(adapters._call_once)
-    # The clients now take a SPLIT timeout (short connect / full read budget) via _http_timeout, so a blackholed
-    # vendor fails on connect fast instead of holding the slot for the whole budget — still the caller's budget,
-    # just applied smartly. Both clients must get it.
-    check("both SDK clients get the caller's budget as a client timeout — a client without one runs to completion",
-          src.count("_http_timeout(timeout_s,") >= 2, str(src.count("_http_timeout(timeout_s,")))
-    check("...and max_retries=0, so the SDK's own retry loop cannot triple a down vendor's wall time",
-          src.count("max_retries=0") >= 2, str(src.count("max_retries=0")))
-    check("_attempt hands the SDK the same budget the caller is enforcing",
-          "timeout_s=budget_s" in inspect.getsource(vc._attempt),
-          "otherwise the caller's deadline and the request's lifetime are unrelated")
+    from unittest.mock import patch, sentinel
+    import anthropic
+    import openai
+    budget = 17
+    for provider, client_module, model in (("anthropic", anthropic, "claude-opus-4-8"),
+                                           ("openai", openai, "gpt-5.5")):
+        constructor_name = "Anthropic" if provider == "anthropic" else "OpenAI"
+        with (patch.object(adapters.config, "api_key", return_value=sentinel.key),
+              patch.object(client_module, constructor_name, side_effect=RuntimeError("injected")) as constructor):
+            adapters._call_once(f"{provider}:{model}", "prompt", max_tokens=32, timeout_s=budget, _skip_lane=True)
+        options = constructor.call_args.kwargs if constructor.called else {}
+        timeout = options.get("timeout")
+        check(f"{provider} SDK receives the full read budget", getattr(timeout, "read", timeout) == budget)
+        check(f"{provider} SDK retries disabled", options.get("max_retries") == 0)
+    from unittest.mock import patch
+    from spendguard.generate.execution import execution_accessors
+    budget = 17
+    with patch.object(execution_accessors, "resolve_call", return_value={"text": "ok"}) as call:
+        vc._attempt("anthropic", "probe", "prompt", None, 32, budget)
+    check("_attempt hands the SDK the caller's budget", call.call_args.kwargs.get("timeout_s") == budget)
+
 
 
 def test_every_attempt_is_counted_not_just_the_last():

@@ -42,17 +42,54 @@ record_script_check(fails, "~1.8x systematic inflation (the P0 shape) IS flagged
 oai = days([20, 22, 19, 21, 20, 23, 21, 20], 21)                       # established + calm
 rt = {"2026-06-29": 5, "2026-06-30": 6, T: 60}                          # 3 days old → not judged alone
 out = anomaly.lines({"OpenAI batch": oai, "Real-time": rt}, T)
-record_script_check(fails, "TOTAL flags a spike hiding in a short-history source", any("TOTAL" in ln for ln in out))
-record_script_check(fails, "the short-history source itself was not judged", not any("Real-time" in ln for ln in out))
+total = {day: oai.get(day, 0) + rt.get(day, 0) for day in set(oai) | set(rt)}
+total_flag = anomaly.flag_today(total, T)
+expected_line = (f"  ANOMALY TOTAL: today ${total_flag['usd']:,.2f} is z={total_flag['z']:.1f} "
+                 f"vs {total_flag['days']}d history (median ${total_flag['median']:,.2f}) "
+                 "— verify against provider totals before trusting ANY rollup")
+record_script_check(fails, "only TOTAL is flagged with the expected report format", out == [expected_line])
 record_script_check(fails, "clean day → no lines", anomaly.lines({"OpenAI batch": days([10] * 8, 10)}, T) == [])
-record_script_check(fails, "line names the source + says verify-vs-provider",
-   all("ANOMALY" in ln and "provider totals" in ln for ln in out))
 
 # ── wiring guard: the daily report actually runs the check ──
-import inspect
-from spendguard import report
-src = inspect.getsource(report.generate_report)
-record_script_check(fails, "report.generate_report wired through anomaly.lines", "anomaly" in src and "anomaly check could not run" in src)
+import contextlib
+import datetime
+import io
+from types import SimpleNamespace
+from unittest.mock import patch
+from spendguard import budget, calibrate, gate, learn, ledger_sync, realized, report, review
+
+_today = datetime.datetime.now(datetime.timezone.utc).date()
+_report_history = {(_today - datetime.timedelta(days=offset)).isoformat(): 10.0 for offset in range(1, 9)}
+_report_history[_today.isoformat()] = 100.0
+report._fetch_sources_concurrently = lambda month_start: (_report_history, 0, {}, {}, {}, None)
+gate.realtime_by_day = lambda since=None: ({}, {})
+ledger_sync._compute = lambda since=None: {"leak": 0.0}
+ledger_sync.leak_line = lambda since=None: ""
+budget.meta_spent_since = lambda since: 0.0
+realized.sync_to_guarded = lambda: {"synced_usd": 0.0, "intents": 0}
+review.auto_fresh = lambda: {"ran": False}
+calibrate.pair = lambda: {"paired": 0}
+calibrate.push_shared = lambda: {"accepted": 0}
+calibrate.fetch_shared = lambda: {"cells": 0}
+learn.insights = lambda min_conf=0.7: []
+_report_out = io.StringIO()
+with patch.object(anomaly, "lines", wraps=anomaly.lines) as _anomaly_lines_spy:
+    with contextlib.redirect_stdout(_report_out):
+        _report_rc = report.generate_report(SimpleNamespace(alert_threshold=None))
+record_script_check(fails, "report.generate_report emits anomaly lines for anomalous data",
+   _report_rc == 0 and _anomaly_lines_spy.call_count == 1
+   and all(line in _report_out.getvalue().splitlines() for line in
+           anomaly.lines(_anomaly_lines_spy.call_args.args[0], _anomaly_lines_spy.call_args.args[1])))
+_real_anomaly_lines = anomaly.lines
+anomaly.lines = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("anomaly unavailable"))
+try:
+    _fallback_out = io.StringIO()
+    with contextlib.redirect_stdout(_fallback_out):
+        _fallback_rc = report.generate_report(SimpleNamespace(alert_threshold=None))
+finally:
+    anomaly.lines = _real_anomaly_lines
+record_script_check(fails, "report.generate_report degrades explicitly when anomaly checking fails",
+   _fallback_rc == 0 and "  ⚠ anomaly check could not run — status UNKNOWN, not clean" in _fallback_out.getvalue().splitlines())
 
 print(("[OK]" if not fails else "[FAIL]") + " anomaly: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

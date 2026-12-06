@@ -16,7 +16,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-vcall-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-import inspect, json, pathlib, time
+import builtins, importlib, inspect, json, sys as _sys, time
 from spendguard import vendor_call as vc, output_contract as oc, adapters, pricing
 
 failures = 0
@@ -54,9 +54,22 @@ def proves(req, label, probe, break_it, restore):
 
 # ── A. one entry point ────────────────────────────────────────────────────────────────────────────────────
 print("-- A: one entry point; callers never construct a vendor client --")
-src = pathlib.Path(inspect.getfile(vc)).read_text()
-check("vendor_call imports no vendor SDK — client construction stays in adapters",
-      not any(w in src for w in ("import anthropic", "from openai", "import openai")))
+vendor_sdk_imports = []
+_real_import = builtins.__import__
+def _record_vendor_sdk_import(name, *args, **kwargs):
+    if name.split(".", 1)[0] in {"anthropic", "openai"}:
+        vendor_sdk_imports.append(name)
+    return _real_import(name, *args, **kwargs)
+
+
+_sys.modules.pop("spendguard.vendor_call", None)
+builtins.__import__ = _record_vendor_sdk_import
+try:
+    importlib.import_module("spendguard.vendor_call")
+finally:
+    builtins.__import__ = _real_import
+    _sys.modules["spendguard.vendor_call"] = vc
+check("vendor_call imports no vendor SDK — client construction stays in adapters", not vendor_sdk_imports)
 sig = inspect.signature(vc.call)
 check("the signature is the specified one",
       {"vendor", "model", "prompt", "schema", "deadline_s", "purpose"} <= set(sig.parameters))
@@ -257,8 +270,28 @@ proves("J", "a second run is refused while the first holds the lock", _j_probe,
 
 # ── K. the gate ───────────────────────────────────────────────────────────────────────────────────────────
 print("-- K: it rides the existing gate rather than a second path --")
-check("calls go through adapters (keys, lanes, metering already live there)", "adapters" in src)
-check("no second key-resolution path", "keys.env" not in src or "config.api_key" in src)
+adapter_requests = []
+key_resolutions = []
+_real_adapter_call = adapters.call
+from spendguard import config as _config
+_real_api_key = _config.api_key
+adapters.call = lambda model, prompt, **kwargs: adapter_requests.append((model, prompt, kwargs)) or {
+    "text": "ok", "finish_reason": "stop"}
+_config.api_key = lambda name: key_resolutions.append(name) or "unexpected"
+builtins.__import__ = _record_vendor_sdk_import
+try:
+    adapter_result = vc._attempt("openai", "unit-model", "probe", None, 32, 5)
+finally:
+    builtins.__import__ = _real_import
+    adapters.call = _real_adapter_call
+    _config.api_key = _real_api_key
+check("attempt does not import vendor SDKs lazily", not vendor_sdk_imports)
+check("calls go through adapters with the requested model and controls",
+      adapter_result["text"] == "ok" and adapter_requests == [
+          ("openai:unit-model", "probe", {"max_tokens": 32, "system": None, "schema": None,
+                                        "timeout_s": 5, "reasoning": None, "metered_only": False,
+                                        "no_metered_fallback": False, "no_substitution": True})])
+check("vendor_call has no second key-resolution path", not key_resolutions)
 
 # ── the worked example ────────────────────────────────────────────────────────────────────────────────────
 print("-- WORKED EXAMPLE: 4 vendors review one file, 2 fail → a loud 2-of-4, never a silent 4-of-4 --")

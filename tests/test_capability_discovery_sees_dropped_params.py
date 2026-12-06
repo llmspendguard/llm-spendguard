@@ -21,7 +21,6 @@ from _script_checks import require_script_core_sdk_packages
 TEST_CAPABILITY_DISCOVERY_SEES_DROPPED_PARAMS_CORE_SDK_PACKAGES = ('openai',)
 require_script_core_sdk_packages(TEST_CAPABILITY_DISCOVERY_SEES_DROPPED_PARAMS_CORE_SDK_PACKAGES)
 
-import inspect
 import os
 import sys
 
@@ -98,18 +97,27 @@ def test_a_dropped_parameter_is_reported_on_the_result():
 
 
 def test_discovery_counts_a_drop_as_a_rejection():
-    src = inspect.getsource(vc.discover_efforts)
-    check("discovery inspects `dropped` before believing a success",
-          '"reasoning_effort" in (r.get("dropped")' in src,
-          "otherwise a retried call is indistinguishable from an accepted parameter")
+    original_call, original_write = adapters.call, vc._write_efforts
+    adapters.call = lambda *args, **kwargs: {"error": None, "dropped": ["reasoning_effort"], "text": "ok"}
+    vc._write_efforts = lambda *args, **kwargs: None
+    try:
+        measured = vc.discover_efforts("openai", "drop-probe", refresh=True)
+    finally:
+        adapters.call, vc._write_efforts = original_call, original_write
+    check("a dropped reasoning_effort is rejected rather than accepted",
+          bool(measured.get("rejected")) and not measured.get("accepted"), str(measured))
 
 
 def test_a_provider_that_cannot_carry_the_param_is_NOT_reported_as_supporting_it():
     """Absence of an error is not evidence of a capability. anthropic never sends this parameter, so the
     honest answer is 'not applicable' — not 'accepts everything'."""
-    src = inspect.getsource(vc.discover_efforts)
-    check("non-openai request shapes return not_applicable",
-          'not_applicable' in src and 'kind != "openai"' in src)
+    original_write = vc._write_efforts
+    vc._write_efforts = lambda *args, **kwargs: None
+    try:
+        measured = vc.discover_efforts("anthropic", "shape-probe", refresh=True)
+    finally:
+        vc._write_efforts = original_write
+    check("non-openai request shapes return not_applicable", bool(measured.get("not_applicable")), str(measured))
     # Read the CACHE, never discover_efforts() — that probes live on a miss, and a test must not spend.
     # In an isolated HOME the cache is empty, which is a valid state to assert nothing about.
     cached = (vc.caps().get("anthropic/claude-opus-4-8") or {}).get("efforts")
@@ -193,8 +201,23 @@ def test_discovery_agrees_with_the_independently_verified_registry():
 def test_transport_failures_are_unknown_not_rejections():
     """A network blip says nothing about whether a value is supported. Recording it as a rejection would
     permanently mark a working capability as unavailable."""
-    src = inspect.getsource(vc.discover_efforts)
-    check("a non-effort error is recorded as unknown, never as rejected", "unknown.append(eff)" in src)
+    original_call, original_write = adapters.call, vc._write_efforts
+    calls_seen = []
+
+    def transport_then_success(*args, **kwargs):
+        calls_seen.append(kwargs.get("reasoning"))
+        if len(calls_seen) == 1:
+            return {"error": None, "dropped": [], "text": "ok"}
+        return {"error": "transport unavailable", "dropped": [], "text": None}
+
+    adapters.call = transport_then_success
+    vc._write_efforts = lambda *args, **kwargs: None
+    try:
+        measured = vc.discover_efforts("openai", "transport-probe", refresh=True)
+    finally:
+        adapters.call, vc._write_efforts = original_call, original_write
+    check("a non-effort error is recorded as unknown, never as rejected",
+          bool(measured.get("unknown")) and not measured.get("rejected"), str(measured))
 
 
 if __name__ == "__main__":

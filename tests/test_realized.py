@@ -91,13 +91,27 @@ con.commit(); con.close()
 r3 = realized.sync_to_guarded()
 record_script_check(fails, "later calls sync only the increment (5 × $0.06 = $0.30)", abs(r3["synced_usd"] - 0.30) < 1e-6)
 
-import inspect
-from spendguard import report
+import contextlib
+import io
+from types import SimpleNamespace
+from unittest.mock import patch
+from spendguard import calibrate, report, review
+from spendguard.manage.admission import admission_accessors
 from _script_checks import cli_dispatch_preserves_owner_call
 record_script_check(fails, "CLI wired: `spendguard realized`",
                     cli_dispatch_preserves_owner_call("realized", "spendguard.realized:main", "none"))
-record_script_check(fails, "report wired: realized sync + auto_fresh", "sync_to_guarded" in inspect.getsource(report.generate_report)
-   and "auto_fresh" in inspect.getsource(report.generate_report))
+with (patch.object(report, "_fetch_sources_concurrently", return_value=({}, 0, {}, {}, {}, None)),
+      patch.object(admission_accessors, "resolve_realtime_by_day", return_value=({}, {})),
+      patch.object(admission_accessors, "resolve_meta_spent_since", return_value=0),
+      patch.object(realized, "sync_to_guarded", return_value={}) as report_sync,
+      patch.object(review, "auto_fresh", return_value={}) as report_refresh,
+      patch.object(calibrate, "pair", return_value={}),
+      patch.object(calibrate, "push_shared", return_value={}),
+      patch.object(calibrate, "fetch_shared", return_value={}),
+      contextlib.redirect_stdout(io.StringIO())):
+    report.generate_report(SimpleNamespace(alert_threshold=None))
+record_script_check(fails, "report syncs realized savings", report_sync.call_count == 1)
+record_script_check(fails, "report refreshes learnings", report_refresh.call_count == 1)
 
 print(("[OK]" if not fails else "[FAIL]") + " realized: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)
