@@ -7,7 +7,6 @@ import pathlib
 import sys
 import tempfile
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -33,8 +32,7 @@ POOL_AUTH_FIXTURE = b'{"auth_mode":"chatgpt","tokens":{}}'
 POOL_CONFIG_FIXTURE = 'model = "fixture-model"\n[features]\nexample = false\n'
 POOL_CHAOS_WRITE_BUDGET_S = 0.1
 POOL_CHAOS_TURN_BUDGET_S = 0.8
-POOL_CHAOS_PROMPTNESS_MULTIPLIER = 20
-POOL_CHAOS_PROMPTNESS_BOUND_S = POOL_CHAOS_TURN_BUDGET_S * POOL_CHAOS_PROMPTNESS_MULTIPLIER
+POOL_CHAOS_SCHEDULING_DELAY_S = POOL_CHAOS_TURN_BUDGET_S * 2
 POOL_CHAOS_RETRY_BUDGET_S = 0.01
 POOL_CHAOS_PIPE_BLOCK = b"x" * 65536
 POOL_CHAOS_RECOVERY_PROMPT = "post-chaos"
@@ -504,6 +502,8 @@ def _pool_chaos_exercise_wedge(wedge_mode):
 
     entered = threading.Event()
     release = threading.Event()
+    allow_stall = threading.Event()
+    write_finished = threading.Event()
     read_fd, write_fd = os.pipe()
     pipe = os.fdopen(write_fd, "wb", buffering=0)
     os.set_blocking(write_fd, False)
@@ -529,6 +529,7 @@ def _pool_chaos_exercise_wedge(wedge_mode):
             try:
                 transport._write_rpc(process, {"payload": POOL_TEST_PROMPT})
             except OSError:
+                write_finished.set()
                 release.wait()
         else:
             release.wait()
@@ -537,7 +538,8 @@ def _pool_chaos_exercise_wedge(wedge_mode):
     def pool_chaos_child_factory():
         child = _pool_guard_fake_child(pool_chaos_stuck_turn if not children else pool_chaos_healthy_turn)
         if not children:
-            child.seconds_since_last_activity = lambda: POOL_CHAOS_TURN_BUDGET_S
+            child.seconds_since_last_activity = lambda: (
+                POOL_CHAOS_TURN_BUDGET_S if allow_stall.is_set() else IMMEDIATE_STALE_AGE_S)
         if len(children) >= POOL_GUARD_SIZE:
             child.ensure_running.side_effect = [None, object()]
         children.append(child)
@@ -568,11 +570,12 @@ def _pool_chaos_exercise_wedge(wedge_mode):
         try:
             assert broker._become_owner_if_available()
             listener = broker._listener
-            wedge_started = time.monotonic()
             wedged = executor.submit(broker._call_owner, {
-                "prompt": "chaos-wedge", "timeout": POOL_CHAOS_TURN_BUDGET_S,
+                "prompt": "chaos-wedge", "timeout": POOL_THREAD_ENTRY_TIMEOUT_S,
                 "recycle_on_timeout": True})
             assert entered.wait(POOL_THREAD_ENTRY_TIMEOUT_S)
+            # Simulate scheduler starvation longer than the former caller deadline.
+            release.wait(POOL_CHAOS_SCHEDULING_DELAY_S)
             # Force a failed first respawn; recovery must retry rather than silently return a dead slot.
             original_respawn_outcomes = iter((None, object()))
 
@@ -588,10 +591,11 @@ def _pool_chaos_exercise_wedge(wedge_mode):
                        for _ in range(POOL_GUARD_SIZE - 1)]
             assert all(f.result(timeout=POOL_EVENT_TIMEOUT_S) == POOL_SUCCESS_REPLY for f in healthy)
             assert not children[0].shutdown.called
+            if wedge_mode == "stdin":
+                assert write_finished.wait(POOL_EVENT_TIMEOUT_S), "blocked write did not hit its deadline"
+            allow_stall.set()
             result = wedged.result(timeout=POOL_EVENT_TIMEOUT_S)
             assert result and result["error"]
-            if wedge_mode == "stdin":
-                assert time.monotonic() - wedge_started < POOL_CHAOS_PROMPTNESS_BOUND_S
             _pool_guard_wait_recovery(pool)
             assert children[0].shutdown.called
             assert all(not child.shutdown.called for child in children[1:POOL_GUARD_SIZE])

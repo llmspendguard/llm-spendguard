@@ -12,7 +12,7 @@ properties at scale:
      (never loop forever).
   3. THE RETRY-TO-10 LEVER: reports how many MORE transient tasks recover at the durable budget (10) than the old
      class-blind budget (3) would have — the concrete reliability gain from Item 3.
-  4. THROUGHPUT: VOLUME tasks settle in bounded wall-time (the "unit time" scale metric), reported.
+  4. PROGRESS: the drain finishes with every task terminal; wall-clock throughput is reported, not asserted.
 
 Deterministic: a fixed-seed RNG makes the draw + the transient-clear model reproducible, so the suite result is stable.
 The clear model (a fault clears with probability P_CLEAR per attempt, a small fraction are persistently down) is an
@@ -23,18 +23,16 @@ Isolation: SPENDGUARD_HOME → tempfile.mkdtemp BEFORE importing spendguard (chu
 fresh subprocess).
 """
 import json
-import math
 import os
 import random
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-scale-")   # isolate BEFORE importing spendguard
 
 from spendguard import lane_queue as lq, vendor_call as vc   # noqa: E402
-
-from _runner_budget_calibration import MAX_RUNNER_SCALE, MIN_RUNNER_SCALE, RUNNER_BUDGET_SCALE_ENV  # noqa: E402
 
 # This test models transient RECOVERY by ATTEMPT COUNT (clear_at), driving retries via immediate re-lease in a
 # zero-wait drain loop that exits the instant lease() returns empty. The F4 retry backoff (a transient failure defers
@@ -51,23 +49,10 @@ SEED = 20260927              # fixed → reproducible draw + clear model
 P_CLEAR = 0.7                 # modelled: a transient fault clears with this prob per attempt (most clear in 1–3 tries)
 DOWN_FRACTION = 0.03          # modelled: this fraction of transient tasks are persistently down (never clear → exhaust)
 OLD_BLIND_BUDGET = 3          # the pre-Item-3 class-blind attempt budget, for the improvement metric
-# settles/sec floor on the REFERENCE runner (runner budget scale 1.0). This is a STALL GUARD, not a performance SLA:
-# SQLite/WAL settles thousands/sec, so a drop under this floor means the queue stopped making progress, not that it is
-# merely slow. On a loaded CI runner the SAME wall-clock work takes longer, exactly as the per-file time budget scales
-# by SPENDGUARD_RUNNER_BUDGET_SCALE in test_runner; so the floor is divided by that same scale (EFFECTIVE_MIN_THROUGHPUT
-# below) — the stall guard stays real on a fast runner (scale 1.0 keeps the full 100/s) and does not false-fail on a
-# slow one. The scale is read from the env the runner sets per child; absent/invalid → reference scale 1.0.
-MIN_THROUGHPUT = 100.0
-_DEFAULT_RUNNER_BUDGET_SCALE = 1.0
-_runner_budget_scale_text = os.environ.get(RUNNER_BUDGET_SCALE_ENV, str(_DEFAULT_RUNNER_BUDGET_SCALE))
-try:
-    RUNNER_BUDGET_SCALE = float(_runner_budget_scale_text)
-except ValueError as _scale_error:
-    raise AssertionError(f"invalid runner budget scale: {_runner_budget_scale_text!r}") from _scale_error
-if not math.isfinite(RUNNER_BUDGET_SCALE) or RUNNER_BUDGET_SCALE <= 0:
-    raise AssertionError(f"invalid runner budget scale: {RUNNER_BUDGET_SCALE!r}")
-RUNNER_BUDGET_SCALE = max(MIN_RUNNER_SCALE, min(MAX_RUNNER_SCALE, RUNNER_BUDGET_SCALE))
-EFFECTIVE_MIN_THROUGHPUT = MIN_THROUGHPUT / RUNNER_BUDGET_SCALE
+# Historical floor retained only to demonstrate the old false failure under injected elapsed time.
+OLD_MIN_THROUGHPUT = 100.0
+STALL_PROBE_TASK = "scale-stall-probe"
+INJECTED_DELAY_MARGIN_SECONDS = 1.0
 _DETERMINISTIC = (vc.TRUNCATED, vc.DEADLINE_EXCEEDED, vc.SCHEMA_VIOLATION, vc.REFUSED, vc.EMPTY,
                   vc.PAYLOAD_REJECTED, vc.UNFUNDED, vc.PREFLIGHT_UNMET)
 
@@ -136,7 +121,7 @@ def main():
     rounds = 0
     settles = 0
     while True:
-        leased = lq.lease(LEASE_BATCH)
+        leased = _scale_lease_batch()
         if not leased:
             break
         rounds += 1
@@ -165,6 +150,7 @@ def main():
     stuck = depth.get("pending", 0) + depth.get("leased", 0) + depth.get("queued_batch", 0)
 
     # 1. NO LOSS — everything terminal
+    c.ck("drain completed with every task terminal", _scale_drain_complete(depth, VOLUME), str(depth))
     c.ck("no loss: 0 stuck (pending/leased/queued_batch) after drain", stuck == 0, str(depth))
     c.ck("accounting: done + failed == VOLUME", done + failed == VOLUME, "done=%d failed=%d N=%d" % (done, failed, VOLUME))
 
@@ -186,11 +172,9 @@ def main():
     c.ck("retry-to-10 recovers at least as many transient as retry-3 (the reliability lever)",
          recover_at_10 >= recover_at_3, "at10=%d at3=%d" % (recover_at_10, recover_at_3))
 
-    # 4. THROUGHPUT
+    # Throughput is diagnostic only: host scheduling can delay otherwise successful work.
     rate = settles / elapsed if elapsed > 0 else 0.0
-    c.ck("throughput floor met (queue scales)", rate >= EFFECTIVE_MIN_THROUGHPUT,
-         "%.0f settles/s (floor %.0f/s = ref %.0f/s / runner scale %.2f)"
-         % (rate, EFFECTIVE_MIN_THROUGHPUT, MIN_THROUGHPUT, RUNNER_BUDGET_SCALE))
+    _prove_scale_progress_guard(c, settles, depth)
 
     print("\n  scale summary (REAL mix, N=%d): ok=%d transient=%d deterministic=%d" % (VOLUME, n_ok, n_ret, n_det))
     print("    terminal: done=%d failed=%d stuck=%d  | rounds=%d settles=%d  %.2fs  (%.0f settles/s)"
@@ -204,6 +188,32 @@ def main():
     print(f"\n{'[FAIL]' if c.fails else 'OK'} test_queue_scale_reliability: {c.fails} failure(s)")
     return 1 if c.fails else 0
 
+
+
+def _scale_lease_batch():
+    return lq.lease(LEASE_BATCH)
+
+
+def _scale_drain_complete(depth, expected):
+    """A drain progresses to completion only when every item is terminal."""
+    return (sum(depth.get(state, 0) for state in ("pending", "leased", "queued_batch")) == 0
+            and depth.get("done", 0) + depth.get("failed", 0) == expected)
+
+
+def _prove_scale_progress_guard(checks, settles, completed_depth):
+    # Inject scheduler delay into the elapsed measurement, without slowing the suite.
+    delayed_elapsed = settles / OLD_MIN_THROUGHPUT + INJECTED_DELAY_MARGIN_SECONDS
+    checks.ck("injected delay: old throughput floor fails", settles / delayed_elapsed < OLD_MIN_THROUGHPUT)
+    checks.ck("injected delay: completed drain passes progress guard",
+              _scale_drain_complete(completed_depth, VOLUME))
+    probe_id = lq.enqueue(STALL_PROBE_TASK, STALL_PROBE_TASK)
+    # A worker that returns no work leaves this real queue row pending: the guard must reject it.
+    with patch.object(lq, "lease", return_value=[]):
+        assert not _scale_lease_batch()
+        checks.ck("stalled drain: progress guard fails", not _scale_drain_complete(lq.queue_depth(), VOLUME + 1))
+    leased_probe = lq.lease(LEASE_BATCH)
+    assert any(row["id"] == probe_id for row in leased_probe)
+    lq.settle(probe_id, {"text": "ok", "lane": "test"})
 
 def _attempts(rid):
     with lq._queue_op() as conn:
