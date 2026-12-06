@@ -1267,9 +1267,8 @@ def launchd_health_interval(plist):
 def launchd_health_last_exit(label, uid, timeout):
     """Ask launchd for a job's last exit, retaining failures as explicit gaps."""
     try:
-        result = subprocess.run(["launchctl", "print", f"gui/{uid}/{label}"],
-                                capture_output=True, text=True, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
+        result = host_scheduler.read_launchd_job_print(uid, label, timeout)
+    except (OSError, subprocess.TimeoutExpired, host_scheduler.HostSchedulerExecutionRefused) as error:
         return None, f"launchctl unavailable: {error}"
     if result.returncode:
         return None, f"launchctl print failed: {result.stderr.strip() or result.returncode}"

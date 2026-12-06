@@ -8,7 +8,7 @@ import tempfile
 import time
 from unittest import mock
 
-from spendguard.platform import fleet, schedule
+from spendguard.platform import fleet, host_scheduler_boundary, schedule
 from spendguard.platform.fleet import launchd_host_health
 
 FIXTURE_INTERVAL_SECONDS = 60
@@ -18,6 +18,30 @@ FIXTURE_SLEEP_SECONDS = 2
 FIXTURE_EXIT_CONFIG = 78
 FIXTURE_UID = os.getuid()
 FIXTURE_LOG_CONTENT = '{"errors": []}\n'
+
+
+def exercise_launchd_health_read_boundary():
+    label = "fixture/--mutation"
+    with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: ""}), \
+            mock.patch.object(host_scheduler_boundary.subprocess, "run") as run:
+        host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+        run.assert_called_once_with(["launchctl", "print", f"gui/{FIXTURE_UID}/{label}"],
+                                    capture_output=True, text=True, timeout=FIXTURE_TIMEOUT_SECONDS, check=False)
+        for timeout in (0, float("inf"), float("nan")):
+            try:
+                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, timeout)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("unbounded launchd read accepted")
+        with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: "fixture"}):
+            try:
+                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+            except host_scheduler_boundary.HostSchedulerExecutionRefused:
+                pass
+            else:
+                raise AssertionError("redirected launchd read executed")
+        run.assert_called_once()
 
 
 def exercise_launchd_host_health_inventory():
@@ -86,5 +110,6 @@ def exercise_launchd_host_health_inventory():
 
 
 if __name__ == "__main__":
+    exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
     print("launchd host health inventory: PASS")
