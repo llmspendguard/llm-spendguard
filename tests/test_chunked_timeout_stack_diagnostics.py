@@ -53,6 +53,7 @@ else:
             chunked_suite, "FILE_BUDGET_S", TIMEOUT_PROBE_SECONDS), patch.object(
             chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe):
         code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
+    assert ready_probe_processes[-1].returncode == -signal.SIGKILL
     assert code == 124, (code, output, error)
     assert "block_timeout_probe_on_lock" in error, error
     assert str(Path(__file__).resolve()) in error, error
@@ -76,11 +77,12 @@ else:
 
     with patch.dict(os.environ, {TIMEOUT_PROBE_ENV: TIMEOUT_PROBE_ENABLED, DESCENDANT_PROBE_ENV: "1"}), patch.object(
             chunked_suite, "FILE_BUDGET_S", TIMEOUT_PROBE_SECONDS), patch.object(
-            chunked_suite, "TIMEOUT_ABORT_GRACE_S", 0.1), patch.object(
+            chunked_suite, "TIMEOUT_DUMP_GRACE_S", 0.1), patch.object(
             chunked_suite, "TIMEOUT_KILL_GRACE_S", 0.1), patch.object(
             chunked_suite.subprocess, "Popen", side_effect=launch_ready_timeout_probe), patch.object(
             chunked_suite.os, "killpg", wraps=os.killpg) as kill_process_group:
         code, output, error = chunked_suite._run_one(__file__, TIMEOUT_PROBE_SCALE)
+    assert ready_probe_processes[-1].returncode == -signal.SIGKILL
     assert code == 124 and "block_timeout_probe_on_lock" in error, (code, output, error)
     kill_process_group.assert_called_once_with(ready_probe_processes[-1].pid, signal.SIGKILL)
     print("PASS: descendant holding pipes is killed and stack preserved")
@@ -88,7 +90,7 @@ else:
     held_process = MagicMock(pid=os.getpid())
     held_process.communicate.side_effect = [
         subprocess.TimeoutExpired("probe", TIMEOUT_PROBE_SECONDS),
-        subprocess.TimeoutExpired("probe", chunked_suite.TIMEOUT_ABORT_GRACE_S),
+        subprocess.TimeoutExpired("probe", chunked_suite.TIMEOUT_DUMP_GRACE_S),
         subprocess.TimeoutExpired("probe", chunked_suite.TIMEOUT_KILL_GRACE_S,
                                   output=b"captured output", stderr=b"captured stack"),
     ]

@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Dump timed-out test stacks without generating macOS crash reports.
+
 - Preserve documentation readiness failures when an offline judgement is also unreviewed.
 - Replace brittle source-text wiring checks with behavioral test coverage.
 - Enforce intent admission for ordinary realtime calls when call context is available.
