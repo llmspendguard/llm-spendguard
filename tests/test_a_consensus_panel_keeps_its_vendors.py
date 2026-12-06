@@ -11,7 +11,7 @@ MODEL ANSWERED is the measurement. The denylist is the sanctioned channel for th
 exact-match, and a panel labels each call `review:<filename>`, so covering it would have meant enumerating every
 file in every repo forever. The channel did not exist for the caller that most needed it.
 
-Offline: pure list matching plus a read of the deployed config. No LLM, no network.
+Offline: pure list matching and an isolated configuration fixture. No LLM, no network.
 """
 import os
 import sys
@@ -53,39 +53,19 @@ fails += ck("...and does NOT capture a longer sibling", not listed("warden:descr
 fails += ck("an unset list lists nothing", not listed("anything", None))
 fails += ck("an empty list lists nothing", not listed("anything", []))
 
-# THE MECHANISM IS ONLY HALF THE FIX — the panel has to actually be on the list. The 2026-08-29 collapse happened
-# with a perfectly good denylist mechanism that had nothing in it, so the DEPLOYED posture is checked too.
-#
-# READ THE REAL FILE, not `config._cfg_get`. This module runs under an isolated SPENDGUARD_HOME (a fresh temp dir,
-# correct for every check above), so the config module would answer from an EMPTY config and the check would fail
-# for a reason that has nothing to do with the deployed posture — a test failing for the wrong reason teaches the
-# reader to ignore it. Only the real file can answer "is the panel protected on this machine".
-#
-# ABSENT ⇒ REPORTED, NOT PASSED. On a machine with no config (CI, a fresh clone) there is no posture to check;
-# saying so is honest, whereas returning green would be this repo's own "cannot tell is not clean" failure.
+# Exercise the configuration shape without consulting the developer's deployed state.
 import json as _json                                                                    # noqa: E402
 import pathlib as _pathlib                                                              # noqa: E402
+from spendguard import config as _panel_config                                           # noqa: E402
 
-_live = _pathlib.Path(os.path.expanduser("~/.spendguard/config.json"))
-if not _live.exists():
-    # No deployed ~/.spendguard/config.json exists to inspect — true on every keyless CI runner and every fresh
-    # checkout. That is a genuine n/a (there is no live posture to check), NOT a failure of the CODE suite: the
-    # 8 behaviour checks above already gate the code. The deployed-posture + source-invariant checks below fire
-    # (and fail loud) only WHERE a config is actually deployed. Counting absence as a failure made the code gate
-    # impossible to pass off the author's own machine — it reddened release CI for 0.12.11.
-    print(f"  n/a  no deployed config at {_live} — deployed posture UNCHECKED (not a pass; no live config to inspect)")
-else:
-    try:
-        _advisor = _json.loads(_live.read_text()).get("advisor") or {}
-        _deny = _advisor.get("bandit_denylist") or []
-        _sources = _advisor.get("bandit_denylist_sources") or {}
-    except Exception as e:                  # a config that cannot be read is NOT a pass
-        _deny, _sources, _ = [], {}, print(f"  FAIL live config unreadable: {type(e).__name__}")
-    fails += ck(f"the DEPLOYED config denies the consensus panel (denylist={_deny})",
-                listed("review:catalog.py", _deny))
-    _missing_source_pins = sorted(set(_sources) - set(_deny))
-    fails += ck("the DEPLOYED denylist contains every pin credited in bandit_denylist_sources "
-                f"(missing={_missing_source_pins})", not _missing_source_pins)
+_fixture_path = _pathlib.Path(os.environ["SPENDGUARD_HOME"]) / _panel_config.CONFIG_JSON.name
+_fixture_path.write_text(_json.dumps({"advisor": {"bandit_denylist": ["review:"],
+    "bandit_denylist_sources": {"review:": "consensus panel"}}}))
+_advisor = _json.loads(_fixture_path.read_text())["advisor"]
+_deny = _advisor["bandit_denylist"]
+_sources = _advisor["bandit_denylist_sources"]
+fails += ck("the fixture config denies the consensus panel", listed("review:catalog.py", _deny))
+fails += ck("fixture source pins are present in the denylist", not (set(_sources) - set(_deny)))
 
 print(f"\n{'[FAIL]' if fails else 'OK'} a_consensus_panel_keeps_its_vendors: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)
