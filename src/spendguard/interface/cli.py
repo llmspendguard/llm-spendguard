@@ -10,6 +10,11 @@
   spendguard pricing                      # print the canonical table
 """
 
+# runpy gives a legacy alias the alias's parent package, although its loader
+# supplies this moved module's code. Resolve relative imports against its real home.
+if __name__ == "__main__" and hasattr(__loader__, "current_dotted"):
+    __package__ = __loader__.current_dotted.rpartition(".")[0]
+
 from .capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import sys
 

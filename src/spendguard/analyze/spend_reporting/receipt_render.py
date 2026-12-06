@@ -25,7 +25,7 @@ from .receipt_tally import (
     _windows as _windows,
     tally as tally,
 )
-from ... import config
+from ... import config, reliability
 
 
 _PREFIX = "spendguard ▸ "
@@ -97,9 +97,7 @@ def _tally_lines(t: dict) -> list:
         mult = f"  →  {t['plan_mult']:.0f}× the subscription" if t.get("plan_mult") else ""
         lines.append(f":: est sub value (plan usage, NOT billed){asof}: month {_money(ev.get('month'))}"
                      f" · today {_money(ev.get('today'))} · 7d {_money(ev.get('week'))}{mult}")
-    cache_line = _cache_split_line(t)
-    if cache_line:
-        lines.append(cache_line)
+    lines.append(_cache_split_line(t))
     seg = _lane_seg(t)
     if seg:                                        # WHICH plan served spendguard's own work — the inline lane visibility
         lines.append(f":: lanes serving your work (mo): {seg}  ($0 billed — a plan served these, not the metered API)")
@@ -118,6 +116,7 @@ def _tally_lines(t: dict) -> list:
     ha = _lane_health_alert()                          # a lane/API down (from the last check) surfaces in EVERY receipt
     if ha:
         lines.append(ha)
+    lines.append(":: " + reliability.launchd_receipt_health())
     return lines
 
 
@@ -200,6 +199,7 @@ def render_line(t: Optional[dict] = None) -> str:
         s += f"  · lanes: {seg} ($0)"
     if t.get("gaps"):
         s += "  · " + " | ".join(t["gaps"])
+    s += "  · " + reliability.launchd_receipt_health()
     return s
 
 

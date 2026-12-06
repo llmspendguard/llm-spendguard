@@ -8,6 +8,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
 - Require fresh gate evidence for queued lane work, isolate blocked rows, and report overload skips.
+- Report installed spendguard launchd job health and freshness in doctor and receipts.
+- Restore legacy CLI dispatch and offline key inspection.
 - Make the ledger deadline snapshot mutation proof establish its WAL pin before forcing expiry.
 - Prevent background threads from entering admission and setup prompts.
 

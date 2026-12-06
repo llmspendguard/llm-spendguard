@@ -27,6 +27,7 @@ for _v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
     os.environ.pop(_v, None)      # a leaked real/runner env key must not shadow the seeded file
 
 import hashlib
+import subprocess
 from _script_checks import record_script_check
 from spendguard import config, budget
 from spendguard.store.configuration import provider_keys
@@ -89,6 +90,12 @@ record_script_check(fails, "reconcile/true-down marker rows excluded from the pe
 _krow = next((r for r in budget._ledger().query(where={"model": "claude-opus-4-8"})
               if r.get("batch_usd") not in (None, "")), None)
 record_script_check(fails, "the stamped fp is the key at RECORD time (not a cached stale one)", _krow and _krow["key_fp"] == fp2)
+
+print("-- keys CLI runs offline and never prints the serving key --")
+_keys_cli = subprocess.run([sys.executable, "-m", "spendguard", "keys"], capture_output=True, text=True)
+record_script_check(fails, "keys command succeeds", _keys_cli.returncode == 0)
+record_script_check(fails, "keys command shows fingerprint without secret", fp2 in _keys_cli.stdout
+                    and os.environ["ANTHROPIC_API_KEY"] not in _keys_cli.stdout)
 
 print("-- schema: the new knobs are documented --")
 from spendguard import config_schema

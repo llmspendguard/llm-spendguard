@@ -3,6 +3,7 @@
 Only operator command handlers may construct authority. Tests may obtain authority
 through the redirect-only hook; the static boundary guard enforces that contract.
 """
+import math
 import os
 from pathlib import Path
 import shutil
@@ -134,3 +135,16 @@ def run_host_scheduler_command(program, *arguments, **kwargs):
     if host_scheduler_redirect() is not None:
         raise HostSchedulerExecutionRefused("host scheduler execution refused: redirect is active")
     return subprocess.run([program, *arguments], **kwargs)
+
+
+def read_launchd_job_print(uid, label, timeout):
+    """Read one launchd job with a fixed, bounded, non-mutating command."""
+    # The program and verb are fixed here: callers supply only the job target,
+    # never command options. Keeping the target in one argv element prevents
+    # a label from becoming a separate scheduler operation or shell command.
+    # The shared runner also refuses all execution under a redirected scheduler,
+    # so test installations cannot accidentally inspect the real host domain.
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("launchd read timeout must be positive")
+    return run_host_scheduler_command("launchctl", "print", f"gui/{uid}/{label}",
+                                      capture_output=True, text=True, timeout=timeout, check=False)

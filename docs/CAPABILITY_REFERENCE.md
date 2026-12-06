@@ -28,7 +28,7 @@ Each absence below carries the registry's reviewed reason.
 | C002 | Read enforcement status and current budget usage | status | capability_status_gate_control_gate_runtime | capability_status_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C003 | Enable enforcement for future processes | on | capability_on_gate_control_gate_runtime | capability_on_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
-| C005 | Diagnose enforcing interpreter, coverage, routing and configuration | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
+| C005 | Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C006 | Inspect and optionally reap orphaned warm servers, configured MCP trees, and lane children; lane section reports unattributed_ppid1_count for processes without positive provenance | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=False) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
 | C007 | Recover, archive and optionally process stale lane queue work | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
 | C008 | Check protected executor and metered-provider leaks; report configured metered declarations, API costs, and rate-per-hour ceilings scaled to the window | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
@@ -249,10 +249,10 @@ Each absence below carries the registry's reviewed reason.
 | C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
 | C224 | Read the next admission queue plan | plan-queue | spendguard.queue_planner.tick(avg_call_tokens=NOMINAL_CALL_TOKENS, pending_by_intent=None); spendguard.batch_tracker.status() | spendguard_plan_queue() | [spendguard.queue_planner:tick](#core-82fea51d1aebe63a6af678794ebf08e958692b87b88ef9b13e15a0cee4c944c3); [spendguard.batch_tracker:status](#core-be53ce2abbc8feb169b28c9cfc604e5cef3d13d962cf106aa4f4e6b62b60a219) |
 | C225 | Watch queue plans at a bounded or continuous cadence | plan-queue | spendguard.queue_planner.plan_loop(interval_s=None, iterations=None, on_tick=None, avg_call_tokens=NOMINAL_CALL_TOKENS, stop_event=None) | ABSENT (DELIBERATE): A continuous queue watcher owns a host process; tools expose finite planning snapshots. | [spendguard.queue_planner:plan_loop](#core-0e359380813e4fec8c4f012774068f7f81c1a53af3fab16bc5131e124bce7c61) |
-| C226 | Read split real-dollar and subscription-value receipt | receipt | spendguard.receipt.tally(project=None, conv=None); spendguard.receipt.render_tree(scope_org=None, project=None) | capability_receipt__1_receipt_tally; capability_receipt__1_receipt_render_tree | [spendguard.receipt:tally](#core-e3f1e34ed8684336ce6523bbbb51bedf56966a1b4c4815fb631f2c570be97679); [spendguard.receipt:render_tree](#core-ff54ec28ea4b2901430b56b4dcc44c02cbf19c0454e73e405abb3dbdc2ea8b8e) |
+| C226 | Read split real-dollar and subscription-value receipt; report launchd host job health and unknowns | receipt | spendguard.receipt.tally(project=None, conv=None); spendguard.receipt.render_tree(scope_org=None, project=None) | capability_receipt__1_receipt_tally; capability_receipt__1_receipt_render_tree | [spendguard.receipt:tally](#core-e3f1e34ed8684336ce6523bbbb51bedf56966a1b4c4815fb631f2c570be97679); [spendguard.receipt:render_tree](#core-ff54ec28ea4b2901430b56b4dcc44c02cbf19c0454e73e405abb3dbdc2ea8b8e) |
 | C227 | Read receipt allocation by intent | receipt | capability_receipt__2_receipt_render_intent_spend_receipt | capability_receipt__2_receipt_render_intent_spend_receipt | [spendguard.receipt:render_intent_spend_receipt](#core-0cbeb93f39616435a0c6cf5f1ece04e7331ded7d461ce5f85094fa7d8cf94e70) |
-| C228 | Render compact receipt statusline | receipt | spendguard.receipt.render_line(t: Optional[dict]=None) | ABSENT (DELIBERATE): Terminal statusline rendering belongs to the shell integration protocol. | [spendguard.receipt:render_line](#core-59169e5e8683ddee91c773df8afb0828295e3011c3a6084091168cadceddab39) |
-| C229 | Emit receipt through an assistant lifecycle hook | receipt | ABSENT (DELIBERATE): Lifecycle-hook output belongs to the assistant client event protocol. | ABSENT (DELIBERATE): Receipt lifecycle-hook output belongs to the assistant client event protocol. |  |
+| C228 | Render compact receipt statusline; report launchd host job health and unknowns | receipt | spendguard.receipt.render_line(t: Optional[dict]=None) | ABSENT (DELIBERATE): Terminal statusline rendering belongs to the shell integration protocol. | [spendguard.receipt:render_line](#core-59169e5e8683ddee91c773df8afb0828295e3011c3a6084091168cadceddab39) |
+| C229 | Emit receipt through an assistant lifecycle hook; report launchd host job health and unknowns | receipt | ABSENT (DELIBERATE): Lifecycle-hook output belongs to the assistant client event protocol. | ABSENT (DELIBERATE): Receipt lifecycle-hook output belongs to the assistant client event protocol. |  |
 | C230 | Read provider token-count calibration factors | tokens | spendguard.provider_tokens.factor(provider) | capability_tokens__1_provider_tokens_factor | [spendguard.provider_tokens:factor](#core-24e8ac9b590f22a563af6fb66741cd40c5d1200be1a8cbba7068737b2a3d1c33) |
 | C231 | Calibrate provider token-count estimates | tokens | spendguard.provider_tokens.calibrate(store=True, model=None) | capability_tokens__2_provider_tokens_calibrate | [spendguard.provider_tokens:calibrate](#core-24c4d357d8ae8c8de17790907e11a4e3ac5c86bc3e8d0be04f8fcff15152ccd3) |
 | C232 | Recover provider batch prompt/output samples | fetch-io | spendguard.callio.fetch_history(cap=DEFAULT_CAP, sample_n=None, limit_batches=None) | capability_fetch_io__1_callio_fetch_history | [spendguard.callio:fetch_history](#core-b09ec82c7d4e35675d6110f99587223c10127ce7fb94d874e8de8a83953177e3) |
@@ -341,7 +341,7 @@ Bind cmd=off; write disabled flag; retain print and return. Audited CLI invocati
 
 Takes no parameters.
 
-### C005: Diagnose enforcing interpreter, coverage, routing and configuration
+### C005: Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns
 
 Bind cmd=doctor; preserve stale-editable/fleet/startup failure exit logic, cached-default/live-only network and healing distinction, every diagnostic. Audited CLI invocation: spendguard doctor --live.
 
@@ -1750,7 +1750,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C226: Read split real-dollar and subscription-value receipt
+### C226: Read split real-dollar and subscription-value receipt; report launchd host job health and unknowns
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported.
 
@@ -1768,13 +1768,13 @@ Promote typed window inputs; preserve month default, today>week>all, explicit si
 | since | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "any"} | no | null | Promote typed window inputs; preserve month default, today>week>all, explicit since overrides, budget.by_intent exact countable filter, cost order and JSON/text; receipt.cli upfront lane-value refresh remains existing CLI behavior. |
 | json | bool | no | false | Promote typed window inputs; preserve month default, today>week>all, explicit since overrides, budget.by_intent exact countable filter, cost order and JSON/text; receipt.cli upfront lane-value refresh remains existing CLI behavior. |
 
-### C228: Render compact receipt statusline
+### C228: Render compact receipt statusline; report launchd host job health and unknowns
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt --line; governing flags: see command inventory `receipt`.
 
 Takes no parameters.
 
-### C229: Emit receipt through an assistant lifecycle hook
+### C229: Emit receipt through an assistant lifecycle hook; report launchd host job health and unknowns
 
 Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard receipt --stop-hook|--precompact-hook|--sessionstart-hook; governing flags: see command inventory `receipt`.
 

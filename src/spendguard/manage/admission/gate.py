@@ -2814,6 +2814,16 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
             pass
         if cmd == "doctor":
             try:
+                from spendguard.platform import platform_accessors as _launchd_accessors
+                _launchd_health = _launchd_accessors.resolve_launchd_host_health()
+                print(f"  launchd   : {_launchd_health['status']}")
+                for _launchd_job in _launchd_health['jobs']:
+                    print(f"              {_launchd_job['label']}: {_launchd_job['status']} — {_launchd_job['detail']}")
+                    if _launchd_job.get('remediation'):
+                        print(f"                remedy: {_launchd_job['remediation']}")
+            except Exception as _launchd_error:
+                print(f"  launchd   : UNKNOWN — health check failed ({type(_launchd_error).__name__})")
+            try:
                 from ... import claudecode as _cc_residency
                 for _res_line in _cc_residency.residency_summary_lines():
                     print("  " + _res_line)

@@ -1,0 +1,123 @@
+"""Launchd health uses only fixture plists and a fake launchctl, never the host domain."""
+import os
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from unittest import mock
+
+from spendguard.platform import fleet, host_scheduler_boundary, schedule
+from spendguard.platform.fleet import launchd_host_health
+
+FIXTURE_INTERVAL_SECONDS = 60
+FIXTURE_OLD_SECONDS = 86400 * 365
+FIXTURE_TIMEOUT_SECONDS = 0.5
+FIXTURE_SLEEP_SECONDS = 2
+FIXTURE_EXIT_CONFIG = 78
+FIXTURE_UID = os.getuid()
+FIXTURE_LOG_CONTENT = '{"errors": []}\n'
+
+
+def exercise_launchd_health_read_boundary():
+    label = "fixture/--mutation"
+    with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: ""}), \
+            mock.patch.object(host_scheduler_boundary.subprocess, "run") as run:
+        host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+        run.assert_called_once_with(["launchctl", "print", f"gui/{FIXTURE_UID}/{label}"],
+                                    capture_output=True, text=True, timeout=FIXTURE_TIMEOUT_SECONDS, check=False)
+        for timeout in (0, float("inf"), float("nan")):
+            try:
+                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, timeout)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("unbounded launchd read accepted")
+        with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: "fixture"}):
+            try:
+                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+            except host_scheduler_boundary.HostSchedulerExecutionRefused:
+                pass
+            else:
+                raise AssertionError("redirected launchd read executed")
+        run.assert_called_once()
+
+
+def exercise_launchd_host_health_inventory():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        agents = root / "agents"
+        agents.mkdir()
+        binary = root / "launchctl"
+        binary.write_text(
+            f"#!{shutil.which('sh')}\n"
+            f"{shutil.which('sleep')} \"$FIXTURE_SLEEP\"\n"
+            "printf 'last exit code = %s\\n' \"$FIXTURE_EXIT\"\n"
+        )
+        binary.chmod(0o755)
+        log = root / fleet.ORPHAN_REAP_LOG_BASENAME
+        log.write_text(FIXTURE_LOG_CONTENT)
+        label = fleet.ORPHAN_REAP_LAUNCHD_LABEL
+        document = {"Label": label, "ProgramArguments": [sys.executable, fleet.ORPHAN_REAP_BOUNDED_LOG_FLAG, str(log)],
+                    "StartInterval": FIXTURE_INTERVAL_SECONDS}
+        plist = agents / f"{label}.plist"
+        plist.write_bytes(plistlib.dumps(document))
+        environment = {"PATH": str(root), "FIXTURE_EXIT": "0", "FIXTURE_SLEEP": "0",
+                       host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: str(root)}
+        now = time.time()
+        def run_fixture_scheduler(program, *arguments, **kwargs):
+            assert program == "launchctl" and arguments[0] == "print"
+            return subprocess.run([str(binary), *arguments], **kwargs)
+
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(host_scheduler_boundary, "run_host_scheduler_command",
+                                  side_effect=run_fixture_scheduler):
+            def inspect_fixture():
+                report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
+                                             timeout=FIXTURE_TIMEOUT_SECONDS)
+                return next(job for job in report["jobs"] if job["label"] == label)
+
+            fresh = inspect_fixture()
+            assert fresh["status"] == "OK", fresh
+            os.environ["FIXTURE_EXIT"] = str(FIXTURE_EXIT_CONFIG)
+            failed = inspect_fixture()
+            assert failed["status"] == "RED" and "78" in str(failed), failed
+            os.environ["FIXTURE_EXIT"] = "0"
+            os.utime(log, (now - FIXTURE_OLD_SECONDS, now - FIXTURE_OLD_SECONDS))
+            stale = inspect_fixture()
+            assert stale["status"] == "RED", stale
+            os.utime(log, (now, now))
+            document["ProgramArguments"][0] = str(root / "missing")
+            plist.write_bytes(plistlib.dumps(document))
+            missing = inspect_fixture()
+            assert missing["status"] == "RED", missing
+            document["ProgramArguments"][0] = sys.executable
+            plist.write_bytes(plistlib.dumps(document))
+            os.environ["FIXTURE_SLEEP"] = str(FIXTURE_SLEEP_SECONDS)
+            unknown = inspect_fixture()
+            assert unknown["status"] == "UNKNOWN", unknown
+            os.environ["FIXTURE_SLEEP"] = "0"
+            extra_label = label.rpartition(".")[0] + ".fixture-calendar"
+            calendar = {"Label": extra_label, "ProgramArguments": [sys.executable],
+                        "StartCalendarInterval": {"Hour": 3, "Minute": 15}}
+            (agents / f"{extra_label}.plist").write_bytes(plistlib.dumps(calendar))
+            sync_log = root / "sync.log"
+            sync_log.write_text("sync: {'skipped': 'not due'}\n")
+            sync = {"Label": schedule.LABEL, "ProgramArguments": [sys.executable],
+                    "StartInterval": FIXTURE_INTERVAL_SECONDS, "StandardOutPath": str(sync_log)}
+            (agents / f"{schedule.LABEL}.plist").write_bytes(plistlib.dumps(sync))
+            jobs = {job["label"]: job for job in
+                    launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
+                                        timeout=FIXTURE_TIMEOUT_SECONDS)["jobs"]}
+            assert {label, extra_label, schedule.LABEL} <= jobs.keys(), jobs
+            assert jobs[extra_label]["status"] == "UNKNOWN", jobs[extra_label]
+            assert jobs[extra_label]["interval_seconds"] == 24 * 60 * 60, jobs[extra_label]
+            assert jobs[schedule.LABEL].get("skip") == "not due", jobs[schedule.LABEL]
+
+
+if __name__ == "__main__":
+    exercise_launchd_health_read_boundary()
+    exercise_launchd_host_health_inventory()
+    print("launchd host health inventory: PASS")
