@@ -49,9 +49,12 @@ def _cfg(section, key, default=None):
 config._cfg_get = _cfg
 try:
     record_script_check(fails, "with the flag on, _lane_chatter prints the operator note",
-       "codex lane failed" in _stderr_of(lambda: adapters._lane_chatter("[spendguard] codex lane failed → metered")))
+       _stderr_of(lambda: adapters._lane_chatter("[spendguard] codex lane failed → metered")) ==
+       "[spendguard] codex lane failed → metered\n")
     record_script_check(fails, "with the flag on, _surface_lane_auth states the logout + fix",
-       "LOGGED OUT" in _stderr_of(lambda: adapters._surface_lane_auth("codex", "codex login")))
+       _stderr_of(lambda: adapters._surface_lane_auth("codex", "codex login")) ==
+       "[spendguard] ⚠ codex lane is LOGGED OUT — its calls now fall back to the METERED API (billed) "
+       "until you re-login. Restore $0: codex login\n")
     # and OFF again means silent, even explicitly set
     _flag[0] = "off"
     record_script_check(fails, "explicit off → silent again", _stderr_of(lambda: adapters._lane_chatter("[spendguard] anything")) == "")
@@ -63,12 +66,14 @@ from spendguard import reliability   # noqa: E402
 _noted = []
 _orig_note = reliability.note_lane_auth_down
 reliability.note_lane_auth_down = lambda lane, command: _noted.append((lane, command))
+config._cfg_get = _cfg
 try:
     _flag[0] = "off"
     _silent = _stderr_of(lambda: adapters._surface_confirmed_lane_logout(
         "codex", {"authed": False, "cmd": "codex login"}))
 finally:
     reliability.note_lane_auth_down = _orig_note
+    config._cfg_get = _orig
 record_script_check(fails, "confirmed logout stays silent with alerts off", _silent == "")
 record_script_check(fails, "confirmed logout is recorded for operator", _noted == [("codex", "codex login")])
 

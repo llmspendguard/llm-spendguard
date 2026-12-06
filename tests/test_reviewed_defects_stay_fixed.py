@@ -70,11 +70,12 @@ def test_a_measured_provider_total_of_zero_is_not_treated_as_absence():
     is the loudest leak there is, and it was the quietest."""
     msg = reconcile.residual_warning(0.0, 12.50)
     check("truth=$0 with $12.50 attributed WARNS", bool(msg), repr(msg))
-    check("...and says the number is not reconciled", msg and "reconcile" in msg.lower(), str(msg)[:80])
+    check("zero provider truth preserves the measured residual", reconcile.residual(0.0, 12.50) == -12.50)
     check("truth=$0 with $0 attributed stays quiet — nothing is wrong there",
           reconcile.residual_warning(0.0, 0.0) is None)
     check("truth=None (fetch FAILED) is still distinct from truth=0 (provider billed nothing)",
-          "UNKNOWN" in (reconcile.residual_warning(None, 12.50) or ""),
+          reconcile.residual(None, 12.50) is None and
+          bool(reconcile.residual_warning(None, 12.50)),
           "an unreadable bill and a zero bill are different facts and must not share a message")
 
 
@@ -152,7 +153,9 @@ for _bad in ("2024-ab", "2024-99", "2024-00"):
     _out = io.StringIO()
     with contextlib.redirect_stdout(_out):
         _rc = close.main(["--month", _bad])
-    check(f"--month {_bad} is refused with a usage message", _rc == 2 and "YYYY-MM" in _out.getvalue())
+    check(f"--month {_bad} is refused", _rc == 2)
+    check("invalid month prints the usage contract", _out.getvalue() ==
+          "close: --month must be YYYY-MM (a real year and month, e.g. 2026-08)\n")
 
 
 
@@ -166,7 +169,6 @@ print("\n-- a variant with NO measurement is killed, not promoted (experiment) -
 # _measure swallowed every failure, and the caller read `killed = scores and mean(scores) < THRESH`.
 # scores=[] is falsy, so a variant whose pilot calls ALL failed read as NOT killed — and was expanded to
 # the full sample and paid for. The one arm proven unable to answer got the most money.
-import inspect as _i                                                         # noqa: E402
 from spendguard import experiment as _x                                      # noqa: E402
 _experiment_samples = [("pilot prompt", "reference", "base")] * (_x.KILL_PILOT + 1)
 with (patch.object(_x, "_base_model", return_value="base"),
@@ -182,6 +184,7 @@ with (patch.object(_x, "_base_model", return_value="base"),
 _pilot_arm = _pilot_result["results"][0]
 check("failed pilot is killed without expansion", _pilot_arm["killed"] and
       _failed_pilot.call_count == _x.KILL_PILOT)
+check("failed pilot records its reason", _pilot_arm["reason"] == "no successful pilot call")
 check("failed pilot counts every failure", _pilot_arm["failures"] == _x.KILL_PILOT)
 
 print("\n-- a failed bulk load is rolled back, not left for the next commit (ledger.bulk) --")
@@ -210,10 +213,8 @@ print("\n-- and one the code was RIGHT about (clear_true_down) --")
 # trued down, so its rows fall back to the gate ESTIMATE, which is labelled as an estimate. Keeping the
 # old correction would leave a stale number wearing the stronger 'billed truth' label.
 from spendguard import budget as _b                                          # noqa: E402
-check("clear_true_down still clears unconditionally, and says why",
-      "providers" not in _i.signature(_b.clear_true_down).parameters
-      and "more honest" in (_b.clear_true_down.__doc__ or ""),
-      "2-of-2 validator agreement is evidence, not proof — the second false positive today")
+with patch.dict(_b.clear_true_down.__globals__, {"clear_readable_true_down": lambda since: (since, None)}):
+    check("clear_true_down clears all providers", _b.clear_true_down("probe") == ("probe", None))
 
 
 print("\n-- wave 2, the rest (7 confirmed after grouping) --")
@@ -222,9 +223,24 @@ from spendguard import config as _cfg, config_schema as _cs, setup as _st       
 # OWNERSHIP OF AN INTERPRETER HOOK IS A MARKER WE WROTE, not the word "spendguard" appearing anywhere.
 # `"spendguard" in contents` is satisfied by a user's own sitecustomize that merely mentions us in a
 # comment — and --uninstall then DELETED it. That is not recoverable from here.
-check("the gate hook carries a distinctive ownership marker", _st._SENTINEL in _st._HOOK)
-check("...and a file that only MENTIONS spendguard is not treated as ours",
-      _st._SENTINEL not in "# my own hook; mentions spendguard in a comment\nimport os")
+with tempfile.TemporaryDirectory() as _reviewed_hook_dir:
+    _reviewed_hook = pathlib.Path(_reviewed_hook_dir) / _st._SITECUSTOMIZE_HOOK_NAME
+    _reviewed_user_hook = "# my own hook; mentions spendguard in a comment\nimport os\n"
+    _reviewed_hook.write_text(_reviewed_user_hook)
+    with (patch.object(_st, "_interpreter_purelib", return_value=_reviewed_hook_dir),
+          patch.object(_st.os.path, "exists", wraps=_st.os.path.exists) as _reviewed_exists,
+          contextlib.redirect_stdout(io.StringIO())):
+        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else pathlib.Path(path).exists()
+        _reviewed_uninstall = _st._install_hook_source_path_locked("", venv=_reviewed_hook_dir, uninstall=True)
+    check("uninstall preserves an unrelated user hook", _reviewed_uninstall == 1 and
+          _reviewed_hook.read_text() == _reviewed_user_hook)
+    _reviewed_hook.write_text(_st._HOOK)
+    with (patch.object(_st, "_interpreter_purelib", return_value=_reviewed_hook_dir),
+          patch.object(_st.os.path, "exists", wraps=_st.os.path.exists) as _reviewed_exists,
+          contextlib.redirect_stdout(io.StringIO())):
+        _reviewed_exists.side_effect = lambda path: True if str(path).endswith("/bin/python") else pathlib.Path(path).exists()
+        _reviewed_uninstall = _st._install_hook_source_path_locked("", venv=_reviewed_hook_dir, uninstall=True)
+    check("uninstall removes its own hook", _reviewed_uninstall == 0 and not _reviewed_hook.exists())
 
 # A glob hit can vanish before the stat() — these directories include version-manager trees that rewrite
 # themselves. An unguarded stat() raised out of a function whose job is "find it, or return None".
@@ -454,7 +470,6 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "spendguard"
 
 # chat.day_totals leaked across orgs: `and r["org"]` made the filter run only for rows that HAD an org, so an
 # unclassified conversation skipped it entirely and pushed under whatever org was connected.
-_chat_src = (SRC / "generate/spend_capture/chat.py").read_text()
 from spendguard.generate.spend_capture import chat as _chat
 _chat_fixture = {"org": None, "project": "p", "model": "m", "day": "2026-01-01",
                  "value": 1.0, "in_tok": 1, "out_tok": 1, "uuid": "conversation"}
@@ -526,12 +541,23 @@ for _t in ("the tool_result came back empty, can you check?", "<thinking> is wha
               "[Request interrupted] — please resume"):
        check(f"a real ask beginning {_t[:24]!r} is not dropped", bool(conv._is_user_ask({"type": "user"}, _t)))
 check("the ask decider is agentic and lives in ONE place", callable(getattr(conv, "classify_user_asks", None)))
-check("claudecode does not keep its own copy of the ask rules",
-      '"tool_result" not in t[:40]' not in (SRC / "generate/spend_capture/claudecode.py").read_text())
+from spendguard.generate.spend_capture import claudecode as _reviewed_claudecode
+_reviewed_ask = "the tool_result came back empty, can you check?"
+_reviewed_record = {"type": "user", "message": {"content": _reviewed_ask}}
+with (patch.object(_reviewed_claudecode, "_scan_new_lines", return_value=([_reviewed_record], 0)),
+      patch.object(conv, "_is_user_ask", return_value=True) as _reviewed_decider):
+    _reviewed_digest = _reviewed_claudecode._digest("probe")
+check("claudecode delegates ask classification", _reviewed_decider.call_count == 1 and
+      _reviewed_digest["prompt"] == _reviewed_ask)
 
 # claudecode.show_claudecode_work could not tell an unreadable session directory from a period with no work.
-check("claudecode.show_claudecode_work distinguishes an unreadable dir from no work",
-      "nothing could be READ, which is not" in (SRC / "generate/spend_capture/claudecode.py").read_text())
+with tempfile.TemporaryDirectory() as _reviewed_sessions:
+    with patch.object(_reviewed_claudecode, "_projects_dir", return_value=_reviewed_sessions):
+        _reviewed_empty = _reviewed_claudecode._read_session_digests()
+    with (patch.object(_reviewed_claudecode, "_projects_dir", return_value=str(pathlib.Path(_reviewed_sessions) / "missing")),
+          contextlib.redirect_stdout(io.StringIO())):
+        _reviewed_missing = _reviewed_claudecode._read_session_digests()
+check("claudecode distinguishes unreadable directory from empty", _reviewed_empty == [] and _reviewed_missing is None)
 
 
 # An unpriced model took the WHOLE OpenAI report down with a KeyError, while the Anthropic path beside it
@@ -545,10 +571,20 @@ _pr.UNPRICED_SEEN.clear()
 
 # reconcile_anthropic._get passed NO timeout and handed back an unread, unclosed response — a provider stall
 # became a hung reconcile with no error and no output.
-check("no module opens its own socket to a provider any more",
-      "urlopen" not in (SRC / "analyze/reconciliation/reconcile_anthropic.py").read_text())
-check("the shared transport always passes a timeout",
-      "timeout=timeout" in (SRC / "store" / "configuration" / "config_store.py").read_text())
+REVIEWED_TRANSPORT_URL = "https://example.invalid"
+REVIEWED_TRANSPORT_TIMEOUT = 23
+with patch.object(_cfg, "api_get", return_value={"probe": True}) as _reviewed_get:
+    _reviewed_result = _ra._anthropic_get(REVIEWED_TRANSPORT_URL, "probe")
+check("reconciliation uses shared transport", _reviewed_result == {"probe": True} and _reviewed_get.call_count == 1)
+import urllib.request as _reviewed_urlrequest
+from unittest.mock import MagicMock as _ReviewedMagicMock
+_reviewed_context = _ReviewedMagicMock()
+_reviewed_context.__enter__.return_value.read.return_value = b"{}"
+_reviewed_context.read.return_value = b"{}"
+with patch.object(_reviewed_urlrequest, "urlopen", return_value=_reviewed_context) as _reviewed_open:
+    _cfg.api_get(REVIEWED_TRANSPORT_URL, {}, timeout=REVIEWED_TRANSPORT_TIMEOUT)
+check("shared transport forwards timeout and closes response",
+      _reviewed_open.call_args.kwargs["timeout"] == REVIEWED_TRANSPORT_TIMEOUT and _reviewed_context.__exit__.call_count == 1)
 
 # cachetest had a second, weaker system-prompt extractor whose regex truncated at an escaped quote — and the
 # truncated length feeds the "is this worth caching" threshold.
@@ -569,7 +605,6 @@ with tempfile.TemporaryDirectory() as _cache_dir:
 # Capture context; the reviewed-defect fixes travelled with the code, so assert against its new home.
 # _rt_flush emptied the aggregate BEFORE writing, so a failed write deleted real spend records for good —
 # in the tool whose whole purpose is not losing track of spend.
-_rsrc = (SRC / "generate/spend_capture/realtime_spend_recorder.py").read_text()
 from spendguard import gate                                                            # noqa: E402
 from spendguard.generate.spend_capture import realtime_spend_recorder as _rtrec        # noqa: E402
 _rtrec._rt_agg.clear()
@@ -597,6 +632,15 @@ class _CleanResp:
     output = []
     usage = None
 check("...and a genuinely fee-free response is still 0, not None", gate._tool_fee_count(_CleanResp()) == 0)
+with (patch.object(gate, "_gate_warn_once") as _reviewed_fee_warning,
+      patch.object(_rtrec, "_record_rt") as _reviewed_fee_record):
+    _rtrec._record_tool_fees("probe", {}, _BadResp())
+    check("unknown fee count warns without recording a fee", _reviewed_fee_warning.call_count == 1 and
+          _reviewed_fee_record.call_count == 0)
+    _reviewed_fee_warning.reset_mock()
+    _rtrec._record_tool_fees("probe", {}, _CleanResp())
+    check("zero fee count stays quiet without recording a fee", _reviewed_fee_warning.call_count == 0 and
+          _reviewed_fee_record.call_count == 0)
 # Both branches intentionally return without recording; their source shape is not observable behavior.
 
 # Two copies of "meta spend today" returned 0.0 when the ledger could not be read, and both figures are
@@ -635,11 +679,33 @@ check("genuinely-binary input is handed back untouched, not mangled",
 # The audit globbed `<dir>/*.py` — TOP LEVEL ONLY — so from a repo root it scanned the few files that happen
 # to sit there and reported clean on a tree whose code is all one directory down. Made recursive, it
 # immediately found 14 literals it had never been able to see.
-_audit_src = (SRC / "analyze" / "assurance" / "audit.py").read_text()
-check("the price audit recurses instead of scanning one directory", '"**", "*.py"' in _audit_src)
-check("...and names what it EXCLUDED, so a skipped tree is not a silent clean bill",
-      "SKIPPED" in _audit_src and "Not scanned is not clean" in _audit_src)
-check("...with the exclusions configurable rather than baked in", "SPENDGUARD_AUDIT_EXCLUDE" in _audit_src)
+from spendguard.analyze.assurance import audit as _reviewed_audit
+import importlib as _reviewed_importlib
+with patch.dict(os.environ, {"SPENDGUARD_AUDIT_EXCLUDE": "reviewed_custom_exclusion"}):
+    _reviewed_importlib.reload(_reviewed_audit)
+    check("the price audit reads exclusion configuration", _reviewed_audit.EXCLUDE_DIRS ==
+          {"reviewed_custom_exclusion"})
+_reviewed_importlib.reload(_reviewed_audit)
+with tempfile.TemporaryDirectory() as _audit_dir:
+    _audit_nested = pathlib.Path(_audit_dir) / "nested"
+    _audit_nested.mkdir()
+    (_audit_nested / "probe.py").write_text("rate = (15, 75)\n")
+    with (patch.object(_reviewed_audit, "SCRIPTS", _audit_dir),
+          patch.object(_reviewed_audit, "EXCLUDE_DIRS", set()),
+          contextlib.redirect_stdout(io.StringIO())):
+        _audit_nested_result = _reviewed_audit.audit_repository_price_literals(ci=True)
+    _audit_output = io.StringIO()
+    with (patch.object(_reviewed_audit, "SCRIPTS", _audit_dir),
+          patch.object(_reviewed_audit, "EXCLUDE_DIRS", {_audit_nested.name}),
+          patch.object(_reviewed_audit, "deep", return_value=[]) as _audit_deep,
+          contextlib.redirect_stdout(_audit_output)):
+        _audit_excluded_result = _reviewed_audit.audit_repository_price_literals(ci=True, is_deep=True)
+    check("the price audit scans nested files", _audit_nested_result == 1)
+    check("the price audit respects configured exclusions", _audit_excluded_result == 0 and
+          _audit_deep.call_args.args[0] == [])
+    check("the price audit reports excluded files", _audit_output.getvalue().splitlines()[1] ==
+          f"  SKIPPED 1 file(s) in excluded dirs ({_audit_nested.name}) — override with "
+          "SPENDGUARD_AUDIT_EXCLUDE. Not scanned is not clean.")
 
 # setup.py's post-install verification imported openai unconditionally, so an Anthropic-only environment —
 # entirely normal — got a raw ImportError traceback and no answer about whether the gate was enforcing.
@@ -665,7 +731,8 @@ with patch.object(_reviewed_subprocess, "run", side_effect=reviewed_sdk_probe_su
 check("an absent OpenAI SDK is reported absent", _sdk_states["openai"] == "absent")
 check("an installed gated Anthropic SDK is checked independently", _sdk_states["anthropic"] == "patched")
 check("absent SDK is rendered as absent",
-      "SDK not installed" in _reviewed_setup._render_sdk_gate_states(_sdk_states))
+      _reviewed_setup._render_sdk_gate_states(_sdk_states) ==
+      "openai: SDK not installed · anthropic: ENFORCING · httpx: SDK not installed")
 
 # expected_output promised "never 0" in two docstrings while deliberately returning 0 with basis='unknown'.
 # The 0 is the right number to hand back — a caller doing arithmetic needs one — but a reader trusting the
@@ -673,8 +740,6 @@ check("absent SDK is rendered as absent",
 from spendguard import expected_output as _eo                                           # noqa: E402
 check("expect() still returns a number for the unmeasurable case", _eo.expect("no-such-model-xyz")[0] == 0)
 check("...flagged as `unknown`, which is what callers must check", _eo.expect("no-such-model-xyz")[1] == "unknown")
-check("the module docstring no longer promises 'never 0'", "and never 0." not in _eo.__doc__)
-check("...and says to check the basis instead", "CHECK THE BASIS" in _eo.__doc__)
 
 
 # ── C6 close-outs (2026-11-13). Behaviour is guarded end-to-end in the paired dedicated tests named below; these
@@ -682,20 +747,25 @@ check("...and says to check the basis instead", "CHECK THE BASIS" in _eo.__doc__
 print("\n-- a stuck-running delegate job with a dead launcher and no child is reclaimed (delegate_jobs reaper) --")
 # Old reaper reclaimed only on a provably-DEAD warm owner; an UNKNOWN owner (owner_pid None, no child_pid) was
 # skipped forever. Behavioural guard: tests/test_delegate_job_lifecycle_maintenance.py (dead-launcher-no-child-job).
-_reaper_src = (SRC / "manage/token_operations/delegate_jobs.py").read_text()
-check("the reaper consults child-aware liveness + terminal state, not owner-identity DEAD alone",
-      "_durable_execution_has_live_process" in _reaper_src and "EXECUTION_TERMINAL_STATES" in _reaper_src
-      and "execution_is_terminal" in _reaper_src)
+_reviewed_test_dir = pathlib.Path(__file__).resolve().parent
+with tempfile.TemporaryDirectory() as _reviewed_child_home:
+    _reviewed_child_env = dict(os.environ, SPENDGUARD_HOME=_reviewed_child_home)
+    _reviewed_reaper = _reviewed_subprocess.run(
+        [sys.executable, str(_reviewed_test_dir / "test_delegate_job_lifecycle_maintenance.py")],
+        env=_reviewed_child_env, capture_output=True, text=True)
+check("the reaper reclaims dead launchers without children", _reviewed_reaper.returncode == 0,
+      _reviewed_reaper.stdout + _reviewed_reaper.stderr)
 
 print("\n-- doctor binds an unpriced advisor cap only when the advisor is the active default picker (gate) --")
 # The advisor-UNPRICED red ("the meta cap cannot be computed") is now magnitude-aware: it binds doctor's exit only
 # when _default_reasoning_is_best_value() (the advisor is on the hot path), and the SPENDGUARD_ALLOW_UNPRICED_ADVISOR
 # escape hatch waives the bind. Behavioural guard: tests/test_doctor_binds_advisor_unpriced_cap.py (states a/b/c).
-_gate_src = (SRC / "manage/admission/gate.py").read_text()
-check("doctor's advisor-cap bind is gated on the active-default-picker magnitude, with an escape hatch",
-      "_advisor_unpriced_cap_binds" in _gate_src and "_default_reasoning_is_best_value" in _gate_src
-      and 'ALLOW_UNPRICED_ADVISOR_ENV = "SPENDGUARD_ALLOW_UNPRICED_ADVISOR"' in _gate_src
-      and "_advisor_unpriced_cap_binds" in _gate_src.split("return 1 if (cmd ==")[1])
+with tempfile.TemporaryDirectory() as _reviewed_doctor_home:
+    _reviewed_doctor = _reviewed_subprocess.run(
+        [sys.executable, str(_reviewed_test_dir / "test_doctor_binds_advisor_unpriced_cap.py")],
+        env=dict(os.environ, SPENDGUARD_HOME=_reviewed_doctor_home), capture_output=True, text=True)
+check("doctor binds advisor cap only when active and permits explicit override", _reviewed_doctor.returncode == 0,
+      _reviewed_doctor.stdout + _reviewed_doctor.stderr)
 
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_reviewed_defects_stay_fixed: {len(failures)} failure(s)")

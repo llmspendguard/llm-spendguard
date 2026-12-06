@@ -82,16 +82,17 @@ fail_open_env["PYTHONPATH"] = runner.bootstrap_dir() + os.pathsep + broken_gate
 fail_open = subprocess.run([_wrapper_python, "-c", "print('HOST-RAN')"], capture_output=True, text=True,
                            env=fail_open_env)
 check("it is fail-OPEN (a broken gate never stops the job)",
-      fail_open.returncode == 0 and "HOST-RAN" in fail_open.stdout)
+      fail_open.returncode == 0 and fail_open.stdout.strip() == "HOST-RAN")
 
 network_attempts = []
 def _record_network(*args, **kwargs):
     network_attempts.append((args, kwargs))
     raise AssertionError("bootstrap attempted network access")
 
-with patch("socket.socket.connect", _record_network), patch("socket.create_connection", _record_network), \
+with patch("spendguard.install") as install_probe, patch("socket.socket.connect", _record_network), patch("socket.create_connection", _record_network), \
         patch("urllib.request.urlopen", _record_network):
     exec(compile(open(boot).read(), boot, "exec"), {"__file__": boot, "__name__": "sitecustomize_probe"})
+check("bootstrap invokes gate installation", install_probe.call_count == 1)
 check("no network/download occurs while executing the bootstrap", not network_attempts)
 
 print("-- the child's own sitecustomize still runs (we chain, never shadow) --")
@@ -100,8 +101,8 @@ open(os.path.join(host, "sitecustomize.py"), "w").write("print('HOST-SITECUSTOMI
 env = runner.child_env(_wrapper_probe_env)
 env["PYTHONPATH"] = env["PYTHONPATH"] + os.pathsep + host
 r = subprocess.run([_wrapper_python, "-c", PROBE], capture_output=True, text=True, env=env)
-check("host sitecustomize executed", "HOST-SITECUSTOMIZE-RAN" in r.stdout)
-check("and the gate is still armed", "ARMED" in r.stdout)
+check("host sitecustomize executed and the gate is still armed",
+      r.stdout.splitlines() == ["HOST-SITECUSTOMIZE-RAN", "ARMED"])
 
 print("-- exit codes + argument handling --")
 check("no command → usage, exit 2", runner.main([]) == 2)
@@ -137,13 +138,15 @@ check("main() survives a broken pipe (`spendguard report | head`)", rc == 0)
 print("-- a missing command names the one this host DOES have (macOS has no bare `python`) --")
 from spendguard import runner as _rn
 buf = io.StringIO()
-with contextlib.redirect_stderr(buf):
-    rc = _rn.main(["--", "python", "job.py"]) if not shutil.which("python") else 127
-err = buf.getvalue()
+with patch.object(_rn.os, "execvpe", side_effect=FileNotFoundError), \
+        patch.object(_rn, "_near_miss", return_value="python3") as suggestion, \
+        contextlib.redirect_stderr(buf):
+    rc = _rn.main(["--", "python", "job.py"])
 check("exits 127 (the shell's own 'not found' code), never 0", rc == 127)
-if not shutil.which("python"):
-    check("it suggests python3 rather than dead-ending", "python3" in err and "try:" in err)
-    check("the suggestion carries the user's own args through", "job.py" in err)
+check("the missing command is passed to the suggestion lookup", suggestion.call_args.args == ("python",))
+check("the suggestion prints a complete usable command", buf.getvalue() ==
+      "spendguard run: command not found: python\n"
+      "  this host has 'python3' — try: spendguard run -- python3 job.py\n")
 with patch.object(_rn.os, "execvpe", side_effect=OSError("probe stop")) as exec_probe, \
         contextlib.redirect_stderr(io.StringIO()):
     exec_rc = _rn.main(["requested-binary", "job.py"])

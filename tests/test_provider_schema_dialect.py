@@ -33,8 +33,15 @@ def test_our_private_keyword_never_reaches_any_provider():
                requests["openai"]["response_format"]["json_schema"]["schema"],
                json.loads(requests["compat"]["_schema_prompt"].splitlines()[-1])]
     for schema in schemas:
+        pending = [schema]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict):
+                assert "nonempty" not in node
+                pending.extend(node.values())
+            elif isinstance(node, list):
+                pending.extend(node)
         item = schema["properties"]["issues"]["items"]
-        assert "nonempty" not in item
         assert item["properties"] == CONTRACT["properties"]["issues"]["items"]["properties"]
 
 

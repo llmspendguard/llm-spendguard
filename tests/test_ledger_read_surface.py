@@ -202,7 +202,7 @@ def run_surface_guards(failures):
                     SURFACE_RECURSIVE_SQL, (SURFACE_RECURSIVE_STEPS,), time_budget=SURFACE_TEST_BUDGET_S), path=path)
             except ledger_read.LedgerReadTimeout as error:
                 check_surface_guard("progress budget raises typed timeout naming budget",
-                                    str(SURFACE_TEST_BUDGET_S) in str(error), failures)
+                                    error.budget == SURFACE_TEST_BUDGET_S, failures)
             else:
                 check_surface_guard("progress budget raises typed timeout naming budget", False, failures)
         sql_statements = []

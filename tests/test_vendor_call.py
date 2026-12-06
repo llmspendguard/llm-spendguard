@@ -278,13 +278,19 @@ _real_api_key = _config.api_key
 adapters.call = lambda model, prompt, **kwargs: adapter_requests.append((model, prompt, kwargs)) or {
     "text": "ok", "finish_reason": "stop"}
 _config.api_key = lambda name: key_resolutions.append(name) or "unexpected"
+builtins.__import__ = _record_vendor_sdk_import
 try:
     adapter_result = vc._attempt("openai", "unit-model", "probe", None, 32, 5)
 finally:
+    builtins.__import__ = _real_import
     adapters.call = _real_adapter_call
     _config.api_key = _real_api_key
-check("calls go through adapters (keys, lanes, metering already live there)",
-      adapter_result["text"] == "ok" and len(adapter_requests) == 1)
+check("attempt does not import vendor SDKs lazily", not vendor_sdk_imports)
+check("calls go through adapters with the requested model and controls",
+      adapter_result["text"] == "ok" and adapter_requests == [
+          ("openai:unit-model", "probe", {"max_tokens": 32, "system": None, "schema": None,
+                                        "timeout_s": 5, "reasoning": None, "metered_only": False,
+                                        "no_metered_fallback": False, "no_substitution": True})])
 check("vendor_call has no second key-resolution path", not key_resolutions)
 
 # ── the worked example ────────────────────────────────────────────────────────────────────────────────────

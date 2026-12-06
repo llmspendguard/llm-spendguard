@@ -45,7 +45,8 @@ try:
     secs, basis = PR.resolve_panel_deadline(
         ["anthropic:claude-opus-4-8", "moonshot:kimi-k3", "zai:glm-5.3"], payload)
     ck("deadline is the MAX across the panel (slowest reviewer bounds the batch)", secs == 1800.0)
-    ck("basis names the measured source + winning model", "measured" in basis and "kimi-k3" in basis)
+    ck("basis names the measured source + winning model",
+       basis == "measured:moonshot:kimi-k3(measured:model(n=176))")
     ck("the advisor was actually consulted per model (sizing is not invented here)",
        {c[0] for c in _calls} == {"anthropic:claude-opus-4-8", "moonshot:kimi-k3", "zai:glm-5.3"})
     ck("the advisor is asked with the real payload size (in_chars), not a guess",

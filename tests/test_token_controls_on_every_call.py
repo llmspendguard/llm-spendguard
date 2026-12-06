@@ -108,10 +108,13 @@ finally:
 
 print("\n-- the input guard blocks BEFORE the request, and reads the right unit --")
 from spendguard import vendor_call                                                     # noqa: E402
-vendor_call.record_input_limit("fake", "fake-model", 20, "test", source="guard")
+recorded_character_limit = 20
+vendor_call.record_input_limit("fake", "fake-model", recorded_character_limit, "test", source="guard")
 ok, why = adapters._input_fits("fake:fake-model", "x" * 500, None)
 check("an oversized payload is refused", ok is False, why)
-check("...measured in CHARS, the unit record_input_limit stores", "chars" in why)
+boundary_ok, _ = adapters._input_fits("fake:fake-model", "x" * (recorded_character_limit - 1), None)
+boundary_over, _ = adapters._input_fits("fake:fake-model", "x" * recorded_character_limit, None)
+check("...measured in CHARS, the unit record_input_limit stores", boundary_ok is True and boundary_over is False)
 ok2, why2 = adapters._input_fits("fake:fake-model", "hi", None)
 check("a payload within the limit passes", ok2 is True, why2)
 ok3, why3 = adapters._input_fits("fake:no-limit-recorded", "x" * 5000, None)

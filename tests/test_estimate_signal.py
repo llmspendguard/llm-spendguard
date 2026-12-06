@@ -44,10 +44,8 @@ check("calibration attached with p50/p90/basis/n_obs",
       and c["basis"] == "model" and c["n_obs"] == 1666)
 e["_cal"] = c
 line = gate._est_cost_phrase(e)
-check("likely cost is first in the phrase", line.startswith("~$0.60 likely"))
-check("p90 band shown", "$1.10 p90" in line)
-check("the ceiling is present but LABELLED a ceiling", "ceiling $16.20" in line)
-check("provenance is shown (how many observations, at what level)", "1,666 obs" in line and "@model" in line)
+check("learned estimate output format", line ==
+      "~$0.60 likely · $1.10 p90 (learned from 1,666 obs @model) · ceiling $16.20")
 
 print("-- per-request inputs are what get passed to the learner (not whole-batch totals) --")
 seen = {}
@@ -71,8 +69,8 @@ e2 = dict(EST)
 check("a failing learner returns None (never raises into the gate)", gate._calibrate_est(e2) is None)
 e2["_cal"] = None
 line2 = gate._est_cost_phrase(e2)
-check("falls back to the ceiling, SAYING it's a ceiling", "$16.20" in line2 and "ceiling" in line2)
-check("no invented 'likely' number when nothing is learned", "likely" not in line2)
+check("unlearned estimate output format", line2 ==
+      "~$16.20 (ceiling: every request maxing out; no learned history yet)")
 
 print("-- the CAP compares the REALISTIC estimate; the ceiling is enforced by a SEPARATE worst-case guard --")
 _orig_cap = gate._cap
@@ -120,24 +118,25 @@ for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
 _real_key, _real_ra = config.api_key, ra._api_key
 config.api_key = lambda name: ""            # reconcile_openai imports api_key INSIDE load_key → this patch lands
 ra._api_key = lambda name: ""               # reconcile_anthropic aliased it at import → patch the alias
-msgs = []
+errors = []
 try:
     ro.load_key()
-except Exception as e:
-    msgs.append(str(e))
+except ro.KeyMissing as e:
+    errors.append(e)
 try:
     ra._anthropic_key()
-except Exception as e:
-    msgs.append(str(e))
+except RuntimeError as e:
+    errors.append(e)
 config.api_key, ra._api_key = _real_key, _real_ra
-check(f"both errors mention keys.env ({len(msgs)} captured)",
-      len(msgs) == 2 and all("keys.env" in m for m in msgs))
-check("neither error sends the user to the legacy ~/.spendguard/.env",
-      all("/.env" not in m.replace("keys.env", "") for m in msgs))
+check("missing-key errors direct users to the configured keys file",
+      [str(error) for error in errors] == [
+          f"{provider}_API_KEY not found (set it in the environment, or add it to {config.KEYS_ENV})"
+          for provider in ("OPENAI", "ANTHROPIC")
+      ])
 
 print("-- NOTHING (code or docs) tells a user to write the legacy .env — keys.env is the one answer --")
 import pathlib
-root = pathlib.Path(gate.__file__).parent.parent.parent          # repo root
+root = pathlib.Path(gate.__file__).parent.parent.parent
 targets = list((root / "src" / "spendguard").glob("*.py")) + [root / "README.md", root / "SETUP.md",
                                                               root / "scripts" / "README.md"]
 targets += list((root / "docs").glob("*.md"))
@@ -146,8 +145,6 @@ for p in targets:
     if not p.exists() or p.name.startswith("test_"):
         continue
     for i, ln in enumerate(p.read_text().splitlines(), 1):
-        # the loader/back-compat mentions are FINE — they must say "legacy" (or name KEYS_ENV) to prove they're
-        # describing history, not instructing the user.
         if "spendguard/.env" in ln and "legacy" not in ln.lower() and "KEYS_ENV" not in ln:
             bad.append(f"{p.name}:{i}")
 check(f"no legacy-.env instructions in code OR docs: {bad}", not bad)

@@ -90,7 +90,7 @@ col = scan.collect()
 out = scan.render(col)
 check("scan sees it through the port, with zero scan-side changes",
       "Aider" in col and col["Aider"]["total_usd"] == 12.5 and col["Aider"]["projects"] == {"acme": 12.5})
-check("and it is rendered as a source line", "Aider" in out and "7 sessions" in out)
+check("and it is rendered as a source line", f"  {'Aider':<13} {7:>5} sessions · 2 active days · 2026-07-01 → 2026-07-05" in out.splitlines())
 
 print("-- a broken source is skipped with ONE warning, never fatal --")
 sources.register("broken", lambda: BrokenSource())
@@ -149,7 +149,7 @@ saved_path_glob = pathlib.Path.glob
 
 
 def recording_open(file, *args, **kwargs):
-    if pathlib.Path(file) == source_fixture:
+    if pathlib.Path(file).resolve() == source_fixture.resolve():
         opened_source_paths.append(str(file))
     return saved_open(file, *args, **kwargs)
 
@@ -197,10 +197,11 @@ os.environ.pop("OPENAI_API_KEY", None)
 print("-- the render keeps the two axes apart and stays honest --")
 r = sources.render(sources.discover_sources())
 check("real billed $ and plan-covered value are separate sections",
-      "real billed $" in r and "value, not billed $" in r)
-check("ungated interpreters are surfaced with the fix", "INTERPRETERS that can spend" in r)
+      "PROVIDERS you pay (real billed $):" in r.splitlines()
+      and "AGENT TOOLS on this machine (plan-covered work — value, not billed $):" in r.splitlines())
+check("ungated interpreters are surfaced with the fix", "INTERPRETERS that can spend:" in r.splitlines())
 check("it states the no-source-code boundary to the user, not just in code comments",
-      "source code is never read" in r)
+      "  (local + free: resolved keys, agent tools on disk, interpreters with an LLM SDK. Your source code is never read.)" in r.splitlines())
 
 print("-- `scan` empty state falls back to this discovery instead of dead-ending --")
 from unittest.mock import patch
@@ -214,7 +215,7 @@ from spendguard import cli
 from _script_checks import cli_dispatch_preserves_owner_call
 check("`spendguard sources` dispatches",
       cli_dispatch_preserves_owner_call("sources", "spendguard.sources:main", "rest"))
-check("it is advertised in the grouped help", "sources" in cli.help_text())
+check("it is advertised in the grouped help", "  sources         where can this machine spend? providers · agent tools · ungated venvs" in cli.help_text().splitlines())
 
 print(f"\n{'[FAIL]' if failures else 'OK'} test_sources_port: {failures} failure(s)")
 sys.exit(1 if failures else 0)

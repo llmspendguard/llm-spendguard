@@ -72,6 +72,7 @@ def test_spent_since_uses_the_one_definition():
     import ast
     import inspect
     from unittest.mock import patch
+    from spendguard.manage.admission import budget_ledger_access
     # spent_since is repointed onto the money-of-record (spend_events): it delegates to spent_dec, which applies
     # the SINGLE countable filter SpendLedger._COUNTABLE. The one-definition invariant is preserved, relocated
     # from the countable_charges view to _COUNTABLE — still no hand-built marker/exclusion list in the reader.
@@ -85,11 +86,15 @@ def test_spent_since_uses_the_one_definition():
     probe_day = "2099-01-02"
     probe_project = "countable-spend-probe"
     probe_deadline = 3.0
-    with patch.object(budget, "_ledger", return_value=CountableSpendLedgerProbe()):
+    with patch.object(budget_ledger_access, "budget_projection_reader",
+                      wraps=budget_ledger_access.budget_projection_reader) as projection_reader, \
+            patch.object(budget, "_ledger", return_value=CountableSpendLedgerProbe()):
         delegated_total = budget.spent_since(probe_day, project=probe_project, deadline_s=probe_deadline)
     check("spent_since delegates to spend_events' spent_dec (the one _COUNTABLE), not a hand-built list",
           delegated_total == 7.25
-          and delegation_calls == [(probe_day, {"project_primary": probe_project}, None)], str(delegation_calls))
+          and delegation_calls == [(probe_day, {"project_primary": probe_project}, None)]
+          and isinstance(projection_reader.call_args.kwargs["deadline_s"], (int, float))
+          and 0 < projection_reader.call_args.kwargs["deadline_s"] <= probe_deadline, str(delegation_calls))
     # And that ONE definition is defined exactly once — counted from the PARSED module (AST assignments to the
     # name), not a substring scan that reformatting or a comment could fool.
     from spendguard import ledger as _L
