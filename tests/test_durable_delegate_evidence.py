@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from spendguard import codex_exec
+from spendguard.manage.token_operations import token_operations_accessors
 try:
     from spendguard import execution_journal
 except ImportError:
@@ -44,6 +45,7 @@ def test_envelope_failure_after_output_preserves_complete_delegate_evidence(tmp_
         monkeypatch.setattr(execution_journal, "durable_execution_store_root", lambda: tmp_path)
         install_controlled_durable_observer_spawn(monkeypatch)
     monkeypatch.setattr(codex_exec, "_bin", lambda: sys.executable)
+    monkeypatch.setattr(token_operations_accessors, "resolve_codex_delegate_sandbox", lambda _cwd: {})
     monkeypatch.setattr(codex_exec.config if hasattr(codex_exec, "config") else
                         __import__("spendguard.config", fromlist=["config"]),
                         "lane_exec_env", lambda executable: os.environ.copy())

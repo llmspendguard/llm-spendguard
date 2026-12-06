@@ -4,6 +4,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Preserve and report the effective Codex sandbox policy for warm delegated turns.
 - Restore ledger benchmark baseline lookup in source checkouts and installed wheels.
 - Detect test-attributable fleet registry writes outside isolated state homes.
 

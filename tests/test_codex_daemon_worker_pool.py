@@ -403,7 +403,8 @@ def test_pool_auth_metadata_parses_protocol_and_actual_rpc_failure_paths():
             if message["method"] == failing_phase:
                 response = {"id": message["id"], "error": auth_error}
             elif message["method"] == "thread/start":
-                response = {"id": message["id"], "result": {"thread": {"id": "fixture-thread"}}}
+                response = {"id": message["id"], "result": {"thread": {"id": "fixture-thread"},
+                            "sandbox": {"type": "readOnly"}}}
             else:
                 response = {"id": message["id"], "result": {"turn": {"id": "fixture-turn"}}}
                 worker._on_response(waiter, response)

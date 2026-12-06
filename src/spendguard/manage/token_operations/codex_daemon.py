@@ -40,6 +40,43 @@ _POOL_SLOT_KEY = "codex-daemon-workers"
 _CODEX_AUTH_HTTP_STATUSES = (401, 403)
 _CODEX_AUTH_ERROR_CODES = ("unauthorized", "authenticationError", "authentication_error")
 _POOL_LIFECYCLE_LOG_CAPACITY = 256
+_CODEX_POLICY_MODE_BY_TYPE = {"readOnly": config.CODEX_READ_ONLY_SANDBOX_MODE,
+                              "workspaceWrite": config.CODEX_WORKSPACE_WRITE_SANDBOX_MODE,
+                              "dangerFullAccess": "danger-full-access"}
+_CODEX_FULL_ACCESS_MODE = _CODEX_POLICY_MODE_BY_TYPE["dangerFullAccess"]
+
+
+def codex_delegate_sandbox(cwd):
+    """Read Codex's merged config through the same app-server that executes warm turns."""
+    daemon = _CodexDaemon()
+    try:
+        settings = daemon.read_codex_effective_config(cwd)
+    finally:
+        daemon.shutdown()
+    configured = settings.get("sandbox_mode")
+    workspace = settings.get("sandbox_workspace_write") or {}
+    effective = "workspace-write"
+    divergence = None
+    if configured is not None and configured != effective:
+        divergence = {"configured_mode": configured, "effective_mode": effective,
+                      "reason": "reviewed approval implies workspace-write"}
+    return {"sandbox": effective, "sandbox_policy": {"type": "workspaceWrite",
+            "writableRoots": workspace.get("writable_roots", []),
+            "networkAccess": workspace.get("network_access", False)},
+            "sandbox_divergence": divergence}
+
+
+def _verified_codex_thread_policy(result, requested_sandbox):
+    """Validate the server's effective policy before starting a turn."""
+    policy = result.get("sandbox")
+    mode = _CODEX_POLICY_MODE_BY_TYPE.get(policy.get("type")) if isinstance(policy, dict) else None
+    if mode is None:
+        return None, "codex did not report a supported effective sandbox policy"
+    if requested_sandbox is not None and mode != requested_sandbox:
+        return None, "codex effective sandbox does not match the explicit caller request"
+    if mode == _CODEX_FULL_ACCESS_MODE and requested_sandbox != _CODEX_FULL_ACCESS_MODE:
+        return None, "danger-full-access requires an explicit caller sandbox opt-in"
+    return {"sandbox": mode, "sandbox_policy": policy}, None
 
 
 def codex_turn_sandbox_policy(sandbox):
@@ -47,6 +84,28 @@ def codex_turn_sandbox_policy(sandbox):
     sandbox = config.validate_codex_sandbox_mode(sandbox)
     return {"type": "readOnly" if sandbox == config.CODEX_READ_ONLY_SANDBOX_MODE else "workspaceWrite",
             "networkAccess": config.codex_network_access_enabled_for_sandbox(sandbox)}
+
+
+def _codex_turn_policy_override(sandbox, policy_receipt):
+    if sandbox is None:
+        return {}
+    policy = dict(policy_receipt["sandbox_policy"])
+    if sandbox != _CODEX_FULL_ACCESS_MODE:
+        policy.update(codex_turn_sandbox_policy(sandbox))
+    policy_receipt["sandbox_policy"] = policy
+    return {"sandboxPolicy": policy}
+
+
+def _codex_thread_request_parameters(thread, task_cwd, approval_policy, bare_model, sandbox):
+    if thread:
+        method, params = "thread/resume", {"threadId": thread}
+    else:
+        method, params = "thread/start", {"cwd": task_cwd, "approvalPolicy": approval_policy}
+        if bare_model:
+            params["model"] = bare_model
+    if sandbox is not None:
+        params["sandbox"] = sandbox
+    return method, params
 
 
 def _codex_worker_home_marker_path(worker_home):
@@ -280,6 +339,44 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
         finally:
             self._schedule_idle_shutdown()
 
+    def read_codex_effective_config(self, cwd, timeout=None):
+        """Resolve Codex's own merged configuration without starting a model turn."""
+        process = self.ensure_running()
+        if process is None:
+            raise RuntimeError("codex app-server unavailable for effective configuration")
+        request_id = self._next_id()
+        waiter = self._register_waiter(request_id)
+        try:
+            self._write_rpc(process, {"jsonrpc": "2.0", "id": request_id, "method": "config/read",
+                                      "params": {"cwd": os.path.abspath(cwd), "includeLayers": False}})
+            if not waiter["event"].wait(timeout or self.STARTUP_TIMEOUT_S):
+                raise RuntimeError("codex effective configuration request timed out")
+            message = waiter["msg"]
+            if not isinstance(message, dict) or message.get("error") or message.get("__dead__"):
+                raise RuntimeError(f"codex effective configuration request failed: {message}")
+            settings = (message.get("result") or {}).get("config")
+            if not isinstance(settings, dict):
+                raise RuntimeError("codex effective configuration response malformed")
+            return settings
+        finally:
+            self._drop_waiter(request_id)
+
+    def _record_codex_warm_process_evidence(self, evidence_execution_id, sandbox, process):
+        if not evidence_execution_id:
+            return False
+        from .delegate_phase_evidence import write_delegate_process_phase_evidence
+        from .execution_journal import durable_execution_payload_paths
+        write_delegate_process_phase_evidence(
+            durable_execution_payload_paths(evidence_execution_id)["stdout"],
+            {"spawn_ms": getattr(process, "_spendguard_spawn_ms", None),
+             "handshake_ms": getattr(process, "_spendguard_handshake_ms", None),
+             "startup_scope": "shared warm worker lifetime"})
+        self._reference_warm_stderr_archive(process, (evidence_execution_id,))
+        if sandbox == config.CODEX_READ_ONLY_SANDBOX_MODE:
+            return False
+        self._bind_warm_execution_process(evidence_execution_id, process.pid)
+        return self._warm_execution_cancelled(evidence_execution_id)
+
     def run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
                  timeout=None, recycle_on_timeout=None):
         """Run a delegation over a shared app-server and settle all acquired leases.
@@ -290,34 +387,22 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
         if recycle_on_timeout is None:
             recycle_on_timeout = config.codex_daemon_admission_settings()["recycle_on_timeout"]
         prompt = (prompt or "")
-        if sandbox not in ("read-only", "workspace-write"):
+        if sandbox is not None and sandbox not in _CODEX_POLICY_MODE_BY_TYPE.values():
             return {"text": None, "thread": thread, "error": f"unsupported codex sandbox {sandbox!r}"}
         self._cancel_idle_shutdown()
         evidence_execution_id = self._enter_warm_evidence_scope()
         held_session_leases = set()
         try:
             for attempt in (1, 2):
-                if evidence_execution_id and sandbox == "workspace-write":
+                if evidence_execution_id and sandbox != config.CODEX_READ_ONLY_SANDBOX_MODE:
                     if self._warm_execution_cancelled(evidence_execution_id):
                         return {"text": None, "thread": thread, "error": "delegate execution cancelled"}
                 p = self.ensure_running()
                 if p is None:
                     return {"text": None, "thread": None, "error": "codex app-server would not start"}
-                if evidence_execution_id:
-                    from .delegate_phase_evidence import write_delegate_process_phase_evidence
-                    from .execution_journal import durable_execution_payload_paths
-                    spawn_ms = getattr(p, "_spendguard_spawn_ms", None)
-                    handshake_ms = getattr(p, "_spendguard_handshake_ms", None)
-                    write_delegate_process_phase_evidence(
-                        durable_execution_payload_paths(evidence_execution_id)["stdout"],
-                        {"spawn_ms": spawn_ms, "handshake_ms": handshake_ms,
-                         "startup_scope": "shared warm worker lifetime"})
-                    self._reference_warm_stderr_archive(p, (evidence_execution_id,))
-                    if sandbox == "workspace-write":
-                        self._bind_warm_execution_process(evidence_execution_id, p.pid)
-                        if self._warm_execution_cancelled(evidence_execution_id):
-                            self.shutdown()
-                            return {"text": None, "thread": thread, "error": "delegate execution cancelled"}
+                if self._record_codex_warm_process_evidence(evidence_execution_id, sandbox, p):
+                    self.shutdown()
+                    return {"text": None, "thread": thread, "error": "delegate execution cancelled"}
                 eff_timeout = timeout if (timeout and timeout > 0) else CALL_TIMEOUT_S   # caller's deadline wins; the
                 #   fallback reads the MODULE global so a monkeypatch of codex_daemon.CALL_TIMEOUT_S takes effect
                 deadline = time.monotonic() + eff_timeout
@@ -332,13 +417,8 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     register_codex_session_lease = _execution_accessors.resolve_hold_execution_codex_session
                     register_codex_session_lease(thread, p.pid)
                     held_session_leases.add((thread, p.pid))
-                    thread_method = "thread/resume"
-                    thread_params = {"threadId": thread}
-                else:
-                    thread_method = "thread/start"
-                    thread_params = {"cwd": task_cwd, "approvalPolicy": approval_policy, "sandbox": sandbox}
-                    if bare_model:
-                        thread_params["model"] = bare_model
+                thread_method, thread_params = _codex_thread_request_parameters(
+                    thread, task_cwd, approval_policy, bare_model, sandbox)
                 rid = self._next_id()
                 w = self._register_waiter(rid)
                 try:
@@ -366,6 +446,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 if msg.get("error"):
                     return _codex_pool_error_result(msg["error"], thread)
                 new_thread = ((msg.get("result") or {}).get("thread") or {}).get("id") or thread
+                policy_receipt, policy_error = _verified_codex_thread_policy(msg.get("result") or {}, sandbox)
+                if policy_error:
+                    return {"text": None, "thread": new_thread, "error": policy_error}
 
                 register_codex_session_lease = _execution_accessors.resolve_hold_execution_codex_session
                 record_delegate_codex_thread = _execution_accessors.resolve_capture_execution_codex_thread
@@ -374,8 +457,8 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                 record_delegate_codex_thread(new_thread, evidence_execution_id)
 
                 turn_params = {"threadId": new_thread, "input": [{"type": "text", "text": prompt}],
-                               "cwd": task_cwd, "sandboxPolicy": codex_turn_sandbox_policy(sandbox),
-                               "approvalPolicy": approval_policy}
+                               "cwd": task_cwd, "approvalPolicy": approval_policy}
+                turn_params.update(_codex_turn_policy_override(sandbox, policy_receipt))
                 if bare_model:
                     turn_params["model"] = bare_model
                 effort = _execution_accessors.resolve__codex_effort(reasoning)
@@ -419,21 +502,22 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
                     self.shutdown()
                     if attempt == 2:
                         return {"text": None, "thread": new_thread,
-                                "error": "codex app-server turn failed after restart"}
+                                "error": "codex app-server turn failed after restart", **policy_receipt}
                     continue
                 if turn_msg is not None and turn_msg.get("error"):
-                    return _codex_pool_error_result(turn_msg["error"], new_thread)
+                    return {**_codex_pool_error_result(turn_msg["error"], new_thread), **policy_receipt}
                 if caller_timed_out:
                     return {"text": None, "thread": new_thread,
-                            "error": f"codex warm call timeout ({eff_timeout:.0f}s)", "timed_out": True}
+                            "error": f"codex warm call timeout ({eff_timeout:.0f}s)", "timed_out": True,
+                            **policy_receipt}
                 status = completed_turn.get("status")
                 if status != "completed":
                     error = completed_turn.get("error") or f"codex turn {status or 'failed'}"
-                    return _codex_pool_error_result(error, new_thread, tool_error=True)
+                    return {**_codex_pool_error_result(error, new_thread, tool_error=True), **policy_receipt}
                 text = "".join(turn_waiter["texts"]).strip()
                 return {"text": text or None, "thread": new_thread,
                         "turn": turn_waiter.get("turn_id"), "process_pid": getattr(p, "pid", None),
-                        "error": None if text else "empty codex reply"}
+                        "error": None if text else "empty codex reply", **policy_receipt}
         finally:
             try:
                 for leased_thread, leased_pid in held_session_leases:
@@ -875,6 +959,7 @@ from . import token_operations_accessors as _token_operations_accessors
 _token_operations_accessors.set_ensure_running_resolver(ensure_running)
 _token_operations_accessors.set_read_rate_limits_resolver(read_rate_limits)
 _token_operations_accessors.set_run_warm_resolver(run_warm)
+_token_operations_accessors.set_codex_delegate_sandbox_resolver(codex_delegate_sandbox)
 _token_operations_accessors.set_RATE_LIMITS_READ_TIMEOUT_S_resolver(lambda: RATE_LIMITS_READ_TIMEOUT_S)
 _token_operations_accessors.set_run_dedicated_codex_broker_owner_resolver(lambda *a, **k: run_dedicated_codex_broker_owner(*a, **k))
 
@@ -882,3 +967,38 @@ _token_operations_accessors.set_run_dedicated_codex_broker_owner_resolver(lambda
 def read_codex_pool_status():
     """Read the broker owner's workers, leases and bounded lifecycle evidence."""
     return pool_lifecycle_status()
+
+def codex_event_stream_usage(stdout):
+    """Best-effort (input_tokens, output_tokens) from the --json event stream: scan every JSON line for
+    the usage field names wherever they appear, keep the LARGEST seen (events report cumulative totals).
+    Mechanical extraction only — absent/unparseable usage is (0, 0), never invented."""
+    in_tok = out_tok = 0
+
+    def _scan(d):
+        nonlocal in_tok, out_tok
+        if isinstance(d, list):                       # usage can sit inside ARRAYS too (a choices/items/events list) —
+            for it in d:                               # the contract is "field names ANYWHERE in the stream", so descend
+                _scan(it)                              # into lists as well as dicts, else array-nested usage reads 0.
+            return
+        if not isinstance(d, dict):
+            return
+        for k, v in d.items():
+            if isinstance(v, (dict, list)):
+                _scan(v)
+            elif k == "input_tokens" and isinstance(v, (int, float)):
+                in_tok = max(in_tok, int(v))
+            elif k == "output_tokens" and isinstance(v, (int, float)):
+                out_tok = max(out_tok, int(v))
+    for ln in (stdout or "").splitlines():
+        s = ln.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            _scan(json.loads(s))
+        except Exception:
+            continue
+    return in_tok, out_tok
+
+
+
+_token_operations_accessors.set_codex_event_stream_usage_resolver(codex_event_stream_usage)
