@@ -4,6 +4,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Make the ledger deadline snapshot mutation proof establish its WAL pin before forcing expiry.
 - Prevent background threads from entering admission and setup prompts.
 
 - Make timing-sensitive test fixtures synchronize readiness and measure renderer CPU work independently of host scheduling, including queue-scale reliability and the Codex daemon worker pool.
