@@ -22,7 +22,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from . import admission_accessors as _admission_accessors
 import contextlib
 import io
-import os, sys, json, functools, datetime, time
+import os, sys, json, functools, datetime, time, threading
 
 from ... import pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
@@ -48,7 +48,8 @@ from .spend_refusal_error import (EffortNotHonored, MeteredCallRefused,  # noqa:
 def admission_prompt_is_interactive():
     """Return whether this call has both a human TTY and no background dispatch."""
     from ..token_operations import current_durable_execution_id
-    return bool(sys.stdin is not None and sys.stdin.isatty()
+    return bool(threading.current_thread() is threading.main_thread()
+                and sys.stdin is not None and sys.stdin.isatty()
                 and current_durable_execution_id() is None)
 
 

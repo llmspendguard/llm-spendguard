@@ -4,6 +4,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ## [Unreleased]
 
+- Prevent background threads from entering admission and setup prompts.
+
 - Dump timed-out test stacks without generating macOS crash reports.
 
 - Preserve documentation readiness failures when an offline judgement is also unreviewed.
