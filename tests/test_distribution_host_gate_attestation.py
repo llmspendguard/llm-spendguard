@@ -116,3 +116,34 @@ if __name__ == "__main__":
     test_distribution_host_requires_confirmed_enforcing_gate()
     test_distribution_host_enforcement_guard_is_load_bearing()
     print("PASS host gate proof: armed green; false/missing proof and doctor failure red; evidence retained")
+
+
+def test_distribution_host_names_doctor_and_identity_failures():
+    proof = dict(confirmed=True, gate_enforcing=True, dirty=False,
+                 version=HOST_GATE_TARGET['version'], metadata_version=HOST_GATE_TARGET['version'],
+                 sha=HOST_GATE_TARGET['sha'])
+    with distribution_host_gate_fixture(proof, HOST_GATE_DOCTOR_FAILED):
+        assert 'doctor exited' in distribution_host_gate_cli_result()[2]['straggler_reason']
+    with distribution_host_gate_fixture(dict(proof, sha=None)):
+        assert 'identity' in distribution_host_gate_cli_result()[2]['straggler_reason']
+
+
+def test_distribution_framework_selected_wheel_identity():
+    wheel_probe = dict(confirmed=True, gate_enforcing=True, loaded_from_distribution=True,
+                       version=HOST_GATE_TARGET['version'], metadata_version=HOST_GATE_TARGET['version'],
+                       sha=None, dirty=True)
+    # The former SHA-only condition rejects this exact wheel identity.
+    assert not distribution.distribution_interpreter_on_target(wheel_probe, HOST_GATE_TARGET)
+    with patch.object(distribution, 'compare_distribution_wheel_record', return_value=(True, None)):
+        assert distribution.distribution_framework_on_target(wheel_probe, HOST_GATE_TARGET) == (True, None)
+        assert not distribution.distribution_framework_on_target(
+            dict(wheel_probe, loaded_from_distribution=False), HOST_GATE_TARGET)[0]
+    with patch.object(distribution, 'compare_distribution_wheel_record', return_value=(False, 'record mismatch')):
+        on_target, reason = distribution.distribution_framework_on_target(wheel_probe, HOST_GATE_TARGET)
+        assert not on_target and 'record mismatch' in reason
+
+
+if __name__ == '__main__':
+    test_distribution_host_names_doctor_and_identity_failures()
+    test_distribution_framework_selected_wheel_identity()
+    print('PASS host precise failures and framework selected-wheel identity (old SHA-only condition rejects fixture)')
