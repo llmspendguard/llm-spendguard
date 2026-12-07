@@ -27,7 +27,7 @@ def _load_public_api_and_install_gate():
     """Load the public API and preserve import-time auto-gating after CLI help has been ruled out."""
     global batch_cost, realtime_cost, estimate_cost, price, normalize
     global PRICING, PRICING_VERIFIED, PRICING_SOURCE
-    global install, require, register, SpendGateRefused, gate_external, refuse_metered, MeteredCallRefused, _record_rt
+    global install, require, register, SpendGateRefused, gate_external, refuse_metered, MeteredCallRefused, LaneUnavailableRefusal, _record_rt
     global on_event, context, set_context, feedback
     global estimate_job, test_job, gated_batch, check_bulk, check_realtime, check_compute
     global record_estimate, record_tested, note_response, maxtokens, is_truncated, GateBlocked
@@ -54,7 +54,7 @@ def _load_public_api_and_install_gate():
     from .pricing import (batch_cost, realtime_cost, estimate as estimate_cost, price, normalize,
                           PRICING, PRICING_VERIFIED, PRICING_SOURCE)
     from spendguard.manage.admission.admission_accessors import resolve_install as install, resolve_require as require, resolve_register as register, resolve_gate_external as gate_external, resolve_refuse_metered as refuse_metered, resolve__record_rt as _record_rt
-    from spendguard.manage.admission.spend_refusal_error import SpendGateRefused, MeteredCallRefused
+    from spendguard.manage.admission.spend_refusal_error import SpendGateRefused, MeteredCallRefused, LaneUnavailableRefusal
     from .emit import on_event
     from .calls import context, set_context, feedback
     from spendguard.manage.admission.admission_accessors import resolve_estimate_job as estimate_job, resolve_test_job as test_job, resolve_gated_batch as gated_batch, resolve_check_bulk as check_bulk, resolve_check_realtime as check_realtime, resolve_check_compute as check_compute, resolve_record_estimate as record_estimate, resolve_record_tested as record_tested, resolve_note_response as note_response, resolve_maxtokens as maxtokens, resolve_is_truncated as is_truncated
@@ -256,7 +256,7 @@ def install_vertex() -> bool:
 
 
 __all__ = ["install", "require", "register", "install_litellm", "install_bedrock", "install_vertex",
-           "SpendGateRefused", "gate_external", "refuse_metered", "MeteredCallRefused",
+           "SpendGateRefused", "gate_external", "refuse_metered", "MeteredCallRefused", "LaneUnavailableRefusal",
            "on_event", "context", "set_context", "feedback",
            "batch_cost", "realtime_cost", "estimate_cost", "price", "normalize",
            "PRICING", "PRICING_VERIFIED", "PRICING_SOURCE",
