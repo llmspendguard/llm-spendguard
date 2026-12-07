@@ -1203,15 +1203,28 @@ def review_distribution_pending_restores(*, resume):
     return rows
 
 
+def sweep_distribution_interpreter_retirements(dry_run, rows):
+    """List missing registrations and retire them unless this is a preview."""
+    try:
+        candidates = [entry["python_executable"] for entry in fleet.registered_interpreters()
+                      if fleet._fleet_interpreter_path_is_missing(entry)]
+        if not dry_run:
+            fleet.registered_interpreters(retire=True)
+        return candidates
+    except Exception as exc:
+        rows.append(distribution_surface_row("retirement-audit", "enumeration", reason=str(exc)))
+        return []
+
+
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
     pending_restores = review_distribution_pending_restores(resume=not check and not dry_run)
+    retirement_candidates = sweep_distribution_interpreter_retirements(dry_run, pending_restores)
     if not check and not dry_run and not pending_restores:
         try:
-            fleet.registered_interpreters(retire=True)
             for consumer in fleet.running_consumers(prune=True):
                 if consumer.get("classification") == "UNREVIEWED":
                     pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration",
@@ -1370,6 +1383,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     converged = sum(not row["straggler_reason"] and row["kind"] != "declared-non-probeable" for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
+            "would_retire": retirement_candidates if dry_run else [],
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
             "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                         "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
@@ -1388,6 +1402,7 @@ def render_distribution_table(result):
     for row in result["surfaces"]:
         if row.get("quarantine_plan"):
             lines.extend(f"  would quarantine: {path}" for path in row["quarantine_plan"])
+    lines.extend(f"  would retire: {path}" for path in result.get("would_retire", ()))
     lines.append(json.dumps({"summary": result["summary"], "exit_code": result["exit_code"]}, sort_keys=True))
     return "\n".join(lines)
 

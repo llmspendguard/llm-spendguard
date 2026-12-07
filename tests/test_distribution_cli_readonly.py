@@ -10,8 +10,8 @@ import venv
 
 CLI_READONLY_REPOSITORY = Path(__file__).resolve().parents[1]
 CLI_READONLY_SOURCE = Path(os.environ.get("CLI_READONLY_SOURCE", CLI_READONLY_REPOSITORY / "src"))
-CLI_READONLY_COMMANDS = (("distribute", "--check", "--json"),
-                         ("distribute", "--dry-run", "--json"), ("doctor",))
+CLI_READONLY_COMMANDS = (("distribute", "--dry-run", "--json"), ("doctor",),
+                         ("distribute", "--check", "--json"))
 CLI_READONLY_TRACE_HOOK = '''import os, sys
 if sys.argv[0] == "-c":
     with open(os.environ["CLI_READONLY_PROBE_TRACE"], "a") as probe_trace:
@@ -76,6 +76,9 @@ def exercise_distribution_cli_state_snapshot():
                 [(str(python), str(interpreter), "fixture", "fixture"),
                  (str(missing_root / "bin" / "python"), str(missing_root), "fixture", "fixture")])
         with sqlite3.connect(registry) as connection:
+            connection.execute("UPDATE registered_interpreters SET venv_device=?, venv_fsid=? WHERE venv_root=?",
+                               (home.stat().st_dev, str(os.statvfs(home).f_fsid), str(missing_root)))
+        with sqlite3.connect(registry) as connection:
             connection.execute("INSERT INTO consumers(pid,venv_root,python_executable) VALUES(?,?,?)",
                                (os.getppid(), str(interpreter / "other-identity"), str(python)))
         with sqlite3.connect(registry) as connection:
@@ -95,11 +98,19 @@ def exercise_distribution_cli_state_snapshot():
             if command == ("doctor",):
                 assert (root / "probe-trace").exists(), "doctor did not launch the consumer probe"
             after = snapshot_cli_registry_rows(registry)
-            assert after == before, (command, before, after)
+            if "--check" in command:
+                with sqlite3.connect(registry) as connection:
+                    assert connection.execute("SELECT reason FROM fleet_retirement_audit WHERE identity=?",
+                                              (str(missing_root / "bin" / "python"),)).fetchone()
+                assert after != before
+            else:
+                assert after == before, command
+                if "--dry-run" in command:
+                    assert str(missing_root / "bin" / "python") in json.loads(result.stdout)["would_retire"]
         normal = subprocess.run([str(python), "-B", "-c", "import spendguard; spendguard.install()"],
                                 env=environment, capture_output=True, text=True, check=False)
         assert normal.returncode == 0, normal.stderr
-        assert snapshot_cli_registry_rows(registry) != before, "normal gate installation did not register"
+        assert snapshot_cli_registry_rows(registry) != after, "normal gate installation did not register"
 
 
 def test_distribution_check_cli_entry_is_zero_mutation():
@@ -108,4 +119,4 @@ def test_distribution_check_cli_entry_is_zero_mutation():
 
 if __name__ == "__main__":
     test_distribution_check_cli_entry_is_zero_mutation()
-    print("PASS CLI check, dry-run and doctor traverse the seeded registry without changing rows")
+    print("PASS dry-run and doctor preserve registry; check retires missing interpreter")

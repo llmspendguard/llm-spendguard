@@ -14,6 +14,7 @@ REGISTRY_PROBE_ENV = "SPENDGUARD_REGISTRY_ATTRIBUTION_PROBE"
 REGISTRY_PROBE_ENABLED = "1"
 REGISTRY_CLEAN_PROBE = "clean"
 REGISTRY_FILENAME = "fleet.db"
+REGISTRY_REGISTER_PROBE = "from spendguard.platform.fleet import register_enforcing_interpreter; assert register_enforcing_interpreter()"
 
 
 def verify_test_registry_write_attribution():
@@ -57,6 +58,35 @@ def verify_external_registry_change_ignored():
     print("PASS: external scratch registry write ignored")
 
 
+def verify_runner_registration_isolation():
+    """Exercise actual fleet registration, including a deliberately unisolated mutation."""
+    with tempfile.TemporaryDirectory() as root:
+        root_path = Path(root)
+        operator_home = root_path / "operator"
+        scratch_home = root_path / "child"
+        scratch_tmpdir = root_path / "tmp"
+        for directory in (operator_home, scratch_home, scratch_tmpdir):
+            directory.mkdir()
+        operator_registry = operator_home / REGISTRY_FILENAME
+        with patch.dict(os.environ, {"SPENDGUARD_HOME": str(operator_home)}):
+            child_env = chunked_suite._child_env(str(scratch_home), str(scratch_tmpdir), 1)
+        subprocess.run([sys.executable, "-c", REGISTRY_REGISTER_PROBE], env=child_env, check=True)
+        assert (scratch_home / chunked_suite.GATE_STATE_HOME_DIRECTORY_NAME / REGISTRY_FILENAME).exists()
+        assert not operator_registry.exists(), "isolated test grew the operator registry"
+
+        # Mutation proof: removing the isolation sends the same real registration to operator state.
+        child_env[chunked_suite.GATE_STATE_HOME_ENV_NAME] = str(operator_home)
+        try:
+            chunked_suite.validate_gate_child_environment(child_env, str(scratch_home), str(scratch_tmpdir))
+        except chunked_suite.GateTestEnvironmentError:
+            pass
+        else:
+            raise AssertionError("unisolated child environment escaped validation")
+        subprocess.run([sys.executable, "-c", REGISTRY_REGISTER_PROBE], env=child_env, check=True)
+        assert operator_registry.exists(), "unisolated mutation did not reproduce registry pollution"
+    print("PASS: real registration isolated; unisolated mutation grows operator registry and is rejected")
+
+
 if __name__ == "__main__":
     if os.environ.get(REGISTRY_PROBE_ENV) == REGISTRY_PROBE_ENABLED:
         target = Path.home() / DEFAULT_SPENDGUARD_HOME.name / REGISTRY_FILENAME
@@ -67,3 +97,4 @@ if __name__ == "__main__":
     else:
         verify_test_registry_write_attribution()
         verify_external_registry_change_ignored()
+        verify_runner_registration_isolation()

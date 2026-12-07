@@ -86,6 +86,11 @@ FLEET_RETIREMENT_TABLE = "fleet_retirement_audit"
 # retain the complete evidence indefinitely in the audit table.
 FLEET_RETIRED_GONE_REASON = "process identity gone"
 FLEET_RETIRED_INTERPRETER_REASON = "interpreter or environment missing"
+FLEET_RETIRED_EXISTING_ROOT_REASON = "binary missing in existing root"
+FLEET_RETIRED_RECORDED_FS_REASON = "missing root on recorded filesystem"
+FLEET_RETIRED_TRUSTED_ROOT_REASON = "legacy missing root inside trusted boundary"
+# POSIX system temporary directory, independent of per-user TMPDIR.
+FLEET_SYSTEM_TEMP_COMPONENT = "tmp"
 FLEET_CONSUMER_PSUTIL_VERSION_INDEX = 9
 CONSUMER_ROLE_COLUMN = "role"
 CONSUMER_GATE_ENFORCING_COLUMN = "gate_enforcing"
@@ -96,6 +101,7 @@ from .platform_accessors import (
     FLEET_RESTARTS_ENABLED_DEFAULT,
     FLEET_RESTARTS_ENABLED_ENV,
     SUPERVISION_LAUNCHD,
+    resolve_interpreter_retirement_candidate as interpreter_retirement_candidate,  # noqa: F401
     resolve_consumer_registered_here as consumer_registered_here,  # noqa: F401 (home re-export)
 )
 CONSUMER_SUPERVISION_MODE_COLUMN = "supervision_mode"
@@ -374,30 +380,84 @@ def enforcing_interpreter_registration_status():
 
 
 
-def _fleet_interpreter_path_is_missing(entry):
-    """Retire only a missing environment on its recorded, still-mounted device."""
+def _fleet_filesystem_identity(path):
+    return path.stat().st_dev, str(os.statvfs(path).f_fsid)
+
+
+def _fleet_legacy_trusted_roots():
+    """Resolve the configured retirement boundary at the time of inspection."""
+    defaults = [pathlib.Path.home(), pathlib.Path(tempfile.gettempdir()),
+                pathlib.Path(os.path.realpath(os.path.join(os.path.abspath(os.sep), FLEET_SYSTEM_TEMP_COMPONENT)))]
+    roots = config._cfg_get("fleet", "retire_legacy_trusted_roots", None)
+    if roots is None:
+        roots = defaults
+    if not isinstance(roots, (list, tuple)):
+        return []
+    return [pathlib.Path(root).expanduser().resolve() for root in roots if isinstance(root, (str, os.PathLike))]
+
+
+def _fleet_legacy_boundary_matches(root, ancestor, identity):
+    resolved_root = root.resolve()
+    resolved_ancestor = ancestor.resolve()
+    for boundary in _fleet_legacy_trusted_roots():
+        if not resolved_root.is_relative_to(boundary) or not resolved_ancestor.is_relative_to(boundary):
+            continue
+        if _fleet_filesystem_identity(boundary) != identity:
+            continue
+        current = resolved_ancestor
+        while current != boundary:
+            if os.path.ismount(current):
+                break
+            current = current.parent
+        else:
+            if not os.path.ismount(boundary):
+                return True
+    return False
+
+
+def _fleet_interpreter_retirement_reason(entry):
+    """Return the applicable retirement rule, or None when absence is unproven."""
+    try:
+        pathlib.Path(entry["python_executable"]).stat()
+        return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    if not entry.get("venv_root"):
+        return None
     root = pathlib.Path(entry["venv_root"])
     try:
-        root.lstat()
+        root.stat()
+        return FLEET_RETIRED_EXISTING_ROOT_REASON
     except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    try:
         ancestor = root.parent
         while True:
             try:
-                device = ancestor.stat().st_dev
-                fsid = str(os.statvfs(ancestor).f_fsid)
+                identity = _fleet_filesystem_identity(ancestor)
                 break
             except FileNotFoundError:
                 if ancestor == ancestor.parent:
-                    return False
+                    return None
                 ancestor = ancestor.parent
-            except OSError:
-                return False
-        recorded_device = entry.get("venv_device")
-        return (recorded_device is not None and device == recorded_device
-                and entry.get("venv_fsid") is not None and fsid == entry["venv_fsid"])
-    except OSError:
-        return False
-    return False
+        device, fsid = entry.get("venv_device"), entry.get("venv_fsid")
+        if device is not None or fsid is not None:
+            if device is not None and fsid is not None and identity == (device, fsid):
+                return FLEET_RETIRED_RECORDED_FS_REASON
+            return None
+        if _fleet_legacy_boundary_matches(root, ancestor, identity):
+            return FLEET_RETIRED_TRUSTED_ROOT_REASON
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _fleet_interpreter_path_is_missing(entry):
+    return _fleet_interpreter_retirement_reason(entry) is not None
 
 
 def registered_interpreters(repo_root=None, retire=False):
@@ -434,11 +494,12 @@ def registered_interpreters(repo_root=None, retire=False):
                     if current is None:
                         continue
                     current_entry = dict(zip(keys, current))
-                    if current_entry != entry or not _fleet_interpreter_path_is_missing(current_entry):
+                    reason = _fleet_interpreter_retirement_reason(current_entry)
+                    if current_entry != entry or not reason:
                         active.append(current_entry)
                         continue
                     _audit_fleet_retirement(connection, _INTERPRETER_REGISTRATION_TABLE,
-                                            entry["python_executable"], FLEET_RETIRED_INTERPRETER_REASON, current_entry)
+                                            entry["python_executable"], reason, current_entry)
                     connection.execute(f"DELETE FROM {_INTERPRETER_REGISTRATION_TABLE} WHERE python_executable=? AND venv_root=?",
                                        (entry["python_executable"], entry["venv_root"]))
     inventory = active if retire else inventory
@@ -1220,6 +1281,7 @@ _platform_accessors.set_register_consumer_resolver(lambda *args, **kwargs: regis
 _platform_accessors.set_register_enforcing_interpreter_resolver(
     lambda *args, **kwargs: register_enforcing_interpreter(*args, **kwargs)
 )
+_platform_accessors.set_interpreter_retirement_candidate_resolver(_fleet_interpreter_path_is_missing)
 _platform_accessors.set_registered_interpreters_resolver(
     lambda *args, **kwargs: registered_interpreters(*args, **kwargs)
 )
