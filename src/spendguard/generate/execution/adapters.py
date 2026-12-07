@@ -14,7 +14,6 @@ import threading
 import functools
 import contextlib
 import sys
-from .lane_health import _raise_no_metered_fallback_refusal
 from ... import config, pricing
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 
@@ -38,6 +37,7 @@ from .schema import (  # noqa: F401  (compatibility re-exports remain public fro
     _schema_kind,
 )
 from .lane_health import (  # noqa: F401  (compatibility re-exports remain public from adapters)
+    _raise_no_metered_fallback_refusal,
     _pool_cooldown_s, _max_quota_cool_s,
     _lane_cooling, _lane_cool,
     _lane_model_cooling, _lane_model_cool,
@@ -1950,7 +1950,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_chatter(f"[spendguard] {lane_name} lane unavailable — cooling {int(_pool_cooldown_s())}s; the API "
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
-    if not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane):
+    if not _skip_lane and _configured_lane and (no_metered_fallback or _eff_executor in ("pool", _configured_lane)):
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
