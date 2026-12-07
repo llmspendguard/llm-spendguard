@@ -702,7 +702,7 @@
     "default": false,
     "cli_nargs": 0,
     "cli_action": "store_true",
-    "help": "Report release state without applying any convergence writes.",
+    "help": "Report release state and interpreters that would be retired without applying any convergence writes.",
     "compatibility_policy": "Exact existing argv transport"
   },
   {
