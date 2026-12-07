@@ -1,5 +1,7 @@
 """Offline regression for receipt and doctor intent-family visibility."""
 import datetime
+import contextlib
+import io
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -50,17 +52,37 @@ with patch.object(config_store, "_cfg_get", side_effect=visibility_test_config),
     with patch.object(visibility, "resolve_calls_intent_spend", return_value=0.25) as aggregate:
         assert visibility.intent_family_budget_statuses()[0]["spent"] == 0.25
         aggregate.assert_called_once_with(PREFIX, WINDOW, family=True)
+with patch.object(visibility, "intent_family_budget_lines", side_effect=RuntimeError("resolver unavailable")):
+    failure_output = io.StringIO()
+    with contextlib.redirect_stdout(failure_output):
+        visibility.print_doctor_intent_family_budgets()
+    assert "🔴 Intent family caps unavailable: resolver unavailable" in failure_output.getvalue()
+    assert "— OK" not in failure_output.getvalue()
 with patch.object(visibility.config, "reclaim_config_value", side_effect=lambda section, key, default=None: default):
     assert visibility.intent_family_budget_lines() == ["Intent family caps: none configured"]
 print("PASS family visibility states, gate aggregate, exclusions, window, and empty configuration")
 
 # Exercise the complete commands with the same isolated ledger, not just the shared renderer.
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 CLI_EXECUTABLE = Path(sys.executable).with_name("spendguard")
+# Shadow the interpreter's startup hook and disable user-site hooks for every CLI child.
+# The marker proves that this child actually loaded our hook-less startup module.
+NOHOOK_DIR = tempfile.TemporaryDirectory(prefix="sg-nohook-startup-")
+NOHOOK_PATH = Path(NOHOOK_DIR.name)
+NOHOOK_MARKER = NOHOOK_PATH / "startup-marker"
+(NOHOOK_PATH / "sitecustomize.py").write_text(
+    "import os, pathlib, sys\n"
+    "assert 'spendguard' not in sys.modules\n"
+    "pathlib.Path(os.environ['SG_NOHOOK_MARKER']).touch()\n"
+)
+NOHOOK_ENV = dict(os.environ, PYTHONPATH=str(NOHOOK_PATH), PYTHONNOUSERSITE="1",
+                  SG_NOHOOK_MARKER=str(NOHOOK_MARKER), GATE_DISABLE="1")
 STATE_CASES = ((0, "OK"), (WARN, "NEAR"), (CAP, "EXHAUSTED"))
 for amount, expected in STATE_CASES:
     config_store.CONFIG_JSON.write_text(json.dumps({"caps": {"intent_caps": {FAMILY: CAP},
@@ -69,13 +91,20 @@ for amount, expected in STATE_CASES:
         db.execute("UPDATE calls SET cost=? WHERE id=?", (amount, "metered"))
         db.commit()
     for command in ("receipt", "doctor"):
-        completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False)
-        assert f"— {expected}" in completed.stdout, (command, expected, completed.returncode, completed.stdout, completed.stderr)
+        NOHOOK_MARKER.unlink(missing_ok=True)
+        completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False, env=NOHOOK_ENV)
+        assert NOHOOK_MARKER.exists(), "hook-less startup module did not run"
+        family_lines = [line for line in completed.stdout.splitlines() if f"{FAMILY}:" in line]
+        assert len(family_lines) == 1 and f"— {expected}" in family_lines[0], (command, expected, completed.returncode, completed.stdout, completed.stderr)
+        if expected in ("OK", "NEAR"):
+            assert "🔴" not in family_lines[0], family_lines
+        assert "Intent family caps unavailable" not in completed.stdout, completed.stdout
 config_store.CONFIG_JSON.write_text(json.dumps({"caps": {"intent_caps": {}}}))
 for command in ("receipt", "doctor"):
-    completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False)
+    completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False, env=NOHOOK_ENV)
     assert "Intent family caps: none configured" in completed.stdout, (command, completed.returncode, completed.stdout, completed.stderr)
-print("PASS complete receipt and doctor CLI family states: OK, NEAR, EXHAUSTED, none configured")
+NOHOOK_DIR.cleanup()
+print("PASS hook-less receipt and doctor CLI family states: OK, NEAR, EXHAUSTED, none configured")
 
 # These imports must cross contexts only through the declared package surfaces.
 import ast
