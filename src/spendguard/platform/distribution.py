@@ -495,13 +495,22 @@ def distribution_probe_environment(timeout_seconds=None):
         snapshot.mkdir()
         source = Path(config.HOME)
         if source.exists():
-            shutil.copytree(source, snapshot, ignore=distribution_snapshot_ignored_entries,
-                            copy_function=copy_distribution_snapshot_entry, dirs_exist_ok=True)
+            copy_distribution_probe_policy(source, snapshot)
         distribution_snapshot_configured_ledgers(snapshot)
         environment = distribution_clean_environment()
         environment["SPENDGUARD_HOME"] = str(snapshot)
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         yield environment
+
+
+def copy_distribution_probe_policy(source, destination):
+    """Copy the only root entries admitted by the existing snapshot policy."""
+    for name in {config.CONFIG_JSON.name, config.FLAG.name, release.POINTER_NAME}:
+        entry = source / name
+        if not os.path.lexists(entry) or distribution_snapshot_excluded(source, name):
+            continue
+        copy_distribution_snapshot_entry(entry, destination / name)
+    shutil.copystat(source, destination)
 
 
 def copy_distribution_snapshot_entry(source, destination):
