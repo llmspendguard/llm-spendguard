@@ -26,7 +26,13 @@
         "store.reference_data.sync",
         "store.reference_data.sync_capabilities"
       ],
-      "published_names": []
+      "published_names": [
+        "all_lanes",
+        "lane_spec",
+        "resolve_lane_unserved_ids",
+        "resolve_lane_unserved_mark_times",
+        "resolve_merge_lane_observation"
+      ]
     },
     {
       "id": "configuration",
@@ -189,7 +195,11 @@
         "store.money_ledger.ledger_deadletter",
         "store.money_ledger.migrate_charges"
       ],
-      "published_names": []
+      "published_names": [
+        "best_effort_ledger_function",
+        "current_ledger_writer_connection",
+        "run_ledger_write"
+      ]
     },
     {
       "id": "spend_search",
@@ -238,6 +248,7 @@
         "ledger_read_table_exists",
         "ledger_request_scope",
         "ledger_serialized_write_scope",
+        "print_lane_failure_visibility",
         "read_advisor_evidence",
         "read_bakeoff_measurements",
         "read_calibration_actuals",
@@ -307,7 +318,9 @@
         "store.call_corpus.content_retention",
         "store.call_corpus.routing_audit"
       ],
-      "published_names": []
+      "published_names": [
+        "resolve_calls_record_call"
+      ]
     },
     {
       "id": "spend_capture",
@@ -459,7 +472,11 @@
         "manage.admission.spend_refusal_error",
         "manage.admission.gate_event_sink"
       ],
-      "published_names": []
+      "published_names": [
+        "LaneUnavailableRefusal",
+        "resolve__ledger_db",
+        "resolve__lock"
+      ]
     },
     {
       "id": "routing",
@@ -589,9 +606,12 @@
         "analyze.measurement.cachetest",
         "analyze.measurement.prompts",
         "analyze.measurement.review",
-        "analyze.measurement.lane_eligibility"
+        "analyze.measurement.lane_eligibility",
+        "analyze.measurement._lane_servability_evidence"
       ],
-      "published_names": []
+      "published_names": [
+        "record_decision"
+      ]
     },
     {
       "id": "learning",

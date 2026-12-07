@@ -15,7 +15,8 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-laneserv-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from spendguard import lane_servability as ls, catalog, calls, vendor_call, reliability
+from spendguard import lane_servability as ls, catalog, calls, vendor_call
+from spendguard.analyze.measurement import reliability
 
 fails = []
 
@@ -94,8 +95,8 @@ ck("below the loud floor → no shout", ls.detect_served_shift("codex") == [] an
 os.environ["SPENDGUARD_LANE_SERVABILITY_SHIFT_FAIL"] = "20"
 
 # ── 4. merge_lane_observation: served ∪ prior (never drops agy's set), rejected removed from served, two sets agree ──
-catalog.merge_lane_observation("codex", ["gpt-6-sol"], [], asof="2026-10-07T00:00:00+00:00")      # seed a prior served id
-catalog.merge_lane_observation("codex", ["gpt-5.6-luna"], ["gpt-5.6-sol"], asof="2026-10-07T19:00:00+00:00")
+ls.audit_merge_lane_marks("codex", ["gpt-6-sol"], [], asof="2026-10-07T00:00:00+00:00")      # seed a prior served id
+ls.audit_merge_lane_marks("codex", ["gpt-5.6-luna"], ["gpt-5.6-sol"], asof="2026-10-07T19:00:00+00:00")
 served = set(catalog.lane_model_ids("codex") or [])
 unserved = set(catalog.lane_unserved_ids("codex") or [])
 ck("served UNIONS with the prior set (agy-pulled ids never dropped)", {"gpt-6-sol", "gpt-5.6-luna"} <= served)
@@ -115,7 +116,7 @@ ck("a model the lane DOES serve is left unchanged (nothing to resolve)",
 ck("an unknown lane → unchanged (never invents a substitute)",
    ls.lane_served_substitute("nope-not-a-lane", "gpt-5.6-sol") == ("gpt-5.6-sol", None))
 # with NO served candidate left, it does not swap — the caller then takes the honest metered path
-catalog.merge_lane_observation("zzz-lane", [], ["only-model"], asof="2026-10-07T00:00:00+00:00")
+ls.audit_merge_lane_marks("zzz-lane", [], ["only-model"], asof="2026-10-07T00:00:00+00:00")
 ck("no served replacement → unchanged (honest metered fallback upstream, never a phantom)",
    ls.lane_served_substitute("zzz-lane", "only-model") == ("only-model", None))
 
@@ -134,7 +135,7 @@ os.environ.pop("SPENDGUARD_LANE_SERVABILITY_OK_RATE_FLOOR", None)
 
 # ── 7. reprobe_rejected: a recovered model self-heals (clears unserved); a still-dead one stays rejected ──
 import types as _types
-catalog.merge_lane_observation("codex", ["gpt-6-sol"], ["came-back", "still-dead"], asof="2026-10-07T20:00:00+00:00")
+ls.audit_merge_lane_marks("codex", ["gpt-6-sol"], ["came-back", "still-dead"], asof="2026-10-07T20:00:00+00:00")
 _PROBE_RESULT = {"came-back": {"text": "ok"}, "still-dead": {"error": "not supported", "status_code": 400}}  # fixture data
 def _fake_mod():
     m = _types.SimpleNamespace()

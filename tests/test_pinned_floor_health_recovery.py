@@ -72,7 +72,8 @@ def floor_health_dispatch_case(reasoning=None):
     floor_health_invocations.clear()
     floor_health_pins.clear()
     return adapters.call(FLOOR_MODELS["openai"], "review whole change", intent="honestreview:floor-health-guard",
-                         max_tokens=FLOOR_BUDGET, reasoning=reasoning, _no_guard=True, base_fallback=False)
+                         max_tokens=FLOOR_BUDGET, reasoning=reasoning, _no_guard=True, base_fallback=False,
+                         allow_metered_fallback=True)
 
 
 def run_pinned_floor_health_guard():

@@ -319,6 +319,10 @@ def cli(args) -> int:
         if scope and not _est_tree(scope):
             scope = None
         print(render_tree(scope_org=scope, project=None if registered_cli_option_token('receipt/--all') in args else _cur_project()))
+        # Report active model marks and recently refused lane calls with their operator fixes.
+        # The ledger reader groups repeated refusals so a busy lane remains readable.
+        from ...store.spend_search import print_lane_failure_visibility
+        print_lane_failure_visibility()
         from ... import claudecode as _cc_residency
         print("\nRESIDENCY (latest Claude Code session)")
         for _res_line in _cc_residency.residency_summary_lines():

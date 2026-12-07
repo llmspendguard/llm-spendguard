@@ -23,6 +23,7 @@ from ... import config
 from ...ledger_writer import (best_effort_ledger_function,
                             run_ledger_write, current_ledger_writer_connection)
 
+
 _PROBE_IN, _PROBE_OUT = 12, 8          # a one-line probe prompt + a one-word reply
 
 
@@ -452,25 +453,8 @@ def lane_fallback_spend(since=None):
         return []
 
 
-_EVENT_NOTIFY_THROTTLE_S = 1800          # per-lane: notify on a mid-use failure at most once per 30 min (no spam)
 
 
-def _health_db():
-    import spendguard.manage.admission.admission_accessors as budget
-    if current_ledger_writer_connection() is None:
-        run_ledger_write(_health_db)
-        return budget.resolve__ledger_db()
-    db = budget.resolve__ledger_db()
-    with budget.resolve__lock():
-        db.execute("CREATE TABLE IF NOT EXISTS lane_health "
-                   "(resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
-                   "ts TEXT, source TEXT, notified_ts TEXT)")
-        cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
-        for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures
-            if c not in cols:
-                db.execute(f"ALTER TABLE lane_health ADD COLUMN {c} TEXT")
-        db.commit()
-    return db
 
 
 @best_effort_ledger_function
@@ -483,53 +467,40 @@ def note_lane_down(lane, reason):
     (note_lane_ok, called from adapters on a served call) or an authoritative sweep — never a clock, so no time
     threshold decides 'sustained'; the state lives in the SHARED lane_health row, so it is correct ACROSS processes.
     Throttled. $0, no LLM. NEVER raises — on the call path."""
-    try:
-        import datetime
-        import spendguard.manage.admission.admission_accessors as budget
-        now = datetime.datetime.now(datetime.timezone.utc)
-        db = _health_db()
-        with budget.resolve__lock():
-            prev = db.execute("SELECT reachable, source, notified_ts, fix, command FROM lane_health WHERE resource=?",
-                              (lane,)).fetchone()
-        if prev and prev[0] == 0 and (prev[1] or "") == "event-auth":
-            return                                        # a CONFIRMED logout (note_lane_auth_down) outranks a generic
-            #                                               'down' guess — keep it; note_lane_ok clears it on recovery
-        # SUSTAINED = the row is ALREADY an unresolved event-down (a real success or a sweep would have cleared it) →
-        # the lane failed again without recovering. A pure STATE read of the shared row, not a magnitude/time cutoff.
-        sustained = bool(prev and prev[0] == 0 and (prev[1] or "").startswith("event"))
-        fix, cmd = (prev[3], prev[4]) if prev else (None, None)
-        try:                                             # refresh a cached remediation for THIS exact failure ($0); never
-            with budget.resolve__lock():                           # clobber a known fix/command with an empty lookup — preserve it
-                rr = db.execute("SELECT fix,command FROM lane_remediation WHERE signature=? AND ts>=?",
-                                (_remediation_signature("lane", lane, reason),
-                                 (now - datetime.timedelta(seconds=_REMEDIATION_CACHE_TTL_S)).isoformat(timespec="seconds"))).fetchone()
-            if rr and rr[0] is not None:
-                fix, cmd = rr[0], rr[1]
-        except Exception:
-            pass
-        with budget.resolve__lock():                               # record the down: the receipt surfaces it; note_lane_ok/sweep clears it
-            db.execute("INSERT OR REPLACE INTO lane_health "
-                       "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (lane, "lane", 0, reason, fix, cmd, now.isoformat(timespec="seconds"), "event",
-                        prev[2] if prev else None))
-            db.commit()
-        if not sustained:
-            return                                       # a LONE down = a suspected blip → recorded, NOT alarmed
-        last = None
-        if prev and prev[2]:
-            try:
-                last = datetime.datetime.fromisoformat(prev[2])
-            except Exception:
-                last = None
-        if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
-            _notify_macos("spendguard: lane %s down" % lane,
-                          (fix or "run: spendguard reliability --run --remediate"))
-            with budget.resolve__lock():
-                db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
-                           (now.isoformat(timespec="seconds"), lane))
-                db.commit()
+    import datetime
+    import spendguard.manage.admission.admission_accessors as budget
+    now = datetime.datetime.now(datetime.timezone.utc)
+    db = _health_db()
+    with budget.resolve__lock():
+        prev = db.execute("SELECT reachable, source, notified_ts, fix, command FROM lane_health WHERE resource=?",
+                          (lane,)).fetchone()
+    if prev and prev[0] == 0 and (prev[1] or "") == "event-auth":
+        return                                        # a CONFIRMED logout (note_lane_auth_down) outranks a generic
+        #                                               'down' guess — keep it; note_lane_ok clears it on recovery
+    # SUSTAINED = the row is ALREADY an unresolved event-down (a real success or a sweep would have cleared it) →
+    # the lane failed again without recovering. A pure STATE read of the shared row, not a magnitude/time cutoff.
+    sustained = bool(prev and prev[0] == 0 and (prev[1] or "").startswith("event"))
+    fix, cmd = (prev[3], prev[4]) if prev else (None, None)
+    try:                                             # refresh a cached remediation for THIS exact failure ($0); never
+        with budget.resolve__lock():                           # clobber a known fix/command with an empty lookup — preserve it
+            rr = db.execute("SELECT fix,command FROM lane_remediation WHERE signature=? AND ts>=?",
+                            (_remediation_signature("lane", lane, reason),
+                             (now - datetime.timedelta(seconds=_REMEDIATION_CACHE_TTL_S)).isoformat(timespec="seconds"))).fetchone()
+        if rr and rr[0] is not None:
+            fix, cmd = rr[0], rr[1]
     except Exception:
-        raise
+        pass
+    with budget.resolve__lock():                               # record the down: the receipt surfaces it; note_lane_ok/sweep clears it
+        db.execute("INSERT OR REPLACE INTO lane_health "
+                   "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (lane, "lane", 0, reason, fix, cmd, now.isoformat(timespec="seconds"), "event",
+                    prev[2] if prev else None))
+        db.commit()
+    if not sustained:
+        return                                       # a LONE down = a suspected blip → recorded, NOT alarmed
+    _notify_lane_health_event(db, lane, now, prev[2] if prev else None,
+                              "spendguard: lane %s down" % lane,
+                              fix or "run: spendguard reliability --run --remediate")
 
 
 @best_effort_ledger_function
@@ -538,17 +509,14 @@ def note_lane_ok(lane):
     UNRESOLVED event-down row (reachable=1) so the receipt stops surfacing it AND the NEXT down is read as a fresh
     blip, not 'sustained'. A single conditional UPDATE keyed on the shared row — cross-process correct, and a no-op
     for a healthy lane (the WHERE matches nothing). Never touches a sweep's authoritative row. NEVER raises."""
-    try:
-        import datetime
-        import spendguard.manage.admission.admission_accessors as budget
-        db = _health_db()
-        with budget.resolve__lock():
-            db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-recovered', ts=? "
-                       "WHERE resource=? AND reachable=0 AND source LIKE 'event%'",
-                       (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), lane))
-            db.commit()
-    except Exception:
-        raise
+    import datetime
+    import spendguard.manage.admission.admission_accessors as budget
+    db = _health_db()
+    with budget.resolve__lock():
+        db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-recovered', ts=? "
+                   "WHERE resource=? AND reachable=0 AND source LIKE 'event%'",
+                   (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), lane))
+        db.commit()
 
 
 @best_effort_ledger_function
@@ -569,103 +537,45 @@ def note_lane_auth_down(lane, cmd="", sustained_only=True):
     never a clock. `sustained_only=False` lets an AUTHORITATIVE, non-racy caller (a deliberate sweep) notify on first
     detection; the sole event-path caller (adapters._call_once) uses the default. Throttled by notified_ts. $0, no
     LLM. NEVER raises — this rides the call path."""
-    try:
-        import datetime
-        from ... import lane_registry
-        import spendguard.manage.admission.admission_accessors as budget
-        now = datetime.datetime.now(datetime.timezone.utc)
-        cmd = cmd or str((lane_registry.lane_spec(lane) or {}).get("relogin_cmd") or "")
-        fix = "re-login to restore the $0 plan lane (its calls bill the metered API until you do)" + (f": {cmd}" if cmd else "")
-        db = _health_db()
+    import datetime
+    from ... import lane_registry
+    import spendguard.manage.admission.admission_accessors as budget
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cmd = cmd or str((lane_registry.lane_spec(lane) or {}).get("relogin_cmd") or "")
+    fix = "re-login to restore the $0 plan lane (its calls bill the metered API until you do)" + (f": {cmd}" if cmd else "")
+    db = _health_db()
+    with budget.resolve__lock():
+        prev = db.execute("SELECT reachable, source, notified_ts FROM lane_health WHERE resource=?",
+                          (lane,)).fetchone()
+    # SUSTAINED = the row is ALREADY an unresolved auth-down (a real success via note_lane_ok, or a sweep, would
+    # have cleared it) -> the lane reported logged-out AGAIN without recovering = a real logout, not a refresh-race
+    # blip. A pure STATE read of the shared row, not a time/magnitude cutoff - identical to note_lane_down.
+    sustained = bool(prev and prev[0] == 0 and (prev[1] or "") == "event-auth")
+    with budget.resolve__lock():                               # RECORD always - the operator receipt surfaces even a lone auth-down
+        db.execute("INSERT OR REPLACE INTO lane_health "
+                   "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (lane, "lane", 0, "logged out (auth/token expired)", fix, cmd,
+                    now.isoformat(timespec="seconds"), "event-auth", prev[2] if prev else None))
+        db.commit()
+    if sustained_only and not sustained:
+        return                                       # a LONE auth-down = suspected refresh-race blip -> recorded, NOT alarmed
+    last = None
+    if prev and prev[2]:
+        try:
+            last = datetime.datetime.fromisoformat(prev[2])
+        except Exception:
+            last = None
+    if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
+        _notify_macos("spendguard: %s lane LOGGED OUT" % lane, fix)
         with budget.resolve__lock():
-            prev = db.execute("SELECT reachable, source, notified_ts FROM lane_health WHERE resource=?",
-                              (lane,)).fetchone()
-        # SUSTAINED = the row is ALREADY an unresolved auth-down (a real success via note_lane_ok, or a sweep, would
-        # have cleared it) -> the lane reported logged-out AGAIN without recovering = a real logout, not a refresh-race
-        # blip. A pure STATE read of the shared row, not a time/magnitude cutoff - identical to note_lane_down.
-        sustained = bool(prev and prev[0] == 0 and (prev[1] or "") == "event-auth")
-        with budget.resolve__lock():                               # RECORD always - the operator receipt surfaces even a lone auth-down
-            db.execute("INSERT OR REPLACE INTO lane_health "
-                       "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (lane, "lane", 0, "logged out (auth/token expired)", fix, cmd,
-                        now.isoformat(timespec="seconds"), "event-auth", prev[2] if prev else None))
+            db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
+                       (now.isoformat(timespec="seconds"), lane))
             db.commit()
-        if sustained_only and not sustained:
-            return                                       # a LONE auth-down = suspected refresh-race blip -> recorded, NOT alarmed
-        last = None
-        if prev and prev[2]:
-            try:
-                last = datetime.datetime.fromisoformat(prev[2])
-            except Exception:
-                last = None
-        if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
-            _notify_macos("spendguard: %s lane LOGGED OUT" % lane, fix)
-            with budget.resolve__lock():
-                db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
-                           (now.isoformat(timespec="seconds"), lane))
-                db.commit()
-    except Exception:
-        raise
 
 
-@best_effort_ledger_function
-def note_lane_model_shift(lane, model, diagnosis):
-    """A specific (lane, MODEL) that USED TO serve has shifted to a wall of transport errors (lane_servability
-    detected it) → record it LOUD + alarm. DISTINCT from note_lane_auth_down (the whole lane logged out) and
-    note_lane_down (a generic lane miss): the lane is still UP for its other models — only this one id died (a plan
-    dropped it, the provider dropped it, or it was renamed). So the health row is keyed on `lane:model`, kind
-    'lane-model', NOT the lane — it must not make a working lane read as unreachable. `diagnosis` is the one-line
-    actionable fix (built by lane_servability from the /models cross-check). Source 'event-shift' so health_reds
-    surfaces it on the receipt and the self-heal branch (which keys on kind 'lane' event rows) leaves it alone; it
-    ages out of the receipt via health_reds' since_hours once the failures stop. macOS notify throttled by
-    notified_ts. $0, no LLM. NEVER raises."""
-    try:
-        import datetime
-        import spendguard.manage.admission.admission_accessors as budget
-        now = datetime.datetime.now(datetime.timezone.utc)
-        resource = f"{lane}:{model}"
-        db = _health_db()
-        with budget.resolve__lock():
-            prev = db.execute("SELECT notified_ts FROM lane_health WHERE resource=?", (resource,)).fetchone()
-            db.execute("INSERT OR REPLACE INTO lane_health "
-                       "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
-                       (resource, "lane-model", 0, "served shift (model stopped serving on this lane)", diagnosis,
-                        None, now.isoformat(timespec="seconds"), "event-shift", prev[0] if prev else None))
-            db.commit()
-        last = None
-        if prev and prev[0]:
-            try:
-                last = datetime.datetime.fromisoformat(prev[0])
-            except Exception:
-                last = None
-        if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
-            _notify_macos("spendguard: %s stopped serving %s" % (lane, model), diagnosis)
-            with budget.resolve__lock():
-                db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
-                           (now.isoformat(timespec="seconds"), resource))
-                db.commit()
-    except Exception:
-        raise
 
 
-@best_effort_ledger_function
-def note_lane_model_ok(lane, model):
-    """Clear a (lane, MODEL) served-shift alert (note_lane_model_shift) when that model SERVES AGAIN — the recovery
-    side of the shift detector, called by lane_servability.reprobe_rejected after a successful recovery probe. A
-    single conditional UPDATE on the shared lane:model row (source 'event-shift'); a no-op when none is open. This is
-    what lets a transient outage that was recorded as a drop (gpt-5.6-sol 2026-10-06, then recovered) clear its banner
-    once it answers again. NEVER raises."""
-    try:
-        import datetime
-        import spendguard.manage.admission.admission_accessors as budget
-        db = _health_db()
-        with budget.resolve__lock():
-            db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-shift-recovered', ts=? "
-                       "WHERE resource=? AND reachable=0 AND source='event-shift'",
-                       (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), f"{lane}:{model}"))
-            db.commit()
-    except Exception:
-        raise
+
 
 
 # Telemetry cache write, NOT a money mutation: caches the reachability sweep so the receipt + notifier read it for
@@ -846,16 +756,22 @@ def health_alert():
     return head
 
 
-def _notify_macos(title, message):
-    """Best-effort macOS notification (osascript). Silent no-op off macOS or if osascript is absent — a notifier
-    must never break the check."""
-    try:
-        import subprocess
-        subprocess.run(["osascript", "-e",
-                        'display notification %s with title %s' % (json.dumps(message), json.dumps(title))],
-                       capture_output=True, timeout=10)
-    except Exception:
-        pass
+
+
+def _print_reliability_sweep_results(res):
+    print("\n  LANE reachability ($0 subscription):")
+    for lane, d in sorted(res["lanes"].items()):
+        print(f"    {lane:12} " + ("🟢 LIVE" if d["reachable"] else "🔴 " + str(d.get("reason"))[:60])
+              + (f"  ({d.get('latency')}s)" if d.get("latency") else ""))
+    print("\n  METERED raw-key liveness (metered_only — the KEY authenticates, never a lane):")
+    n_ok = 0
+    for prov, d in sorted(res["metered"].items()):
+        n_ok += 1 if d["reachable"] else 0
+        print(f"    {prov:10} " + ("🟢" if d["reachable"] else "🔴") + f" {d['model']:26} "
+              + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
+                 else f"reason={str(d.get('reason'))[:50]}"))
+    print(f"\n  {sum(1 for d in res['lanes'].values() if d['reachable'])}/{len(res['lanes'])} lanes reachable + "
+          f"{n_ok}/{len(res['metered'])} metered raw keys verified.")
 
 
 def main(argv=None):
@@ -875,19 +791,10 @@ def main(argv=None):
         return 0
     deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     res = sweep(run=True, deadline=deadline)
-    print("\n  LANE reachability ($0 subscription):")
-    for lane, d in sorted(res["lanes"].items()):
-        print(f"    {lane:12} " + ("🟢 LIVE" if d["reachable"] else "🔴 " + str(d.get("reason"))[:60])
-              + (f"  ({d.get('latency')}s)" if d.get("latency") else ""))
-    print("\n  METERED raw-key liveness (metered_only — the KEY authenticates, never a lane):")
-    n_ok = 0
-    for prov, d in sorted(res["metered"].items()):
-        n_ok += 1 if d["reachable"] else 0
-        print(f"    {prov:10} " + ("🟢" if d["reachable"] else "🔴") + f" {d['model']:26} "
-              + (f"cost=${(d.get('cost') or 0):.6f} exec={d.get('executor')}" if d["reachable"]
-                 else f"reason={str(d.get('reason'))[:50]}"))
-    print(f"\n  {sum(1 for d in res['lanes'].values() if d['reachable'])}/{len(res['lanes'])} lanes reachable + "
-          f"{n_ok}/{len(res['metered'])} metered raw keys verified.")
+    if registered_cli_option_token('reliability/--remediate') in argv:
+        from . import measurement_accessors
+        measurement_accessors.resolve_refresh_lane_servability(reprobe=True)
+    _print_reliability_sweep_results(res)
     acts = None
     if registered_cli_option_token('reliability/--remediate') in argv:                            # tell the user EXACTLY what to fix for each down resource
         acts = remediate(res, deadline=deadline)         # agentic + cached — $0 when all healthy, only pays for NEW failures
@@ -906,3 +813,116 @@ def main(argv=None):
                           (reds[0].get("fix") or "run: spendguard reliability --run --remediate")
                           + " — " + ", ".join(r["resource"] for r in reds[:5]))
     return 0
+
+
+
+_EVENT_NOTIFY_THROTTLE_S = 1800          # per-lane: notify on a mid-use failure at most once per 30 min (no spam)
+
+
+def _health_db():
+    import spendguard.manage.admission as budget
+    if current_ledger_writer_connection() is None:
+        run_ledger_write(_health_db)
+        return budget.resolve__ledger_db()
+    db = budget.resolve__ledger_db()
+    with budget.resolve__lock():
+        db.execute("CREATE TABLE IF NOT EXISTS lane_health "
+                   "(resource TEXT PRIMARY KEY, kind TEXT, reachable INTEGER, reason TEXT, fix TEXT, command TEXT, "
+                   "ts TEXT, source TEXT, notified_ts TEXT)")
+        cols = [r[1] for r in db.execute("PRAGMA table_info(lane_health)")]
+        for c in ("source", "notified_ts", "failure_kind"):  # migrate tables created before typed health failures
+            if c not in cols:
+                db.execute(f"ALTER TABLE lane_health ADD COLUMN {c} TEXT")
+        db.commit()
+    return db
+
+
+@best_effort_ledger_function
+def note_lane_model_shift(lane, model, diagnosis):
+    """A specific (lane, MODEL) that USED TO serve has shifted to a wall of transport errors (lane_servability
+    detected it) → record it LOUD + alarm. DISTINCT from note_lane_auth_down (the whole lane logged out) and
+    note_lane_down (a generic lane miss): the lane is still UP for its other models — only this one id died (a plan
+    dropped it, the provider dropped it, or it was renamed). So the health row is keyed on `lane:model`, kind
+    'lane-model', NOT the lane — it must not make a working lane read as unreachable. `diagnosis` is the one-line
+    actionable fix (built by lane_servability from the /models cross-check). Source 'event-shift' so health_reds
+    surfaces it on the receipt and the self-heal branch (which keys on kind 'lane' event rows) leaves it alone; it
+    ages out of the receipt via health_reds' since_hours once the failures stop. macOS notify throttled by
+    notified_ts. $0, no LLM. NEVER raises."""
+    import datetime
+    import spendguard.manage.admission as budget
+    now = datetime.datetime.now(datetime.timezone.utc)
+    resource = f"{lane}:{model}"
+    db = _health_db()
+    with budget.resolve__lock():
+        prev = db.execute("SELECT notified_ts FROM lane_health WHERE resource=?", (resource,)).fetchone()
+        db.execute("INSERT OR REPLACE INTO lane_health "
+                   "(resource,kind,reachable,reason,fix,command,ts,source,notified_ts) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (resource, "lane-model", 0, "served shift (model stopped serving on this lane)", diagnosis,
+                    None, now.isoformat(timespec="seconds"), "event-shift", prev[0] if prev else None))
+        db.commit()
+    _notify_lane_health_event(db, resource, now, prev[0] if prev else None,
+                              "spendguard: %s stopped serving %s" % (lane, model), diagnosis)
+
+
+@best_effort_ledger_function
+def note_lane_model_ok(lane, model):
+    """Clear a (lane, MODEL) served-shift alert (note_lane_model_shift) when that model SERVES AGAIN — the recovery
+    side of the shift detector, called by lane_servability.reprobe_rejected after a successful recovery probe. A
+    single conditional UPDATE on the shared lane:model row (source 'event-shift'); a no-op when none is open. This is
+    what lets a transient outage that was recorded as a drop (gpt-5.6-sol 2026-10-06, then recovered) clear its banner
+    once it answers again. NEVER raises."""
+    import datetime
+    import spendguard.manage.admission as budget
+    db = _health_db()
+    with budget.resolve__lock():
+        db.execute("UPDATE lane_health SET reachable=1, reason=NULL, source='event-shift-recovered', ts=? "
+                   "WHERE resource=? AND reachable=0 AND source='event-shift'",
+                   (datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), f"{lane}:{model}"))
+        db.commit()
+
+def _notify_macos(title, message):
+    """Best-effort macOS notification (osascript). Silent no-op off macOS or if osascript is absent — a notifier
+    must never break the check."""
+    try:
+        import subprocess
+        subprocess.run(["osascript", "-e",
+                        'display notification %s with title %s' % (json.dumps(message), json.dumps(title))],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+
+def _notify_lane_health_event(db, resource, now, previous_timestamp, title, message):
+    import datetime
+    import spendguard.manage.admission as budget
+    last = None
+    if previous_timestamp:
+        try:
+            last = datetime.datetime.fromisoformat(previous_timestamp)
+        except Exception:
+            last = None
+    if last is None or (now - last).total_seconds() >= _EVENT_NOTIFY_THROTTLE_S:
+        _notify_macos(title, message)
+        with budget.resolve__lock():
+            db.execute("UPDATE lane_health SET notified_ts=? WHERE resource=?",
+                       (now.isoformat(timespec="seconds"), resource))
+            db.commit()
+
+def persist_lane_rejection_evidence(lane, model, result, providers, minimum, since, audit_merge):
+    """Record structured evidence and mark only after the configured confirmation count."""
+    from spendguard.store.call_corpus import call_corpus_accessors as corpus
+    from ...store.reference_data import reference_data_accessors
+    provider = providers.get(lane)
+    code = result["error_code"]
+    corpus.resolve_calls_record_call(provider=provider, model=model, kind="subscription", cost=0.0,
+                                     executor=lane, intent="spendguard:lane-rejection-evidence",
+                                     outcome="structured_model_unavailable", provider_error=str(code))
+    outcomes = corpus.resolve_calls_lane_model_outcomes(lane, since=since)
+    count = outcomes.get(model, {}).get("by_outcome", {}).get("structured_model_unavailable", 0)
+    if count < minimum:
+        return False
+    rejected = set(reference_data_accessors.resolve_lane_unserved_ids(lane) or [])
+    if model not in rejected:
+        audit_merge(lane, [], sorted(rejected | {model}))
+    return True

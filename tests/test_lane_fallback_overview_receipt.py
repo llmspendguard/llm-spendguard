@@ -50,7 +50,7 @@ with contextlib.ExitStack() as fallback_overview_stubs:
         "error": "offline fixture recovery exhausted", "_free_hold": {"deadline_exhausted": True}}))
     fallback_overview_result = adapters.call(FALLBACK_OVERVIEW_MODEL, FALLBACK_OVERVIEW_PROMPT,
                                              max_tokens=FALLBACK_OVERVIEW_OUTPUT_LIMIT,
-                                             no_substitution=True, _no_guard=True)
+                                             no_substitution=True, _no_guard=True, allow_metered_fallback=True)
 
 assert fallback_overview_result.get("fell_from") == FALLBACK_OVERVIEW_LANE, fallback_overview_result
 assert fallback_overview_result.get("executor") == "api", fallback_overview_result

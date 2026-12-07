@@ -101,7 +101,7 @@ with patch.dict(os.environ):
     # suite's dead proxy the API attempt dies with ITS OWN error (connection/no-key) — either proves the
     # fall-through happened: the executor's error is never what the caller sees.
     se.run_owned_lane_subprocess = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="plan window exhausted")
-    out2 = adapters.call("claude-opus-4-8", "prompt", sig="test:subscription-exec")
+    out2 = adapters.call("claude-opus-4-8", "prompt", sig="test:subscription-exec", allow_metered_fallback=True)
     record_script_check(fails, "executor failure FALLS BACK to the API path (the API path's own error surfaces, tagged executor='api')",
        out2.get("error") and "plan window" not in out2["error"] and out2.get("executor") == "api")
 

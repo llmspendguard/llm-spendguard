@@ -37,7 +37,7 @@ def exercise_json_lane_reask(reask_limit, corrected_reply):
          patch.object(lane_recovery.LaneRecoveryProof, "assert_metered_recovery"), \
          patch.object(guard, "record_decision", side_effect=lambda decisions=decisions, **kw: decisions.append(kw)):
         result = adapters._call_once("zai:glm-5.2", PROMPT, system="whole system", schema=SCHEMA,
-                                     max_tokens=300, _no_sub=True)
+                                     max_tokens=300, _no_sub=True, allow_metered_fallback=True)
     assert all(p == PROMPT for p, _ in invocations)
     if reask_limit:
         assert len(invocations) == 2
@@ -68,7 +68,7 @@ for vendor, model in (("anthropic", "claude-opus-4-8"), ("openai", "gpt-5.5")):
          patch.object(adapters.config, "api_key", return_value=None), \
          patch.object(guard, "record_decision", side_effect=lambda decisions=decisions, **kw: decisions.append(kw)):
         result = adapters._call_once(f"{vendor}:{model}", "evidence", max_tokens=300,
-                                     schema={"type": "object", "required": ["issues"]})
+                                     schema={"type": "object", "required": ["issues"]}, allow_metered_fallback=True)
     assert result["provider"] == vendor
     assert decisions[0]["why"] == "strict-schema→enforce"
     assert decisions[0]["chosen_model"] == decisions[0]["requested_model"]

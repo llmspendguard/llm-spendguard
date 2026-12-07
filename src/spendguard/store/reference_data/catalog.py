@@ -140,7 +140,13 @@ def lane_unserved_ids(lane):
     return list(ids) if ids else None
 
 
-def merge_lane_observation(lane, served_ids, rejected_ids, asof=None):
+def lane_unserved_mark_times(lane):
+    """Return individual mark times, with the old catalog timestamp for legacy entries."""
+    from . import model_catalog
+    return model_catalog.catalog_lane_mark_times(_load_catalog(), lane, lane_unserved_ids(lane))
+
+
+def merge_lane_observation(lane, served_ids, rejected_ids, asof=None, *, audit_transition=None):
     """MERGE a lane's MEASURED served/rejected model sets into the catalog cache (a state-modifying read-modify-write,
     not a log line) — lane_models[lane] (served, UNIONED with any already present so an agy-pulled set is never
     dropped) and lane_unserved[lane] (rejected). A model that is now rejected is removed from served so the two sets
@@ -150,21 +156,17 @@ def merge_lane_observation(lane, served_ids, rejected_ids, asof=None):
     import datetime as _dt
     served_ids = sorted({m for m in (served_ids or []) if m})
     rejected_ids = sorted({m for m in (rejected_ids or []) if m})
-    stamp = asof or _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    marked_now = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    stamp = asof or marked_now
 
-    def _merge_lane_sets(d):
-        d = dict(d or {})
-        lm = dict(d.get("lane_models") or {})
-        lu = dict(d.get("lane_unserved") or {})
-        prior_served = [m for m in (lm.get(lane) or []) if m not in set(rejected_ids)]
-        lm[lane] = sorted(set(prior_served) | set(served_ids))
-        lu[lane] = rejected_ids
-        obs = dict(d.get("lane_observed_asof") or {})
-        obs[lane] = stamp
-        d["lane_models"], d["lane_unserved"], d["lane_observed_asof"] = lm, lu, obs
-        return d
-
-    config.update_json(CATALOG_CACHE, _merge_lane_sets, quarantine_unparseable=True)
+    from . import model_catalog
+    config.update_json(
+        CATALOG_CACHE,
+        lambda d: model_catalog.merge_audited_lane_observation(
+            d, lane, served_ids, rejected_ids, marked_now, stamp, audit_transition
+        ),
+        quarantine_unparseable=True,
+    )
     _CACHE_MEM["mtime"] = None                             # force the memo to reload the freshly-written file
     return served_ids, rejected_ids
 
@@ -282,3 +284,5 @@ _reference_data_accessors.set_note_unknown_once_resolver(lambda *args, **kwargs:
 _reference_data_accessors.set_refresh_catalog_if_stale_resolver(
     lambda *args, **kwargs: refresh_catalog_if_stale(*args, **kwargs)
 )
+
+_reference_data_accessors.set_lane_unserved_mark_times_resolver(lane_unserved_mark_times)

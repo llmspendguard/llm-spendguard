@@ -11,6 +11,7 @@ import warnings
 from spendguard.architectural_fitness import (
     ARCHITECTURAL_BOUNDARY_SHIM_KEY,
     load_architectural_context_registry,
+    run_architectural_fitness_gate,
 )
 from spendguard.domain_context_surface import install_domain_context_surface
 from spendguard.domain_legacy_path_shim import (
@@ -211,6 +212,13 @@ def test_live_context_published_names_resolve_and_are_public():
             getattr(surface, published_name)
 
 
+def test_live_context_boundaries_have_no_new_edges():
+    evidence = run_architectural_fitness_gate(
+        context={"repo_root": PHASE2C_REPOSITORY_ROOT}, invariant="boundaries"
+    )
+    assert evidence.status == "PASS", evidence
+
+
 test_phase2c_shim_identity_and_wrong_mechanism_red_proof()
 test_phase2c_shim_refuses_live_shadow()
 test_phase2c_shim_installation_is_idempotent()
@@ -218,6 +226,7 @@ test_phase3_lazy_finder_defers_execution_and_preserves_identity()
 test_phase2c_surface_exports_resolve_and_bad_attribute_goes_red()
 test_phase2c_live_registry_drives_resolution_and_boundary_exemptions()
 test_live_context_published_names_resolve_and_are_public()
+test_live_context_boundaries_have_no_new_edges()
 print(
     f"[OK] Phase 2c exports resolve across {PHASE2C_DECLARED_SHIM_COUNT} declared legacy shims"
 )

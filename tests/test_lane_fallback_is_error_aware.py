@@ -47,6 +47,10 @@ ck("a first miss with NO proven-good → 'model-cooled' (retryable), NOT a perma
    k == "model-cooled" and _ceil("laneA") is None)
 ck("...the whole lane is KEPT (not cooled); only THAT model backs off",
    not adapters._lane_cooling("laneA") and adapters._lane_model_cooling("laneA", "m"))
+from spendguard.store.reference_data import reference_data_accessors
+adapters._learn_from_fallback("laneA", "x" * 5000, api_failed=False, model="m")
+ck("two ambiguous misses during one cooldown never mark the model unserved",
+   "m" not in (reference_data_accessors.resolve_lane_unserved_ids("laneA") or []))
 ck("a TRANSIENT (quota/rate) miss learns nothing about suitability — no size ceiling",
    adapters._learn_from_fallback("laneA", "x" * 5000, api_failed=False, transient=True) == "transient"
    and _ceil("laneA") is None)
@@ -73,7 +77,7 @@ adapters.config.api_key = lambda name: None            # the API fallback fails 
 resource_state.clear_size_ceiling(resource_state.lane_key("laneC"))
 resource_state.clear_cooldown(resource_state.lane_key("laneC"))
 try:
-    r = adapters._call_once("anthropic:claude-opus-4-8", "review this", max_tokens=1000, timeout_s=5)
+    r = adapters._call_once("anthropic:claude-opus-4-8", "review this", max_tokens=1000, timeout_s=5, allow_metered_fallback=True)
 finally:
     adapters._lane_for, adapters.config.api_key = _real_lane_for, _real_key
 ck("end-to-end: lane errors + API (no key) fails → the result carries the API error (no false success)", bool(r.get("error")))
