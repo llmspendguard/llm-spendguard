@@ -68,6 +68,18 @@ DEFAULT_CHUNK_COUNT = 6
 SLOWEST_FILE_COUNT = 10
 CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
+CHUNKED_CHAOS_DIRECTORY = os.path.join(TESTS, "chaos")
+
+
+def run_chunked_chaos_stage(runner_budget_scale):
+    """Run the pytest-collected chaos tier under the same isolated offline environment."""
+    with tempfile.TemporaryDirectory(prefix=SCRATCH_HOME_PREFIX, dir=GATE_SHORT_TMPDIR_BASE) as home:
+        env = _child_env(home, home, runner_budget_scale)
+        try:
+            return subprocess.run([sys.executable, "-m", "pytest", "-q", CHUNKED_CHAOS_DIRECTORY],
+                                  cwd=REPO, env=env, stdin=subprocess.DEVNULL).returncode
+        finally:
+            assert_no_home_fleet_registry(home)
 
 
 def _chunked_manifest_payload(durations, shard_count):
@@ -426,10 +438,17 @@ def main(argv=None):
             print(f"    ✗ {name} (exit {rc})\n{tail}\n    stderr: {err or ''}", flush=True)
         total_fail += fails
 
+    if only is None:
+        chaos_rc = run_chunked_chaos_stage(runner_budget_scale)
+        total_run += 1
+        print(f"[chaos] {'FAIL' if chaos_rc else 'PASS'}: {CHUNKED_CHAOS_DIRECTORY}", flush=True)
+        if chaos_rc:
+            total_fail.append((os.path.relpath(CHUNKED_CHAOS_DIRECTORY, REPO), chaos_rc, '', ''))
+
     wall_s = time.perf_counter() - suite_started
     if only is None:
         expected = {CHUNKED_NODEID_TEMPLATE.format(os.path.basename(path)) for path in _test_files()}
-        if total_run != len(files) or set(durations) != expected:
+        if total_run != len(files) + 1 or set(durations) != expected:
             raise GateShardEvidenceError("full suite timing inventory is incomplete")
         _chunked_manifest_payload(durations, GATE_SHARD_MINIMUM_COUNT)
         _chunked_write_owned_duration_cache(LOCAL_DURATION_CACHE, {

@@ -46,3 +46,7 @@ logic (pricing/reconcile/estimate/gate) needs a direct test.
 - Conventional, imperative subject; body explains *why* + what was verified (tests run, audit clean).
 - Run `pytest` and `spendguard audit --ci` before pushing; CI runs both on 3.9–3.12.
 - Sign-off / co-author trailers welcome.
+
+### Local pre-push suite
+
+Run `./.venv.nosync/bin/python scripts/test/prepush_ci_parity_gate.py` before pushing. It runs the shared suite, including the pytest chaos tier, in a cached hook-less editable environment and again in `.venv.nosync`. The first run installs the CI extras; dependency or workflow changes rebuild the cache. Test children use the shared runner's isolated homes, stripped provider keys and dead proxy. A failed leg blocks a successful result and reports the failing files in its suite output. No Git hook is installed automatically.
