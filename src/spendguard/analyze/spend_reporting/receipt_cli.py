@@ -201,7 +201,9 @@ def cli(args) -> int:
 
     try:
         if registered_cli_option_token('receipt/--json') in args:
-            print(json.dumps({"tally": tally(), "tree": _est_tree(None)}, indent=2))
+            from spendguard.manage.admission import intent_family_budget_statuses
+            print(json.dumps({"tally": tally(), "tree": _est_tree(None),
+                              "intent_family_caps": intent_family_budget_statuses()}, indent=2))
             return 0
         if registered_cli_option_token('receipt/--stop-hook') in args:
             # Claude Code Stop hook: `systemMessage` is the ONLY hook output the user sees — the global tally line,

@@ -131,6 +131,10 @@ SETTINGS = [
          desc="Per-intent running-$ ceilings {intent: usd} — guardrail D at the CALL DOOR (holds on every path: a "
               "single call, a hand-rolled fan, or bulk_delegate). A call whose intent's windowed spend + this call "
               "would cross the ceiling is REFUSED (typed deliberate stop). env: GATE_INTENT_CAP_<INTENT>."),
+    # Visibility uses the same configurable threshold for receipt and doctor.
+    dict(section="caps", key="intent_cap_warn_fraction", store="config.json:caps.intent_cap_warn_fraction",
+         env=None, default=0.8, kind="float", secret=False,
+         desc="Fraction of an intent family cap at which visibility reports NEAR."),
     dict(section="caps", key="intent_cap_window_s", store="config.json:caps.intent_cap_window_s",
          env="GATE_INTENT_CAP_WINDOW_S", default=86400, kind="int", secret=False,
          desc="Rolling window (seconds) the per-intent running cap sums ACTUAL spend over. Default 24h."),

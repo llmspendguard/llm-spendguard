@@ -441,6 +441,11 @@ def render_tree(scope_org=None, project=None) -> str:
     if cache_line:
         parts.append(_INDENT + cache_line)
     parts += [_INDENT + ln for ln in _saved_lines(t)]      # 3rd axis: guarded savings (avoided $) — never summed in
+    from spendguard.manage.admission import intent_family_budget_lines
+    try:
+        parts.extend(intent_family_budget_lines())
+    except Exception as family_error:
+        parts.append(f"Intent family caps unavailable: {family_error}")
     tree = _est_tree(scope_org, repo=project)
     if not tree:
         return "\n".join(parts)

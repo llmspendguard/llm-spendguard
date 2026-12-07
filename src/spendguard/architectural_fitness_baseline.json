@@ -1338,6 +1338,10 @@
           "src/spendguard/analyze/measurement/usage_bank.py": {
             "max_cc": 21,
             "mi": 22.79046839083974
+          },
+          "src/spendguard/manage/admission/intent_family_visibility.py": {
+            "max_cc": 9,
+            "mi": 44.073810249772365
           }
         },
         "measured_extremes": {
@@ -1441,7 +1445,8 @@
     "reviewed_pr374_cli_launch_detection_module": "New module platform/cli_launch_context_detection.py: CLI-launch detection moved out of spendguard/__init__.py (which failed the MI ratchet) and extended with the runpy branch so python -m spendguard read-only commands do not register the interpreter (PR #374 ungated-CI fix). Measured, reviewed.",
     "reviewed_legacy_module_execution_loader": "Legacy alias execution requires a loader get_code implementation and explicit missing-loader failure; maximum cyclomatic complexity does not increase.",
     "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity.",
-    "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged."
+    "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged.",
+    "reviewed_intent_family_visibility": "Reviewed the new intent family visibility module: small status, rendering, and doctor reporting functions; measured without changing existing file baselines."
   },
   "dead_allowlist": [
     {
