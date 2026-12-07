@@ -18,10 +18,13 @@ os.environ["SPENDGUARD_LANE_BACKOFF_S"] = "0.001"
 os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"] = "0.12"
 os.environ["SPENDGUARD_LANE_QUEUE_POLL_S"] = "0.002"
 
+import spendguard  # noqa: E402
 from spendguard import adapters, bulkgate, calls, gate, lane_balance, lane_queue, lane_recovery, plan_admission  # noqa: E402
+from spendguard.generate.execution import execution_accessors  # noqa: E402
 
 CHAOS_RECOVERY_POLICY = {"SPENDGUARD_AVOID_CLAUDE_LANE": "off"}
 CHAOS_RECOVERY_AUTH_STATUS = {"authed": True}
+CHAOS_PERSISTENT_FAILURE_COUNT = 999
 
 
 class RecoveringFaultLane:
@@ -80,7 +83,8 @@ def run_lane_chaos_contract():
 
         def invoke_fault_caller(n):
             with calls.context(intent="chaos:lane-recovery"):
-                return adapters._call_once(primary_model, f"fault-{n}", max_tokens=32)
+                return adapters._call_once(primary_model, f"fault-{n}", max_tokens=32,
+                                           allow_metered_fallback=True)
 
         substitutes = [alternate_model] if alternate and mutation != "disable_shed" else []
         # The fake alternate must be eligible to prove shedding. Quota-policy acceptance tests separately
@@ -103,6 +107,47 @@ def run_lane_chaos_contract():
                 results = list(pool.map(invoke_fault_caller, range(12)))
         return results, primary
 
+    def check_non_opted_lane_miss():
+        primary = RecoveringFaultLane(CHAOS_PERSISTENT_FAILURE_COUNT, "timeout")
+        transport_attempts = []
+        simulated_sends = []
+
+        def observe_negative_dispatch(model, prompt, **kwargs):
+            if kwargs.get("_skip_lane"):
+                simulated_sends.append(prompt)
+                return {"text": "simulated metered reply", "executor": "api", "cost": 0.0, "error": None}
+            return real_once(model, prompt, **kwargs)
+
+        def observe_vendor_transport(*args, **kwargs):
+            transport_attempts.append((args, kwargs))
+            return {"text": "simulated metered reply", "executor": "api", "cost": 0.0, "error": None}
+
+        with patch.dict(os.environ, CHAOS_RECOVERY_POLICY), \
+                patch.object(adapters, "_lane_for", return_value=("codex", primary)), \
+                patch.object(adapters, "_authoritative_lane_auth_status", return_value=CHAOS_RECOVERY_AUTH_STATUS), \
+                patch.object(adapters, "_lane_too_big", return_value=False), \
+                patch.object(adapters, "_lane_model_cooling", return_value=False), \
+                patch.object(lane_balance, "quality_equivalent_free_substitutes", return_value=[]), \
+                patch.object(plan_admission, "_best_ready_alt_lane", return_value=None), \
+                patch.object(lane_queue, "hold_free_recovery", return_value={"error": "deadline", "_free_hold": {"deadline_exhausted": True}}), \
+                patch.object(adapters, "_call_once", side_effect=observe_negative_dispatch), \
+                patch.object(execution_accessors, "resolve_call", side_effect=observe_vendor_transport), \
+                patch.object(bulkgate, "check_realtime", return_value=None), \
+                patch.object(gate, "_rt_precheck", return_value=None):
+            refusal = None
+            try:
+                real_once(primary_model, "fault-without-opt-in", max_tokens=32)
+            except spendguard.LaneUnavailableRefusal as exc:
+                refusal = exc
+            except Exception as exc:
+                raise AssertionError(f"caller without opt-in raised unexpected {type(exc).__name__}: {exc}") from exc
+            assert not simulated_sends and not transport_attempts, "caller without opt-in reached metered transport"
+            assert refusal is not None, "caller without metered opt-in was not refused"
+            assert getattr(refusal, "reason", "").startswith("miss:"), f"wrong lane refusal reason: {refusal!r}"
+            assert getattr(refusal, "fix", None), f"lane refusal has no fix: {refusal!r}"
+
+    check_non_opted_lane_miss()
+
     for shape in ("timeout", "HTTP 429", "not logged in", "cold daemon"):
         results, primary = exercise_fault_wave(2, False, shape)
         assert all(r.get("executor") == "codex" and not r.get("error") for r in results), results
@@ -113,7 +158,7 @@ def run_lane_chaos_contract():
             assert len([e for e in events if e["rung"] == "retry" and e["backoff_s"] > 0]) == 2
     assert not gate_decisions, "recoverable retry reached paid door"
 
-    results, _ = exercise_fault_wave(999, True, "timeout")
+    results, _ = exercise_fault_wave(CHAOS_PERSISTENT_FAILURE_COUNT, True, "timeout")
     assert all(r.get("executor") == "claude-code" and not r.get("error") for r in results), results
     assert all(any(e["rung"] == "shed" for e in r["lane_recovery"]) for r in results)
     assert not gate_decisions, "ready alternate reached paid door"
@@ -127,7 +172,7 @@ def run_lane_chaos_contract():
     depth = lane_queue.queue_depth()
     assert depth.get("done", 0) >= 12, depth
 
-    results, _ = exercise_fault_wave(999, False, "timeout")
+    results, _ = exercise_fault_wave(CHAOS_PERSISTENT_FAILURE_COUNT, False, "timeout")
     assert len(gate_decisions) == 12
     assert len(metered_sends) == 12
     assert all(r.get("executor") == "api" and not r.get("error") for r in results)
@@ -139,7 +184,7 @@ def run_lane_chaos_contract():
     # must propagate from the concurrent workers before any metered send.
     with patch.dict(os.environ, {"SPENDGUARD_REFUSE_METERED": "1"}):
         try:
-            exercise_fault_wave(999, False, "timeout")
+            exercise_fault_wave(CHAOS_PERSISTENT_FAILURE_COUNT, False, "timeout")
         except gate.MeteredCallRefused:
             pass
         else:
