@@ -603,6 +603,9 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
                 gaps.append({"surface": discovery_gap.get("source", discovery_name),
                              "reason": discovery_gap.get("reason", "discovery unverifiable")})
             for row in rows:
+                if discovery_name == "registered interpreters":
+                    if _platform_accessors.resolve_interpreter_retirement_candidate(row):
+                        continue  # The registry retirement sweep reports these separately.
                 retain_distribution_interpreter(row["python_executable"], row.get("venv_root"),
                                                 "venv" if row.get("venv_root") else "framework-python")
         except Exception as exc:

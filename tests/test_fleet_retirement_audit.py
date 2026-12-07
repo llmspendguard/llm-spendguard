@@ -3,6 +3,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -15,6 +16,8 @@ from spendguard import config, fleet
 DEAD_PID = 81901
 LIVE_PID = 81902
 IDENTITY_TIME = "1234"
+RETIREMENT_SCALE_COUNT = 400
+RETIREMENT_SCALE_SECONDS = 5
 
 
 def test_fleet_retirement_records_dead_and_preserves_live():
@@ -46,38 +49,75 @@ def test_missing_registered_interpreter_is_audited():
         assert not connection.execute("SELECT 1 FROM fleet_retirement_audit WHERE identity=?", (missing_python,)).fetchone()
     assert missing_python not in {row["python_executable"] for row in fleet.registered_interpreters(retire=True)}
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
-        assert (missing_python, fleet.FLEET_RETIRED_INTERPRETER_REASON) in connection.execute(
+        assert (missing_python, fleet.FLEET_RETIRED_RECORDED_FS_REASON) in connection.execute(
             "SELECT identity,reason FROM fleet_retirement_audit"
         ).fetchall()
 
 
-def test_unreachable_environment_is_not_retired():
-    unavailable_root = config.HOME / "unmounted-volume" / "environment"
-    unavailable_python = str(unavailable_root / "bin" / "python")
-    assert not fleet._fleet_interpreter_path_is_missing(
-        {"python_executable": unavailable_python, "venv_root": str(unavailable_root)})
+def test_missing_binary_retirement_and_reappearance():
+    root = config.HOME / "legacy-environment"
+    binary = root / "bin" / "python"
+    binary.parent.mkdir(parents=True)
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
         connection.execute(
             "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
-            (unavailable_python, str(unavailable_root), IDENTITY_TIME, IDENTITY_TIME),
-        )
-    assert unavailable_python in {row["python_executable"] for row in fleet.registered_interpreters(retire=True)}
+            (str(binary), str(root), IDENTITY_TIME, IDENTITY_TIME))
+    assert fleet._fleet_interpreter_path_is_missing({"python_executable": str(binary), "venv_root": str(root)})
+    assert str(binary) not in {row["python_executable"] for row in fleet.registered_interpreters(retire=True)}
+    assert root.is_dir()
+    binary.touch()
+    with patch.object(fleet.sys, "executable", str(binary)), patch.object(fleet.sys, "prefix", str(root)):
+        assert fleet.register_enforcing_interpreter()
+    assert str(binary) in {row["python_executable"] for row in fleet.registered_interpreters()}
+
+
+def test_missing_interpreter_requires_mounted_location():
+    root = config.HOME / "missing-mount-fixture"
+    entry = {"python_executable": str(root / "bin" / "python"), "venv_root": str(root)}
+    identity = fleet._fleet_filesystem_identity(config.HOME)
+    recorded = dict(entry, venv_device=identity[0], venv_fsid=identity[1])
+    assert fleet._fleet_interpreter_path_is_missing(recorded)
+    assert not fleet._fleet_interpreter_path_is_missing(dict(recorded, venv_device=identity[0] + 1))
+    assert fleet._fleet_interpreter_path_is_missing(entry)
+    with patch.object(fleet.pathlib.Path, "stat", side_effect=PermissionError):
+        assert not fleet._fleet_interpreter_path_is_missing(entry)
+
+
+def test_legacy_retirement_trusted_boundary():
+    trusted = config.HOME / "trusted-boundary"
+    trusted.mkdir()
+    nested = trusted / "nested"
+    nested.mkdir()
+    root = nested / "missing"
+    entry = {"python_executable": str(root / "python"), "venv_root": str(root)}
+    outside = config.HOME / "external-volume" / "missing"
+    outside_entry = {"python_executable": str(outside / "python"), "venv_root": str(outside)}
+    with patch.object(fleet.config, "_cfg_get", return_value=[str(trusted)]):
+        assert fleet._fleet_interpreter_retirement_reason(entry) == fleet.FLEET_RETIRED_TRUSTED_ROOT_REASON
+        assert not fleet._fleet_interpreter_path_is_missing(outside_entry)
+        actual_identity = fleet._fleet_filesystem_identity
+        with patch.object(fleet, "_fleet_filesystem_identity", side_effect=lambda path: (0, "other") if path == trusted.resolve() else actual_identity(path)):
+            assert not fleet._fleet_interpreter_path_is_missing(entry)
+        with patch.object(fleet.os.path, "ismount", side_effect=lambda path: path == nested.resolve()):
+            assert not fleet._fleet_interpreter_path_is_missing(entry)
+    with patch.object(fleet.config, "_cfg_get", return_value=[]):
+        assert not fleet._fleet_interpreter_path_is_missing(entry)
+
+
+def test_fleet_retirement_scales_with_missing_binaries():
+    root = config.HOME / "scale-fixture"
+    root.mkdir()
     with sqlite3.connect(config.HOME / "fleet.db") as connection:
-        assert not connection.execute("SELECT 1 FROM fleet_retirement_audit WHERE identity=?", (unavailable_python,)).fetchone()
-
-
-def test_fleet_mount_and_dangling_interpreter_are_not_retired():
-    mount = config.HOME / "mount"
-    mount.mkdir()
-    unavailable = {"venv_root": str(mount / "env"), "python_executable": str(mount / "env" / "bin" / "python"),
-                   "venv_device": mount.stat().st_dev + 1}
-    assert not fleet._fleet_interpreter_path_is_missing(unavailable)
-    root = mount / "env"
-    (root / "bin").mkdir(parents=True)
-    executable = root / "bin" / "python"
-    executable.symlink_to(mount / "unavailable-base")
-    unavailable["venv_device"] = root.stat().st_dev
-    assert not fleet._fleet_interpreter_path_is_missing(unavailable)
+        connection.executemany(
+            "INSERT INTO registered_interpreters(python_executable,venv_root,first_seen,last_seen) VALUES(?,?,?,?)",
+            [(str(root / str(index) / "python"), str(root), IDENTITY_TIME, IDENTITY_TIME)
+             for index in range(RETIREMENT_SCALE_COUNT)])
+    started = time.monotonic()
+    active = fleet.registered_interpreters(retire=True)
+    elapsed = time.monotonic() - started
+    assert elapsed < RETIREMENT_SCALE_SECONDS, elapsed
+    assert not any(row["venv_root"] == str(root) for row in active)
+    print(f"PASS {RETIREMENT_SCALE_COUNT} missing registrations retired in {elapsed:.3f}s")
 
 
 def test_fleet_summary_does_not_retire_dead_consumer():
@@ -132,8 +172,10 @@ def test_fleet_snapshot_retry_and_named_exhaustion():
 if __name__ == "__main__":
     test_fleet_retirement_records_dead_and_preserves_live()
     test_missing_registered_interpreter_is_audited()
-    test_unreachable_environment_is_not_retired()
-    test_fleet_mount_and_dangling_interpreter_are_not_retired()
+    test_missing_binary_retirement_and_reappearance()
+    test_missing_interpreter_requires_mounted_location()
+    test_legacy_retirement_trusted_boundary()
+    test_fleet_retirement_scales_with_missing_binaries()
     test_fleet_summary_does_not_retire_dead_consumer()
     test_shared_interpreter_requires_matching_environment_and_safe_deregistration()
     test_fleet_snapshot_retry_and_named_exhaustion()
