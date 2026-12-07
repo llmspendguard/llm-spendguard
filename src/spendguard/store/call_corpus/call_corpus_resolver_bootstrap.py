@@ -2,4 +2,4 @@
 
 
 def wire_call_corpus_accessor_resolvers() -> None:
-    from . import callio  # noqa: F401
+    from . import callio, calls  # noqa: F401

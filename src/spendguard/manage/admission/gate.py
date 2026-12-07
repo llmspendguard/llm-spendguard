@@ -2702,6 +2702,8 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         if cmd == "doctor":
             from spendguard.store.spend_search import print_lane_failure_visibility
             print_lane_failure_visibility(indent="  ")
+            from .intent_family_visibility import print_doctor_intent_family_budgets
+            print_doctor_intent_family_budgets()
             _consumer_install_drift_found = _report_doctor_consumer_registry_audit(_code_v)
             _consumer_install_drift_found |= _report_doctor_pending_user_site_restores()
         install(register_interpreter=cmd != "doctor")

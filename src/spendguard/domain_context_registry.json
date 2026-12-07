@@ -319,6 +319,7 @@
         "store.call_corpus.routing_audit"
       ],
       "published_names": [
+        "resolve_calls_intent_spend",
         "resolve_calls_record_call"
       ]
     },
@@ -460,6 +461,7 @@
         "manage.admission.residency_gate",
         "manage.admission.semcache",
         "manage.admission.gate",
+        "manage.admission.intent_family_visibility",
         "manage.admission.budget",
         "manage.admission.budget_ledger_access",
         "manage.admission.budget_accessors",
@@ -474,6 +476,8 @@
       ],
       "published_names": [
         "LaneUnavailableRefusal",
+        "intent_family_budget_lines",
+        "intent_family_budget_statuses",
         "resolve__ledger_db",
         "resolve__lock"
       ]
