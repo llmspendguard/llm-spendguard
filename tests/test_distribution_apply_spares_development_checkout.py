@@ -150,5 +150,39 @@ def verify_distribution_apply_spares_development_checkout():
         exercise_distribution_apply_spares_development_checkout()
 
 
+
+def verify_distribution_consumer_refusal_containment():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        repo = root / "consumer"
+        repo.mkdir()
+        venvs = [repo / f".venv-{index}" for index in range(3)]
+        for venv in venvs:
+            (venv / "lib" / "site-packages").mkdir(parents=True)
+        target = root / "outside" / "spendguard"
+        target.mkdir(parents=True)
+        (venvs[1] / "lib" / "site-packages" / "spendguard").symlink_to(target)
+        rows = []
+        armed = []
+        def inspect_fixture(python, policy):
+            return {"install_kind": "editable", "editable_origin": None} if Path(python).parent.parent == venvs[1] else {"install_kind": "wheel"}
+        def audit_fixture(repository, venv, facts, llm, sha, allowed, dry_run, exempt):
+            if allowed:
+                armed.append(venv)
+            return {"repo": str(repository), "venv": str(venv), "final_verdict": "GATED+LATEST", "action": "armed" if allowed else "none"}
+        settings = {"workspace_roots": (root,), "workspace_extra_venv_dirs": (), "workspace_scan_depth": 1, "consumer_audit_exempt": ()}
+        with patch.object(distribution.consumer_audit, "enumerate_consumer_repositories", return_value={"repositories": [repo], "pruned_at_depth": []}), \
+             patch.object(distribution.consumer_audit, "enumerate_consumer_venvs", return_value=venvs), \
+             patch.object(distribution.consumer_audit, "repository_import_facts", return_value={"sdk": (), "spendguard_import": True}), \
+             patch.object(distribution.consumer_audit, "_audit_consumer_venv", side_effect=audit_fixture), \
+             patch.object(distribution.setup, "classify_distribution_interpreter_structure", side_effect=lambda executable, venv: {"python": executable}), \
+             patch.object(distribution, "inspect_distribution_install", side_effect=inspect_fixture):
+            distribution.consumer_audit.audit_consumer_workspaces("fixture", settings=settings, arm_allowed=lambda venv: distribution.distribution_contain_consumer_arm_refusal(venv, {"checkout": root}, {}, rows))
+        assert armed == [venvs[0], venvs[2]], armed
+        assert len(rows) == 1 and rows[0]["surface"] == str(venvs[1]), rows
+        assert f"spendguard -> {target.resolve()}" in rows[0]["straggler_reason"], rows
+    print("PASS consumer provenance refusal contained")
+
 if __name__ == '__main__':
+    verify_distribution_consumer_refusal_containment()
     verify_distribution_apply_spares_development_checkout()

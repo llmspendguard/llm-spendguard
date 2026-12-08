@@ -849,6 +849,10 @@ def inspect_distribution_install(python, policy):
     return install
 
 
+class ConsumerArmProvenanceRefusal(ValueError):
+    """A consumer cannot be armed because its source is unproven."""
+
+
 def distribution_consumer_arm_allowed(venv, target, policy):
     """Recheck source provenance at the point where consumer audit may arm a venv."""
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -856,8 +860,21 @@ def distribution_consumer_arm_allowed(venv, target, policy):
     install = inspect_distribution_install(identity["python"], policy)
     status, error = distribution_dev_venv_status(install, target, venv)
     if error:
-        raise ValueError(f"consumer arm source unproven: {error}")
+        if error == "editable_source_unknown":
+            links = sorted(path for path in Path(venv).glob("**/site-packages/spendguard") if path.is_symlink())
+            if links:
+                error += "; " + "; ".join(f"spendguard -> {os.path.realpath(path)}" for path in links)
+        raise ConsumerArmProvenanceRefusal(f"consumer arm source unproven: {error}")
     return status != "development_checkout"
+
+
+def distribution_contain_consumer_arm_refusal(venv, target, policy, rows):
+    """Record an individual provenance refusal and continue auditing other venvs."""
+    try:
+        return distribution_consumer_arm_allowed(venv, target, policy)
+    except ConsumerArmProvenanceRefusal as exc:
+        rows.append(distribution_surface_row(venv, "gate", reason=str(exc)))
+        return False
 
 
 def distribution_surface_row(surface, kind, on_version=False, healthy=False, fd_ok=None, action="none", reason=None, **evidence):
@@ -1362,10 +1379,10 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             try:
                 consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=True,
                                                           dry_run=False, settings=audit_settings,
-                                                          arm_allowed=lambda venv: distribution_consumer_arm_allowed(
-                                                              venv, target, policy))
+                                                          arm_allowed=lambda venv: distribution_contain_consumer_arm_refusal(
+                                                              venv, target, policy, rows))
             except Exception as exc:
-                rows.append(distribution_surface_row("consumer-arming", "gate", reason=str(exc)))
+                rows.append(distribution_surface_row("consumer-arming", "gate", reason=f"{type(exc).__name__}: {exc}"))
         for surface, proof in (("api-inventory", attest_distribution_api_consumers),
                                ("mcp-daemon", attest_distribution_daemons)):
             try:
