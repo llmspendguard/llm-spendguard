@@ -8,7 +8,7 @@ from . import budget_reattribution as _budget_reattribution
 def repair_untyped_cost_kinds(model=None, apply=False, actor="reprice"):
     """Plan or audit-repair untyped rows with an unambiguous populated money axis."""
     led = _admission_accessors.resolve__ledger()
-    rows = led.query(where={"model": model} if model else None)
+    rows = led.untyped_money_axis_candidates(model=model or None)
     plan = []
     for row in rows:
         if row.get("cost_type") is not None:
