@@ -654,6 +654,11 @@ def unpriced_since(day):
 
 from .budget_unpriced import record_unpriced, reprice_unpriced  # noqa: F401  (compat re-exports: sink wiring + budget.reprice_unpriced callers resolve the moved names)
 
+def run_admission_cost_kind_repair(*args, **kwargs):
+    """Dispatch cost-kind repair through the admission budget seam."""
+    from .budget_cost_kind_repair import repair_untyped_cost_kinds
+    return repair_untyped_cost_kinds(*args, **kwargs)
+
 
 @_consumer_aggregate_snapshot
 def quarantined_since(day):

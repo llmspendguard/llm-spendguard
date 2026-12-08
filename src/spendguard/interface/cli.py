@@ -1053,8 +1053,7 @@ def cli_core_reprice(rest, cmd, argv):
             _src.close()
             print(f"snapshot: {_bak}")
         from decimal import Decimal as _Decimal
-        from spendguard.manage.admission.budget_cost_kind_repair import repair_untyped_cost_kinds
-        repairs = repair_untyped_cost_kinds(model=_model, apply=_apply)
+        repairs = _bud.run_admission_cost_kind_repair(model=_model, apply=_apply)
         repairable = [row for row in repairs if row["method"] == "update"]
         for kind in ("realtime", "batch"):
             matching = [row for row in repairable if row["kind"] == kind]

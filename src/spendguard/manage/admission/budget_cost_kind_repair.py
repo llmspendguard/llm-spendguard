@@ -1,14 +1,12 @@
 """Repair legacy ledger rows whose cost kind is evident from their money columns."""
 
 from . import admission_accessors as _admission_accessors
+from . import budget_reattribution as _budget_reattribution
 
 
+@_budget_reattribution.serialize_ledger_function
 def repair_untyped_cost_kinds(model=None, apply=False, actor="reprice"):
     """Plan or audit-repair untyped rows with an unambiguous populated money axis."""
-    from ...ledger import _KIND_TO_USD
-    from ...ledger_writer import current_ledger_writer_connection, run_ledger_write
-    if current_ledger_writer_connection() is None:
-        return run_ledger_write(lambda: repair_untyped_cost_kinds(model, apply, actor))
     led = _admission_accessors.resolve__ledger()
     rows = led.query(where={"model": model} if model else None)
     plan = []
@@ -17,7 +15,7 @@ def repair_untyped_cost_kinds(model=None, apply=False, actor="reprice"):
             continue
         eid = row["id"]
         realtime, batch = row.get("realtime_usd"), row.get("batch_usd")
-        if any(row.get(col) is not None for col in _KIND_TO_USD.values()
+        if any(row.get(col) is not None for col in _budget_reattribution.USD_COLS
                if col not in ("realtime_usd", "batch_usd")):
             continue
         if realtime is not None and batch is None and not row.get("batch_id"):
