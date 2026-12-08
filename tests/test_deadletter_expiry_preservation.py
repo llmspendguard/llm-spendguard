@@ -20,7 +20,6 @@ DEADLETTER_EXPIRY_BUDGET_S = 0.05
 DEADLETTER_EXPIRY_WATCHDOG_MULTIPLIER = 300
 DEADLETTER_EXPIRY_WATCHDOG_S = DEADLETTER_EXPIRY_BUDGET_S * DEADLETTER_EXPIRY_WATCHDOG_MULTIPLIER
 DEADLETTER_EXPIRY_TAIL_SETUP_BUDGET_S = DEADLETTER_EXPIRY_BUDGET_S * DEADLETTER_EXPIRY_WATCHDOG_MULTIPLIER
-DEADLETTER_EXPIRY_WRITE_BUDGET_S = DEADLETTER_EXPIRY_BUDGET_S * 10
 DEADLETTER_EXPIRY_TAIL_COUNT = 4
 DEADLETTER_EXPIRY_EVENT_COST = "0.001"
 
@@ -31,19 +30,24 @@ def test_spool_lock_expiry_releases_writer_for_unrelated_spend(tmp_path):
     evidence = json.dumps({"event": {}}) + "\n"
     retry_path.write_text(evidence)
     entered = threading.Event()
+    expired_on_spool_lock = threading.Event()
     failures = []
     original_lock = ledger_deadletter.locked_spend_deadletter_path
 
     def observe_expiry_spool_lock(path):
+        # The expiry budget starts at the contended spool lock, not at writer admission.
+        scope = ledger_read.current_ledger_request_scope()
+        scope.deadline_at = min(scope.deadline_at, time.monotonic() + DEADLETTER_EXPIRY_BUDGET_S)
         entered.set()
         return original_lock(path)
 
     def dispatch_expiring_spool_drain():
         try:
-            with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_BUDGET_S):
+            with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_WATCHDOG_S):
                 ledger_deadletter.drain_spend_deadletter_events([retry_path])
         except ledger_read.LedgerQueryDeadline:
-            pass
+            if entered.is_set():
+                expired_on_spool_lock.set()
         except BaseException as exc:
             failures.append(exc)
 
@@ -56,7 +60,9 @@ def test_spool_lock_expiry_releases_writer_for_unrelated_spend(tmp_path):
                 assert entered.wait(DEADLETTER_EXPIRY_WATCHDOG_S)
                 worker.join(DEADLETTER_EXPIRY_WATCHDOG_S)
                 assert not worker.is_alive()
-                with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_WRITE_BUDGET_S):
+                assert expired_on_spool_lock.is_set(), failures
+                # The blocker holds the spool lock throughout, so an unreleased writer waits unboundedly.
+                with ledger_read.ledger_request_scope(deadline_s=DEADLETTER_EXPIRY_WATCHDOG_S):
                     current.record_event({"dedup_key": __name__, "realtime_usd": DEADLETTER_EXPIRY_EVENT_COST})
                 assert retry_path.read_text() == evidence
         finally:
