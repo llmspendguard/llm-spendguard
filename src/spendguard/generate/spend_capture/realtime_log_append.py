@@ -5,8 +5,6 @@ import json
 import os
 import sys
 
-from ...manage.admission import admission_accessors as _admission_accessors
-
 REALTIME_TORN_LINE_SUFFIX = " [unterminated realtime record]\n"
 
 
@@ -32,16 +30,16 @@ def append_realtime_records(log_path, pending, report_gap):
         report_gap(pending, error)
 
 
-def record_realtime_log_gap(pending, error):
+def record_realtime_log_gap(pending, error, admission_accessors):
     """Keep uncertain log writes as diagnostics, never replay them as ledger charges."""
     marker = {"capture_gap": True, "realtime_log_gap": True, "error": repr(error),
               "records": [{"day": day, "provider": provider, "model": model, "values": values}
                           for (day, provider, model), values in pending.items()]}
     retry_path = None
     try:
-        for candidate in _admission_accessors.resolve_spend_event_retry_paths():
+        for candidate in admission_accessors.resolve_spend_event_retry_paths():
             try:
-                _admission_accessors.resolve_append_admission_deadletter(candidate, marker)
+                admission_accessors.resolve_append_admission_deadletter(candidate, marker)
                 retry_path = candidate
                 break
             except Exception:

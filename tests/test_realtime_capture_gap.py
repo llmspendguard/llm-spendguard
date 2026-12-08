@@ -59,6 +59,27 @@ def exercise_realtime_capture_failures():
         assert ledger_deadletter is not None
 
 
+def exercise_realtime_append_import_cache():
+    original_import = builtins.__import__
+    imported = []
+
+    def count_realtime_append_import(name, *args, **kwargs):
+        if name == "realtime_log_append":
+            imported.append(name)
+        return original_import(name, *args, **kwargs)
+
+    with patch.object(recorder, "_realtime_append_function", None), \
+         patch.object(recorder, "_rt_agg", {("day", "provider", "model"): [1, 0, 0, 0, 0]}), \
+         patch.object(realtime_log_append, "append_realtime_records") as append, \
+         patch("builtins.__import__", side_effect=count_realtime_append_import):
+        recorder._rt_flush()
+        recorder._rt_agg[("day", "provider", "model")] = [1, 0, 0, 0, 0]
+        recorder._rt_flush()
+        assert len(imported) == 1
+        assert append.call_count == 2
+
+
 if __name__ == "__main__":
+    exercise_realtime_append_import_cache()
     exercise_realtime_capture_failures()
     print("Realtime capture failures and torn lines: PASS")

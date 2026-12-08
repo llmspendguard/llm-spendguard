@@ -12,13 +12,13 @@ from ... import pricing
 from ...config import RT_LOG
 from ...manage.admission import admission_accessors as _admission_accessors
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-from .realtime_log_append import append_realtime_records, record_realtime_log_gap as _record_realtime_log_gap
 
 MEASUREMENT_EFFORT_DEFAULT = "provider-default"
 _rt_lock = threading.Lock()
 _rt_spent = 0.0
 _rt_agg = {}
 _rt_since_flush = 0
+_realtime_append_function = None
 
 _gate_warn_once = _admission_accessors.resolve__gate_warn_once
 _warn_implausible = _admission_accessors.resolve__warn_implausible
@@ -57,14 +57,22 @@ def realtime_spend_total():
     with _rt_lock:
         return _rt_spent
 
+def _record_realtime_log_gap(pending, error):
+    from .realtime_log_append import record_realtime_log_gap
+    record_realtime_log_gap(pending, error, _admission_accessors)
+
+
 def _rt_flush():
-    global _rt_agg, _rt_since_flush
+    global _rt_agg, _rt_since_flush, _realtime_append_function
     with _rt_lock:
         if not _rt_agg:
             return
         pending, _rt_agg = _rt_agg, {}
         _rt_since_flush = 0
-        append_realtime_records(RT_LOG, pending, _record_realtime_log_gap)
+        if _realtime_append_function is None:
+            from .realtime_log_append import append_realtime_records
+            _realtime_append_function = append_realtime_records
+        _realtime_append_function(RT_LOG, pending, _record_realtime_log_gap)
 
 
 def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None):

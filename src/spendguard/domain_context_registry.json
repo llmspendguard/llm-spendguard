@@ -194,6 +194,7 @@
         "store.money_ledger.ledger_daily_rollup",
         "store.money_ledger.ledger_wal_maintenance",
         "store.money_ledger.ledger_deadletter",
+        "store.money_ledger.ledger_deadletter_outcomes",
         "store.money_ledger.migrate_charges"
       ],
       "published_names": [
@@ -341,6 +342,7 @@
         "generate.spend_capture.codex",
         "generate.spend_capture.chat",
         "generate.spend_capture.realtime_spend_recorder",
+        "generate.spend_capture.realtime_log_append",
         "generate.spend_capture.spend_capture_accessors",
         "generate.spend_capture.spend_capture_resolver_bootstrap",
         "generate.spend_capture.compaction",
@@ -659,6 +661,7 @@
         "analyze.reconciliation.reconcile_gap_ownership",
         "analyze.reconciliation.reconcile_maintenance_owner",
         "analyze.reconciliation.realtime_oracle",
+        "analyze.reconciliation.realtime_log_floor",
         "analyze.reconciliation.trust",
         "analyze.reconciliation.cost_integrity",
         "analyze.reconciliation.anomaly",
