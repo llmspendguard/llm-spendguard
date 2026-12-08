@@ -29,6 +29,7 @@ install_domain_context_surface(globals(), {
     "codex_session_reap_settings": "spendguard.store.configuration.config:codex_session_reap_settings",
     "configured_agent_near_cap_threshold": "spendguard.store.configuration.config_schema:configured_agent_near_cap_threshold",
     "consumer_audit_settings": "spendguard.store.configuration.config:consumer_audit_settings",
+    "consumer_declaration_for": "spendguard.store.configuration.config:consumer_declaration_for",
     "content_hash": "spendguard.store.configuration.config:content_hash",
     "daily_cap": "spendguard.store.configuration.config:daily_cap",
     "db_path": "spendguard.store.configuration.config:db_path",

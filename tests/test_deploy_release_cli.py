@@ -84,6 +84,7 @@ DIRTY_TREE_MESSAGE = (
 PROMOTED_COMMIT_MESSAGE = (
     "deploy: 🟢 promoted abc1234 (v0.10.0-1-gabc1234) → green pointer  [skipped (--no-gate)]"
 )
+EXPECTED_PROMOTED_GAPS_EXIT = 3
 CONSUMER_GAP_MESSAGE = "deploy: promoted; armed 0; 1 consumers STILL not on latest/gated"
 deploy_dispatch_transcript = []
 
@@ -153,11 +154,18 @@ _mcp_fixture.update(package_owned=True)
 distribution_fixture_exit_code = 1
 rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart", "--no-refresh"])
 record_script_check(fails, "deploy propagates a named distribution straggler",
-                    rc == distribution_fixture_exit_code and "fixture-daemon" in out)
+                    rc == EXPECTED_PROMOTED_GAPS_EXIT and "fixture-daemon" in out)
 distribution_fixture_exit_code = 0
 rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart", "--no-refresh", "--dry-run"])
 record_script_check(fails, "deploy passes dry-run through to final distribution proof",
                     rc == 0 and distribution_invocations[-1] == {"dry_run": True})
+
+print("\n-- failed gate does not promote --")
+_before_gate = promotion_recorder.count
+with patch.object(deploy_cli_module, "_deploy_run_hermetic_gate", return_value=1):
+    rc, out = _run(["deploy", "--skip-consumer-verify"])
+record_script_check(fails, "failed gate exits 1 without promotion",
+                    rc == 1 and promotion_recorder.count == _before_gate and "NOT promoting" in out)
 
 print("\n-- deploy consumer verification fails closed after promotion --")
 from spendguard import consumer_audit as _consumer_audit  # noqa: E402
@@ -171,7 +179,7 @@ _consumer_audit.audit_consumer_workspaces = lambda deployed_sha, auto_arm, dry_r
 _consumer_audit.render_consumer_audit_table = lambda _result: "fixture consumer audit"
 rc, out = _run(["deploy", "--no-gate", "--no-restart", "--no-refresh"])
 record_script_check(fails, "deploy promotes but exits non-zero when consumer verification retains a gap",
-   rc == 1 and PROMOTED_COMMIT_MESSAGE in out.splitlines() and CONSUMER_GAP_MESSAGE in out.splitlines())
+   rc == EXPECTED_PROMOTED_GAPS_EXIT and PROMOTED_COMMIT_MESSAGE in out.splitlines() and CONSUMER_GAP_MESSAGE in out.splitlines())
 _consumer_audit.audit_consumer_workspaces = lambda deployed_sha, auto_arm, dry_run: {
     "deployed_sha": deployed_sha, "armed": 1, "remaining_gaps": 0, "exit_code": 0,
     "dry_run": dry_run, "consumers": [],
@@ -229,7 +237,7 @@ _setup.install_hook = _register_discovered_escape
 fleet.verify_and_refresh_registered_interpreters = _fail_stale_discovered_escape
 refused_rc, refused_out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart"])
 record_script_check(fails, "deploy refuses foreign-home automatic host gate installation",
-                    refused_rc == 1 and "non-canonical spendguard home" in refused_out
+                    refused_rc == EXPECTED_PROMOTED_GAPS_EXIT and "non-canonical spendguard home" in refused_out
                     and str(_escaped_python.resolve()) not in {row["python_executable"] for row in fleet.registered_interpreters()})
 with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"):
     rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart"])
@@ -238,7 +246,7 @@ record_script_check(fails, "deploy registers a structurally discovered host esca
    str(_escaped_python.resolve()) in registered_after_deploy
    and "deploy: registry — discovered=1 reconciled=1 remaining=0" in out)
 record_script_check(fails, "a newly registered stale escape fails deploy closed at the registered-interpreter bar",
-   rc == 1 and f"registered deployment FAILED {_escaped_python.resolve()}" in out)
+   rc == EXPECTED_PROMOTED_GAPS_EXIT and f"registered deployment FAILED {_escaped_python.resolve()}" in out)
 # Mutation bite: removing the reconcile/install wire-in leaves the escape absent from the registry; this verifier then
 # sees only the pre-registered fresh interpreter, returns complete, and both assertions above fail (deploy exits 0).
 fleet.discover_host_spendguard_installations = _original_host_discovery

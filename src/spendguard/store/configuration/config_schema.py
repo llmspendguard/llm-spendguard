@@ -112,6 +112,11 @@ SETTINGS = [
               "reports each as EXEMPT (distinct from SUCCESS, never auto-armed, not a gap). Matched by path "
               "containment (repo OR venv within an exempt path), never by name/keyword. JSON list of absolute path "
               "strings."),
+    dict(section="consumers", key="audit_declarations", store="config.json:consumer_audit_declarations",
+         env=None, default=[], kind="json", secret=False,
+         desc="Operator declarations as a JSON list of objects with absolute path, status (exempt or governed), "
+              "and nonempty reason. An exact venv declaration takes precedence over a repository declaration "
+              "and either takes precedence over automated classification."),
 
     *[dict(section="lane_recovery", key=key, store="config.json:lane_recovery." + key,
            env="SPENDGUARD_LANE_" + key.upper(), default=default, kind=kind, secret=False, desc=desc)

@@ -274,3 +274,33 @@ def matching_intent_family_caps(intent):
     return result
 
 
+def validate_consumer_declarations(declarations):
+    """Validate and index reasoned declarations by their resolved absolute path."""
+    from pathlib import Path
+    if not isinstance(declarations, list):
+        raise ValueError("consumer_audit_declarations must be a list")
+    indexed = {}
+    for declaration in declarations:
+        if not isinstance(declaration, dict):
+            raise ValueError("consumer declaration must be an object")
+        path, status, reason = (declaration.get(key) for key in ("path", "status", "reason"))
+        if (not isinstance(path, str) or not Path(path).is_absolute()
+                or status not in ("exempt", "governed") or not isinstance(reason, str) or not reason.strip()):
+            raise ValueError("consumer declaration requires an absolute path, exempt/governed status and reason")
+        resolved = Path(path).resolve()
+        if resolved in indexed:
+            raise ValueError(f"duplicate consumer declaration: {resolved}")
+        indexed[resolved] = {"path": str(resolved), "status": status, "reason": reason}
+    return indexed
+
+
+def consumer_declaration_for(venv, repository=None):
+    """Resolve a reasoned operator declaration, preferring the exact venv over its repository."""
+    from pathlib import Path
+    indexed = validate_consumer_declarations(_cfg().get("consumer_audit_declarations", []))
+    for candidate in (venv, repository):
+        if candidate is not None and Path(candidate).resolve() in indexed:
+            return indexed[Path(candidate).resolve()]
+    return None
+
+

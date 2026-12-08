@@ -570,7 +570,7 @@ Takes no parameters.
 
 ### C036: Promote a gated release and converge running consumers
 
-Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify.
+Reviewed CLI schema projections bind the existing operator handler; lifecycle operation remains deliberately absent from API/MCP. cli_projection_id identifies the original declaration; defaults with default_source are evaluated only at their existing callsite. Audited CLI invocation: spendguard deploy --allow-dirty --dry-run --no-auto-arm --no-gate --no-refresh --no-restart --skip-consumer-verify. Exit codes: 0 when promotion and checks succeed; 1 for gate or promotion failure; 2 when deploy cannot start; 3 when the pointer was promoted but convergence gaps remain.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -1264,13 +1264,13 @@ Takes no parameters.
 
 ### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
-Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list].
+Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts.
 
 Takes no parameters.
 
 ### C148: Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
 
-Extract set branch: SETTINGS lookup/suggestions, _coerce by kind, _write_store, _resolve_setting after write, secret masking. Existing CLI raw joins trailing tokens with spaces. Audited CLI invocation: spendguard config set <dotted.key> <value>; governing flags: see command inventory `config`.
+Extract set branch: SETTINGS lookup/suggestions, _coerce by kind, _write_store, _resolve_setting after write, secret masking. Existing CLI raw joins trailing tokens with spaces. Audited CLI invocation: spendguard config set <dotted.key> <value>; governing flags: see command inventory `config`. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |

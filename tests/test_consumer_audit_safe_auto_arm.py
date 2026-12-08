@@ -57,6 +57,7 @@ def make_fake_venv(root, package_present=True):
 
 
 with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+        patch("spendguard.generate.execution.adapters.call", return_value={"text": '{"uses_llm":"unsure","evidence":[],"confidence":0}'}), \
         tempfile.TemporaryDirectory(prefix="consumer-audit-proof-") as temporary:
     fixture_root = Path(temporary)
     config.HOME = fixture_root / "spendguard-state"

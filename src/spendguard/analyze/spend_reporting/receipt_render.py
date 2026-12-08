@@ -25,7 +25,7 @@ from .receipt_tally import (
     _windows as _windows,
     tally as tally,
 )
-from ... import config, reliability
+from ... import config
 
 
 _PREFIX = "spendguard ▸ "
@@ -50,10 +50,8 @@ def _gate_blocks_line():
                     continue
                 if (o.get("ts") or 0) >= mstart and o.get("decision") in c:
                     c[o["decision"]] += 1
-        if not any(c.values()):
-            return None
-        return ("test-first gate (mo): %d blocked · %d would-block · %d overridden"
-                % (c["blocked"], c["would-block"], c["override"]))
+        return (("test-first gate (mo): %d blocked · %d would-block · %d overridden"
+                 % (c["blocked"], c["would-block"], c["override"])) if any(c.values()) else None)
     except Exception:
         return None
 
@@ -116,6 +114,7 @@ def _tally_lines(t: dict) -> list:
     ha = _lane_health_alert()                          # a lane/API down (from the last check) surfaces in EVERY receipt
     if ha:
         lines.append(ha)
+    from ... import reliability
     lines.append(":: " + reliability.launchd_receipt_health())
     return lines
 
@@ -199,6 +198,7 @@ def render_line(t: Optional[dict] = None) -> str:
         s += f"  · lanes: {seg} ($0)"
     if t.get("gaps"):
         s += "  · " + " | ".join(t["gaps"])
+    from ... import reliability
     s += "  · " + reliability.launchd_receipt_health()
     return s
 
