@@ -19,7 +19,7 @@ RECONCILE_ESTIMATE_BATCH_KIND = "batch"
 RECONCILE_ESTIMATE_STREAM_SQL = """SELECT id,project_primary,provider,model,day,batch_usd,cost_basis
 FROM spend_events WHERE day>=? AND reconciled=0
 AND COALESCE(status,'') NOT IN ('void','reversed') AND COALESCE(conv_id,'')!=?
-AND (batch_usd IS NOT NULL OR cost_type IS NULL OR cost_type=?)"""
+AND (batch_usd IS NOT NULL OR cost_type=? OR (cost_type IS NULL AND NOT (realtime_usd IS NOT NULL AND batch_usd IS NULL AND batch_id IS NULL)))"""
 RECONCILE_STAGE_LOGGER = logging.getLogger(__name__)
 # Bound materialized rows and deadline-check cadence, never the complete scan.
 RECONCILE_BULK_FETCH_CHUNK_ROWS = 1024

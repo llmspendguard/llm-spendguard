@@ -72,7 +72,7 @@ def reprice_unpriced(model=None, apply=False, actor="reprice"):
         pr = pricing.price(mdl, provider=prov) or {}
         ent["cost"] = round(cost, 6)
         ent["_changes"] = {col: dec(cost), "cost_basis": BASIS_ESTIMATE,
-                           "rate_in": pr.get("in_"), "rate_out": pr.get("out")}
+                           "rate_in": pr.get("in_"), "rate_out": pr.get("out"), "cost_type": kind}
         ent["method"] = "adjust" if led._is_period_locked(row.get("period")) else "update"
         plan.append(ent)
     if apply:
@@ -84,3 +84,4 @@ def reprice_unpriced(model=None, apply=False, actor="reprice"):
     for p in plan:
         p.pop("_changes", None)                           # internal build detail — not part of the returned plan
     return plan
+

@@ -499,6 +499,7 @@ def charge_to_event(provider, model, kind, cost, conv_id="", basis="", intent=""
         "cost_basis": cost_basis, "billed": 0 if rec_kind == "est_chat" else 1,
     }
     if is_unpriced:
+        ev["cost_type"] = rec_kind
         ev["usd"] = None                                   # price unknown → no money column; a $0 forensic marker
     else:
         ev["kind"] = rec_kind
