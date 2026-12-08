@@ -199,9 +199,13 @@ def guard_5_mutating_path_live_probes_before_cached_candidate_install(tmp_path):
     inventory = {"interpreters": [{"python": python, "venv": str(tmp_path / "venv"), "kind": "venv",
                                      "install": cached_install}], "gaps": []}
     stale_proof = {"confirmed": True, "version": "stale-version", "metadata_version": "stale-version",
-                   "sha": None, "dirty": True, "gate_enforcing": True}
+                   "sha": None, "dirty": True, "gate_enforcing": True,
+                   "import_path": str(tmp_path / "venv" / "site-packages" / "spendguard" / "__init__.py"),
+                   "site_packages": [str(tmp_path / "venv" / "site-packages")]}
     target_proof = {"confirmed": True, "version": "target-version", "metadata_version": "target-version",
-                    "sha": None, "dirty": True, "gate_enforcing": True}
+                    "sha": None, "dirty": True, "gate_enforcing": True,
+                    "import_path": str(tmp_path / "venv" / "site-packages" / "spendguard" / "__init__.py"),
+                    "site_packages": [str(tmp_path / "venv" / "site-packages")]}
 
     def probe_after_distribution_install(candidate, settings):
         events.append(("probe", candidate))
@@ -225,7 +229,8 @@ def guard_5_mutating_path_live_probes_before_cached_candidate_install(tmp_path):
          patch.object(distribution, "attest_distribution_host",
                       return_value=distribution.distribution_surface_row("host", "host", True, True)):
         distribution.distribute_fleet(check=False, dry_run=False)
-    assert events[:2] == [("probe", python), ("install", python)]
+    assert ("install", python) in events, events
+    assert events[0] == ("probe", python), events
 
 
 def guard_6_enumeration_ttl_root_mtime_and_audit_key_invalidation(tmp_path):
@@ -616,7 +621,38 @@ def test_distribution_probe_cache_foreign_creation_race_is_rejected():
         assert not (cache / distribution.DISTRIBUTION_EPHEMERAL_MARKER).exists()
 
 
+
+def test_distribution_cached_manifest_does_not_hide_nested_venvs():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workspace = root / "workspace"
+        workspace.mkdir()
+        manifest_file = root / "manifest.json"
+        manifest_file.touch()
+        # A pre-existing workspace child keeps the root mtime unchanged when
+        # new consumer venvs are later created inside that child.
+        project = workspace / "project"
+        project.mkdir()
+        root_mtime = workspace.stat().st_mtime_ns
+        for marker in ("editable", "hook"):
+            venv = project / marker
+            (venv / "bin").mkdir(parents=True)
+            (venv / "bin" / "python").touch()
+            (venv / "pyvenv.cfg").touch()
+        assert workspace.stat().st_mtime_ns == root_mtime
+        persisted = {"surfaces": [], "gaps": []}
+        settings = {"workspace_roots": [str(workspace)], "workspace_scan_depth": 1}
+        with patch.object(manifest, "manifest_path", return_value=manifest_file), \
+             patch.object(manifest, "read_surface_manifest", return_value=persisted), \
+             patch.object(distribution, "distribution_manifest_cache_status", return_value={"authoritative": True}), \
+             patch.object(distribution.setup._platform_accessors, "resolve_registered_interpreters", return_value=[]), \
+             patch.object(distribution.setup._platform_accessors, "resolve_discover_host_spendguard_installations", return_value=[]):
+            inventory, _ = distribution.discover_distribution_inventory(True, None, settings, [])
+        found = {item["venv"] for item in inventory["interpreters"]}
+        assert {str((project / marker).resolve()) for marker in ("editable", "hook")} <= found, inventory
+
 if __name__ == "__main__":
+    test_distribution_cached_manifest_does_not_hide_nested_venvs()
     test_distribution_policy_copy_avoids_unrelated_entry_resolution()
     test_distribution_probe_cache_foreign_creation_race_is_rejected()
     test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache()

@@ -27,7 +27,9 @@ def exercise_distribution_fixture():
         target = {"sha": FIXTURE_CURRENT_SHA, "version": FIXTURE_CURRENT_VERSION,
                   "checkout": str(checkout)}
         state = {"version": FIXTURE_PREVIOUS_VERSION, "metadata_version": FIXTURE_PREVIOUS_VERSION,
-                 "sha": None, "gate_enforcing": True, "confirmed": True, "dirty": True}
+                 "sha": None, "gate_enforcing": True, "confirmed": True, "dirty": True,
+                 "import_path": str(root / "consumer" / "site-packages" / "spendguard" / "__init__.py"),
+                 "site_packages": [str(root / "consumer" / "site-packages")]}
         events = []
         inventory = {"interpreters": [{"python": interpreter, "venv": str(root / "consumer"), "kind": "venv"}],
                      "gaps": []}
@@ -174,7 +176,9 @@ def exercise_distribution_wheel_live_probe_gate():
 
         target_probe = {"confirmed": True, "version": FIXTURE_CURRENT_VERSION,
                         "metadata_version": FIXTURE_CURRENT_VERSION, "sha": None,
-                        "gate_enforcing": True, "dirty": True}
+                        "gate_enforcing": True, "dirty": True,
+                        "import_path": str(root / "consumer" / "site-packages" / "spendguard" / "__init__.py"),
+                        "site_packages": [str(root / "consumer" / "site-packages")]}
         stale_probe = {**target_probe, "version": FIXTURE_PREVIOUS_VERSION,
                        "metadata_version": FIXTURE_PREVIOUS_VERSION}
         run_case(target_probe, distribution.DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION, False)
@@ -183,3 +187,64 @@ def exercise_distribution_wheel_live_probe_gate():
 
 
 exercise_distribution_wheel_live_probe_gate()
+
+
+def exercise_distribution_foreign_import_safety():
+    """Real interpreter startup exposes symlink, editable and hook shadowing."""
+    import venv
+    from unittest.mock import Mock
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        checkout = root / "canonical"
+        foreign = root / "foreign" / "src"
+        package = foreign / "spendguard"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(
+            "__version__ = 'fixture'\ndef install(): pass\ndef require(): pass\n")
+        (package / "release.py").write_text("def served_sha(): return {}\n")
+        target = {"checkout": str(checkout), "version": FIXTURE_CURRENT_VERSION}
+        policy = distribution.distribution_policy()
+        for layout in ("symlink", "editable", "hook", "wheel"):
+            environment = root / layout
+            venv.EnvBuilder(with_pip=False).create(environment)
+            python = environment / "bin" / "python"
+            site = environment / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+            if layout == "symlink":
+                (site / "spendguard").symlink_to(package, target_is_directory=True)
+            elif layout == "editable":
+                (site / "__editable__.llm_spendguard-fixture.pth").write_text(str(foreign) + "\n")
+            else:
+                import shutil
+                shutil.copytree(package, site / "spendguard")
+                if layout == "hook":
+                    (site / distribution.setup._PTH_NAME).write_text(
+                        distribution.setup._gate_hook_for_checkout_src(str(foreign)))
+            before = {str(path.relative_to(environment)): path.read_bytes()
+                      for path in environment.rglob("*") if path.is_file() and not path.is_symlink()}
+            probe = distribution.probe_distribution_interpreter(python, policy)
+            reason = distribution.distribution_foreign_source_reason(python, probe, target, environment)
+            if layout == "wheel":
+                assert reason is None, (probe, reason)
+            else:
+                assert "foreign_source:" in reason and str(package.resolve()) in reason, (probe, reason)
+                if layout == "hook":
+                    assert "foreign_hook_source:" in reason and str(foreign.resolve()) in reason
+                refresh = Mock()
+                with patch.object(distribution.setup, "refresh_consumer_wheel_package", refresh):
+                    try:
+                        distribution.install_distribution_wheel_after_live_probe(
+                            python, {"venv": str(environment)}, {}, policy, target)
+                    except ValueError as exc:
+                        assert "foreign_source:" in str(exc)
+                    else:
+                        raise AssertionError("foreign source repair was not blocked")
+                refresh.assert_not_called()
+            after = {str(path.relative_to(environment)): path.read_bytes()
+                     for path in environment.rglob("*") if path.is_file() and not path.is_symlink()}
+            # Startup can write bytecode; compare the managed source and registration artifacts.
+            assert all(after[path] == data for path, data in before.items()), layout
+    print("OK foreign interpreter sources and hook paths detected; repair blocked")
+
+
+exercise_distribution_foreign_import_safety()

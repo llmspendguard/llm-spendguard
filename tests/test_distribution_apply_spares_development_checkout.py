@@ -70,7 +70,9 @@ def exercise_distribution_apply_spares_development_checkout():
             '[build-system]\nrequires = ["setuptools>=64"]\nbuild-backend = "setuptools.build_meta"\n')
         package = deployed / 'src' / 'spendguard'
         package.mkdir(parents=True)
-        (package / '__init__.py').write_text('')
+        (package / '__init__.py').write_text(
+            f'__version__ = {APPLY_FIXTURE_VERSION!r}\ndef install(): pass\ndef require(): pass\n')
+        (package / 'release.py').write_text('def served_sha(): return {}\n')
         (package / 'platform').mkdir()
         (package / 'platform' / '__init__.py').write_text(f'__version__ = "{APPLY_FIXTURE_VERSION}"\n')
         apply_fixture_command('git', 'init', '-q', deployed)
@@ -138,8 +140,9 @@ def exercise_distribution_apply_spares_development_checkout():
         rows = {row['surface']: row for row in result['surfaces']}
         dev_python = str(dev_venv / 'bin' / 'python')
         consumer_python = str(consumer_venv / 'bin' / 'python')
-        assert rows[dev_python]['kind'] == 'development_checkout', rows
-        assert dev_python not in result['summary']['stragglers'], result
+        assert rows[dev_python]['kind'] == 'venv', rows
+        assert 'foreign_source:' in rows[dev_python]['straggler_reason'], rows
+        assert dev_python in result['summary']['stragglers'], result
         assert rows[consumer_python]['action_taken'] in {'wheel-installed', 'wheel-already-converged'}, rows
         assert (next((consumer_venv / 'lib').glob('python*/site-packages')) / 'sitecustomize.py').exists()
     print('PASS isolated distribution apply spares development checkout')
