@@ -21,6 +21,7 @@ DISTRIBUTION_SNAPSHOT_REGULAR_CONTROL_NAME = "regular-control.json"
 DISTRIBUTION_SNAPSHOT_REGULAR_CONTROL_CONTENT = "unchanged regular evidence"
 DISTRIBUTION_SNAPSHOT_STALE_OWNER_PID_OFFSET = 1
 DISTRIBUTION_SNAPSHOT_STALE_OWNER_CREATE_TIME = "0.0"
+DISTRIBUTION_SNAPSHOT_FLEET_ENTRY_COUNT = 256
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(
@@ -569,6 +570,29 @@ def test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache():
         assert foreign.read_bytes() == b"foreign cache evidence"
 
 
+def test_distribution_policy_copy_avoids_unrelated_entry_resolution():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        home = seed_distribution_snapshot_guard_home(root)
+        for index in range(DISTRIBUTION_SNAPSHOT_FLEET_ENTRY_COUNT):
+            (home / f"unrelated-{index}").touch()
+        legacy = root / "legacy"
+        optimized = root / "optimized"
+        optimized.mkdir()
+        with patch.object(distribution.config, "HOME", home), \
+             patch.object(distribution, "distribution_configured_ledger_paths",
+                          wraps=distribution.distribution_configured_ledger_paths) as resolved:
+            shutil.copytree(home, legacy, ignore=distribution.distribution_snapshot_ignored_entries)
+            assert resolved.call_count >= DISTRIBUTION_SNAPSHOT_FLEET_ENTRY_COUNT
+            resolved.reset_mock()
+            distribution.copy_distribution_probe_policy(home, optimized)
+            assert resolved.call_count <= len({distribution.config.CONFIG_JSON.name,
+                                               distribution.config.FLAG.name,
+                                               distribution.release.POINTER_NAME})
+        assert {path.name: path.read_bytes() for path in legacy.iterdir()} == {
+            path.name: path.read_bytes() for path in optimized.iterdir()}
+
+
 def test_distribution_probe_cache_foreign_creation_race_is_rejected():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -593,6 +617,7 @@ def test_distribution_probe_cache_foreign_creation_race_is_rejected():
 
 
 if __name__ == "__main__":
+    test_distribution_policy_copy_avoids_unrelated_entry_resolution()
     test_distribution_probe_cache_foreign_creation_race_is_rejected()
     test_distribution_probe_rejects_unowned_base_and_observation_avoids_cache()
     test_distribution_sibling_cache_namespaces_preserve_live_owners()
