@@ -45,6 +45,7 @@ _PTH_SENTINEL = "spendguard-gate-hook/v2"
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}
 _platform_resolver_providers = {"interpreter_retirement_candidate": "spendguard.platform.fleet",
+                                "distribution_config_value": "spendguard.platform.distribution",
                                 "review_distribution_pending_restores": "spendguard.platform.distribution",
                                 "launchd_host_health": "spendguard.platform.fleet",
                                 "launchd_receipt_health": "spendguard.platform.fleet",

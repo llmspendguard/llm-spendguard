@@ -2596,7 +2596,7 @@
     "core_bindings": [],
     "handler_evidence": [],
     "parser_kind": "manual argv",
-    "nested_grammar_summary": "",
+    "nested_grammar_summary": "Review conflicts with: spendguard release conflicts list; spendguard release conflicts resolve CONFLICT_ID --keep-live | --restore-quarantined.",
     "review_status": "whole_handler_body_read; exact argparse topology and reviewed typed manual controls declared; execution preserves legacy raw argv policies",
     "parser_graphs": [],
     "manual_token_ids": [
