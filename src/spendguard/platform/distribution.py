@@ -732,11 +732,13 @@ def distribution_foreign_source_reason(python, probe, target, venv):
     if not probe.get("confirmed") or not probe.get("import_path"):
         return "import_source_unproven: " + str(probe.get("error") or "interpreter did not report its source")
     venv_root = Path(venv).resolve()
-    checkout = Path(target.get("checkout", Path(__file__).resolve().parents[3])).resolve()
+    checkout, checkout_error = distribution_enclosing_working_tree(venv_root)
+    if checkout_error:
+        return checkout_error
     sites = [Path(path).resolve() for path in probe.get("site_packages", ())
              if Path(path).resolve().is_relative_to(venv_root)]
     imported = Path(probe["import_path"]).resolve()
-    allowed = (checkout, *sites)
+    allowed = (*sites, *((checkout,) if checkout else ()))
     foreign = not any(imported.is_relative_to(root) for root in allowed)
     hook_sources = []
     for site in sites:
@@ -854,8 +856,12 @@ def distribution_dev_venv_status(install, target, venv_path):
         return None, working_tree_error
     if enclosing_working_tree is None:
         return False, None
+    venv_tree, venv_error = distribution_enclosing_working_tree(venv_path)
+    if venv_error:
+        return None, venv_error
+    if venv_tree == enclosing_working_tree:
+        return (True if venv_tree == canonical_checkout else "development_checkout"), None
     if enclosing_working_tree == canonical_checkout:
-        venv_tree, venv_error = distribution_enclosing_working_tree(venv_path)
         if venv_error or venv_tree is None:
             return False, venv_error
         if venv_tree == canonical_checkout:
@@ -1335,7 +1341,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         return {"target": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
                 "summary": {"converged": 0, "total": len(pending_restores),
-                            "coverage_denominator": len(pending_restores), "stragglers": [],
+                        "coverage_denominator": len(pending_restores), "development_checkouts": 0, "stragglers": [],
                             "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
                             "declared_non_probeable": 0}, "exit_code": 1}
     rows = pending_restores
@@ -1473,14 +1479,15 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     stragglers = [row["surface"] for row in rows if row["straggler_reason"] and row["surface"] not in unreviewed]
     # A declared transport limitation is known coverage, not a failed or unknown proof.
     declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"] for row in rows)
-    converged = sum(not row["straggler_reason"] and row["kind"] != "declared-non-probeable" for row in rows)
+    development_checkouts = sum(row["kind"] == "development_checkout" and not row["straggler_reason"] for row in rows)
+    converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout") for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "would_retire": retirement_candidates if dry_run else [],
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
             "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                         "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
-                        "declared_non_probeable": declared_non_probeable},
+                        "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts},
             "exit_code": int(bool(stragglers or unreviewed) or not rows)}
 
 
