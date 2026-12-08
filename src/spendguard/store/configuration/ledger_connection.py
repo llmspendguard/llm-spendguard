@@ -1,9 +1,10 @@
 """Ledger connection ownership, isolation, pooling, and lifecycle controls."""
 
 import contextlib
-import gc
+import errno
 import math
 import os
+import resource
 import sqlite3
 import sys
 import threading
@@ -12,8 +13,8 @@ import weakref
 from collections import deque
 from functools import lru_cache, partialmethod
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
 
+from spendguard.store.configuration.ledger_thread_pool_reaper import LedgerThreadPoolReaper
 from spendguard.store.configuration.ledger_transient_connection import (
     count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
     ledger_combined_high_water, update_ledger_combined_count,
@@ -39,90 +40,24 @@ from spendguard.store.money_ledger.ledger_writer_accessors import (
 )
 
 
-ISOLATED_TEST_ENVIRONMENT_KEY = "SPENDGUARD_TEST_ISOLATED"
-ISOLATED_TEST_ENABLED_VALUE = "1"
-SQLITE_CONNECT_AUDIT_EVENT = "sqlite3.connect"
-SQLITE_MEMORY_DATABASE_NAME = ":memory:"
-SQLITE_FILE_URI_SCHEME = "file"
-SQLITE_MEMORY_MODE_QUERY_KEY = "mode"
-SQLITE_MEMORY_MODE_QUERY_VALUE = "memory"
-ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS = ("HOME", "SPENDGUARD_HOME", "TMPDIR")
-COVERAGE_DATA_FILE_ENVIRONMENT_KEY = "COVERAGE_FILE"
-COVERAGE_DEFAULT_DATA_FILE_NAME = ".coverage"
-ISOLATED_SQLITE_IMPORT_HOME_ROOT = (
-    HOME.expanduser().resolve()
-    if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY) == ISOLATED_TEST_ENABLED_VALUE
-    else None
+from spendguard.store.configuration.isolated_sqlite_audit import (
+    ISOLATED_TEST_ENVIRONMENT_KEY as ISOLATED_TEST_ENVIRONMENT_KEY,
+    ISOLATED_TEST_ENABLED_VALUE as ISOLATED_TEST_ENABLED_VALUE,
+    SQLITE_CONNECT_AUDIT_EVENT as SQLITE_CONNECT_AUDIT_EVENT,
+    SQLITE_MEMORY_DATABASE_NAME as SQLITE_MEMORY_DATABASE_NAME,
+    SQLITE_FILE_URI_SCHEME as SQLITE_FILE_URI_SCHEME,
+    SQLITE_MEMORY_MODE_QUERY_KEY as SQLITE_MEMORY_MODE_QUERY_KEY,
+    SQLITE_MEMORY_MODE_QUERY_VALUE as SQLITE_MEMORY_MODE_QUERY_VALUE,
+    ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS as ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS,
+    COVERAGE_DATA_FILE_ENVIRONMENT_KEY as COVERAGE_DATA_FILE_ENVIRONMENT_KEY,
+    COVERAGE_DEFAULT_DATA_FILE_NAME as COVERAGE_DEFAULT_DATA_FILE_NAME,
+    ISOLATED_SQLITE_IMPORT_HOME_ROOT as ISOLATED_SQLITE_IMPORT_HOME_ROOT,
+    IsolatedSQLitePathError as IsolatedSQLitePathError,
+    isolated_sqlite_target_path as isolated_sqlite_target_path,
+    is_coverage_data_file_path as is_coverage_data_file_path,
+    validate_isolated_sqlite_open_path as validate_isolated_sqlite_open_path,
+    isolated_sqlite_connect_audit_hook as isolated_sqlite_connect_audit_hook,
 )
-
-
-class IsolatedSQLitePathError(RuntimeError):
-    """An isolated test tried to open SQLite state outside its scratch roots."""
-
-
-
-
-def isolated_sqlite_target_path(database):
-    """Return the resolved file target for a SQLite connect argument, or None for memory databases."""
-    try:
-        database_text = os.fsdecode(os.fspath(database))
-    except TypeError:
-        return None
-    if database_text == SQLITE_MEMORY_DATABASE_NAME:
-        return None
-    parsed_database_uri = urlsplit(database_text)
-    if parsed_database_uri.scheme == SQLITE_FILE_URI_SCHEME:
-        database_query = parse_qs(parsed_database_uri.query)
-        if database_query.get(SQLITE_MEMORY_MODE_QUERY_KEY) == [SQLITE_MEMORY_MODE_QUERY_VALUE]:
-            return None
-        database_text = unquote(parsed_database_uri.path)
-        if database_text == SQLITE_MEMORY_DATABASE_NAME:
-            return None
-    return Path(database_text).expanduser().resolve()
-
-
-def is_coverage_data_file_path(database_path):
-    """Return whether a path follows coverage.py's configured or default data-file convention."""
-    configured_data_file = os.environ.get(COVERAGE_DATA_FILE_ENVIRONMENT_KEY)
-    if configured_data_file:
-        configured_path = Path(configured_data_file).expanduser().resolve()
-        return database_path == configured_path or (
-            database_path.parent == configured_path.parent
-            and database_path.name.startswith(f"{configured_path.name}.")
-        )
-    return database_path.name.startswith(COVERAGE_DEFAULT_DATA_FILE_NAME)
-
-
-def validate_isolated_sqlite_open_path(database):
-    """Fail closed when an isolated test's SQLite file escapes every declared scratch root."""
-    database_path = isolated_sqlite_target_path(database)
-    if database_path is None or is_coverage_data_file_path(database_path):
-        return
-    live_allowed_roots = tuple(
-        Path(root_value).expanduser().resolve()
-        for environment_key in ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS
-        if (root_value := os.environ.get(environment_key))
-    )
-    allowed_roots = live_allowed_roots + (
-        (ISOLATED_SQLITE_IMPORT_HOME_ROOT.expanduser().resolve(),)
-        if ISOLATED_SQLITE_IMPORT_HOME_ROOT is not None else ()
-    )
-    if any(database_path == allowed_root or allowed_root in database_path.parents for allowed_root in allowed_roots):
-        return
-    allowed_root_list = ", ".join(os.fspath(allowed_root) for allowed_root in allowed_roots) or "<none>"
-    raise IsolatedSQLitePathError(
-        f"isolated SQLite path escaped scratch roots: {database_path}; allowed roots: {allowed_root_list}"
-    )
-
-
-def isolated_sqlite_connect_audit_hook(event, arguments):
-    """Audit every Python SQLite open made after spendguard config is imported."""
-    if event != SQLITE_CONNECT_AUDIT_EVENT or not arguments:
-        return
-    if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY) != ISOLATED_TEST_ENABLED_VALUE:
-        return
-    validate_isolated_sqlite_open_path(arguments[0])
-
 
 # Register the isolated-SQLite confinement hook at IMPORT, at module scope — this is a side-effecting
 # statement, not a definition, so a VERBATIM cluster carve must carry it (pre-carve: config.py module body).
@@ -138,9 +73,14 @@ def db_path():
 
 
 
-# Nine pooled subsystems + one SpendLedger per worker, at dispatch.py's 24-worker
-# default: 24 * 10 = 240, plus 16 coordinator/singleton/fresh connections = 256.
-LEDGER_MAX_CONNECTIONS_DEFAULT = 256
+# SQLite can use multiple descriptors per connection; reserve the remainder for
+# the host application and other spendguard subsystems.
+LEDGER_FD_CONNECTION_FRACTION = 0.25
+# The host also needs descriptors for its own work and per-call sockets/locks.
+LEDGER_HOST_FD_RESERVE = 8
+# Keep admission bounded within the host hook budget.
+LEDGER_ADMISSION_WAIT_DEFAULT_S = 0.5
+LEDGER_MAX_CONNECTIONS_DEFAULT = 256  # fallback only for an unlimited soft limit
 LEDGER_READ_POOL_CAP_DEFAULT = 16
 LEDGER_POOL_IDLE_TIMEOUT_DEFAULT_S = 60.0
 LEDGER_CACHE_BUDGET_KIB = 256 * 1024
@@ -245,6 +185,7 @@ class _LedgerAdmissionGeneration:
     def __init__(self):
         # Global order: existing admission lock, then leaf-only accounting lock.
         self.lock = threading.RLock()
+        self.condition = threading.Condition(self.lock)
         self.deferred_releases = deque()
         self.reclamation_lock = threading.RLock()
         self.owner_pid = os.getpid()
@@ -278,10 +219,18 @@ class LedgerConnectionLimitError(BaseException):
 
 def ledger_connection_limit():
     """Read the live ceiling; invalid configuration fails closed."""
-    value = _cfg_get("ledger", "max_connections_per_process", LEDGER_MAX_CONNECTIONS_DEFAULT)
+    soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    unlimited = soft_limit == resource.RLIM_INFINITY
+    if not unlimited and soft_limit <= LEDGER_HOST_FD_RESERVE:
+        raise LedgerConnectionLimitError("Ledger descriptor soft limit leaves no connection capacity")
+    default = (LEDGER_MAX_CONNECTIONS_DEFAULT if unlimited else
+               max(1, int(soft_limit * LEDGER_FD_CONNECTION_FRACTION) - LEDGER_HOST_FD_RESERVE))
+    value = _cfg_get("ledger", "max_connections_per_process", None)
+    if value is None:
+        value = default
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError("ledger.max_connections_per_process must be a positive integer")
-    return value
+    return value if unlimited else min(value, max(1, int(soft_limit * LEDGER_FD_CONNECTION_FRACTION) - LEDGER_HOST_FD_RESERVE))
 
 
 def ledger_read_pool_settings():
@@ -461,6 +410,7 @@ class _CountedLedgerConnection(sqlite3.Connection):
                 generation.live_count -= 1
                 generation.path_counts[self._ledger_opened_path_identity] -= 1
                 update_ledger_combined_count(self._ledger_opened_path_identity, -1)
+                generation.condition.notify_all()
 
     def __del__(self, _close=sqlite3.Connection.close, _error=sqlite3.Error):
         generation = getattr(self, "_ledger_generation", None)
@@ -483,45 +433,55 @@ class _CountedLedgerConnection(sqlite3.Connection):
 
 
 
+def refuse_ledger_admission_deadline(deadline_at, local_deadline, wait, *, ceiling=None, current=None):
+    """Preserve caller deadline types while naming the local admission cap."""
+    if deadline_at is not None and deadline_at <= local_deadline:
+        resolve_ledger_admission_deadline(deadline_at)
+    raise LedgerConnectionLimitError(
+        f"Ledger connection admission deadline: ceiling {ceiling}, current live count {current}"
+        if ceiling is not None else "Ledger connection admission deadline exceeded")
+
+
+def connect_ledger_with_descriptor_refusal(path, timeout, options):
+    """Identify descriptor exhaustion at the SQLite connection boundary."""
+    try:
+        return sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
+    except OSError as exc:
+        if exc.errno in (errno.EMFILE, errno.ENFILE):
+            raise LedgerConnectionLimitError("ledger descriptor exhaustion refused") from exc
+        raise
+
+
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
     """Atomically admit, open and tune a connection; callers own its close."""
+    wait = float(_cfg_get("ledger", "admission_wait_s", LEDGER_ADMISSION_WAIT_DEFAULT_S))
+    if not math.isfinite(wait) or wait <= 0:
+        raise ValueError("ledger.admission_wait_s must be positive and finite")
+    local_deadline = time.monotonic() + wait
     deadline_at = resolve_ledger_admission_deadline(deadline_at)
+    admission_deadline = min(deadline_at, local_deadline) if deadline_at is not None else local_deadline
     path = path or db_path()
     require_ledger_home_alignment(path)
     opened_path_identity = Path(path).expanduser().resolve()
     generation = _LEDGER_ADMISSION
     ceiling = ledger_connection_limit()
-    if deadline_at is None:
-        generation.lock.acquire()
-    elif not generation.lock.acquire(timeout=max(0.0, deadline_at - time.monotonic())):
-        resolve_ledger_admission_deadline(deadline_at)
-        raise TimeoutError("Ledger connection admission deadline exceeded")
+    if not generation.lock.acquire(timeout=max(0.0, admission_deadline - time.monotonic())):
+        refuse_ledger_admission_deadline(deadline_at, local_deadline, wait)
     try:
         _drain_deferred_managed_ledger_releases(generation)
         current = generation.live_count + generation.pending_count
-        if current >= ceiling or (current and ceiling != _LEDGER_ADMISSION.active_ceiling):
-            # sqlite statements can form cycles. Reclaim unreachable connections
-            # from expired workers before refusing; never evict a live reference.
-            if deadline_at is None:
-                generation.lock.release()
-                try:
-                    # gc.collect returns immediately if another thread is collecting.
-                    # Join reclamation before treating the live count as a refusal.
-                    # Finalizers need the admission lock; never hold it here.
-                    # RLock permits synchronous GC callbacks to reenter admission.
-                    with generation.reclamation_lock:
-                        gc.collect()
-                finally:
-                    generation.lock.acquire()
-                _drain_deferred_managed_ledger_releases(generation)
-            current = generation.live_count + generation.pending_count
-        if current and ceiling != _LEDGER_ADMISSION.active_ceiling:
+        if current and ceiling != generation.active_ceiling:
             raise LedgerConnectionLimitError(
-                f"Ledger connection ceiling cannot change from {_LEDGER_ADMISSION.active_ceiling} "
+                f"Ledger connection ceiling cannot change from {generation.active_ceiling} "
                 f"to {ceiling} with current live count {current}; close connections first")
-        if current >= ceiling:
-            raise LedgerConnectionLimitError(
-                f"Ledger connection ceiling {ceiling} reached: current live count {current}")
+        while current >= ceiling:
+            remaining = admission_deadline - time.monotonic()
+            if remaining <= 0:
+                refuse_ledger_admission_deadline(deadline_at, local_deadline, wait, ceiling=ceiling, current=current)
+            generation.condition.wait(remaining)
+            _drain_deferred_managed_ledger_releases(generation)
+            ceiling = ledger_connection_limit()
+            current = generation.live_count + generation.pending_count
         generation.pending_count += 1
         generation.path_counts[opened_path_identity] = generation.path_counts.get(opened_path_identity, 0) + 1
         update_ledger_combined_count(opened_path_identity, 1)
@@ -536,8 +496,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
         options.setdefault("check_same_thread", False)
-        c = sqlite3.connect(path, timeout=timeout,
-                            factory=_CountedLedgerConnection, **options)
+        c = connect_ledger_with_descriptor_refusal(path, timeout, options)
         from spendguard.content_compression import ledger_text_factory
         c.text_factory = ledger_text_factory
         c._ledger_home_path = path
@@ -564,6 +523,7 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 generation.pending_count -= 1
                 generation.path_counts[opened_path_identity] -= 1
                 update_ledger_combined_count(opened_path_identity, -1)
+                generation.condition.notify_all()
 
 
 _LEDGER_SCHEMA_LOCK = threading.RLock()
@@ -644,6 +604,7 @@ _LEDGER_POOL_REGISTRY_LOCK = threading.RLock()
 _LEDGER_READ_POOL_CONDITION = threading.Condition(_LEDGER_POOL_REGISTRY_LOCK)
 _LEDGER_READ_POOL_ACTIVE = 0
 
+_LEDGER_THREAD_POOL_REAPER = LedgerThreadPoolReaper(_LEDGER_READ_POOL_CONDITION)
 
 def recycle_idle_ledger_connections(*, expired_only=False):
     """Close tracked idle legacy handles across threads; never interrupt a transaction."""
@@ -730,6 +691,7 @@ def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, 
     return connection
 
 
+
 def pooled_ledger_conn(key, ensure_schema, path=None):
     """The thread-local pooled connection for subsystem `key` (tuned via tune_ledger_connection, schema fully ensured
     on every new connection). Reused across that subsystem's ops on this thread; reopened when the path
@@ -749,6 +711,7 @@ def pooled_ledger_conn(key, ensure_schema, path=None):
     conns = getattr(_LEDGER_POOL, "conns", None)
     if conns is None:
         conns = _LEDGER_POOL.conns = {}
+        _LEDGER_THREAD_POOL_REAPER.register_ledger_thread_pool(conns)
     path = path or db_path()
     require_ledger_home_alignment(path)
     got = conns.get(key)
@@ -914,6 +877,7 @@ def _abandon_inherited_ledger_generation_in_fork_child():
     The new generation exposes abandoned_inherited_count without taking the inherited lock."""
     global _LEDGER_ADMISSION, _LEDGER_SCHEMA_LOCK, _LEDGER_JOURNAL_MODE_LOCK, _LEDGER_POOL_REGISTRY
     global _LEDGER_POOL_REGISTRY_LOCK, _LEDGER_READ_POOL_CONDITION, _LEDGER_READ_POOL_ACTIVE
+    global _LEDGER_THREAD_POOL_REAPER
     if _LEDGER_ADMISSION.owner_pid == os.getpid():
         return  # Same-process calls cannot reset live admission slots.
     # POSIX after_in_child is single-threaded; no parent execution context survives.
@@ -927,6 +891,7 @@ def _abandon_inherited_ledger_generation_in_fork_child():
     _LEDGER_POOL_REGISTRY_LOCK = threading.RLock()
     _LEDGER_READ_POOL_CONDITION = threading.Condition(_LEDGER_POOL_REGISTRY_LOCK)
     _LEDGER_READ_POOL_ACTIVE = 0
+    _LEDGER_THREAD_POOL_REAPER = LedgerThreadPoolReaper(_LEDGER_READ_POOL_CONDITION)
     _LEDGER_ADMISSION.abandoned_inherited_count = inherited_generation.live_count
     try:
         _LEDGER_POOL.conns = {}

@@ -7,6 +7,7 @@ socket reclamation.
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import contextlib
+import errno
 import json
 import os
 import select
@@ -24,6 +25,14 @@ _PROTOCOL_VERSION = 1
 _FRAME_HEADER = struct.Struct("!I")
 _MAX_FRAME_BYTES = int(config._cfg_get("advisor", "codex_daemon_broker_max_frame_bytes", 16 * 1024 * 1024))
 _CONNECT_TIMEOUT_S = float(config._cfg_get("advisor", "codex_daemon_broker_connect_timeout_s", 2.0))
+_CONNECT_ATTEMPT_CAP = max(1, int(config._cfg_get("advisor", "codex_daemon_broker_connect_attempt_cap", 4)))
+_CONNECT_BACKOFF_INITIAL_S = float(config._cfg_get("advisor", "codex_daemon_broker_connect_backoff_initial_s", 0.02))
+_CONNECT_BACKOFF_MULTIPLIER = 2
+# A short absence window prevents a burst of callers from probing the same
+# missing endpoint; a changed path identity invalidates it immediately.
+_MISSING_SOCKET_CACHE_TTL_S = float(config._cfg_get("advisor", "codex_daemon_missing_socket_cache_ttl_s", 1.0))
+_MISSING_SOCKET_CACHE_LOCK = threading.Lock()
+_MISSING_SOCKET_CACHE = {}
 _RESPONSE_GRACE_S = float(config._cfg_get("advisor", "codex_daemon_broker_response_grace_s", 5.0))
 _LOCK_NAME = "codex-daemon"
 _BROKER_PEER_PEEK_BYTES = 1
@@ -41,6 +50,36 @@ def _stale_consumer_attach_error(error):
     return {"error": (f"spendguard install in this venv is stale/broken (running {__version__}; "
                       f"attach-client import failed: {error}) — run `pip install -e {install_root}`; "
                       "uncounted local fallback refused")}
+
+
+# A request timeout is a turn deadline, distinct from the short attach deadline.
+# Startup and response grace allow the owner to return a recorded result even when
+# the turn itself uses its full allowance. Both sides use the same timeout policy.
+def _broker_response_timeout(kwargs, local):
+    call_timeout = kwargs.get("timeout")
+    return ((float(call_timeout) if call_timeout and call_timeout > 0 else float(local.CALL_TIMEOUT_S))
+            + _RESPONSE_GRACE_S + getattr(local, "STARTUP_TIMEOUT_S", 0))
+
+
+# Interpret the owner reply only after reading the full frame. Persistence errors
+# must propagate as their original type: turning them into a retry would risk a
+# duplicate turn after the owner has already recorded (or attempted to record) it.
+def _broker_response_result(response):
+    if "persistence_error" in response:
+        from .execution_journal import DurableExecutionPersistenceError
+        raise DurableExecutionPersistenceError(response["persistence_error"])
+    if response.get("version") != _PROTOCOL_VERSION:
+        return _BrokerAttachImportFailure(
+            ImportError(f"broker protocol {response.get('version')} is incompatible with client "
+                        f"protocol {_PROTOCOL_VERSION}"))
+    result = response.get("result")
+    return result if isinstance(result, dict) else None
+
+
+def _close_broker_client_connection(connection):
+    with contextlib.suppress(Exception):
+        if connection is not None:
+            connection.close()
 
 
 @contextlib.contextmanager
@@ -90,6 +129,41 @@ def _socket_path():
     configured = config._cfg_get("advisor", "codex_daemon_socket_path", None)
     path = Path(os.path.expanduser(os.fspath(configured))) if configured else config.HOME / "codex-daemon.sock"
     return path if path.is_absolute() else config.HOME / path
+
+
+class _BrokerOwnerAbsent(ConnectionError):
+    """The endpoint cannot accept connections and no process owns the broker lock."""
+
+
+def _broker_socket_identity(path):
+    try:
+        stat = path.stat()
+        return (stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+    except FileNotFoundError:
+        return None
+
+
+def _connect_broker_with_missing_cache(connection, path):
+    """Share negative probes until expiry or a replacement socket appears."""
+    with _MISSING_SOCKET_CACHE_LOCK:
+        identity = _broker_socket_identity(path)
+        cached = _MISSING_SOCKET_CACHE.get(path)
+        if cached and cached[0] > time.monotonic() and cached[1] == identity:
+            raise _BrokerOwnerAbsent("cached unavailable broker socket")
+        _MISSING_SOCKET_CACHE.pop(path, None)
+        try:
+            connection.connect(str(path))
+        except FileNotFoundError:
+            _MISSING_SOCKET_CACHE[path] = (time.monotonic() + _MISSING_SOCKET_CACHE_TTL_S, identity)
+            raise _BrokerOwnerAbsent("missing broker socket") from None
+        except ConnectionRefusedError:
+            # The singleton lock is the authority for ownership, including an owner
+            # that is starting but has not yet begun listening.
+            with config.single_instance_lock(_LOCK_NAME) as available:
+                if available:
+                    _MISSING_SOCKET_CACHE[path] = (time.monotonic() + _MISSING_SOCKET_CACHE_TTL_S, identity)
+                    raise _BrokerOwnerAbsent("broker socket has no owner") from None
+            raise
 
 
 def _receive_exact(connection, size, deadline=None):
@@ -299,57 +373,47 @@ class _CodexDaemonBroker:
             finally:
                 self._handler_slots.release()
 
-    def _call_owner(self, kwargs, method="run_warm"):
-        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
-        while True:
+    # One attach budget spans the initial probe, supervised startup, and reattach.
+    # The caller reserves the remaining attempts for the post-startup phase. Missing
+    # socket paths cannot succeed without a startup transition, so do not spin on ENOENT.
+    # Other transport failures back off until the attempt cap or deadline is reached.
+    def _call_owner(self, kwargs, method="run_warm", attempt_cap=None, deadline=None):
+        deadline = time.monotonic() + _CONNECT_TIMEOUT_S if deadline is None else deadline
+        attempt_cap = _CONNECT_ATTEMPT_CAP if attempt_cap is None else attempt_cap
+        for attempt in range(attempt_cap):
+            if time.monotonic() >= deadline:
+                return None
+            connection = None
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                connection.settimeout(max(0.1, deadline - time.monotonic()))
-                connection.connect(str(_socket_path()))
-                call_timeout = kwargs.get("timeout")
-                connection.settimeout((float(call_timeout) if call_timeout and call_timeout > 0
-                                       else float(self._local.CALL_TIMEOUT_S)) + _RESPONSE_GRACE_S
-                                      + getattr(self._local, "STARTUP_TIMEOUT_S", 0))
+                connection.settimeout(max(0.0, deadline - time.monotonic()))
+                _connect_broker_with_missing_cache(connection, _socket_path())
+                connection.settimeout(_broker_response_timeout(kwargs, self._local))
                 with contextlib.closing(connection):
                     _send_frame(connection, {"version": _PROTOCOL_VERSION, "method": method, "kwargs": kwargs})
                     response = _receive_frame(connection)
-                if "persistence_error" in response:
-                    from .execution_journal import DurableExecutionPersistenceError
-                    raise DurableExecutionPersistenceError(response["persistence_error"])
-                if response.get("version") != _PROTOCOL_VERSION:
-                    return _BrokerAttachImportFailure(
-                        ImportError(f"broker protocol {response.get('version')} is incompatible with client "
-                                    f"protocol {_PROTOCOL_VERSION}"))
-                if "result" not in response:
-                    return None
-                result = response["result"]
-                return result if isinstance(result, dict) else None
+                return _broker_response_result(response)
             except ValueError as exc:
-                connection.close()
+                _close_broker_client_connection(connection)
                 return {"error": f"codex broker invalid response refused: {exc}"}
             except ImportError as exc:
-                try:
-                    connection.close()
-                except Exception:
-                    pass
+                _close_broker_client_connection(connection)
                 return _BrokerAttachImportFailure(exc)
-            except (OSError, TimeoutError):
-                try:
-                    connection.close()
-                except Exception:
-                    pass
-                if time.monotonic() >= deadline:
+            except (OSError, TimeoutError) as exc:
+                _close_broker_client_connection(connection)
+                if getattr(exc, "errno", None) in (errno.EMFILE, errno.ENFILE):
+                    return {"error": f"codex broker socket descriptor exhaustion refused: {exc}"}
+                remaining = deadline - time.monotonic()
+                if isinstance(exc, _BrokerOwnerAbsent) or remaining <= 0 or attempt + 1 >= attempt_cap:
                     return None
-                time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+                time.sleep(min(_CONNECT_BACKOFF_INITIAL_S * _CONNECT_BACKOFF_MULTIPLIER ** attempt, remaining))
             except Exception as exc:
-                try:
-                    connection.close()
-                except Exception:
-                    pass
+                _close_broker_client_connection(connection)
                 from .execution_journal import DurableExecutionPersistenceError
                 if isinstance(exc, DurableExecutionPersistenceError):
                     raise
                 return None
+        return None
 
     def broker_run_warm(self, prompt, model=None, thread=None, reasoning=None, sandbox="read-only", cwd=None,
                         timeout=None, recycle_on_timeout=None):
@@ -363,16 +427,17 @@ class _CodexDaemonBroker:
                   "recycle_on_timeout": recycle_on_timeout}
         if self._become_owner_if_available():
             return self._local.run_warm(**kwargs)
-        result = self._call_owner(kwargs)
+        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
+        result = self._call_owner(kwargs, attempt_cap=1, deadline=deadline)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         if result is None:
             from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
             try:
-                ensure_codex_broker_owner_running()
+                ensure_codex_broker_owner_running(deadline=deadline)
             except CodexBrokerOwnerNotInstalled as exc:
                 return {"error": str(exc)}
-            result = self._call_owner(kwargs)
+            result = self._call_owner(kwargs, attempt_cap=_CONNECT_ATTEMPT_CAP - 1, deadline=deadline)
         if isinstance(result, _BrokerAttachImportFailure):
             return _stale_consumer_attach_error(result.error)
         return result if result is not None else {"error": "codex broker unreachable; uncounted local fallback refused"}
@@ -381,16 +446,17 @@ class _CodexDaemonBroker:
         kwargs = {"timeout": timeout}
         if self._become_owner_if_available():
             return self._local.read_rate_limits(**kwargs)
-        result = self._call_owner(kwargs, method="read_rate_limits")
+        deadline = time.monotonic() + _CONNECT_TIMEOUT_S
+        result = self._call_owner(kwargs, method="read_rate_limits", attempt_cap=1, deadline=deadline)
         if isinstance(result, _BrokerAttachImportFailure):
             return {"rate_limits": None, "error": str(result.error)}
         if result is None:
             from .codex_broker_owner import CodexBrokerOwnerNotInstalled, ensure_codex_broker_owner_running
             try:
-                ensure_codex_broker_owner_running()
+                ensure_codex_broker_owner_running(deadline=deadline)
             except CodexBrokerOwnerNotInstalled as exc:
                 return {"rate_limits": None, "error": str(exc)}
-            result = self._call_owner(kwargs, method="read_rate_limits")
+            result = self._call_owner(kwargs, method="read_rate_limits", attempt_cap=_CONNECT_ATTEMPT_CAP - 1, deadline=deadline)
         if isinstance(result, _BrokerAttachImportFailure):
             return {"rate_limits": None, "error": str(result.error)}
         return result if result is not None else {

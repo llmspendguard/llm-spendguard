@@ -557,8 +557,10 @@ class _XPSlot:
                 try:
                     os.ftruncate(self.fd, 0)
                 finally:
-                    _fcntl.flock(self.fd, _fcntl.LOCK_UN)
-                    os.close(self.fd)
+                    try:
+                        _fcntl.flock(self.fd, _fcntl.LOCK_UN)
+                    finally:
+                        os.close(self.fd)
             return
         try:
             _fcntl.flock(self.fd, _fcntl.LOCK_UN)
@@ -584,13 +586,19 @@ def _acquire_xp(key, limit, deadline_s):
     t0 = time.monotonic()
     while True:
         for i in range(max(1, int(limit))):
-            fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fd = os.open(str(d / f"slot-{i}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
+            except OSError as exc:
+                import errno
+                if exc.errno in (errno.EMFILE, errno.ENFILE):
+                    raise DispatchTimeout("slot lock resource exhausted") from exc
+                raise
             try:
                 _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
                 return _XPSlot(fd, d / f"slot-{i}.lock")
             except BlockingIOError:
                 os.close(fd)                     # slot held by another process — try the next
-            except OSError:
+            except BaseException:
                 os.close(fd)
                 raise
         left = float(deadline_s) - (time.monotonic() - t0)
@@ -1543,11 +1551,15 @@ def _try_admit_measured(pool, limit, wait_s):
                 os.write(slot.fd, encoded)
                 slot.admission_pool = pool
                 slot.admission_started = time.monotonic()
-            except Exception:
+            except BaseException:
                 slot.release()
                 raise
         if slot is not None:
-            _admission_record(pool, "admitted", data)
+            try:
+                _admission_record(pool, "admitted", data)
+            except BaseException:
+                slot.release()
+                raise
             return slot
         remaining = deadline - time.monotonic()
         if remaining <= 0:

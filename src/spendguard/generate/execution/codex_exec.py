@@ -57,6 +57,7 @@ CODEX_PLUGIN_CACHE_PARTS = ("plugins", "cache")
 CODEX_PLUGIN_MCP_FILENAME = ".mcp.json"
 CODEX_MCP_DEFAULT_URL_PORTS = {"http": 80, "https": 443}
 from .execution_accessors import CODEX_APP_SERVER_RATE_LIMITS_METHOD, CODEX_POOL_WORKER_PREFIX
+from .lane_health import _codex_auth_failure
 from .lane_work_directories import CODEX_EXEC_WORK_DIRECTORY_PREFIX
 CODEX_USAGE_UNKNOWN_SAMPLE_COUNT = 0
 CODEX_DELEGATE_OUTPUT_FILENAME = "delegate-final.txt"
@@ -386,8 +387,8 @@ def auth_status(timeout=20):
         # Across the whole confirm window: never a readable token. ABSENT every check → confirmed logout; otherwise the
         # file was present-but-unreadable (a refresh rewrite) → inconclusive (None), never a false toast.
         return {"authed": False if not _ever_present else None}
-    except Exception:
-        return {"authed": None}
+    except Exception as exc:
+        return _codex_auth_failure(exc)
 
 
 def _codex_thread_from_events(stdout):

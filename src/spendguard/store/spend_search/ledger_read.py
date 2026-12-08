@@ -413,6 +413,8 @@ def effective_ledger_admission_deadline(deadline_at=None):
         deadline_at = scope_deadline if deadline_at is None else min(deadline_at, scope_deadline)
         if time.monotonic() >= deadline_at:
             raise LedgerQueryDeadline(scope.deadline_s)
+    elif deadline_at is not None and time.monotonic() >= deadline_at:
+        raise LedgerQueryDeadline(0)
     return deadline_at
 
 

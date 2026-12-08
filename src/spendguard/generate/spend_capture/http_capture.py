@@ -31,6 +31,8 @@ import json
 import os
 import sys
 
+from .urllib_capture_cleanup import capture_urllib_with_refusal_cleanup
+
 # set by the SDK gate wrappers around the real call — HTTP-level capture skips SDK-originated traffic
 in_sdk_call = contextvars.ContextVar("spendguard_in_sdk_call", default=False)
 
@@ -295,12 +297,7 @@ def _wrap_urllib_open(orig):
     def w(self, fullurl, data=None, *args, **kw):
         resp = orig(self, fullurl, data, *args, **kw)
         if _enabled() and not in_sdk_call.get():
-            try:
-                _capture_urllib(fullurl, data, resp)
-            except Exception as e:
-                if _is_deliberate_stop(e):               # a spend refusal must surface, never be swallowed here
-                    raise
-                # a malfunction in capture must never affect the caller's already-completed call
+            capture_urllib_with_refusal_cleanup(_capture_urllib, _is_deliberate_stop, fullurl, data, resp)
         return resp
     w._spend_gated = True
     return w

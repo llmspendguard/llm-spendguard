@@ -1366,6 +1366,18 @@
           "src/spendguard/store/money_ledger/ledger_deadletter_outcomes.py": {
             "max_cc": 6,
             "mi": 50.81434340711464
+          },
+          "src/spendguard/generate/spend_capture/urllib_capture_cleanup.py": {
+            "max_cc": 4,
+            "mi": 71.19030148524578
+          },
+          "src/spendguard/store/configuration/isolated_sqlite_audit.py": {
+            "max_cc": 11,
+            "mi": 40.40603913847532
+          },
+          "src/spendguard/store/configuration/ledger_thread_pool_reaper.py": {
+            "max_cc": 8,
+            "mi": 53.44729697531539
           }
         },
         "measured_extremes": {
@@ -1470,7 +1482,8 @@
     "reviewed_legacy_module_execution_loader": "Legacy alias execution requires a loader get_code implementation and explicit missing-loader failure; maximum cyclomatic complexity does not increase.",
     "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity.",
     "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged.",
-    "reviewed_intent_family_visibility": "Reviewed the new intent family visibility module: small status, rendering, and doctor reporting functions; measured without changing existing file baselines."
+    "reviewed_intent_family_visibility": "Reviewed the new intent family visibility module: small status, rendering, and doctor reporting functions; measured without changing existing file baselines.",
+    "reviewed_ledger_fd_hygiene_modules": "Measured extracted SQLite audit and thread-owned ledger cleanup modules."
   },
   "dead_allowlist": [
     {

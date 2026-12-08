@@ -1,5 +1,6 @@
 """Manage lane and (lane, model) cooling windows, size-watermark servability and fallback learning, and operator-facing lane down, authentication, and logout surfacing."""
 
+import errno
 import threading as _threading
 import time as _time_surface
 
@@ -268,3 +269,12 @@ from . import execution_accessors as _lane_health_accessors
 _lane_health_accessors.set_lane_metering_refusal_resolver(
     lambda *args, **kwargs: _raise_no_metered_fallback_refusal(*args, **kwargs)
 )
+
+
+def _codex_auth_failure(exc):
+    """Name descriptor exhaustion while retaining the inconclusive auth result."""
+    if isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE):
+        return {"authed": None, "error": f"codex auth pipe descriptor exhaustion refused: {exc}"}
+    return {"authed": None}
+
+

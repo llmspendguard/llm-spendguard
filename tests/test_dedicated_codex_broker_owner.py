@@ -93,7 +93,7 @@ _simulate_dedicated_owner_test_platform(launchd_owner_supported=True)
 consumer_pool = OfflinePool()
 consumer = codex_daemon_broker._CodexDaemonBroker(consumer_pool)
 owner_requests = []
-codex_broker_owner.ensure_codex_broker_owner_running = lambda: owner_requests.append(True) or True
+codex_broker_owner.ensure_codex_broker_owner_running = lambda **kwargs: owner_requests.append(True) or True
 consumer.broker_running = lambda: len(owner_requests) > 0
 record_script_check(failures, "consumer requests owner and attaches", consumer.broker_ensure_running() is True)
 record_script_check(failures, "consumer never builds local pool", consumer_pool.starts == 0)

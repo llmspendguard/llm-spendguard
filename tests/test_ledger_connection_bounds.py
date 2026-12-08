@@ -2,6 +2,8 @@
 import concurrent.futures
 import gc
 import os
+import psutil
+import resource
 import runpy
 import sqlite3
 import sys
@@ -14,11 +16,14 @@ os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp())
 
 from spendguard import config
-from spendguard.store.configuration import ledger_connection
+from spendguard.store.configuration import ledger_connection, ledger_thread_pool_reaper
 from spendguard.ledger import SpendLedger
 from spendguard import lane_economics, lane_queue
 from spendguard.ledger_writer import close_ledger_writers
 
+BOUNDS_FD_SOFT_LIMIT = 256
+BOUNDS_FD_LARGER_LIMIT = BOUNDS_FD_SOFT_LIMIT * 2
+BOUNDS_FD_MINIMUM_LIMIT = ledger_connection.LEDGER_HOST_FD_RESERVE + 1
 BOUNDS_SINGLE_SLOT_CEILING = 1
 BOUNDS_MEMORY_DATABASE = ":memory:"
 BOUNDS_FORK_POOL_KEY = "bounds-fork-parent"
@@ -34,6 +39,21 @@ def check_ledger_bounds(label, condition, failures):
     print(f"[{'OK' if condition else 'FAIL'}] {label}")
     if not condition:
         failures.append(label)
+
+
+def check_live_soft_limit_after_import(failures):
+    original_soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < BOUNDS_FD_LARGER_LIMIT:
+        raise RuntimeError("hard descriptor limit cannot support live-limit test")
+    try:
+        with patch.object(ledger_connection, "_cfg_get", side_effect=lambda section, key, default: default):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (BOUNDS_FD_SOFT_LIMIT, hard))
+            lower = ledger_connection.ledger_connection_limit()
+            resource.setrlimit(resource.RLIMIT_NOFILE, (BOUNDS_FD_LARGER_LIMIT, hard))
+            higher = ledger_connection.ledger_connection_limit()
+        check_ledger_bounds("live soft limit raised after import changes cap", higher > lower, failures)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (original_soft, hard))
 
 
 def ensure_bounds_probe(connection):
@@ -52,6 +72,28 @@ def open_bounds_worker(path):
 
 
 def run_ledger_bounds_checks(failures):
+    with patch.object(resource, "getrlimit", return_value=(BOUNDS_FD_SOFT_LIMIT, BOUNDS_FD_LARGER_LIMIT)),             patch.object(ledger_connection, "_cfg_get", side_effect=lambda section, key, default: default):
+        small_limit = config.ledger_connection_limit()
+    with patch.object(resource, "getrlimit", return_value=(BOUNDS_FD_LARGER_LIMIT, BOUNDS_FD_LARGER_LIMIT)),             patch.object(ledger_connection, "_cfg_get", side_effect=lambda section, key, default: default):
+        large_limit = config.ledger_connection_limit()
+    check_ledger_bounds("default ceiling reserves descriptors and scales with soft limit",
+                        0 < small_limit < BOUNDS_FD_SOFT_LIMIT // 2 and large_limit > small_limit, failures)
+    with patch.object(resource, "getrlimit", return_value=(BOUNDS_FD_SOFT_LIMIT, BOUNDS_FD_LARGER_LIMIT)),             patch.object(ledger_connection, "_cfg_get", return_value=BOUNDS_FD_LARGER_LIMIT):
+        check_ledger_bounds("configured ceiling cannot reach soft limit",
+                            config.ledger_connection_limit() < BOUNDS_FD_SOFT_LIMIT, failures)
+    with patch.object(resource, "getrlimit", return_value=(BOUNDS_FD_MINIMUM_LIMIT, BOUNDS_FD_LARGER_LIMIT)),             patch.object(ledger_connection, "_cfg_get", side_effect=lambda section, key, default: default):
+        check_ledger_bounds("minimum usable soft limit reserves a descriptor",
+                            config.ledger_connection_limit() == BOUNDS_SINGLE_SLOT_CEILING, failures)
+    with patch.object(resource, "getrlimit", return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY)),             patch.object(ledger_connection, "_cfg_get", side_effect=lambda section, key, default: default):
+        check_ledger_bounds("unlimited soft limit uses finite fallback",
+                            config.ledger_connection_limit() == ledger_connection.LEDGER_MAX_CONNECTIONS_DEFAULT, failures)
+    with patch.object(resource, "getrlimit", return_value=(BOUNDS_SINGLE_SLOT_CEILING, BOUNDS_FD_LARGER_LIMIT)):
+        try:
+            config.ledger_connection_limit()
+        except config.LedgerConnectionLimitError:
+            check_ledger_bounds("unusable soft limit fails closed", True, failures)
+        else:
+            check_ledger_bounds("unusable soft limit fails closed", False, failures)
     # Deterministically emulate allocator address reuse in an isolated config
     # namespace. Both old and replacement handles report the same identity;
     # finalizing the closed old handle must not release the replacement's slot.
@@ -154,8 +196,8 @@ def run_ledger_bounds_checks(failures):
                 worker_results = list(workers.map(lambda _: contend_bounds_worker(), range(BOUNDS_TEST_WORKERS)))
             admitted = [c for c in worker_results if c is not None]
             check_ledger_bounds("concurrent admission never overshoots ceiling", len(admitted) == BOUNDS_TEST_CEILING, failures)
-            check_ledger_bounds("thread teardown counts externally retained connections",
-                                config.ledger_connection_count() == baseline + len(admitted) + BOUNDS_WRITER_OWNERS, failures)
+            check_ledger_bounds("thread teardown does not exceed admission ceiling",
+                                config.ledger_connection_count() <= baseline + len(admitted) + BOUNDS_WRITER_OWNERS, failures)
             for connection in admitted:
                 connection.close()
             close_ledger_writers()
@@ -291,8 +333,87 @@ def run_ledger_bounds_checks(failures):
             os._exit(bool(failures))
 
 
+def check_thread_exit_ledger_descriptors(failures):
+    """Workers release pooled SQLite handles at thread exit even when references survive."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = (Path(directory) / "thread-exit.sqlite").resolve()
+        config.fresh_ledger_conn(ensure_bounds_probe, path).close()
+        close_ledger_writers()
+        def ledger_descriptors():
+            return {entry.fd for entry in psutil.Process().open_files()
+                    if entry.path in (str(path), str(path) + "-wal", str(path) + "-shm")}
+
+        baseline = ledger_descriptors()
+        retained = []
+        def use_thread_pool():
+            connection = config.pooled_ledger_conn("bounds-thread-exit", ensure_bounds_probe, path)
+            connection.execute("INSERT INTO bounds_probe VALUES (?)", (BOUNDS_TEST_WORKERS,))
+            connection.commit()
+            connection.execute("SELECT COUNT(*) FROM bounds_probe").fetchone()
+            retained.append(connection)
+
+        workers = [threading.Thread(target=use_thread_pool) for _ in range(BOUNDS_TEST_WORKERS)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        with ledger_connection._LEDGER_READ_POOL_CONDITION:
+            released = ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
+                lambda: len(retained) == BOUNDS_TEST_WORKERS and all(c._ledger_released for c in retained),
+                timeout=BOUNDS_COHORT_WAIT_S)
+        close_ledger_writers()
+        check_ledger_bounds("thread exit releases retained pooled descriptors", released and ledger_descriptors() == baseline, failures)
+        for connection in retained:
+            connection.close()
+        close_ledger_writers()
+
+
+def check_ledger_reaper_live_owner_and_fork(failures):
+    """The reaper preserves live workers and resets inherited state in a child."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = (Path(directory) / "reaper-fork.sqlite").resolve()
+        ready = threading.Event()
+        finish = threading.Event()
+        handles = []
+
+        def hold_ledger_pool():
+            handles.append(config.pooled_ledger_conn("bounds-live-owner", ensure_bounds_probe, path))
+            ready.set()
+            finish.wait(BOUNDS_COHORT_WAIT_S)
+
+        worker = threading.Thread(target=hold_ledger_pool)
+        worker.start()
+        if not ready.wait(BOUNDS_COHORT_WAIT_S):
+            finish.set()
+            worker.join()
+            check_ledger_bounds("live worker starts", False, failures)
+            return
+        finish.wait(ledger_thread_pool_reaper.LEDGER_THREAD_REAP_INTERVAL_S * BOUNDS_TEST_CEILING)
+        check_ledger_bounds("reaper preserves live worker handle", not handles[0]._ledger_released, failures)
+        child_pid = os.fork()
+        if not child_pid:
+            clean_child = not ledger_connection._LEDGER_THREAD_POOL_REAPER.pools and ledger_connection._LEDGER_THREAD_POOL_REAPER.thread is None
+            os._exit(0 if clean_child else 1)
+        _, child_status = os.waitpid(child_pid, 0)
+        check_ledger_bounds("fork resets live reaper ownership", os.waitstatus_to_exitcode(child_status) == 0, failures)
+        finish.set()
+        worker.join()
+        with ledger_connection._LEDGER_READ_POOL_CONDITION:
+            released = ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
+                lambda: handles[0]._ledger_released, timeout=BOUNDS_COHORT_WAIT_S)
+        check_ledger_bounds("reaper releases handle after worker exits", released, failures)
+        with ledger_connection._LEDGER_READ_POOL_CONDITION:
+            stopped = ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
+                lambda: ledger_connection._LEDGER_THREAD_POOL_REAPER.thread is None, timeout=BOUNDS_COHORT_WAIT_S)
+        check_ledger_bounds("reaper stops when worker pools are empty", stopped, failures)
+        close_ledger_writers()
+
+
 if __name__ == "__main__":
     bounds_failures = []
+    check_live_soft_limit_after_import(bounds_failures)
+    check_thread_exit_ledger_descriptors(bounds_failures)
+    check_ledger_reaper_live_owner_and_fork(bounds_failures)
     run_ledger_bounds_checks(bounds_failures)
     print(f"ledger connection bounds: {len(bounds_failures)} failure(s)")
     sys.exit(1 if bounds_failures else 0)
