@@ -360,9 +360,12 @@ def snapshot_once(reason):
     snapshot, not forty."""
     import os as _os
     import sys as _sys
-    if reason in _SNAPPED:
+    from . import admission_accessors as _recovery_accessors
+    run = _recovery_accessors._recovery_run.get()
+    if run is not None and run.get("snapshot"):
         return None
-    _SNAPPED.add(reason)
+    if run is None and reason in _SNAPPED:
+        return None
     try:
         p = snapshot(reason=reason, force=True)      # a destructive DELETE always gets a FRESH pre-op snapshot (not throttled)
     except Exception as e:
@@ -370,6 +373,10 @@ def snapshot_once(reason):
     else:
         err = "" if p else "snapshot() returned no path"
     if p:
+        if run is not None:
+            run["snapshot"] = p
+        else:
+            _SNAPPED.add(reason)
         _sys.stderr.write(f"  ledger snapshot before {reason}: {p}\n")
         return p
     # FAIL CLOSED. The first cut of this printed a note and let the DELETE proceed, which makes the whole

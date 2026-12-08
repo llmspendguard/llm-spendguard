@@ -186,20 +186,30 @@ def by_dims_guarded(since=None):
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("savings"):
         return []
-    cond, args = [], []
-    if since:
-        cond.append("day >= ?"); args.append(since)
-    where = ("WHERE " + " AND ".join(cond)) if cond else ""
+    where = "WHERE day >= ?" if since else ""
+    args = (since,) if since else ()
+    # For fixed CV each cumulant is a coefficient times a power of the
+    # positive amount, so grouped power sums preserve all four cumulants.
+    # Nonpositive events still count but contribute zero, matching the raw path.
+    # Counting non-null amounts retains the raw path's failure on missing data.
     rows = read_ledger_sql(LedgerSQLReadRequest(
-        sql=f"SELECT day, COALESCE(project,''), source, amount, cv FROM savings {where}",
-        parameters=tuple(args)))
+        sql=f"SELECT day, COALESCE(project,''), source, cv, COUNT(*), COUNT(amount), "
+            f"SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), "
+            f"SUM(CASE WHEN amount > 0 THEN power(amount, 2) ELSE 0 END), "
+            f"SUM(CASE WHEN amount > 0 THEN power(amount, 3) ELSE 0 END), "
+            f"SUM(CASE WHEN amount > 0 THEN power(amount, 4) ELSE 0 END) "
+            f"FROM savings {where} GROUP BY day, COALESCE(project,''), source, cv",
+        parameters=args))
     agg = {}
     for row in rows:
-        day, proj, source, amount, cv = row.values
-        k1, k2, k3, k4 = _lognormal_cumulants(float(amount), float(cv if cv is not None else 0.3))
+        day, proj, source, cv, count, amount_count, *powers = row.values
+        if count != amount_count:
+            raise ValueError("savings amount is NULL")
+        factors = _lognormal_cumulants(1.0, float(cv if cv is not None else 0.3))
+        k1, k2, k3, k4 = (factor * float(power) for factor, power in zip(factors, powers))
         a = agg.setdefault((day, proj, source),
                            {"day": day, "project": proj, "source": source, "n": 0, "k1": 0.0, "k2": 0.0, "k3": 0.0, "k4": 0.0})
-        a["n"] += 1; a["k1"] += k1; a["k2"] += k2; a["k3"] += k3; a["k4"] += k4
+        a["n"] += count; a["k1"] += k1; a["k2"] += k2; a["k3"] += k3; a["k4"] += k4
     return list(agg.values())
 
 
@@ -313,13 +323,11 @@ def decisions_since(since=None):
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("decisions"):
         return []
-    cond, args = [], []
-    if since:
-        cond.append("day >= ?"); args.append(since)
-    where = ("WHERE " + " AND ".join(cond)) if cond else ""
+    where = "WHERE day >= ?" if since else ""
+    args = (since,) if since else ()
     rows = read_ledger_sql(LedgerSQLReadRequest(
         sql=f"SELECT {','.join(_DECISION_COLS)} FROM decisions {where} ORDER BY ts DESC",
-        parameters=tuple(args)))
+        parameters=args))
     return [dict(zip(_DECISION_COLS, r.values)) for r in rows]
 
 
