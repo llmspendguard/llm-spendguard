@@ -1,6 +1,7 @@
 """Selected-wheel base interpreter hooks run the distributed version at real startup."""
 import base64
 import csv
+import contextlib
 import hashlib
 import io
 import json
@@ -152,12 +153,35 @@ def verify_selected_runtime_real_base_startup():
 
 
 def verify_install_user_site_probe_has_deadline():
-    with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('probe', 1)) as probe:
+    with contextlib.redirect_stdout(io.StringIO()), \
+            mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('probe', SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)) as probe:
         assert setup._install_hook_source_path(None, user=True) == 1
     assert probe.call_args.kwargs['timeout'] == setup._USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS
     print('user-site install probe deadline: PASS')
 
 
+def verify_selected_runtime_threads_probe_timeout():
+    timeout = SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S
+    with mock.patch.object(distribution_user_site, 'prepare_selected_distribution_user_runtime', return_value=Path.cwd()), \
+            mock.patch.object(setup, '_install_hook_source_path', return_value=1) as installer:
+        assert distribution_user_site.install_selected_distribution_user_hook(
+            sys.executable, None, None, None, installer, timeout) == 1
+    assert installer.call_args.kwargs['probe_timeout'] == timeout
+    with mock.patch('subprocess.run') as probe, \
+            mock.patch.object(setup, 'lock_distribution_user_site_processes') as lock, \
+            mock.patch.object(setup, '_install_hook_source_path_locked', return_value=0) as locked:
+        probe.return_value.stdout = str(Path.cwd())
+        lock.return_value.__enter__.return_value = None
+        assert setup._install_hook_source_path(None, user=True, probe_timeout=timeout) == 0
+    assert probe.call_args.kwargs['timeout'] == timeout
+    assert locked.call_args.args[-1] == timeout
+    with mock.patch('spendguard.manage.token_operations.run_owned_lane_subprocess') as owned:
+        setup._run_user_site_locked_probe([sys.executable], probe_timeout=timeout)
+    assert owned.call_args.kwargs['timeout'] == timeout
+    print('selected runtime probe timeout propagation: PASS')
+
+
 if __name__ == '__main__':
     verify_install_user_site_probe_has_deadline()
+    verify_selected_runtime_threads_probe_timeout()
     verify_selected_runtime_real_base_startup()

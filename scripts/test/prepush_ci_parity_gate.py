@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the shared suite in clean CI-like and normal development interpreters."""
+import argparse
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 PREPUSH_ROOT = Path(__file__).resolve().parents[2]
 PREPUSH_CACHE = PREPUSH_ROOT / '.venv.prepush-ci'
@@ -30,28 +32,29 @@ def prepush_dependency_fingerprint(root):
     return digest.hexdigest()
 
 
-def verify_prepush_hook_absence(python):
-    probe = 'import json, site; print(json.dumps(site.getsitepackages()))'
-    env = dict(os.environ, PYTHONNOUSERSITE='1')
+def verify_prepush_hook_absence(python, env):
+    probe = ('import json, site; print(json.dumps({'
+             '"directories": [*site.getsitepackages(), site.getusersitepackages()]}))')
     result = subprocess.run([str(python), '-c', probe], env=env, text=True, capture_output=True, check=True)
-    for directory in json.loads(result.stdout):
+    sites = json.loads(result.stdout)
+    for directory in sites['directories']:
         for name in PREPUSH_HOOK_NAMES:
             path = Path(directory) / name
             if path.exists():
                 raise RuntimeError(f'startup hook present: {path}')
 
 
-def prepare_prepush_clean_interpreter():
+def prepare_prepush_clean_interpreter(env):
     fingerprint = prepush_dependency_fingerprint(PREPUSH_ROOT)
     python = PREPUSH_CACHE / 'bin' / 'python'
     if not python.exists() or not PREPUSH_STAMP.exists() or PREPUSH_STAMP.read_text() != fingerprint:
         if PREPUSH_CACHE.exists():
             shutil.rmtree(PREPUSH_CACHE)
-        subprocess.run([sys.executable, '-m', 'venv', str(PREPUSH_CACHE)], check=True)
+        subprocess.run([sys.executable, '-m', 'venv', str(PREPUSH_CACHE)], env=env, check=True)
         subprocess.run([str(python), '-m', 'pip', 'install', '-e', PREPUSH_CI_EXTRAS,
-                        PREPUSH_PYDANTIC_FLOOR], cwd=PREPUSH_ROOT, check=True)
+                        PREPUSH_PYDANTIC_FLOOR], cwd=PREPUSH_ROOT, env=env, check=True)
         PREPUSH_STAMP.write_text(fingerprint)
-    verify_prepush_hook_absence(python)
+    verify_prepush_hook_absence(python, env)
     return python
 
 
@@ -66,8 +69,12 @@ def run_prepush_suite_leg(label, python, env):
 def prepush_parity_main():
     clean_status = 1
     try:
-        clean_python = prepare_prepush_clean_interpreter()
-        clean_status = run_prepush_suite_leg('hook-less CI', clean_python, dict(os.environ, PYTHONNOUSERSITE='1'))
+        with TemporaryDirectory() as userbase:
+            clean_env = os.environ.copy()
+            clean_env.pop('PYTHONNOUSERSITE', None)
+            clean_env['PYTHONUSERBASE'] = userbase
+            clean_python = prepare_prepush_clean_interpreter(clean_env)
+            clean_status = run_prepush_suite_leg('hook-less CI', clean_python, clean_env)
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
         print(f'[hook-less CI] FAIL: {error}', flush=True)
     try:
@@ -79,4 +86,5 @@ def prepush_parity_main():
 
 
 if __name__ == '__main__':
+    argparse.ArgumentParser(description=__doc__).parse_args()
     sys.exit(prepush_parity_main())
