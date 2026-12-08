@@ -24,12 +24,14 @@ import hashlib
 import json
 import pathlib
 import plistlib
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from xml.parsers.expat import ExpatError
 from contextlib import closing
 
 from .. import config
@@ -1292,6 +1294,8 @@ _platform_accessors.set_discover_host_spendguard_installations_resolver(
 
 
 LAUNCHD_HEALTH_TIMEOUT_SECONDS = 3
+LAUNCHD_HEALTH_PLUTIL_COMMAND = "plutil"
+LAUNCHD_HEALTH_PLIST_CONVERSION_TIMEOUT_SECONDS = 15
 LAUNCHD_HEALTH_FRESHNESS_MULTIPLIER = 2
 LAUNCHD_HEALTH_DIRECTORY_PARTS = ("Library", "LaunchAgents")
 LAUNCHD_HEALTH_PLIST_SUFFIX = ".plist"
@@ -1413,6 +1417,21 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout):
     return {**result, "status": "OK", "detail": "last successful run is fresh"}
 
 
+def launchd_health_read_plist(path):
+    """Read with CoreFoundation on macOS, matching launchd's plist parser."""
+    if sys.platform != "darwin":
+        with path.open("rb") as stream:
+            return plistlib.load(stream)
+    executable = shutil.which(LAUNCHD_HEALTH_PLUTIL_COMMAND)
+    if executable is None:
+        raise FileNotFoundError(f"{LAUNCHD_HEALTH_PLUTIL_COMMAND} unavailable")
+    converted = subprocess.run(
+        [executable, "-convert", "binary1", "-o", "-", str(path)],
+        capture_output=True, check=True, timeout=LAUNCHD_HEALTH_PLIST_CONVERSION_TIMEOUT_SECONDS,
+    )
+    return plistlib.loads(converted.stdout)
+
+
 def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEALTH_TIMEOUT_SECONDS):
     """Inventory installed owned launch agents without modifying the host scheduler."""
     directory = pathlib.Path(agents_dir) if agents_dir is not None else pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS)
@@ -1428,13 +1447,13 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
         for path in paths:
             filename_owned = path.stem in labels or any(path.stem.startswith(prefix) for prefix in prefixes)
             try:
-                with path.open("rb") as stream:
-                    plist = plistlib.load(stream)
+                plist = launchd_health_read_plist(path)
                 label = plist.get("Label", path.stem)
                 if label not in labels and not any(label.startswith(prefix) for prefix in prefixes):
                     continue
                 jobs.append(launchd_health_inspect_job(label, plist, uid, now, timeout))
-            except (OSError, ValueError, plistlib.InvalidFileException, TypeError, AttributeError) as error:
+            except (OSError, ValueError, plistlib.InvalidFileException, TypeError, AttributeError,
+                    ExpatError, subprocess.SubprocessError) as error:
                 if filename_owned:
                     jobs.append({"label": path.stem, "status": "UNKNOWN", "detail": f"plist unavailable: {error}"})
     except OSError as error:
