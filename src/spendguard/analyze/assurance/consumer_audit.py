@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from ... import config
+from .consumer_llm_classification import classify_consumer_llm_evidence, consumer_classification_hint, resolve_consumer_classification
 
 CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS = 10.0
 CONSUMER_AUDIT_GIT_TIMEOUT_SECONDS = 5.0
@@ -51,10 +52,13 @@ CONSUMER_AUDIT_ASSOCIATION_UNASSOCIATED = "unassociated"
 CONSUMER_AUDIT_ACTION_NONE = "none"
 CONSUMER_AUDIT_ACTION_ARMED = "armed"
 CONSUMER_AUDIT_ACTION_WOULD_ARM = "would-arm"
-CONSUMER_AUDIT_PROBE = r'''import json, sys
+CONSUMER_AUDIT_PROBE = r'''import json, sys, importlib.metadata
+result_distributions = sorted({(d.metadata.get("Name") or "", d.version) for d in importlib.metadata.distributions()})
+result_entry_points = sorted((e.group, e.name, e.value) for d in importlib.metadata.distributions() for e in d.entry_points)
 result = {"spendguard_imports": False, "module_path": None, "version": None,
           "gate_preloaded": "spendguard" in sys.modules, "gate_enforcing": False,
-          "gate_error": None, "sdk_imports": {}}
+          "gate_error": None, "sdk_imports": {}, "distributions": result_distributions,
+          "entry_points": result_entry_points}
 for name in ("openai", "anthropic"):
     try:
         __import__(name); result["sdk_imports"][name] = True
@@ -373,7 +377,10 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
     probe["checkout_head"] = head
     probe["origin_main"] = origin
     probe["sha_relation"] = classify_deployed_sha(head, origin, deployed_sha) if head else None
-    llm_calling = repository_llm
+    declaration, declaration_error, classification, llm_calling, consumer_is_exempt = resolve_consumer_classification(
+        repository, venv, source_import_facts, repository_llm, probe, consumer_is_exempt,
+        config.consumer_declaration_for, config.HOME, _execution_accessors.resolve_call, classify_consumer_llm_evidence,
+        _consumer_verdict(repository_llm, probe, deployed_sha) == CONSUMER_AUDIT_LLM_USE_UNDETERMINED)
     inventory_gaps = []
     try:
         live_pids = _live_pids(python_executable) if python_executable.exists() else []
@@ -400,20 +407,18 @@ def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, 
              else _consumer_verdict(llm_calling, final_probe, deployed_sha))
     if inventory_gaps:
         final = CONSUMER_AUDIT_INVENTORY_UNREVIEWED
-    hint = None
-    if inventory_gaps:
-        hint = "; ".join(f"{gap.get('inventory_surface')}: {gap.get('error')}" for gap in inventory_gaps)
-    elif live_pids and initial != CONSUMER_AUDIT_SUCCESS:
-        hint = "restart needed; live pids were not modified"
-    elif initial == CONSUMER_AUDIT_NO_SPENDGUARD:
-        hint = "install spendguard, then install-hook"
-    elif initial == CONSUMER_AUDIT_BEHIND:
-        hint = "update the spendguard checkout to the deployed sha"
-    elif initial == CONSUMER_AUDIT_UNCONFIRMED_INTERPRETER:
-        hint = "repair or confirm the interpreter"
-    elif initial == CONSUMER_AUDIT_LLM_USE_UNDETERMINED:
-        hint = "confirm whether this interpreter calls an LLM"
-    return {"repo": os.fspath(repository) if repository else None, "venv": os.fspath(venv),
+    elif declaration_error:
+        final = CONSUMER_AUDIT_LLM_USE_UNDETERMINED
+    hint = consumer_classification_hint(declaration, declaration_error, classification, consumer_is_exempt,
+                                        inventory_gaps, live_pids, initial, {
+                                            "success": CONSUMER_AUDIT_SUCCESS,
+                                            "no_spendguard": CONSUMER_AUDIT_NO_SPENDGUARD,
+                                            "behind": CONSUMER_AUDIT_BEHIND,
+                                            "unconfirmed": CONSUMER_AUDIT_UNCONFIRMED_INTERPRETER,
+                                            "undetermined": CONSUMER_AUDIT_LLM_USE_UNDETERMINED,
+                                        })
+    return {"declaration": declaration, "classification": classification,
+            "repo": os.fspath(repository) if repository else None, "venv": os.fspath(venv),
             "python": os.fspath(python_executable), "sdk_imports_source": source_import_facts["sdk"],
             "spendguard_import_source": source_import_facts["spendguard_import"],
             "source_text_mentions": source_import_facts["source_text_mentions"],

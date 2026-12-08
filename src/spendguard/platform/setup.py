@@ -1184,6 +1184,8 @@ def _write_store(s, value):
     store = s["store"]
     if store == "config.json:tripwire.declared_metered" and value is not None:
         config.validate_declared_metered_workloads(value)
+    if store == "config.json:consumer_audit_declarations" and value is not None:
+        config.validate_consumer_declarations(value)
     if store.startswith("config.json:"):
         remainder = store[len("config.json:"):]
         if (store == "config.json:consumer_audit_exempt" and value is not None

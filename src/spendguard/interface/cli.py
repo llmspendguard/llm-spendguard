@@ -18,6 +18,7 @@ if __name__ == "__main__" and hasattr(__loader__, "current_dotted"):
 from .capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import sys
 
+_DEPLOY_PROMOTED_GAPS_EXIT = 3
 _DEPLOY_HOME_ENVIRONMENT_KEY = "SPENDGUARD_HOME"
 _DEPLOY_EDITABLE_INSTALL_ARGUMENTS = ("-m", "pip", "install", "-e", ".", "--no-cache-dir")
 _DEPLOY_GATE_PATH_PARTS = ("scripts", "test", "chunked_suite.py")
@@ -72,6 +73,12 @@ def _deploy_failed_verdict(reason, exit_code=1):
     """Render deploy's terminal fail-closed verdict."""
     print(f"🔴 DEPLOY FAILED — {reason} (pointer NOT advanced)", file=sys.stderr)
     return exit_code
+
+
+def _deploy_promoted_gap_verdict(reason):
+    """Report propagation failure without misrepresenting the advanced pointer."""
+    print(f"🔴 DEPLOY INCOMPLETE — pointer promoted; {reason}", file=sys.stderr)
+    return _DEPLOY_PROMOTED_GAPS_EXIT
 
 
 def _deploy_succeeded_verdict(release_record):
@@ -533,7 +540,9 @@ def cli_core_deploy(rest, cmd, argv):
                   "    --no-refresh   do not refresh stale editable-install dependency metadata after promoting\n"
                   "    --skip-consumer-verify  skip deterministic workspace consumer verification\n"
                   "    --no-auto-arm  audit consumers without arming safely-fixable venvs\n"
-                  "    --dry-run      show which safely-fixable venvs would be armed; write no hooks")
+                  "    --dry-run      show which safely-fixable venvs would be armed; write no hooks\n"
+                  "  Exit 0: promotion and checks succeeded; 1: gate or promotion failed; "
+                  "2: deploy could not start; 3: promoted but convergence gaps remain.")
             return 0
         _no_gate, _allow_dirty = (registered_cli_option_token('deploy/--no-gate') in r), (registered_cli_option_token('deploy/--allow-dirty') in r)
         if _rel._tracked_dirty() and not _allow_dirty:
@@ -578,7 +587,7 @@ def cli_core_deploy(rest, cmd, argv):
             if _consumer_result["remaining_gaps"]:
                 print(f"deploy: promoted; armed {_consumer_result['armed']}; "
                       f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
-                return 1
+                return _DEPLOY_PROMOTED_GAPS_EXIT
         from .. import fleet as _fleet
         try:
             from ..platform.host_scheduler_boundary import HostSchedulerAuthority
@@ -615,7 +624,7 @@ def cli_core_deploy(rest, cmd, argv):
                     and not _fr.get(_fleet.FLEET_RESTART_TRANSIENT_KEY)):
                 print("deploy: fleet — all tracked consumers already on the green commit.")
             if _fr.get(_fleet.FLEET_RESTART_FAILURE_KEY):
-                return _deploy_failed_verdict("one or more supervised consumer restarts could not be requested")
+                return _deploy_promoted_gap_verdict("one or more supervised consumer restarts could not be requested")
         if registered_cli_option_token('deploy/--dry-run') not in r:
             from ..platform import inspect_live_mcp_service, restart_and_verify_live_mcp
             from ..platform.mcp_http_launchd import install_mcp_http_launchd_daemon
@@ -635,7 +644,7 @@ def cli_core_deploy(rest, cmd, argv):
                 if inspect_live_mcp_service().get("listener_present") is False:
                     print("deploy: no MCP HTTP listener present; live verification skipped.")
                 else:
-                    return _deploy_failed_verdict(
+                    return _deploy_promoted_gap_verdict(
                         f"live MCP loaded {_mcp_verification['loaded_sha']} instead of intended "
                         f"{_mcp_verification['intended_sha']}: {_mcp_verification['reason']}"
                     )
@@ -678,7 +687,7 @@ def cli_core_deploy(rest, cmd, argv):
             print(f"deploy: 🔴 registered deployment FAILED {_failure.get('python_executable')}: "
                   f"{_failure.get('error') or _failure.get('state')}", file=sys.stderr)
         if _host_install_failures or not _host_install_audit["complete"] or not _deployment_verdict["complete"]:
-            return _deploy_failed_verdict(
+            return _deploy_promoted_gap_verdict(
                 "one or more host installations remain escaped or registered deployments remain stale or unreachable"
             )
         from ..distribution import render_distribution_table
@@ -686,7 +695,7 @@ def cli_core_deploy(rest, cmd, argv):
         print(render_distribution_table(_distribution))
         if _distribution["exit_code"]:
             print("🔴 DEPLOY INCOMPLETE — pointer promoted; distribution has named stragglers", file=sys.stderr)
-            return _distribution["exit_code"]
+            return _DEPLOY_PROMOTED_GAPS_EXIT
         return _deploy_succeeded_verdict(rec)
 
 

@@ -1339,6 +1339,10 @@
             "max_cc": 21,
             "mi": 22.79046839083974
           },
+          "src/spendguard/analyze/assurance/consumer_llm_classification.py": {
+            "max_cc": 23,
+            "mi": 33.72395085089067
+          },
           "src/spendguard/manage/admission/intent_family_visibility.py": {
             "max_cc": 9,
             "mi": 44.073810249772365
