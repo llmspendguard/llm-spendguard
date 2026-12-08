@@ -79,8 +79,9 @@ for level, code in {"ok": 0, "warn": 1, "alarm": 2, "unknown": 3}.items():
 
 # check() surfaces a failed server crosscheck as server_error (not dropped), and it elevates an ok ledger to warn
 import spendguard.saas as _saas         # noqa: E402
-trust.provider_truth = lambda since=None: 10.0
-trust._ledger_llm_total = lambda since: 10.0          # ledger ≈ truth → ledger verdict 'ok'
+trust.provider_attested_batches = lambda since=None: {"openai": 10.0}
+trust.ledger_spend_kind = lambda since, kind: 10.0
+trust.realtime_capture_floor = lambda since: (10.0, None)          # ledger ≈ truth → ledger verdict 'ok'
 _saas.crosscheck = lambda since=None: {"error": "connection refused"}
 out = _orig_check(since="2026-08-01")
 ck("check() records a failed server crosscheck as server_error (not dropped)",

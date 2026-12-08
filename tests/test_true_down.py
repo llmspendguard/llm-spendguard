@@ -99,7 +99,7 @@ seed(D1, "anthropic", LS._RT_RECON_MARKER, "realtime", 99.0, "lmm", conv="") # m
 truth = 105.0 + 10.0    # billed batch (70+35) + gate realtime log
 check("BEFORE true-down the ratio was ALARM (estimates 180 vs billed 105)",
       trust.verdict(truth, 180.0 + 10.0)[0] == "alarm")
-recorded = trust._ledger_llm_total(SINCE)
+recorded = trust.ledger_spend_kind(SINCE, "batch") + trust.ledger_spend_kind(SINCE, "realtime")
 check("recorded excludes realtime mirror rows ($110, not $209)", abs(recorded - 110.0) < 1e-6)
 check("AFTER true-down the verdict is ok", trust.verdict(truth, recorded)[0] == "ok")
 
@@ -143,7 +143,7 @@ summ = LS.reconcile_into_ledger(since=SINCE)
 check("summary carries the true-down stats", abs(summ["true_down"]["trued_down"] - 30.0) < 0.01)
 check("no spurious gap rows (account net is 0 after true-down)", summ["gap_rows"] == 0)
 check("accounted total == provider billed ($70)", abs(batch_total(exclude_reconciled=False) - 70.0) < 0.01)
-recorded2 = trust._ledger_llm_total(SINCE)
+recorded2 = trust.ledger_spend_kind(SINCE, "batch") + trust.ledger_spend_kind(SINCE, "realtime")
 check("trust verdict ok after reconcile+true_down (the push gate unblocks)",
       trust.verdict(70.0, recorded2)[0] == "ok")
 

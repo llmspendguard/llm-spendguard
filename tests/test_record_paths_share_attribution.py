@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import calls   # noqa: E402
+from spendguard.platform._version import __version__  # noqa: E402
 
 fails = []
 
@@ -58,6 +59,12 @@ record_script_check(fails, "insert inherits gate_internal even under a workload 
 record_script_check(fails, "every new row has the same stable per-process origin_session",
    len({r[2] for r in rows if r[2]}) == 1 and len(rows) == 2)
 
+provenance_columns = "pid, python_executable, spendguard_version, python_prefix"
+expected_provenance = (os.getpid(), sys.executable, __version__, sys.prefix)
+for call_id in (work_id, meta_id):
+    provenance = con.execute(f"SELECT {provenance_columns} FROM calls WHERE id=?", (call_id,)).fetchone()
+    record_script_check(fails, "new call records process provenance", provenance == expected_provenance)
+
 print("\n-- a legacy calls table migrates additively and legacy rows remain NULL --")
 legacy_home = tempfile.mkdtemp(prefix="spendguard-legacy-calls-")
 legacy_db = os.path.join(legacy_home, "legacy.db")
@@ -68,8 +75,8 @@ legacy.execute("""CREATE TABLE calls(id TEXT PRIMARY KEY, ts TEXT, chain TEXT, i
 legacy.execute("INSERT INTO calls (id,ts,model,kind,cost) VALUES ('old','2020-01-01','old-model','realtime',0)")
 legacy.commit()
 calls._ensure_call_observation_schema(legacy)
-old = legacy.execute("SELECT call_class, origin_session FROM calls WHERE id='old'").fetchone()
-record_script_check(fails, "additive migration leaves both new columns NULL on the legacy row", old == (None, None))
+old = legacy.execute(f"SELECT call_class, origin_session, {provenance_columns} FROM calls WHERE id='old'").fetchone()
+record_script_check(fails, "additive migration leaves both new columns NULL on the legacy row", old == (None,) * 6)
 legacy.close()
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_record_paths_share_attribution: {len(fails)} failure(s)")

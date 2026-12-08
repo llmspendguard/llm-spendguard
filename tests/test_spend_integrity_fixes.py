@@ -92,8 +92,9 @@ ck("...and an unknown cost adds nothing to the total (not called zero)", total =
 
 
 # ── 4. trust: a server drift elevates the overall level ──────────────────────────────────────────────────────
-trust.provider_truth = lambda since=None: {"total": 0.0}
-trust._ledger_llm_total = lambda since: {"total": 0.0}
+trust.provider_attested_batches = lambda since=None: {"openai": 0.0}
+trust.ledger_spend_kind = lambda since, kind: 0.0
+trust.realtime_capture_floor = lambda since: (0.0, None)
 trust.verdict = lambda truth, recorded: ("ok", "ledger fine")
 saas.crosscheck = lambda since=None: {"error": None, "in_sync": False, "value_drift": 3.0,
                                       "server_rows": 1, "server_only": 0, "local_only": 2}
@@ -102,7 +103,7 @@ ck("server drift (in_sync False) elevates the overall level to warn even when th
    r.get("level") == "warn", str(r.get("level")))
 saas.crosscheck = lambda since=None: {"error": None, "in_sync": True, "value_drift": 0.0,
                                       "server_rows": 1, "server_only": 0, "local_only": 0}
-ck("an in-sync server keeps the overall level ok", trust.trust_report(since="2026-08-01", with_server=True).get("level") == "ok")
+ck("an in-sync server retains the realtime coverage warning", trust.trust_report(since="2026-08-01", with_server=True).get("level") == "warn")
 
 
 # ── 5. estimate-divergence: UNJUDGED is not a clean pass ─────────────────────────────────────────────────────
