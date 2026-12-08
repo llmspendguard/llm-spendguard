@@ -271,8 +271,8 @@ def quarantine_distribution_restore_conflict(path, quarantine, state, audit):
 def distribution_conflict_root(quarantine_root):
     """Resolve the configured quarantine directory without creating it."""
     if quarantine_root is None:
-        from .platform_accessors import resolve_distribution_config_value
-        quarantine_root = resolve_distribution_config_value(USER_SITE_QUARANTINE_SETTING)
+        from . import platform_accessors
+        quarantine_root = platform_accessors.resolve_distribution_config_value(USER_SITE_QUARANTINE_SETTING)
     return Path(quarantine_root).expanduser()
 
 
