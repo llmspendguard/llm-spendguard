@@ -1052,6 +1052,15 @@ def cli_core_reprice(rest, cmd, argv):
             _dst.close()
             _src.close()
             print(f"snapshot: {_bak}")
+        from decimal import Decimal as _Decimal
+        repairs = _bud.run_admission_cost_kind_repair(model=_model, apply=_apply)
+        repairable = [row for row in repairs if row["method"] == "update"]
+        for kind in ("realtime", "batch"):
+            matching = [row for row in repairable if row["kind"] == kind]
+            amount = sum((_Decimal(str(row["amount"])) for row in matching), _Decimal(0))
+            print(f"  {kind} type repair: {len(matching)} row(s), ${amount} "
+                  f"{'updated' if _apply else 'would update'}")
+        print(f"  type repair: {len(repairs) - len(repairable)} locked row(s) skipped")
         plan = _bud.reprice_unpriced(model=_model, apply=_apply)
         from collections import Counter as _Counter
         methods = _Counter(p["method"] for p in plan)

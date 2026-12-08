@@ -659,6 +659,10 @@
             "max_cc": 23,
             "mi": 25.313654305147914
           },
+          "src/spendguard/manage/admission/budget_cost_kind_repair.py": {
+            "max_cc": 16,
+            "mi": 48.951807557912375
+          },
           "src/spendguard/manage/admission/budget.py": {
             "max_cc": 35,
             "mi": 0.0

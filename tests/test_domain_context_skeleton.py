@@ -17,8 +17,8 @@ REGISTRY_PATH = PACKAGE_ROOT / "domain_context_registry.json"
 EXPECTED_CONTEXT_COUNT = 21
 EXPECTED_KIND_COUNT = 7
 EXPECTED_UNIQUE_PACKAGE_DIRECTORY_COUNT = 25
-EXPECTED_TAXONOMY_CORPUS_COUNT = 311
-EXPECTED_LIVE_CORPUS_COUNT = 313
+EXPECTED_TAXONOMY_CORPUS_COUNT = 312
+EXPECTED_LIVE_CORPUS_COUNT = 314
 FIXTURE_BACKING_MODULE_NAME = "domain_context_lazy_fixture_backing"
 FIXTURE_PUBLISHED_NAME = "public_value"
 FIXTURE_BACKING_ATTRIBUTE_NAME = "BACKING_VALUE"
@@ -34,6 +34,7 @@ STORM_REALTIME_WAIT_MODULE = "manage.token_operations.storm_realtime_wait"
 REALTIME_APPEND_MODULE = "generate.spend_capture.realtime_log_append"
 REALTIME_FLOOR_MODULE = "analyze.reconciliation.realtime_log_floor"
 DEADLETTER_OUTCOMES_MODULE = "store.money_ledger.ledger_deadletter_outcomes"
+COST_KIND_REPAIR_MODULE = "manage.admission.budget_cost_kind_repair"
 
 
 def load_domain_context_registry():
@@ -180,6 +181,7 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert assignments[REALTIME_APPEND_MODULE] == "spend_capture"
     assert assignments[REALTIME_FLOOR_MODULE] == "reconciliation"
     assert assignments[DEADLETTER_OUTCOMES_MODULE] == "money_ledger"
+    assert assignments[COST_KIND_REPAIR_MODULE] == "admission"
 
 
 def test_context_imports_leave_sdk_and_gate_state_unchanged():

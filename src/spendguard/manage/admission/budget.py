@@ -499,6 +499,7 @@ def charge_to_event(provider, model, kind, cost, conv_id="", basis="", intent=""
         "cost_basis": cost_basis, "billed": 0 if rec_kind == "est_chat" else 1,
     }
     if is_unpriced:
+        ev["cost_type"] = rec_kind
         ev["usd"] = None                                   # price unknown → no money column; a $0 forensic marker
     else:
         ev["kind"] = rec_kind
@@ -652,6 +653,11 @@ def unpriced_since(day):
 
 
 from .budget_unpriced import record_unpriced, reprice_unpriced  # noqa: F401  (compat re-exports: sink wiring + budget.reprice_unpriced callers resolve the moved names)
+
+def run_admission_cost_kind_repair(*args, **kwargs):
+    """Dispatch cost-kind repair through the admission budget seam."""
+    from .budget_cost_kind_repair import repair_untyped_cost_kinds
+    return repair_untyped_cost_kinds(*args, **kwargs)
 
 
 @_consumer_aggregate_snapshot
