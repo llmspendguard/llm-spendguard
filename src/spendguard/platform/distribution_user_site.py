@@ -913,7 +913,7 @@ def prepare_selected_distribution_user_runtime(wheel, version, runtime_root):
 def install_selected_distribution_user_hook(python, wheel, version, runtime_root, installer, timeout):
     """Arm a base interpreter with verified selected-wheel code, never orchestrator code."""
     runtime = prepare_selected_distribution_user_runtime(wheel, version, runtime_root)
-    code = installer(str(runtime), user=True, python=python, install_pkg=False)
+    code = installer(str(runtime), user=True, python=python, install_pkg=False, probe_timeout=timeout)
     if code:
         return code
     probe = """import json,sys,spendguard

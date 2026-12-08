@@ -829,26 +829,45 @@ def _startup_gate_active(target, timeout=10):
     import subprocess
     import sys
     import tempfile
-    code = ("import sys;"
-            "m=sys.modules.get('spendguard');"
-            "print(int(m is not None and callable(getattr(m,'install',None)) "
-            "and ('spendguard.gate' in sys.modules or 'spendguard.manage.admission.gate' in sys.modules)))")
+    code = '''import json, os, site, sys
+m = sys.modules.get('spendguard')
+active = bool(m is not None and callable(getattr(m, 'install', None)) and
+              ('spendguard.gate' in sys.modules or 'spendguard.manage.admission.gate' in sys.modules))
+user_site = site.getusersitepackages()
+hook = os.path.join(user_site, 'usercustomize.py')
+try:
+    hook_stat = os.stat(hook)
+    hook_info = {'exists': True, 'mtime': hook_stat.st_mtime, 'size': hook_stat.st_size}
+except FileNotFoundError:
+    hook_info = {'exists': False, 'mtime': None, 'size': None}
+except OSError as error:
+    hook_info = {'exists': None, 'mtime': None, 'size': None, 'error': str(error)}
+print(json.dumps({'active': active, 'sys.executable': sys.executable, 'sys.prefix': sys.prefix,
+                  'sys.flags.no_user_site': sys.flags.no_user_site, 'sys.flags.isolated': sys.flags.isolated,
+                  'sys.flags.ignore_environment': sys.flags.ignore_environment,
+                  'site.ENABLE_USER_SITE': site.ENABLE_USER_SITE, 'site.getusersitepackages()': user_site,
+                  'usercustomize': {'path': hook, **hook_info}}))
+'''
+    argv = [target, "-c", code]
     try:
         with tempfile.TemporaryDirectory(prefix=_STARTUP_GATE_PROBE_HOME_PREFIX) as probe_home:
             probe_environment = os.environ.copy()
             probe_environment[_SPENDGUARD_HOME_ENVIRONMENT_VARIABLE] = probe_home
-            r = subprocess.run([target, "-c", code], capture_output=True, text=True,
-                               check=True, timeout=timeout, env=probe_environment)
-        active = r.stdout.strip() == "1"
-        if not active and r.stderr:
-            print(r.stderr, file=sys.stderr, end="")
+            r = subprocess.run(argv, capture_output=True, text=True,
+                               check=False, timeout=timeout, env=probe_environment)
+        try:
+            evidence = json.loads(r.stdout)
+            active = r.returncode == 0 and isinstance(evidence, dict) and evidence.get("active") is True
+        except (ValueError, TypeError):
+            active = False
+        if not active:
+            print(f"  ✗ startup gate probe INACTIVE: argv={argv!r}, interpreter={target!r}, "
+                  f"exit code={r.returncode!r}\nstdout={r.stdout!r}\nstderr={r.stderr!r}", file=sys.stderr)
         return active
-    except subprocess.CalledProcessError as exc:
-        if exc.stderr:
-            print(exc.stderr, file=sys.stderr, end="")
-        return False
     except Exception as exc:
-        print(f"  ✗ startup gate probe failed: {exc}", file=sys.stderr)
+        print(f"  ✗ startup gate probe failed: argv={argv!r}, interpreter={target!r}, "
+              f"exit code=None\nstdout={getattr(exc, 'stdout', None)!r}\n"
+              f"stderr={getattr(exc, 'stderr', None)!r}\nerror={exc!r}", file=sys.stderr)
         return False
 
 
@@ -925,33 +944,34 @@ def install_hook(venv=None, uninstall=False, install_pkg=True, user=False, pytho
 
 
 def _install_hook_source_path(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                              python=None, prefer_installed=False):
+                              python=None, prefer_installed=False, probe_timeout=None):
     """Serialize user-site hook writes with distribution transactions."""
     if not (user or python):
-        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+        return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
     import subprocess
     import sys
     target = python or sys.executable
     try:
         site = subprocess.run([target, '-S', '-c', 'import site;print(site.getusersitepackages())'],
                               capture_output=True, text=True, check=True,
-                              timeout=_USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
+                              timeout=probe_timeout if probe_timeout is not None else _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS).stdout.strip()
     except Exception as exc:
         print(f"  ✗ couldn't resolve {target}'s user site: {exc}")
         return 1
     try:
         with lock_distribution_user_site_processes(site):
-            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed)
+            return _install_hook_source_path_locked(inject_src, venv, uninstall, install_pkg, user, python, prefer_installed, probe_timeout)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1
 
 
-def _run_user_site_locked_probe(command, *, check=False):
+def _run_user_site_locked_probe(command, *, check=False, probe_timeout=None):
     """Bound a lock-held interpreter probe and kill its whole process group on expiry."""
     import subprocess
     from ..manage.token_operations import run_owned_lane_subprocess
-    timeout = config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS)
+    timeout = (probe_timeout if probe_timeout is not None else
+               config._cfg_get("distribute", "probe_timeout_s", _USER_SITE_INSTALL_PROBE_TIMEOUT_SECONDS))
     try:
         return run_owned_lane_subprocess(command, capture_output=True, text=True, check=check, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -960,7 +980,7 @@ def _run_user_site_locked_probe(command, *, check=False):
 
 
 def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, install_pkg=True, user=False,
-                                     python=None, prefer_installed=False):
+                                     python=None, prefer_installed=False, probe_timeout=None):
     """Install and verify the gate using an explicitly selected source path."""
     from pathlib import Path
     cross = user or python                          # user/python mode = path-injected usercustomize (no pip)
@@ -968,7 +988,7 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         target = python or __import__("sys").executable
         try:
             sp = _run_user_site_locked_probe([target, "-c", "import site,os;os.makedirs(site.getusersitepackages(),exist_ok=True);"
-                                              "print(site.getusersitepackages())"], check=True).stdout.strip()
+                                              "print(site.getusersitepackages())"], check=True, probe_timeout=probe_timeout).stdout.strip()
         except Exception as e:
             print(f"  ✗ couldn't resolve {target}'s user site: {e}"); return 1
         hook = os.path.join(sp, "usercustomize.py")
@@ -1073,7 +1093,7 @@ def _install_hook_source_path_locked(inject_src, venv=None, uninstall=False, ins
         kk = _run_user_site_locked_probe([target, "-c", "from spendguard import config as c;"
                          "print('  keys: openai='+('ok' if c.api_key('OPENAI_API_KEY') else 'MISSING')+"
                          "', anthropic='+('ok' if c.api_key('ANTHROPIC_API_KEY') else 'MISSING'))"],
-                        )
+                        probe_timeout=probe_timeout)
     except TimeoutError as exc:
         print(f"  ✗ {exc}")
         return 1
