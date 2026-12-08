@@ -173,17 +173,34 @@ def verify_distribution_consumer_refusal_containment():
             if allowed:
                 armed.append(venv)
             return {"repo": str(repository), "venv": str(venv), "final_verdict": "GATED+LATEST", "action": "armed" if allowed else "none"}
+        def probe_fixture(python, policy):
+            venv = Path(python).parent.parent
+            site = venv / "lib" / "site-packages"
+            return {"confirmed": True, "import_path": str(site / "package.py"), "site_packages": [str(site)]}
         settings = {"workspace_roots": (root,), "workspace_extra_venv_dirs": (), "workspace_scan_depth": 1, "consumer_audit_exempt": ()}
         with patch.object(distribution.consumer_audit, "enumerate_consumer_repositories", return_value={"repositories": [repo], "pruned_at_depth": []}), \
              patch.object(distribution.consumer_audit, "enumerate_consumer_venvs", return_value=venvs), \
              patch.object(distribution.consumer_audit, "repository_import_facts", return_value={"sdk": (), "spendguard_import": True}), \
              patch.object(distribution.consumer_audit, "_audit_consumer_venv", side_effect=audit_fixture), \
              patch.object(distribution.setup, "classify_distribution_interpreter_structure", side_effect=lambda executable, venv: {"python": executable}), \
+             patch.object(distribution, "probe_distribution_interpreter", side_effect=probe_fixture), \
              patch.object(distribution, "inspect_distribution_install", side_effect=inspect_fixture):
             distribution.consumer_audit.audit_consumer_workspaces("fixture", settings=settings, arm_allowed=lambda venv: distribution.distribution_contain_consumer_arm_refusal(venv, {"checkout": root}, {}, rows))
+            assert armed == [venvs[0], venvs[2]], armed
+            assert len(rows) == 1 and rows[0]["surface"] == str(venvs[1]), rows
+            assert f"spendguard -> {target.resolve()}" in rows[0]["straggler_reason"], rows
+            armed.clear()
+            rows.clear()
+            def foreign_probe_fixture(python, policy):
+                probe = probe_fixture(python, policy)
+                if Path(python).parent.parent == venvs[1]:
+                    probe["import_path"] = str(target / "package.py")
+                return probe
+            with patch.object(distribution, "probe_distribution_interpreter", side_effect=foreign_probe_fixture):
+                distribution.consumer_audit.audit_consumer_workspaces("fixture", settings=settings, arm_allowed=lambda venv: distribution.distribution_contain_consumer_arm_refusal(venv, {"checkout": repo}, {}, rows))
         assert armed == [venvs[0], venvs[2]], armed
         assert len(rows) == 1 and rows[0]["surface"] == str(venvs[1]), rows
-        assert f"spendguard -> {target.resolve()}" in rows[0]["straggler_reason"], rows
+        assert "foreign_source:" in rows[0]["straggler_reason"], rows
     print("PASS consumer provenance refusal contained")
 
 if __name__ == '__main__':
