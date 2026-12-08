@@ -423,7 +423,7 @@ def _dispatch(argv=None):
     if cmd in ("--help", "-h", "help", "--commands"):
         print(help_text())
         return 0
-    if any(arg in ("--help", "-h") for arg in rest):
+    if any(arg in ("--help", "-h") for arg in rest) and not (cmd == "release" and rest[:1] == ["conflicts"]):
         from .capability_cli_help_generation import render_capability_cli_help
 
         print(render_capability_cli_help(cmd), end="")
@@ -772,7 +772,40 @@ def cli_core_fleet(rest, cmd, argv):
         return 1 if summ.get("unreviewed") else 0
 
 
+def cli_release_conflict_review(arguments):
+    """Dispatch explicit conflict review verbs through registered callable variants."""
+    import argparse
+    import json
+    from .capability_registry import CAPABILITIES
+    from .capability_surface_generation import capture_capability_tool_call
+
+    capability = next(item for item in CAPABILITIES if item.semantic_id == 'distribution_restore_conflicts')
+    parser = argparse.ArgumentParser(prog='spendguard release conflicts', description=capability.description)
+    verbs = parser.add_subparsers(dest='verb', required=True)
+    verbs.add_parser('list', help=capability.variants[0].documentation)
+    resolve = verbs.add_parser('resolve', help=capability.variants[1].documentation)
+    resolve.add_argument('conflict_id', help=capability.variants[1].parameters[0].help)
+    choices = resolve.add_mutually_exclusive_group(required=True)
+    for choice in capability.variants[1].parameters[1].schema.enum:
+        choices.add_argument('--' + choice, dest='choice', action='store_const', const=choice)
+    parsed = vars(parser.parse_args(arguments))
+    listing = parsed.pop('verb') == 'list'
+    variant = capability.variants[0 if listing else 1]
+    try:
+        result = capture_capability_tool_call(variant, parsed)
+    except (ValueError, OSError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if listing:
+        for conflict in result:
+            if conflict.get('diff'):
+                print(conflict['diff'], end='')
+    return 0
+
+
 def cli_core_release(rest, cmd, argv):
+        if rest and rest[0] == "conflicts":
+            return cli_release_conflict_review(rest[1:])
         import json as _json
         from .. import release as _rel
         st = _rel.release_status()

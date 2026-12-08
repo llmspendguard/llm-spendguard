@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import csv
 import ctypes
+import difflib
+import getpass
 import errno
 import fcntl
 import hashlib
@@ -37,6 +39,8 @@ USER_SITE_FINAL_PREFIX = 'user-site-'
 USER_SITE_REMOVAL_AUDIT_FILENAME = 'removal-audit.jsonl'
 USER_SITE_INTENT_JOURNAL_FILENAME = 'staging-intents.jsonl'
 USER_SITE_QUARANTINE_SETTING = 'user_site_quarantine_root'
+USER_SITE_CONFLICT_DIRECTORY = 'restore-conflicts'
+USER_SITE_CONFLICT_DIFF_BYTES = 1024 * 1024
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
@@ -262,6 +266,163 @@ def quarantine_distribution_restore_conflict(path, quarantine, state, audit):
         publish_distribution_restore_exclusive(path, backup)
     entry['moved'] = True
     write_distribution_restore_audit(audit, state)
+
+
+def distribution_conflict_root(quarantine_root):
+    """Resolve the configured quarantine directory without creating it."""
+    if quarantine_root is None:
+        from . import platform_accessors
+        quarantine_root = platform_accessors.resolve_distribution_config_value(USER_SITE_QUARANTINE_SETTING)
+    return Path(quarantine_root).expanduser()
+
+
+def distribution_conflict_digest(path):
+    """Hash a complete filesystem tree, including names and symlink targets."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_file() and not path.is_symlink():
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    members = [path, *sorted(path.rglob('*'))] if path.is_dir() and not path.is_symlink() else [path]
+    for member in members:
+        relative = str(member.relative_to(path))
+        if member.is_symlink():
+            kind, payload = 'symlink', os.fsencode(member.readlink())
+        elif member.is_dir():
+            kind, payload = 'directory', b''
+        elif member.is_file():
+            kind, payload = 'file', member.read_bytes()
+        else:
+            raise RuntimeError(f'unsupported conflict item: {member}')
+        for part in (kind.encode(), os.fsencode(relative), payload):
+            digest.update(len(part).to_bytes(8, 'big'))
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def distribution_conflict_items(root):
+    """Match every on-disk conflict to its durable audit entry."""
+    if not root.exists():
+        return []
+    if root.is_symlink() or not root.is_dir():
+        raise RuntimeError(f'invalid quarantine root: {root}')
+    items = []
+    for audit in sorted(root.glob(f'*/{USER_SITE_AUDIT_FILENAME}')):
+        state = json.loads(audit.read_text())
+        conflicts = audit.parent / USER_SITE_CONFLICT_DIRECTORY
+        if conflicts.is_symlink() or (conflicts.exists() and not conflicts.is_dir()):
+            raise RuntimeError(f'invalid conflict directory: {conflicts}')
+        if not conflicts.exists():
+            continue
+        entries = {str(audit.parent / entry['backup']): entry for entry in state.get('restore_conflicts', [])}
+        for container in sorted(conflicts.iterdir()):
+            if container.is_symlink() or not container.is_dir():
+                raise RuntimeError(f'invalid conflict container: {container}')
+            children = list(container.iterdir())
+            if len(children) != 1 or str(children[0]) not in entries:
+                raise RuntimeError(f'conflict audit mismatch: {container}')
+            entry = entries[str(children[0])]
+            original = Path(entry['original'])
+            site = Path(state['site'])
+            if original != site / entry['relative'] or not original.is_relative_to(site) or '..' in Path(entry['relative']).parts:
+                raise RuntimeError(f'conflict original path mismatch: {container}')
+            items.append((audit, state, entry, children[0]))
+    return items
+
+
+def describe_distribution_conflict(audit, entry, moved):
+    """Describe a conflict using filesystem facts and an optional text diff."""
+    live = Path(entry['original'])
+    live_exists = live.exists() or live.is_symlink()
+    if not live_exists:
+        classification = 'live-missing'
+    elif moved.is_dir() and not moved.is_symlink() and not any(p.is_file() or p.is_symlink() for p in moved.rglob('*')):
+        classification = 'empty-tree'
+    elif distribution_conflict_digest(live) == distribution_conflict_digest(moved):
+        classification = 'identical'
+    else:
+        classification = 'differs'
+    diff = None
+    if (live_exists and live.is_file() and moved.is_file() and not live.is_symlink() and not moved.is_symlink()
+            and max(live.stat().st_size, moved.stat().st_size) <= USER_SITE_CONFLICT_DIFF_BYTES):
+        try:
+            live_text = live.read_text().splitlines(keepends=True)
+            moved_text = moved.read_text().splitlines(keepends=True)
+            diff = ''.join(difflib.unified_diff(live_text, moved_text, fromfile=str(live), tofile=str(moved)))
+        except UnicodeDecodeError:
+            pass
+    size = sum(p.lstat().st_size for p in moved.rglob('*') if not p.is_dir()) if moved.is_dir() and not moved.is_symlink() else moved.lstat().st_size
+    return {'id': f'{audit.parent.name}/{moved.parent.name}', 'backup': str(audit.parent),
+            'original': str(live), 'moved': str(moved), 'size': size, 'mtime': moved.lstat().st_mtime,
+            'live_exists': live_exists, 'classification': classification, 'diff': diff}
+
+
+def list_distribution_restore_conflicts(quarantine_root=None):
+    """List unresolved restore conflicts and their filesystem evidence."""
+    return [describe_distribution_conflict(audit, entry, moved)
+            for audit, _state, entry, moved in distribution_conflict_items(distribution_conflict_root(quarantine_root))]
+
+
+def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=None):
+    """Resolve one restore conflict and record the operator's explicit choice."""
+    if choice not in ('keep-live', 'restore-quarantined'):
+        raise ValueError(f'unknown conflict resolution choice: {choice}')
+    root = distribution_conflict_root(quarantine_root)
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        root_id = verify_distribution_quarantine_root(root)
+        verify_distribution_quarantine_audits(root, root_id)
+        matches = [(audit, state, entry, moved) for audit, state, entry, moved in distribution_conflict_items(root)
+                   if f'{audit.parent.name}/{moved.parent.name}' == conflict_id]
+        if len(matches) != 1:
+            raise ValueError(f'unknown conflict id: {conflict_id}')
+        audit, state, entry, moved = matches[0]
+        live = Path(entry['original'])
+        pending = [record for record in state.get('restore_conflict_resolutions', [])
+                   if record.get('id') == conflict_id and record.get('status') == 'pending']
+        if pending:
+            raise RuntimeError(f'incomplete conflict resolution in {audit}; inspect pending record and its staged path')
+        live_hash = distribution_conflict_digest(live)
+        moved_hash = distribution_conflict_digest(moved)
+        if choice == 'keep-live' and live_hash is None:
+            raise ValueError(f'cannot keep missing live counterpart: {live}')
+        resolution = {'id': conflict_id, 'original': str(live), 'choice': choice, 'who': getpass.getuser(),
+                      'when': time.time(), 'live_sha256': live_hash, 'quarantined_sha256': moved_hash,
+                      'status': 'pending'}
+        if choice == 'restore-quarantined' and live_hash is not None:
+            resolution['staged_live'] = str(live.parent / f'{USER_SITE_RESTORE_TEMP_PREFIX}{uuid.uuid4().hex}')
+        state.setdefault('restore_conflict_resolutions', []).append(resolution)
+        write_distribution_restore_audit(audit, state)
+        if choice == 'restore-quarantined':
+            displaced = Path(resolution['staged_live']) if live_hash is not None else None
+            if live_hash is not None:
+                publish_distribution_restore_exclusive(live, displaced)
+            live.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                publish_distribution_restore_exclusive(moved, live)
+            except BaseException:
+                if live_hash is not None:
+                    publish_distribution_restore_exclusive(displaced, live)
+                raise
+            if live_hash is not None:
+                if displaced.is_dir() and not displaced.is_symlink():
+                    shutil.rmtree(displaced)
+                else:
+                    displaced.unlink()
+        else:
+            if moved.is_dir() and not moved.is_symlink():
+                shutil.rmtree(moved)
+            else:
+                moved.unlink()
+        moved.parent.rmdir()
+        state['restore_conflicts'].remove(entry)
+        resolution['status'] = 'resolved'
+        write_distribution_restore_audit(audit, state)
+        return resolution
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 
 
 def verify_distribution_quarantine_root(root, *, create=False):
@@ -506,12 +667,13 @@ def commit_distribution_user_quarantine(quarantine):
 
 
 
-def record_distribution_quarantine_removal(directory, state, reason):
+def record_distribution_quarantine_removal(directory, state, reason, resolutions=None):
     """Persist removal intent outside the directory before deleting it."""
     root = directory.parent
     audit = root / USER_SITE_REMOVAL_AUDIT_FILENAME
     append_distribution_private_text(
-        audit, json.dumps({'path': str(directory), 'state': state, 'reason': reason}) + '\n')
+        audit, json.dumps({'path': str(directory), 'state': state, 'reason': reason,
+                           'restore_conflict_resolutions': resolutions or []}) + '\n')
     descriptor = os.open(root, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -546,12 +708,14 @@ def prune_committed_distribution_user_backups(quarantine, retention_count):
         newest_state.setdefault('pruned_backups', []).append(event)
         write_distribution_restore_audit(newest_audit, newest_state)
         backup_state = json.loads((backup / USER_SITE_AUDIT_FILENAME).read_text())
-        record_distribution_quarantine_removal(backup, backup_state.get('state'), 'retention limit')
+        record_distribution_quarantine_removal(backup, backup_state.get('state'), 'retention limit',
+                                               backup_state.get('restore_conflict_resolutions'))
         shutil.rmtree(backup)
         event['state'] = 'deleted'
         write_distribution_restore_audit(newest_audit, newest_state)
     if conflict_gaps:
-        raise RuntimeError('restore conflicts awaiting operator review: ' + ', '.join(conflict_gaps))
+        raise RuntimeError('restore conflicts awaiting operator review; run '
+                           '`spendguard release conflicts list`: ' + ', '.join(conflict_gaps))
 
 
 def distribution_staging_birth_time(directory):

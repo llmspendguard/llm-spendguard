@@ -263,7 +263,7 @@ Each absence below carries the registry's reviewed reason.
 | C237 | Execute a whole job set under the same planner | run-jobs | spendguard.whole_job.run_jobs(jobs, goal=None, checkpoint=None); spendguard.whole_job.plan_jobs(jobs, goal=None) | spendguard_run_jobs(jobs, goal) | [spendguard.whole_job:run_jobs](#core-fe7c6b7700ca6245e820f73a7eb1103c0fba6eaa7e00702ff590826091f48951); [spendguard.whole_job:plan_jobs](#core-d7560e6b5b5de16891610f1e872d4bba7bf03cb2eecce87c830ffaeef12f7923) |
 | C238 | Collect submitted whole-job batch results | submit-jobs | spendguard.whole_job.collect_jobs(pending); spendguard.whole_job.load_pending(pending_path) | capability_submit_jobs__3_whole_job_collect_jobs; capability_submit_jobs__3_whole_job_load_pending | [spendguard.whole_job:collect_jobs](#core-ced4e6dea034361e8f1fa08a7620343c48170414360a6a65b7abc34f40e07c3f); [spendguard.whole_job:load_pending](#core-b18419cfba5c2fee4e321842f113f23e578f870ab9506863def975e6c0279c54) |
 | C239 | Read serving and green release alignment; MCP reports its descriptor soft limit and managed and transient raw ledger connection counts and their combined high-water mark; HTTP clients must reconnect after respawn to refresh changed tool schemas | version | spendguard.release.release_status() | spendguard_version() | [spendguard.release:release_status](#core-09c7d0490739d52d23e294b6759d3828232c8e629dd413e61923fb2770600181) |
-| C240 | Attest release convergence across consumers and report dead interpreter retirement | release | spendguard.release.converge_deployed_release(*, check=False, roots=None, dry_run=False, settings=None) | capability_release__2_release_converge_deployed_release | [spendguard.release:converge_deployed_release](#core-d2ce5e36f9ae7960f2a528f1b65f014da7c94717295f6237fe96503eb5a8ad63) |
+| C240 | Attest release convergence across consumers and report dead interpreter retirement; review restore conflicts with spendguard release conflicts list | release | spendguard.release.converge_deployed_release(*, check=False, roots=None, dry_run=False, settings=None) | capability_release__2_release_converge_deployed_release | [spendguard.release:converge_deployed_release](#core-d2ce5e36f9ae7960f2a528f1b65f014da7c94717295f6237fe96503eb5a8ad63) |
 | C241 | Read canonical actionable catalogue and provider-qualified token prices | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.model_catalog.all_records(); spendguard.pricing.price(model, provider=record.provider) | spendguard_models() | [spendguard.model_catalog:all_records](#core-57b94d9c05a84cb88cfe670204b279029c19687a51709c294bd66ce8f55ee9b6); [spendguard.pricing:price](#core-48684c4a316361c99450b70639660d96ad37238bfa1200244eccf5ff4a6e772d) |
 | C242 | Run ONE metered VISION call (image(s) + prompt) through spendguard's governed adapter. The subscription lanes are text-only CLIs, so vision rides the metered API (executor='api'), pixel-priced and bounded by a deadline. Estimate-first: with NO budget_usd it returns ONLY the estimate ($0); pass budget_usd to run (refused over it). A dynamic-key MAP schema is refused before any spend (strict mode empties it to {} — use an ARRAY of {key,value}); paid results are cached by request content, so an identical re-request is $0. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.vision(model, prompt, images, *, schema=None, system=None, sig=None, reasoning=None, max_tokens=None, timeout_s=None, retries=2, no_metered_fallback=False, no_substitution=False) | spendguard_vision(model, prompt, images, schema, system, budget_usd, max_out_tokens, no_cache, timeout_s) | [spendguard.adapters:vision](#core-c28fbbc6d9e7b81fbf3073b3c41732395486919179eccbd63aa1ed11fb87c955) |
 | C243 | The headline for THIS account: REAL $ out the door (subscription base + Claude Code overage + API credits) shown SEPARATELY from est-value (plan-covered Claude Code usage, what it's worth at API rates). The two axes are never summed. $0, read-only. | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | capability_spend_overview_mcp_server_capability_spend_overview_operation | spendguard_spend_overview() | [spendguard.mcp_server:capability_spend_overview_operation](#core-35c9492d1c30fb54dd8eef2633765ca4f615093ee823d66cc14259468e608b7b) |
@@ -310,8 +310,9 @@ Each absence below carries the registry's reviewed reason.
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
 | C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
+| C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
 
-Counts: ABSENT 106; DELIBERATE 106; PRESENT 752
+Counts: ABSENT 106; DELIBERATE 106; PRESENT 755
 
 ## Capability parameter contracts
 
@@ -1846,7 +1847,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C240: Attest release convergence across consumers and report dead interpreter retirement
+### C240: Attest release convergence across consumers and report dead interpreter retirement; review restore conflicts with spendguard release conflicts list
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard release --check; governing flags: see command inventory `release`.
 
@@ -2152,6 +2153,12 @@ Takes no parameters.
 ### C286: Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement.
 
 Metered execution requires a separate estimate receipt and budget.
+
+Takes no parameters.
+
+### C287: Review and explicitly resolve quarantined distribution restore conflicts
+
+CLI: spendguard release conflicts list; spendguard release conflicts resolve CONFLICT_ID --keep-live | --restore-quarantined. Listing is read-only; resolution records each operator choice.
 
 Takes no parameters.
 
@@ -6367,6 +6374,36 @@ doctor/admission hot paths. Test isolation disables disk reuse but does not weak
 | --- | --- | --- | --- | --- |
 | max_age_s | Any | no | None | Return the observable current overage state and historical real-dollar overage by month.<br><br>Cached with a short TTL (plan_admission.overage_status_ttl_s, default 60s) because the underlying probe re-reads<br>the whole claude-code transcript tree (~10s) and the result changes only slowly. The cache is in-process AND<br>disk-backed so a fresh CLI process does not re-pay the scan. `force=True` (or `max_age_s=0`) bypasses the cache<br>and recomputes; `max_age_s` overrides the TTL for a caller that needs a tighter freshness bound. Every return<br>carries `as_of`/`age_s`/`cached` (see _stamp), so a TTL-served value is self-describing, never a silent skip.<br>A normal call is strictly cache-only and therefore bounded: a missing or stale cache returns an explicit<br>unknown verdict. Only ``force=True`` performs the full refresh, keeping transcript and ledger scans out of<br>doctor/admission hot paths. Test isolation disables disk reuse but does not weaken that bound. |
 | force | Any | no | False | Return the observable current overage state and historical real-dollar overage by month.<br><br>Cached with a short TTL (plan_admission.overage_status_ttl_s, default 60s) because the underlying probe re-reads<br>the whole claude-code transcript tree (~10s) and the result changes only slowly. The cache is in-process AND<br>disk-backed so a fresh CLI process does not re-pay the scan. `force=True` (or `max_age_s=0`) bypasses the cache<br>and recomputes; `max_age_s` overrides the TTL for a caller that needs a tighter freshness bound. Every return<br>carries `as_of`/`age_s`/`cached` (see _stamp), so a TTL-served value is self-describing, never a silent skip.<br>A normal call is strictly cache-only and therefore bounded: a missing or stale cache returns an explicit<br>unknown verdict. Only ``force=True`` performs the full refresh, keeping transcript and ledger scans out of<br>doctor/admission hot paths. Test isolation disables disk reuse but does not weaken that bound. |
+
+Returns: `Any`
+
+<a id="core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6"></a>
+
+### `spendguard.platform.distribution_user_site:list_distribution_restore_conflicts`
+
+Source: `src/spendguard/platform/distribution_user_site.py`
+
+List unresolved distribution restore conflicts and their filesystem facts.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| quarantine_root | string | no | None | Optional quarantine root; defaults to the configured root. |
+
+Returns: `Any`
+
+<a id="core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786"></a>
+
+### `spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict`
+
+Source: `src/spendguard/platform/distribution_user_site.py`
+
+Resolve one conflict with the explicit operator choice and record the resolution.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| conflict_id | string | yes | required | Identifier returned by conflict listing. |
+| choice | string {"alternatives": [], "enum": ["keep-live", "restore-quarantined"], "items": null, "properties": [], "python_annotation": null, "type": "string"} | yes | required | Explicit operator resolution choice. |
+| quarantine_root | string | no | None | Optional quarantine root; defaults to the configured root. |
 
 Returns: `Any`
 
