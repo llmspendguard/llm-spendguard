@@ -62,7 +62,12 @@ def _anthropic_rows():
             # backfill that quietly omits it under-reports history. So the row is KEPT with cost=None,
             # which every consumer here already reads as "not priced", and the model is named so it can be.
             try:
-                cost = pricing.batch_cost(mdl, mm.get("in", 0), mm.get("out", 0))
+                # The daily reader records unknown prices and returns zero for reporting continuity.
+                # Backfill instead needs an unknown row so reconciliation cannot mistake it for free usage.
+                # Validate the same pricing card before calling the shared cache-aware calculation.
+                pricing.price(mdl)
+                cost = ra._price_tokens(mdl, mm.get("in", 0), mm.get("cread", 0),
+                                        mm.get("ccreate", 0), mm.get("out", 0))
             except Exception as e:
                 cost = None
                 import sys as _sys
