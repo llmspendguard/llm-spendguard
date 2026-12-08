@@ -23,15 +23,15 @@ def exercise_consumer_classifier_cache_and_refusal():
 
     with tempfile.TemporaryDirectory() as directory, patch.object(config, "HOME", Path(directory)):
         with patch.object(classifier._execution_accessors, "resolve_call", side_effect=fake_call):
-            assert classifier.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["uses_llm"] == "no"
-            assert classifier.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["cached"]
+            assert verdict_ledger.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["uses_llm"] == "no"
+            assert verdict_ledger.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["cached"]
             assert len(calls) == 1
             evidence["entry_points"].append("changed")
-            assert not classifier.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["cached"]
+            assert not verdict_ledger.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)["cached"]
             assert len(calls) == 2
         evidence["entry_points"].append("refusal")
         with patch.object(classifier._execution_accessors, "resolve_call", side_effect=LaneUnavailableRefusal("lane unavailable")):
-            refused = classifier.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)
+            refused = verdict_ledger.classify_consumer_llm_evidence(evidence, config.HOME, classifier._execution_accessors.resolve_call)
             assert refused["uses_llm"] == "unsure" and "lane unavailable" in refused["error"]
     print("consumer classifier cache, full evidence, and lane refusal: PASS")
 
@@ -43,7 +43,7 @@ def exercise_consumer_classification_mapping():
         venv = Path(directory)
         with patch.object(classifier, "probe_consumer_interpreter", return_value=probe), \
                 patch.object(classifier.config, "consumer_declaration_for", return_value=None), \
-                patch.object(classifier, "classify_consumer_llm_evidence") as judge:
+                patch.object(verdict_ledger, "classify_consumer_llm_evidence") as judge:
             for answer, expected in (("yes", "NO-SPENDGUARD"), ("no", "EXEMPT"),
                                      ("unsure", "LLM-USE-UNDETERMINED")):
                 judge.return_value = {"uses_llm": answer, "evidence": ["explanation"], "confidence": 0.5}

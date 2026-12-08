@@ -14,7 +14,6 @@ import subprocess
 import sys
 
 from ... import config
-from .consumer_llm_classification import classify_consumer_llm_evidence, consumer_classification_hint, resolve_consumer_classification
 
 CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS = 10.0
 CONSUMER_AUDIT_GIT_TIMEOUT_SECONDS = 5.0
@@ -368,6 +367,9 @@ def _normalized_consumer_name(name):
 
 def _audit_consumer_venv(repository, venv, source_import_facts, repository_llm, deployed_sha, auto_arm, dry_run,
                          consumer_is_exempt=False):
+    from .consumer_llm_classification import (
+        classify_consumer_llm_evidence, consumer_classification_hint, resolve_consumer_classification,
+    )
     python_executable = venv / CONSUMER_AUDIT_BIN_DIRECTORY_NAME / CONSUMER_AUDIT_PYTHON_EXECUTABLE_NAME
     probe = probe_consumer_interpreter(python_executable)
     checkout = _checkout_for_module(probe.get("module_path")) if probe.get("confirmed") else None
