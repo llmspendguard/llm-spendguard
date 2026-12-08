@@ -50,7 +50,7 @@ one-liners are read from each module's own top docstring.
 | `resources.py` | Resource (non-LLM compute) spend — vast.ai GPU — tracked like LLM: mapped to org/team/project/contributor and pushed to the SAME server; `spendguard resources`. |
 | `attribution.py` | Shared org → team × project classifier for work items from ANY source (chat, Claude Code, remote jobs) — one taxonomy, one caged classifier, so spend/value/work attribute the same way everywhere. |
 | `truth.py` | Provider-TRUTH sync — push per-day provider totals to the org server; keys never leave this machine; `spendguard truth`. |
-| `trust.py` | Trust check — cross-check the AUTHORITATIVE provider bill against what spendguard recorded and pushed, so a double-count or drift can't hide; `spendguard trust`. |
+| `trust.py` | Trust check — compare provider-attested batch billing and the self-reported realtime capture floor against recorded spend; `spendguard trust`. |
 | `close.py` | Monthly CLOSE (client view) — the local half of the close statement; `spendguard close`. |
 | `balances.py` | Per-vendor METERED prepay/credit balance ("how much is available") so routing can prefer idle sunk credit; `spendguard balances`. |
 | `realized.py` | REALIZED efficiency — measured before/after $ per call around each insight's adoption (no counterfactuals); `spendguard realized`. |

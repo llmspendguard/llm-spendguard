@@ -664,6 +664,7 @@
         "analyze.reconciliation.realtime_oracle",
         "analyze.reconciliation.realtime_log_floor",
         "analyze.reconciliation.trust",
+        "analyze.reconciliation.trust_source_split",
         "analyze.reconciliation.cost_integrity",
         "analyze.reconciliation.anomaly",
         "analyze.reconciliation.attribution",
@@ -809,6 +810,7 @@
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "inspect_live_mcp_service",
         "read_live_mcp_release_status",
+        "release_version",
         "restart_and_verify_live_mcp"
       ]
     },
