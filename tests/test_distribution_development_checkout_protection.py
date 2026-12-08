@@ -81,3 +81,42 @@ def exercise_legacy_egg_link_checkout_protection():
 
 exercise_legacy_egg_link_checkout_protection()
 print("OK legacy egg-link checkout protected")
+
+
+def exercise_distribution_own_checkout_containment():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        main = root / 'main'
+        own = root / 'own'
+        other = root / 'other'
+        for checkout in (main, own, other):
+            (checkout / '.git').mkdir(parents=True)
+            (checkout / 'src' / 'spendguard').mkdir(parents=True)
+        link = root / 'linked'
+        link.symlink_to(own, target_is_directory=True)
+        target = {'checkout': str(main)}
+        for venv, source, expected in (
+            (own / 'venv', own, True),
+            (root / 'venv', own, False),
+            (own / 'venv', other, False),
+            (link / 'venv', own, True),
+        ):
+            site = venv / 'site-packages'
+            site.mkdir(parents=True, exist_ok=True)
+            probe = {'confirmed': True, 'import_path': str(source / 'src' / 'spendguard' / '__init__.py'),
+                     'site_packages': [str(site)]}
+            install = {'install_kind': 'editable', 'editable_origin': str(source)}
+            with patch.object(distribution, 'inspect_distribution_install', return_value=install), \
+                 patch.object(distribution, 'probe_distribution_interpreter', return_value=probe):
+                planned = distribution.plan_distribution_interpreter_sources(
+                    {str(venv / 'bin' / 'python'): {'kind': 'venv', 'venv': str(venv)}}, {}, target)
+            rows = []
+            distribution.append_distribution_interpreter_rows(planned, True, False, None, {}, {}, {}, None, None, {}, target, rows)
+            if expected:
+                assert rows[0]['kind'] == 'development_checkout' and not rows[0]['straggler_reason'], rows
+            else:
+                assert 'foreign_source:' in rows[0]['straggler_reason'], rows
+
+
+exercise_distribution_own_checkout_containment()
+print('OK own checkout containment')

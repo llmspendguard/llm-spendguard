@@ -29,6 +29,7 @@ EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
 
 def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     target = wheel_fixture_target(tmp_path)
+    (tmp_path / '.git').mkdir(exist_ok=True)
     interpreters = [{"python": str(tmp_path / str(index) / "bin" / "python"),
                      "venv": str(tmp_path / str(index)), "kind": "venv"}
                     for index in range(EDITABLE_POOL_FIXTURE_WORKERS)]
@@ -318,7 +319,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert result["exit_code"] == 0, result
     assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
                                  "stragglers": [], "retired_dead": 0, "unreviewed": [],
-                                 "declared_non_probeable": 0}
+                                 "declared_non_probeable": 0, "development_checkouts": 0}
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True
