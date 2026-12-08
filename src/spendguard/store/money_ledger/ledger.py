@@ -1034,6 +1034,11 @@ class SpendLedger:
         return [self._row(row) for row in read_spend_events(
             since=since, until=until, where=where, limit=limit, path=self.db_path)]
 
+    def untyped_money_axis_candidates(self, model=None):
+        """Return the complete, paged set of unambiguous legacy cost-kind candidates."""
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_read_untyped_money_axis_candidates
+        return [self._row(row) for row in resolve_read_untyped_money_axis_candidates(model, self.db_path)]
+
     def category_col(self, kind):
         """The money column for a spend category (batch→batch_usd, …), from the canonical _KIND_TO_USD map.
         Raises on an unknown kind — so a category filter can never silently mis-map to a wrong/absent field and

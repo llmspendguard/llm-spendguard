@@ -1606,6 +1606,22 @@ def _read_complete_grouped_report(sql, parameters=(), path=None):
     return tuple(result)
 
 
+def read_untyped_money_axis_candidates(model=None, path=None):
+    """Read every unambiguous legacy money-axis candidate in bounded pages."""
+    from ...ledger import USD_COLS
+    other_columns = (column for column in USD_COLS if column not in ("realtime_usd", "batch_usd"))
+    predicates = ["cost_type IS NULL", *(f"{column} IS NULL" for column in other_columns),
+                  "((realtime_usd IS NOT NULL AND batch_usd IS NULL AND "
+                  "(batch_id IS NULL OR batch_id = '')) OR "
+                  "(batch_usd IS NOT NULL AND realtime_usd IS NULL))"]
+    parameters = ()
+    if model is not None:
+        predicates.append("model = ?")
+        parameters = (model,)
+    sql = "SELECT * FROM spend_events WHERE " + " AND ".join(predicates) + " ORDER BY day, id"
+    return _read_complete_grouped_report(sql, parameters, path)
+
+
 def read_cc_overage_tally_rows(path=None):
     """Aggregate invoice and billed overflow rows by their reporting dimensions."""
     return _read_complete_grouped_report(
@@ -1771,6 +1787,7 @@ _ledger_read_accessors.set_read_call_output_means_resolver(lambda *a, **k: read_
 _ledger_read_accessors.set_read_cc_attribution_evidence_resolver(lambda *a, **k: read_cc_attribution_evidence(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_cost_resolver(lambda *a, **k: read_cc_conversation_cost(*a, **k))
 _ledger_read_accessors.set_read_cc_context_trajectory_resolver(lambda *a, **k: read_cc_context_trajectory(*a, **k))
+_ledger_read_accessors.set_read_untyped_money_axis_candidates_resolver(read_untyped_money_axis_candidates)
 _ledger_read_accessors.set_read_cc_compaction_scan_resolver(lambda *a, **k: read_cc_compaction_scan(*a, **k))
 _ledger_read_accessors.set_read_cc_compaction_median_resolver(lambda *a, **k: read_cc_compaction_median(*a, **k))
 _ledger_read_accessors.set_read_cc_conversation_turns_resolver(lambda *a, **k: read_cc_conversation_turns(*a, **k))

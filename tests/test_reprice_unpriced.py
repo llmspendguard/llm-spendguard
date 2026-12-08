@@ -124,5 +124,38 @@ record_script_check(fails, "repair is audited and preserves the amount",
                     and repaired["revision"] == legacy["revision"] + 1
                     and all(repaired.get(k) == legacy.get(k) for k in ("realtime_usd", "batch_usd", "sub_usd", "infra_usd")))
 
+# A real-size history must not be read as the repair candidate set.
+from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTooLarge
+large_model = "legacy-large-history"
+large_count = config.LEDGER_READ_ROW_CAP + 1
+with sqlite3.connect(config.db_path()) as db:
+    db.executemany("INSERT INTO spend_events (id, model, cost_type, realtime_usd) VALUES (?, ?, ?, ?)",
+                   ((f"typed-{i}", large_model, "realtime", "1") for i in range(large_count)))
+    db.executemany("INSERT INTO spend_events (id, model, cost_type, realtime_usd) VALUES (?, ?, NULL, ?)",
+                   ((f"untyped-{i}", large_model, "1") for i in range(2)))
+try:
+    budget._ledger().query(where={"model": large_model})
+except LedgerReadTooLarge:
+    old_selection_refused = True
+else:
+    old_selection_refused = False
+record_script_check(fails, "pre-fix whole-model selection refuses at the row cap", old_selection_refused)
+large_plan = repair_untyped_cost_kinds(model=large_model)
+record_script_check(fails, "large history plans only untyped candidates", {p["id"] for p in large_plan} == {"untyped-0", "untyped-1"})
+repair_untyped_cost_kinds(model=large_model, apply=True)
+record_script_check(fails, "large history apply audits both repairs", all(
+    budget._ledger().get(p["id"])["cost_type"] == "realtime" and budget._ledger().history(p["id"])
+    for p in large_plan))
+# Force multiple pages without changing the ledger's fail-loud query cap.
+from spendguard.store.spend_search import ledger_read as ledger_read_module
+original_page_size = ledger_read_module.DEFAULT_LEDGER_READ_ROW_CAP
+ledger_read_module.DEFAULT_LEDGER_READ_ROW_CAP = 1
+try:
+    with sqlite3.connect(config.db_path()) as db:
+        db.execute("UPDATE spend_events SET cost_type=NULL WHERE model=? AND id LIKE ?", (large_model, "untyped-%"))
+    record_script_check(fails, "candidate scan reads every page", len(repair_untyped_cost_kinds(model=large_model)) == 2)
+finally:
+    ledger_read_module.DEFAULT_LEDGER_READ_ROW_CAP = original_page_size
+
 print(f"\n{'[FAIL]' if fails else 'OK'} test_reprice_unpriced: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)
