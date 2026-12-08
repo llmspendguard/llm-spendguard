@@ -531,7 +531,7 @@ def reconcile_realtime(since=None):
     tokens at call time). Idempotent (clears + rebuilds the marker rows each run)."""
     import spendguard.manage.admission.admission_accessors as budget
     from ...config import RT_LOG
-    import os, json
+    import os
     since = since or config.month_start_utc()
 
     # ADMIN KEYS ARE DEV-ASSIST ONLY — they can NEVER be part of the main path. The admin-oracle-into-ledger block that
@@ -552,29 +552,12 @@ def reconcile_realtime(since=None):
     if not os.path.exists(RT_LOG):
         return dict(since=since, imported=0.0, rows=0)
     budget.resolve_clear_reconciled(since=since, model=_RT_MARKER)        # rebuild ONLY our own log-floor markers (idempotent)
-    log_pd = {}                                                  # (provider, day) -> $ in the gate's realtime log
     try:
         _fh = open(RT_LOG)
     except OSError:
         return dict(since=since, imported=0.0, rows=0)
-    skipped = 0
-    excluded_log_rows = {"out_of_window": 0, "missing_day": 0}
-    with _fh:                                                    # `with` → the handle is closed deterministically (was leaked)
-        for ln in _fh:
-            # ONE bad line must SKIP, never abort. The outer try/except used to wrap the WHOLE loop, so a single
-            # line that json-parsed but then failed downstream (a non-numeric cost, a non-dict row) discarded
-            # EVERY line already parsed. Guard the full per-line body instead → a bad line is lost, the rest survive.
-            try:
-                r = json.loads(ln)
-                d = r.get("day", "")
-                if not d or d < since:
-                    excluded_log_rows["missing_day" if not d else "out_of_window"] += 1
-                    continue
-                k = (r.get("provider") or "?", d)
-                log_pd[k] = log_pd.get(k, 0.0) + float(r.get("cost") or 0)
-            except Exception:
-                skipped += 1                                     # a malformed line is DROPPED realtime spend — count it, never lose it silently
-                continue
+    from .realtime_log_floor import collect_realtime_log_floor
+    log_pd, skipped, excluded_log_rows = collect_realtime_log_floor(_fh, since)
     if skipped:
         # Surface the loss (same rule the realtime_oracle skips follow): a silently-dropped line undercounts the
         # realtime floor with nothing signalling it. A trace makes the (lower-bound) gap visible.

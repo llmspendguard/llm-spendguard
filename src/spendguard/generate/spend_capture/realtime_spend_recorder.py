@@ -12,9 +12,9 @@ from ... import pricing
 from ...config import RT_LOG
 from ...manage.admission import admission_accessors as _admission_accessors
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from .realtime_log_append import append_realtime_records, record_realtime_log_gap as _record_realtime_log_gap
 
 MEASUREMENT_EFFORT_DEFAULT = "provider-default"
-_REALTIME_FLUSH_CALL_COUNT = 200
 _rt_lock = threading.Lock()
 _rt_spent = 0.0
 _rt_agg = {}
@@ -62,30 +62,9 @@ def _rt_flush():
     with _rt_lock:
         if not _rt_agg:
             return
-        items = list(_rt_agg.items()); _rt_agg = {}; _rt_since_flush = 0
-    try:
-        with open(RT_LOG, "a") as f:
-            for (day, prov, mdl), v in items:
-                calls, cost = v[0], v[1]
-                in_tok, out_tok, cached = (v[2], v[3], v[4]) if len(v) >= 5 else (None, None, None)
-                f.write(json.dumps({"day": day, "provider": prov, "model": mdl, "calls": calls,
-                                    "cost": round(cost, 6), "in_tok": in_tok, "out_tok": out_tok,
-                                    "cached_in_tok": cached}) + "\n")
-    except Exception as e:
-        # THE AGGREGATE WAS ALREADY EMPTIED ABOVE, so swallowing here DELETED real spend. These rows are
-        # calls that were made and BILLED; the log is the only record the gate has of them, and a full disk
-        # or a permissions change silently dropped every one — in the tool whose entire purpose is not
-        # losing track of spend. Put them back so the next flush retries, and say it happened.
-        with _rt_lock:
-            for k, v in items:
-                cur = _rt_agg.get(k)
-                if cur is None:
-                    _rt_agg[k] = list(v)
-                else:
-                    for i in range(min(len(cur), len(v))):
-                        cur[i] = None if cur[i] is None or v[i] is None else cur[i] + v[i]
-        _gate_warn_once(f"[spendguard] realtime spend log could not be written ({type(e).__name__}: "
-                   f"{str(e)[:60]}) — {len(items)} aggregated row(s) HELD for the next flush, not dropped.")
+        pending, _rt_agg = _rt_agg, {}
+        _rt_since_flush = 0
+        append_realtime_records(RT_LOG, pending, _record_realtime_log_gap)
 
 
 def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None):
@@ -107,9 +86,7 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
                                   else a[telemetry_index] + int(token_observation))
         _rt_agg[k] = a
         _rt_since_flush += 1
-        flush = _rt_since_flush >= _REALTIME_FLUSH_CALL_COUNT
-    if flush:
-        _rt_flush()
+    _rt_flush()
     _m = pricing.normalize(model) if model else "?"
     _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
                    basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok)
@@ -412,6 +389,9 @@ def realtime_by_day(since=None):
     if not os.path.exists(RT_LOG):
         return by_day, by_model
     for ln in open(RT_LOG):
+        if not ln.endswith("\n"):
+            _record_realtime_log_gap({}, ValueError("unterminated realtime log line"))
+            continue
         ln = ln.strip()
         if not ln:
             continue
