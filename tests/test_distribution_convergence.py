@@ -248,3 +248,25 @@ def exercise_distribution_foreign_import_safety():
 
 
 exercise_distribution_foreign_import_safety()
+
+
+def exercise_distribution_canonical_checkout_hook_trust():
+    """A consumer outside a checkout trusts the canonical release hook and import."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        checkout = root / "release"
+        source = checkout / "src"
+        consumer = root / "consumer"
+        site = consumer / "site-packages"
+        site.mkdir(parents=True)
+        (site / distribution.setup._PTH_NAME).write_text(
+            distribution.setup._gate_hook_for_checkout_src(str(source)))
+        probe = {"confirmed": True, "import_path": str(source / "spendguard" / "__init__.py"),
+                 "site_packages": [str(site)]}
+        reason = distribution.distribution_foreign_source_reason(
+            consumer / "bin" / "python", probe, {"checkout": str(checkout)}, consumer)
+        assert reason is None, reason
+    print("OK external consumer trusts canonical release checkout hook and import")
+
+
+exercise_distribution_canonical_checkout_hook_trust()
