@@ -40,6 +40,12 @@ from .budget_ledger_access import (
 
 
 
+def append_admission_deadletter(path, payload):
+    """Write diagnostic evidence through the admission-owned ledger seam."""
+    from ...ledger_deadletter import append_spend_deadletter_event
+    return append_spend_deadletter_event(path, payload)
+
+
 def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", intent="", actor="", key_fp="",
                         chain="", project="", occurred_at=None, in_tok=0, out_tok=0, cache_read_tok=0,
                         cache_write_tok=0, reasoning_tok=0, source="gate", dedup_suffix="", invoice_id="", dedup_key=None,
@@ -963,6 +969,7 @@ _admission_accessors.set_record_true_down_resolver(lambda *a, **k: record_true_d
 _admission_accessors.set_snapshot_resolver(lambda *a, **k: snapshot(*a, **k))
 _admission_accessors.set_snapshot_once_resolver(lambda *a, **k: snapshot_once(*a, **k))
 _admission_accessors.set_spend_event_retry_paths_resolver(lambda *a, **k: spend_event_retry_paths(*a, **k))
+_admission_accessors.set_append_admission_deadletter_resolver(append_admission_deadletter)
 _admission_accessors.set_spent_all_time_resolver(lambda *a, **k: spent_all_time(*a, **k))
 _admission_accessors.set_spent_since_resolver(lambda *a, **k: spent_since(*a, **k))
 _admission_accessors.set_unpriced_since_resolver(lambda *a, **k: unpriced_since(*a, **k))

@@ -610,14 +610,18 @@ from spendguard.generate.spend_capture import realtime_spend_recorder as _rtrec 
 _rtrec._rt_agg.clear()
 _rtrec._rt_agg[("2026-01-01", "openai", "m")] = [1, 0.5, 10, 5, 0]
 _orig_log = _rtrec.RT_LOG
-_rtrec.RT_LOG = "/nonexistent-dir-for-this-test/rt.jsonl"
-try:
-    _rtrec._rt_flush()
-    check("...proven: the row is still in the aggregate after an unwritable log", len(_rtrec._rt_agg) == 1)
-    check("...with its values intact", _rtrec._rt_agg.get(("2026-01-01", "openai", "m"), [0])[1] == 0.5)
-finally:
-    _rtrec.RT_LOG = _orig_log
-    _rtrec._rt_agg.clear()
+with tempfile.TemporaryDirectory() as _gap_dir:
+    _rtrec.RT_LOG = os.path.join(_gap_dir, "missing", "realtime.jsonl")
+    try:
+        from unittest.mock import patch as _gap_patch
+        with _gap_patch.object(_rtrec, "_record_realtime_log_gap") as _gap_marker:
+            _rtrec._rt_flush()
+        check("uncertain append is never retried", not _rtrec._rt_agg)
+        check("failed append retains its values in gap evidence",
+              _gap_marker.call_args.args[0][("2026-01-01", "openai", "m")][1] == 0.5)
+    finally:
+        _rtrec.RT_LOG = _orig_log
+        _rtrec._rt_agg.clear()
 
 # _tool_fee_count returned the PARTIAL count on a parse failure — money the gate silently did not charge,
 # surfacing later only as an unexplained reconcile residual.

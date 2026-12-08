@@ -1,0 +1,54 @@
+"""Durable, serialized append of realtime capture records."""
+
+import fcntl
+import json
+import os
+import sys
+
+REALTIME_TORN_LINE_SUFFIX = " [unterminated realtime record]\n"
+
+
+def append_realtime_records(log_path, pending, report_gap):
+    """Append complete records and report uncertain writes without replaying them."""
+    try:
+        with open(log_path, "a+") as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            stream.seek(0, os.SEEK_END)
+            if stream.tell():
+                stream.seek(stream.tell() - 1)
+                if stream.read(1) != "\n":
+                    stream.write(REALTIME_TORN_LINE_SUFFIX)
+                    report_gap({}, ValueError("unterminated realtime log line"))
+            for (day, provider, model), values in pending.items():
+                calls, cost, in_tok, out_tok, cached = values
+                stream.write(json.dumps({"day": day, "provider": provider, "model": model, "calls": calls,
+                                         "cost": cost, "in_tok": in_tok, "out_tok": out_tok,
+                                         "cached_in_tok": cached}) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception as error:
+        report_gap(pending, error)
+
+
+def record_realtime_log_gap(pending, error, admission_accessors):
+    """Keep uncertain log writes as diagnostics, never replay them as ledger charges."""
+    marker = {"capture_gap": True, "realtime_log_gap": True, "error": repr(error),
+              "records": [{"day": day, "provider": provider, "model": model, "values": values}
+                          for (day, provider, model), values in pending.items()]}
+    retry_path = None
+    try:
+        for candidate in admission_accessors.resolve_spend_event_retry_paths():
+            try:
+                admission_accessors.resolve_append_admission_deadletter(candidate, marker)
+                retry_path = candidate
+                break
+            except Exception:
+                continue
+    except Exception:
+        pass
+    try:
+        print(f"[spendguard] CAPTURE GAP: realtime log append failed ({error!r}); "
+              f"diagnostic {'saved at ' + str(retry_path) if retry_path else 'DURABLE MARKER FAILED'}", file=sys.stderr)
+    except Exception:
+        pass
+
