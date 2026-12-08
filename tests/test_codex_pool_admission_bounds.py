@@ -1,7 +1,11 @@
 """Offline phase-one cap, bounded FIFO, frame deadline and watchdog regression guards."""
 import os
+from concurrent.futures import ThreadPoolExecutor
 import socket
+import subprocess
 import threading
+import tempfile
+from pathlib import Path
 import time
 import unittest
 from types import SimpleNamespace
@@ -19,6 +23,9 @@ ADMISSION_TEST_WAITER_COUNT = 2
 ADMISSION_TEST_POOL_SIZE = 1
 ADMISSION_TEST_QUEUE_KEY = "offline-codex-admission"
 ADMISSION_TEST_PROMPT = "offline admission fixture"
+ADMISSION_TEST_BROKER_ATTEMPT_CAP = 4
+ADMISSION_TEST_BROKER_DEADLINE_S = 0.3
+ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S = 0.15
 ADMISSION_TEST_REPLY = {"text": "admitted", "error": None}
 
 
@@ -63,6 +70,111 @@ class CodexAdmissionBoundsGuards(unittest.TestCase):
             self.assertIs(broker.broker_ensure_running(), False)
         local.run_warm.assert_not_called()
         local.ensure_running.assert_not_called()
+
+    def test_broker_missing_socket_has_bounded_attempts_and_named_refusal(self):
+        local = Mock()
+        broker = codex_daemon_broker._CodexDaemonBroker(local)
+        real_socket = socket.socket
+        attempts = []
+
+        def count_missing_broker_socket(*args, **kwargs):
+            attempts.append(1)
+            return real_socket(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(broker, "_become_owner_if_available", return_value=False), \
+                patch.object(codex_daemon_broker, "_socket_path", return_value=Path(directory) / "absent"), \
+                patch.object(codex_daemon_broker.socket, "socket", side_effect=count_missing_broker_socket), \
+                patch.object(codex_daemon_broker, "_CONNECT_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch("spendguard.manage.token_operations.codex_broker_owner.ensure_codex_broker_owner_running"):
+            started = time.monotonic()
+            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT)
+            elapsed = time.monotonic() - started
+        self.assertIn("broker unreachable", result["error"])
+        self.assertLessEqual(len(attempts), ADMISSION_TEST_BROKER_ATTEMPT_CAP)
+        self.assertLess(elapsed, ADMISSION_TEST_BROKER_DEADLINE_S)
+        local.run_warm.assert_not_called()
+
+    def test_missing_broker_cache_shares_probe_and_invalidates_on_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "broker.sock"
+            connection = Mock()
+            connection.connect.side_effect = FileNotFoundError()
+            for _ in range(ADMISSION_TEST_BROKER_ATTEMPT_CAP):
+                with self.assertRaises(codex_daemon_broker._BrokerOwnerAbsent):
+                    codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
+            self.assertEqual(connection.connect.call_count, 1)
+            path.touch()
+            connection.connect.side_effect = None
+            codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
+            self.assertEqual(connection.connect.call_count, 2)
+
+    def test_refused_broker_without_owner_cache_invalidates_on_socket_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "broker.sock"
+            path.touch()
+            connection = Mock()
+            connection.connect.side_effect = ConnectionRefusedError()
+            for _ in range(ADMISSION_TEST_BROKER_ATTEMPT_CAP):
+                with self.assertRaises(codex_daemon_broker._BrokerOwnerAbsent):
+                    codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
+            self.assertEqual(connection.connect.call_count, 1)
+            path.unlink()
+            path.touch()
+            connection.connect.side_effect = None
+            codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
+            self.assertEqual(connection.connect.call_count, 2)
+
+    def test_missing_broker_concurrent_callers_share_one_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "broker.sock"
+            connection = Mock()
+            connection.connect.side_effect = FileNotFoundError()
+
+            def probe_missing_broker():
+                with self.assertRaises(codex_daemon_broker._BrokerOwnerAbsent):
+                    codex_daemon_broker._connect_broker_with_missing_cache(connection, path)
+
+            with ThreadPoolExecutor(max_workers=ADMISSION_TEST_BROKER_ATTEMPT_CAP) as executor:
+                list(executor.map(lambda _: probe_missing_broker(), range(ADMISSION_TEST_BROKER_ATTEMPT_CAP)))
+            self.assertEqual(connection.connect.call_count, 1)
+
+    def test_broker_owner_start_uses_remaining_connection_deadline(self):
+        from spendguard.manage.token_operations import codex_broker_owner
+        broker = codex_daemon_broker._CodexDaemonBroker(Mock())
+
+        def stalled_launchctl(*args, **kwargs):
+            timeout = kwargs["timeout"]
+            time.sleep(min(timeout, ADMISSION_TEST_BROKER_DEADLINE_S + ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S))
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(broker, "_become_owner_if_available", return_value=False), \
+                patch.object(codex_daemon_broker, "_socket_path", return_value=Path(directory) / "absent"), \
+                patch.object(codex_daemon_broker, "_CONNECT_TIMEOUT_S", ADMISSION_TEST_BROKER_DEADLINE_S), \
+                patch.object(codex_broker_owner, "launchd_codex_broker_owner_supported", return_value=True), \
+                patch.object(codex_broker_owner, "codex_broker_owner_plist_path", return_value=Path(directory)), \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(codex_broker_owner.host_scheduler, "run_host_scheduler_command", side_effect=stalled_launchctl):
+            started = time.monotonic()
+            result = broker.broker_run_warm(ADMISSION_TEST_PROMPT)
+            elapsed = time.monotonic() - started
+        self.assertIn("broker unreachable", result["error"])
+        self.assertLess(elapsed, ADMISSION_TEST_BROKER_DEADLINE_S + ADMISSION_TEST_BROKER_TIMING_ALLOWANCE_S)
+
+    def test_broker_transient_connect_errors_back_off_and_stop_at_cap(self):
+        local = Mock()
+        broker = codex_daemon_broker._CodexDaemonBroker(local)
+        connection = Mock()
+        connection.connect.side_effect = ConnectionResetError()
+        with patch.object(codex_daemon_broker.socket, "socket", return_value=connection), \
+                patch.object(codex_daemon_broker, "_CONNECT_ATTEMPT_CAP", ADMISSION_TEST_BROKER_ATTEMPT_CAP), \
+                patch.object(codex_daemon_broker.time, "sleep") as sleep:
+            self.assertIsNone(broker._call_owner({}))
+        self.assertEqual(connection.connect.call_count, ADMISSION_TEST_BROKER_ATTEMPT_CAP)
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(len(delays), ADMISSION_TEST_BROKER_ATTEMPT_CAP - 1)
+        self.assertTrue(all(later > earlier for earlier, later in zip(delays, delays[1:])))
 
     def test_broker_attach_import_failure_is_actionable_and_distinct_from_unreachable(self):
         local = Mock()

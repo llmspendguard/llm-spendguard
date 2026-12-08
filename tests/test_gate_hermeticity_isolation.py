@@ -26,7 +26,7 @@ HERMETICITY_COVERAGE_PARALLEL_SUFFIX = "host.pid.random"
 sys.path.insert(0, str(HERMETICITY_REPO_ROOT))
 from scripts.test import chunked_suite  # noqa: E402
 from spendguard import config, conv  # noqa: E402
-from spendguard.store.configuration import ledger_connection  # noqa: E402
+from spendguard.store.configuration import isolated_sqlite_audit, ledger_connection  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
 import test_runner as hermeticity_pytest_runner  # noqa: E402
 
@@ -84,7 +84,7 @@ def verify_gate_hermeticity_isolation_contract():
             alias_root.symlink_to(scratch_home, target_is_directory=True)
             escape_link = Path(scratch_home) / "outside-alias"
             escape_link.symlink_to(external_tool_home, target_is_directory=True)
-            with patch.object(ledger_connection, "ISOLATED_SQLITE_IMPORT_HOME_ROOT", alias_root), patch.dict(
+            with patch.object(isolated_sqlite_audit, "ISOLATED_SQLITE_IMPORT_HOME_ROOT", alias_root), patch.dict(
                     os.environ, {key: external_tool_home for key in config.ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS}):
                 ledger_connection.validate_isolated_sqlite_open_path(Path(scratch_home) / HERMETICITY_SQLITE_FILENAME)
             try:

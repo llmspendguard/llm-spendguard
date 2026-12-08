@@ -1,0 +1,46 @@
+"""Resource-specific refusal guards for descriptor exhaustion."""
+import errno
+from unittest.mock import patch
+
+from spendguard.manage.token_operations import codex_daemon_broker, dispatch
+from spendguard.store.configuration import ledger_connection
+
+ATTRIBUTION_WORKERS = 1
+ATTRIBUTION_DEADLINE_S = 1
+ATTRIBUTION_KEY = "resource-attribution"
+ATTRIBUTION_MEMORY_DATABASE = ":memory:"
+
+
+def verify_ledger_descriptor_attribution():
+    with patch.object(ledger_connection.sqlite3, "connect", side_effect=OSError(errno.EMFILE, "limit")):
+        try:
+            ledger_connection.open_ledger_connection(ATTRIBUTION_MEMORY_DATABASE)
+        except ledger_connection.LedgerConnectionLimitError as error:
+            assert "ledger" in str(error).lower()
+            assert isinstance(error.__cause__, OSError) and error.__cause__.errno == errno.EMFILE
+        else:
+            raise AssertionError("ledger descriptor exhaustion was not refused")
+
+
+def verify_slot_descriptor_attribution():
+    with patch.object(dispatch.os, "open", side_effect=OSError(errno.EMFILE, "limit")):
+        try:
+            dispatch._acquire_xp(ATTRIBUTION_KEY, ATTRIBUTION_WORKERS, ATTRIBUTION_DEADLINE_S)
+        except dispatch.DispatchTimeout as error:
+            assert "slot" in str(error).lower()
+            assert isinstance(error.__cause__, OSError) and error.__cause__.errno == errno.EMFILE
+        else:
+            raise AssertionError("slot descriptor exhaustion was not refused")
+
+
+def verify_broker_socket_descriptor_attribution():
+    with patch.object(codex_daemon_broker.socket, "socket", side_effect=OSError(errno.EMFILE, "limit")):
+        result = codex_daemon_broker._CodexDaemonBroker(None)._call_owner({})
+    assert "socket" in result["error"].lower(), result
+
+
+if __name__ == "__main__":
+    verify_ledger_descriptor_attribution()
+    verify_slot_descriptor_attribution()
+    verify_broker_socket_descriptor_attribution()
+    print("[OK] ledger, slot, socket EMFILE attribution")

@@ -2,6 +2,7 @@
 import os
 import plistlib
 import sys
+import time
 
 from ... import config
 from ...launchd_labels import CODEX_BROKER_OWNER_LAUNCHD_LABEL
@@ -16,11 +17,11 @@ LAUNCHD_GUI_DOMAIN_TEMPLATE = "gui/%d"
 CODEX_BROKER_OWNER_NUMBER_OF_FILES_SOFT_LIMIT = 4096
 
 
-def run_declared_launchd_action(action_arguments, label):
+def run_declared_launchd_action(action_arguments, label, *, timeout_s=CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S):
     """Run one launchctl action against an explicitly declared label; never discovers by command line."""
     domain_label = "%s/%s" % (LAUNCHD_GUI_DOMAIN_TEMPLATE % os.getuid(), label)
     return host_scheduler.run_host_scheduler_command("launchctl", *action_arguments, domain_label, capture_output=True, text=True,
-                          timeout=CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S)
+                          timeout=timeout_s)
 
 
 def launchd_codex_broker_owner_supported():
@@ -66,7 +67,22 @@ def install_codex_broker_owner_launchd(*, deployed_python, authority=None):
     return path
 
 
-def ensure_codex_broker_owner_running():
+# The caller supplies one monotonic deadline for the entire attach sequence.
+# Each launchctl subprocess gets only the time remaining, so two sequential
+# commands cannot each consume the full client timeout. When there is no
+# caller deadline, preserve the existing standalone owner-start timeout.
+# Refuse to start another subprocess once the budget has expired; the caller
+# can then report that the broker is unavailable without an untracked fallback.
+def _codex_owner_remaining_timeout(deadline):
+    if deadline is None:
+        return CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("codex broker owner startup deadline expired")
+    return min(CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S, remaining)
+
+
+def ensure_codex_broker_owner_running(*, deadline=None):
     """Start an existing declaration without modifying host configuration."""
     if not launchd_codex_broker_owner_supported():
         config.warn_once("[spendguard] dedicated codex broker owner requires launchd on this platform")
@@ -76,9 +92,11 @@ def ensure_codex_broker_owner_running():
         raise CodexBrokerOwnerNotInstalled("codex broker owner not installed — run `spendguard deploy`")
     try:
         domain = LAUNCHD_GUI_DOMAIN_TEMPLATE % os.getuid()
+        timeout_s = _codex_owner_remaining_timeout(deadline)
         host_scheduler.run_host_scheduler_command("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True,
-                       timeout=CODEX_BROKER_OWNER_KICKSTART_TIMEOUT_S)
-        result = run_declared_launchd_action(("kickstart",), CODEX_BROKER_OWNER_LAUNCHD_LABEL)
+                       timeout=timeout_s)
+        timeout_s = _codex_owner_remaining_timeout(deadline)
+        result = run_declared_launchd_action(("kickstart",), CODEX_BROKER_OWNER_LAUNCHD_LABEL, timeout_s=timeout_s)
         return result.returncode == 0
     except Exception as exc:
         config.warn_once("[spendguard] dedicated codex broker owner could not be started: %s" % str(exc)[:160])

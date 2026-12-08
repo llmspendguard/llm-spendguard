@@ -429,14 +429,18 @@ def estimate_message_batch(requests, intent=None, declared_out=None):
     return _estimate_anthropic_requests(list(requests or []), intent=intent, declared_out=declared_out)
 
 
+class GateLogWriteRefusal(BaseException):
+    """Refuse a submission when its gate audit record cannot be written."""
+
+
 def _log(rec):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         rec = dict(rec); rec["ts"] = datetime.datetime.now().isoformat(timespec="seconds")
         with open(LOG, "a") as f:
             f.write(json.dumps(rec) + "\n")
-    except Exception:
-        pass
+    except Exception as exc:
+        raise GateLogWriteRefusal(f"Gate log resource write failed: {exc}") from exc
     _emit({**rec, "kind": rec.get("kind", "batch")})
 
 
