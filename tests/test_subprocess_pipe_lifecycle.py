@@ -5,6 +5,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+from spendguard import config
 from spendguard.generate.execution import codex_exec
 from spendguard.platform import host_scheduler_boundary
 
@@ -44,7 +45,8 @@ def exercise_subprocess_pipe_lifecycle(operation, outcome):
 
     with patch.object(subprocess, "Popen", PipeTrackedProcess), patch.object(subprocess, "run", run_pipe_probe):
         if operation == "auth":
-            with patch.object(codex_exec, "_bin", return_value=sys.executable):
+            with patch.object(codex_exec, "_bin", return_value=sys.executable), patch.object(
+                config, "lane_exec_env", return_value=os.environ.copy()):
                 result = codex_exec.auth_status(timeout=PIPE_TIMEOUT_SECONDS)
                 assert result["authed"] is (True if outcome == "success" else None)
         else:
@@ -74,6 +76,7 @@ def verify_pipe_lifecycle_guard_rejects_leak():
 
 def verify_auth_pipe_emfile_attribution():
     with patch.object(codex_exec, "_bin", return_value=sys.executable), patch.object(
+        config, "lane_exec_env", return_value=os.environ.copy()), patch.object(
         subprocess.os, "pipe", side_effect=OSError(errno.EMFILE, "descriptor limit")
     ):
         result = codex_exec.auth_status(timeout=PIPE_TIMEOUT_SECONDS)

@@ -442,14 +442,11 @@ def refuse_ledger_admission_deadline(deadline_at, local_deadline, wait, *, ceili
         if ceiling is not None else "Ledger connection admission deadline exceeded")
 
 
-def connect_ledger_with_descriptor_refusal(path, timeout, options):
-    """Identify descriptor exhaustion at the SQLite connection boundary."""
-    try:
-        return sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
-    except OSError as exc:
-        if exc.errno in (errno.EMFILE, errno.ENFILE):
-            raise LedgerConnectionLimitError("ledger descriptor exhaustion refused") from exc
-        raise
+def refuse_ledger_descriptor_exhaustion(error):
+    """Name descriptor exhaustion while preserving other SQLite errors."""
+    if error.errno in (errno.EMFILE, errno.ENFILE):
+        raise LedgerConnectionLimitError("ledger descriptor exhaustion refused") from error
+    raise error
 
 
 def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=True, deadline_at=None, **options):
@@ -496,7 +493,10 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
         options.setdefault("check_same_thread", False)
-        c = connect_ledger_with_descriptor_refusal(path, timeout, options)
+        try:
+            c = sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
+        except OSError as exc:
+            refuse_ledger_descriptor_exhaustion(exc)
         from spendguard.content_compression import ledger_text_factory
         c.text_factory = ledger_text_factory
         c._ledger_home_path = path
@@ -724,9 +724,10 @@ def pooled_ledger_conn(key, ensure_schema, path=None):
     with acquire_ledger_writer_deadline_lock(_LEDGER_POOL_REGISTRY_LOCK):
         recycle_idle_ledger_connections(expired_only=True)
         cap, admission_timeout = ledger_read_pool_settings()
+        caller_deadline = resolve_ledger_admission_deadline()
         admission_deadline = resolve_ledger_admission_deadline(time.monotonic() + admission_timeout)
         while True:
-            resolve_ledger_admission_deadline(admission_deadline)
+            resolve_ledger_admission_deadline()
             live = sum(not handle._ledger_released for handle in _LEDGER_POOL_REGISTRY)
             if live + _LEDGER_READ_POOL_ACTIVE < cap:
                 break
@@ -736,6 +737,7 @@ def pooled_ledger_conn(key, ensure_schema, path=None):
                 break
             remaining = admission_deadline - time.monotonic()
             if remaining <= 0:
+                resolve_ledger_admission_deadline(caller_deadline)
                 raise LedgerConnectionLimitError(f"Ledger read pool ceiling {cap} reached")
             _LEDGER_READ_POOL_CONDITION.wait(timeout=remaining)
         _LEDGER_READ_POOL_ACTIVE += 1

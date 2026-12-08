@@ -58,6 +58,7 @@ def truncate_ledger_wal_bounded(path=None, *, deadline_s=None):
     duration = (ledger_connection_accessors.get_wal_ledger_read_time_budget_seconds()
                 if deadline_s is None else deadline_s)
     connection = None
+    deadline_at = None
     try:
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("WAL checkpoint deadline must be positive and finite")
@@ -80,8 +81,9 @@ def truncate_ledger_wal_bounded(path=None, *, deadline_s=None):
             raise TimeoutError("WAL checkpoint deadline exceeded")
         report = LedgerWalCheckpointReport(WAL_CHECKPOINT_BUSY if busy else WAL_CHECKPOINT_SUCCESS,
                                           busy, log_frames, checkpointed_frames)
-    except ledger_read_accessors.ledger_read_error_type():
-        raise
+    except ledger_read_accessors.ledger_read_error_type() as error:
+        ledger_read_accessors.resolve_ledger_admission_deadline(deadline_at)
+        report = LedgerWalCheckpointReport(WAL_CHECKPOINT_FAILED, error=f"{type(error).__name__}: {error}")
     except (Exception, ledger_connection_accessors.wal_ledger_connection_limit_error_type()) as error:
         report = LedgerWalCheckpointReport(WAL_CHECKPOINT_FAILED, error=f"{type(error).__name__}: {error}")
     finally:
