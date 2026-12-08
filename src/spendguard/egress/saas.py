@@ -893,6 +893,16 @@ def due():
 
 
 def sync(if_due=False, since=None):
+    """Run the sync with one fresh recovery point for its destructive steps."""
+    from spendguard.manage.admission import admission_accessors
+    token = admission_accessors._recovery_run.set({})
+    try:
+        return _sync_with_recovery_scope(if_due=if_due, since=since)
+    finally:
+        admission_accessors._recovery_run.reset(token)
+
+
+def _sync_with_recovery_scope(if_due=False, since=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
     ok, reason = ready()

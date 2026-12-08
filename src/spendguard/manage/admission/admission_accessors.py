@@ -1,6 +1,7 @@
 """Dependency-free inbound seam for admission-domain symbols."""
 
 import threading
+import contextvars
 
 import functools
 import sys
@@ -70,6 +71,12 @@ WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT = ["Task", "Agent"]
 
 _admission_accessor_lock = threading.Lock()
 _admission_resolvers = {}
+
+# A recovery scope belongs to a logical sync invocation, not a wall-clock
+# interval or a process-wide reason. Context-local storage keeps concurrent
+# runs independent; only a successful fresh snapshot marks a scope protected.
+# Resetting the token at the entry point prevents reuse by subsequent runs.
+_recovery_run = contextvars.ContextVar("admission_recovery_run", default=None)
 
 
 def __getattr__(attribute_name):
