@@ -7,7 +7,8 @@ The realtime log is a self-reported capture floor, not provider billing.
 from ...capability_cli_parsing import registered_cli_option_token
 
 from ... import config
-from .trust_source_split import (overall_trust_level, print_realtime_capture, provider_attested_batches, realtime_capture_floor,
+from .trust_source_split import (collect_provider_attested_batches, overall_trust_level, print_realtime_capture,
+                                 read_realtime_capture_floor,
                                  realtime_capture_verdict, realtime_provider_coverage)
 
 WARN_FRAC = 0.15      # |recorded − truth| / truth beyond this → WARN
@@ -30,6 +31,46 @@ def verdict(truth, recorded):
         return ("warn", f"recorded ${recorded:.2f} vs provider-billed ${truth:.2f} ({pct:+.0f}%) — investigate")
     return ("ok", f"recorded ${recorded:.2f} ≈ provider-billed ${truth:.2f} ({pct:+.0f}%)")
 
+
+
+# Keep external imports in this module, which owns the existing domain boundaries.
+# The split module receives callables so failures are handled at the read site.
+# Each provider is resolved independently to preserve partial billing evidence.
+# The reader functions keep their imports lazy so missing optional dependencies
+# are reported as unknown by the collector, alongside network and read errors.
+# Realtime failures similarly remain visible rather than becoming a zero floor.
+# Separating dependency resolution also keeps the provider and floor calculations
+# independent of the implementation of the admission and reporting domains.
+# Passing readers also preserves the separation between provider-attested billing
+# and the locally recorded realtime floor used for capture diagnostics.
+def read_trust_realtime_rows(since):
+    """Resolve realtime rows through admission."""
+    import spendguard.manage.admission.admission_accessors as gate
+    return gate.resolve_realtime_by_day(since=since)
+
+
+def read_trust_openai_batches():
+    """Resolve OpenAI batch rows through reporting."""
+    from ...report import openai_by_day
+    return openai_by_day()
+
+
+def read_trust_anthropic_batches(since):
+    """Resolve Anthropic batch rows through reconciliation."""
+    from . import reconcile_anthropic
+    return reconcile_anthropic.cost_by_day(since=since)
+
+
+def realtime_capture_floor(since):
+    """Read the local realtime capture floor."""
+    return read_realtime_capture_floor(since, read_trust_realtime_rows)
+
+
+def provider_attested_batches(since=None):
+    """Read provider batch billing independently."""
+    return collect_provider_attested_batches(
+        since or config.month_start_utc(), read_trust_openai_batches, read_trust_anthropic_batches
+    )
 
 
 def provider_truth(since=None):

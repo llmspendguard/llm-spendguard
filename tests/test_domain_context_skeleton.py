@@ -180,6 +180,7 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert assignments[STORM_REALTIME_WAIT_MODULE] == "token_operations"
     assert assignments[REALTIME_APPEND_MODULE] == "spend_capture"
     assert assignments[REALTIME_FLOOR_MODULE] == "reconciliation"
+    assert assignments["analyze.reconciliation.trust_source_split"] == "reconciliation"
     assert assignments[DEADLETTER_OUTCOMES_MODULE] == "money_ledger"
     assert assignments[COST_KIND_REPAIR_MODULE] == "admission"
 

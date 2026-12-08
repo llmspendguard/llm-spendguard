@@ -1,19 +1,5 @@
 """Collect provider batch sources and the self-reported realtime capture floor."""
 
-from ... import config
-
-# This log is a locally captured floor, not a provider invoice. A failed read
-# must be reported explicitly; treating it as zero would imply a measured gap.
-def realtime_capture_floor(since):
-    """Read the self-reported realtime log; a read failure is an explicit gap."""
-    try:
-        import spendguard.manage.admission.admission_accessors as gate
-        rows, _ = gate.resolve_realtime_by_day(since=since)
-        return round(sum(v for d, v in rows.items() if str(d) >= str(since)), 2), None
-    except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"
-
-
 # A positive difference means the local log missed ledger-recorded calls.
 # A negative difference means the ledger missed calls seen in the log. Neither
 # direction is evidence of double-counting against provider-attested billing.
@@ -63,25 +49,32 @@ def print_realtime_capture(report):
 
 
 
-# Each provider is fetched independently so that the report can expose which
-# source failed. A missing provider is unknown, never a zero-dollar invoice.
-# Dates are normalized because provider adapters can return date objects as keys.
-def provider_attested_batches(since=None):
-    """Return provider batch billing independently; failed pulls remain unknown."""
-    since = str(since or config.month_start_utc())
+
+
+# Inject the reader so this module does not acquire an admission-domain dependency.
+# Its exception remains an explicit missing-evidence result, including import failures.
+def read_realtime_capture_floor(since, read_by_day):
+    """Read the self-reported realtime log; a read failure is an explicit gap."""
+    try:
+        rows, _ = read_by_day(since=since)
+        return round(sum(v for d, v in rows.items() if str(d) >= str(since)), 2), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+# Each supplied reader owns its provider boundary and can fail independently.
+# A failed provider remains unknown; successful providers retain their own totals.
+def collect_provider_attested_batches(since, read_openai, read_anthropic):
+    """Read each provider independently; failed pulls remain unknown."""
+    since = str(since)
     results = {}
     for provider in ("openai", "anthropic"):
         try:
             if provider == "openai":
-                from ...report import openai_by_day
-                rows, _ = openai_by_day()
+                rows, _ = read_openai()
             else:
-                from . import reconcile_anthropic
-                rows, _ = reconcile_anthropic.cost_by_day(since=since)
+                rows, _ = read_anthropic(since=since)
             results[provider] = round(sum(v for d, v in rows.items() if str(d) >= since), 2)
         except Exception:
             results[provider] = None
     return results
-
-
-
