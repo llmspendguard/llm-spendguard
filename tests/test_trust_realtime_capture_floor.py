@@ -12,7 +12,7 @@ def exercise_trust_source_split():
     assert report["ledger_verdict"]["level"] == "ok", report
     assert "$10.00" in report["realtime_capture"]["msg"], report
     assert "capture loss" in report["realtime_capture"]["msg"], report
-    assert "no admin/usage source configured" in report["coverage_gaps"][0], report
+    assert "no admin/usage source configured" in report["coverage"]["gaps"][0], report
     assert report["level"] != "ok", report
     with (patch.object(trust, "provider_attested_batches", return_value={"openai": 10.0, "anthropic": 5.0}),
           patch.object(trust, "ledger_spend_kind", side_effect=lambda since, kind: 30.0 if kind == "batch" else 20.0),

@@ -7,8 +7,8 @@ The realtime log is a self-reported capture floor, not provider billing.
 from ...capability_cli_parsing import registered_cli_option_token
 
 from ... import config
-from .trust_source_split import (print_realtime_capture, provider_attested_batches, realtime_capture_floor,
-                                 realtime_capture_verdict)
+from .trust_source_split import (overall_trust_level, print_realtime_capture, provider_attested_batches, realtime_capture_floor,
+                                 realtime_capture_verdict, realtime_provider_coverage)
 
 WARN_FRAC = 0.15      # |recorded − truth| / truth beyond this → WARN
 ALARM_RATIO = 1.4     # recorded ≥ this × truth → ALARM (almost certainly double-counting / accumulation)
@@ -76,17 +76,16 @@ def trust_report(since=None, with_server=True):
     realtime = ledger_spend_kind(since, "realtime")
     floor, floor_error = realtime_capture_floor(since)
     capture = realtime_capture_verdict(floor, realtime)
-    gap = "realtime not provider-verified: no admin/usage source configured"
     out = {"since": since, "provider_attested": attested, "self_reported_floor": floor,
            "ledger": {"batch": batch, "realtime": realtime}, "realtime_capture": capture,
-           "coverage_gaps": [gap]}
+           "coverage": realtime_provider_coverage()}
     if floor_error:
         out["realtime_floor_error"] = floor_error
     lvl, msg = verdict(truth, batch)
     out["ledger_verdict"] = {"level": lvl, "msg": msg}
     if with_server:
         attach_trust_server_crosscheck(out, since)
-    out["level"] = lvl if lvl in ("alarm", "unknown") else "warn"  # realtime is not provider-verified
+    out["level"] = overall_trust_level(lvl, capture["level"], out)
     return out
 
 
@@ -112,7 +111,7 @@ def cmd(argv=None):
     if lv["level"] == "alarm":
         print("  *** ALARM: the recorded total is far above provider billing — investigate double-count before trusting/pushing. ***")
     elif r["level"] == "unknown":
-        print("  *** CANNOT VERIFY: provider billing fetch failed — do NOT trust the total (fix the key/network). ***")
+        print("  *** CANNOT VERIFY: a required check is unavailable — do NOT treat the result as verified. ***")
     # Exit on the OVERALL level (r['level']) — which folds in server drift AND an unverifiable billing fetch — not
     # the ledger verdict alone. 'unknown' (couldn't fetch billing) exits a non-zero 3, so a daily/CI run never reads
     # a failed verification as success.

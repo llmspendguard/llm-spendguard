@@ -31,6 +31,23 @@ def realtime_capture_verdict(floor, ledger):
 
 # Present the same capture and coverage fields carried by the structured report.
 # A log read error is distinct from an unavailable provider usage source.
+def realtime_provider_coverage():
+    """Name the provider source that the current checks cannot verify."""
+    return {"status": "partial", "gaps": ["realtime not provider-verified: no admin/usage source configured"]}
+
+
+def overall_trust_level(batch_level, capture_level, report):
+    """Combine runnable checks while preserving alarm and unknown states."""
+    levels = (batch_level, capture_level)
+    if "alarm" in levels:
+        return "alarm"
+    if "unknown" in levels:
+        return "unknown"
+    if "warn" in levels or report.get("server_error") or report.get("server", {}).get("in_sync") is False:
+        return "warn"
+    return "ok"
+
+
 def print_realtime_capture(report):
     """Print the realtime capture result and its coverage gaps."""
     if "realtime_capture" not in report:
@@ -38,7 +55,8 @@ def print_realtime_capture(report):
     print(f"  realtime ledger: ${report['ledger']['realtime']:.2f}; log floor: "
           + (f"${report['self_reported_floor']:.2f}" if report['self_reported_floor'] is not None else "unavailable"))
     print(f"  realtime capture: {report['realtime_capture']['msg']}")
-    for gap in report["coverage_gaps"]:
+    print("  coverage: partial — not fully verified")
+    for gap in report["coverage"]["gaps"]:
         print(f"  coverage gap: {gap}")
     if report.get("realtime_floor_error"):
         print(f"  realtime log error: {report['realtime_floor_error']}")

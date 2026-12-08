@@ -297,7 +297,7 @@
           },
           "src/spendguard/analyze/reconciliation/trust_source_split.py": {
             "max_cc": 7,
-            "mi": 69.81182659692382
+            "mi": 63.226973159891806
           },
           "src/spendguard/analyze/reconciliation/trust.py": {
             "max_cc": 12,

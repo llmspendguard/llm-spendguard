@@ -111,7 +111,7 @@ Each absence below carries the registry's reviewed reason.
 | C085 | Populate persistent cache from batch request/result files | dedup-populate | spendguard.semcache.populate_jsonl(input_path, results_path, model=_SCOPE_ANY) | ABSENT (DELIBERATE): Importing paired local batch files is a cache-maintenance workflow. | [spendguard.semcache:populate_jsonl](#core-c2cc0f3850836b9329b684185701435dafc85cd9d79f296e5dc703cfdaeb81a7) |
 | C086 | Escalate a prompt through a verified model ladder | cascade | spendguard.cascade.cascade(prompt, ladder, verify=None, intent=None, _caller=None) | capability_cascade_cascade_cascade | [spendguard.cascade:cascade](#core-d1f1430b4b40ae43360370c6cb3729c5405c102e811d6aa21c14cc1e9a7a96a6) |
 | C087 | Reconcile provider batch truth into the local ledger | reconcile-ledger | spendguard.ledger_sync.sync(since=None) | capability_reconcile_ledger_ledger_sync_sync | [spendguard.ledger_sync:sync](#core-37d9901b1f114021d51f5ea71f507bc2b00ac2fd3aaafb41c78d48887210c6ee) |
-| C088 | Compare provider-attested batch billing and the self-reported realtime capture floor with the ledger | trust | spendguard.trust.trust_report(since=None, with_server=True) | capability_trust_trust_trust_report | [spendguard.trust:trust_report](#core-52fe78df70e11466d6e34c0b500b3739acf924ebae51f41e07fb83bd0f193190) |
+| C088 | Compare provider-attested batch billing and the self-reported realtime capture floor with the ledger, reporting partial provider coverage separately | trust | spendguard.trust.trust_report(since=None, with_server=True) | capability_trust_trust_trust_report | [spendguard.trust:trust_report](#core-52fe78df70e11466d6e34c0b500b3739acf924ebae51f41e07fb83bd0f193190) |
 | C089 | Compare recorded model prices with provider catalog prices | cross-check | spendguard.pricing.cross_check_openrouter(run=False, scope=None) | capability_cross_check_pricing_cross_check_openrouter | [spendguard.pricing:cross_check_openrouter](#core-8b3ec2ebe70fca1529f4b14d6787c943eb5b5588ce61d460616fc51406a59a2e) |
 | C090 | Bootstrap advisor evidence from repository and transcripts | bootstrap | spendguard.bootstrap.bootstrap(repo=None, transcripts=None, run=False, cap=50) | capability_bootstrap_bootstrap_bootstrap | [spendguard.bootstrap:bootstrap](#core-b6cb85c431fbc089694468330259d25681e6f54390f4101e99d9b71e2f7e9f45) |
 | C091 | Validate the historical advisor against stored evidence | validate | spendguard.validate.validate(verbose=True) | capability_validate_validate_validate | [spendguard.validate:validate](#core-d7aededd48b7e4be54ae90907288c404511e3b6c15c85c35d55cfcdbd53c7b24) |
@@ -904,7 +904,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C088: Compare provider-attested batch billing and the self-reported realtime capture floor with the ledger
+### C088: Compare provider-attested batch billing and the self-reported realtime capture floor with the ledger, reporting partial provider coverage separately
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard trust [aliases: trust-check] --since.
 
