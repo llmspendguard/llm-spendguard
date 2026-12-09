@@ -56,13 +56,7 @@ sys.exit(bool(present_names))
 """
 sys.path.insert(0, str(GIT_LOCAL_STRIP_REPO))
 from scripts.test import chunked_suite  # noqa: E402
-
-# test_runner reads this at import and, when set, writes a startup-coverage .pth into the running
-# interpreter's site-packages; import it without that so this guard never mutates shared site-packages.
-GIT_LOCAL_STRIP_RUNNER_COVERAGE_ENV = "SPENDGUARD_COVERAGE"
-with patch.dict(os.environ):
-    os.environ.pop(GIT_LOCAL_STRIP_RUNNER_COVERAGE_ENV, None)
-    import test_runner  # noqa: E402
+import test_runner  # noqa: E402
 
 
 def verify_chunked_child_strips_git_repository_local_environment():

@@ -58,6 +58,8 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 from scripts.test.chunked_suite import (  # noqa: E402
     GATE_SHORT_TMPDIR_BASE,
+    GATE_TEST_ENABLED,
+    GATE_TEST_ISOLATED_ENV,
     _child_env,
     validate_gate_broker_socket_path_capacity,
 )
@@ -76,26 +78,32 @@ SCRIPTS = sorted(
 # code imported DURING interpreter startup is counted too.
 COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == "1"
 RCFILE = os.path.join(REPO, ".coveragerc")
+RUNNER_COVERAGE_STARTUP_PTH_FILENAME = "_spendguard_cov_subprocess.pth"
 
 
 def _enable_startup_coverage():
-    """Drop a .pth that runs `coverage.process_startup()` at interpreter start. .pth files execute BEFORE
+    """Install a controller-owned .pth that runs `coverage.process_startup()` at interpreter start.
+    Isolated children inherit the controller's hook and must not install one. .pth files execute BEFORE
     sitecustomize, so on a gated venv (whose sitecustomize imports + install()s spendguard at startup) the
     tracer is already attached — gate.py / pricing.py / __init__.py import-time lines get counted instead of
     being missed by a later-attaching `coverage run`. Activated per-subprocess via COVERAGE_PROCESS_START.
-    Returns the .pth path (removed atexit), or None if site-packages isn't writable (then we fall back to
-    `coverage run`, which still works but undercounts startup imports)."""
+    An existing hook is left untouched; only a hook created here is removed at exit. Returns the .pth path,
+    or None if site-packages isn't writable (then we fall back to `coverage run`, which still works but
+    undercounts startup imports)."""
     try:
-        pth = os.path.join(sysconfig.get_paths()["purelib"], "_spendguard_cov_subprocess.pth")
-        with open(pth, "w") as f:
+        pth = os.path.join(sysconfig.get_paths()["purelib"], RUNNER_COVERAGE_STARTUP_PTH_FILENAME)
+        with open(pth, "x") as f:
             f.write("import coverage; coverage.process_startup()\n")
         atexit.register(lambda: os.path.exists(pth) and os.remove(pth))
+        return pth
+    except FileExistsError:
         return pth
     except OSError:
         return None
 
 
-_COV_PTH = _enable_startup_coverage() if COVERAGE else None
+_COV_PTH = (_enable_startup_coverage() if COVERAGE and
+            os.environ.get(GATE_TEST_ISOLATED_ENV) != GATE_TEST_ENABLED else None)
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])
