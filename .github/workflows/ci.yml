@@ -10,6 +10,8 @@ permissions:
 env:
   CI_TEST_VENV: .venv
   CI_TEST_CACHE_REVISION: gate-env-v1
+  # Keep the shared test venv immutable: uv skips bytecode, so first imports wrote __pycache__ and tripped the distribution guard. This also completes restored caches.
+  UV_COMPILE_BYTECODE: "1"
   CI_TEST_EXTRAS: ".[openai,anthropic,otel,chat,dev]"
   CI_PYDANTIC_FLOOR: "pydantic>=2"
   CI_GATE_TIMINGS: .test_durations.json
