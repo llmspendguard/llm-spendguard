@@ -28,6 +28,20 @@ def apply_fixture_site_snapshot(site):
     return files, contents
 
 
+def describe_distribution_site_inventory_difference(before, after):
+    differences = []
+    for root in sorted(before.keys() | after.keys(), key=str):
+        previous = before.get(root, {})
+        current = after.get(root, {})
+        added = sorted(current.keys() - previous.keys())
+        removed = sorted(previous.keys() - current.keys())
+        changed = sorted(path for path in previous.keys() & current.keys()
+                         if previous[path] != current[path])
+        if added or removed or changed:
+            differences.append(f'{root}: added={added}, removed={removed}, changed={changed}')
+    return '\n'.join(differences)
+
+
 @contextlib.contextmanager
 def guard_distribution_running_interpreter_site():
     """Fail even when the fixture raises after mutating the test interpreter."""
@@ -53,7 +67,10 @@ def guard_distribution_running_interpreter_site():
     try:
         yield
     finally:
-        assert inventory() == before, 'running interpreter site-packages changed during distribution fixture'
+        after = inventory()
+        if after != before:
+            raise AssertionError('running interpreter site-packages changed during distribution fixture\n'
+                                 + describe_distribution_site_inventory_difference(before, after))
 
 
 def exercise_distribution_apply_spares_development_checkout():
