@@ -1,4 +1,4 @@
-"""A chunked-suite child cannot inherit Git's repository-local hook environment."""
+"""Chunked and pytest runner children cannot inherit Git's repository-local hook environment."""
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ GIT_LOCAL_STRIP_INDEX_FILENAME = "index"
 GIT_LOCAL_STRIP_CHILD_DIRECTORY = "child"
 GIT_LOCAL_STRIP_SENTINEL = "isolated-child-config"
 GIT_LOCAL_STRIP_RUNNER_BUDGET_SCALE = 1
+GIT_LOCAL_STRIP_PYTEST_RUNNER_BUDGET_SCALE = 1.0
+GIT_LOCAL_STRIP_PYTEST_CHILD_FILENAME = "pytest_git_local_child.py"
 GIT_LOCAL_STRIP_CHILD_CODE = """
 import json
 import os
@@ -32,8 +34,35 @@ print(json.dumps(sorted(name for name in names if name in os.environ)))
 subprocess.run([*git_command, "init", "-q"], check=True)
 subprocess.run([*git_command, "config", "user.name", sys.argv[2]], check=True)
 """
+GIT_LOCAL_STRIP_PYTEST_CHILD_CODE = f"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+git_command = {json.dumps(GIT_LOCAL_STRIP_GIT_COMMAND)}
+names = subprocess.run(
+    [*git_command, "rev-parse", "--local-env-vars"],
+    capture_output=True, text=True, check=True,
+).stdout.splitlines()
+present_names = sorted(name for name in names if name in os.environ)
+print(json.dumps(present_names), flush=True)
+with tempfile.TemporaryDirectory() as child_directory:
+    os.chdir(child_directory)
+    subprocess.run([*git_command, "init", "-q"], check=True)
+    subprocess.run([*git_command, "config", "user.name", {json.dumps(GIT_LOCAL_STRIP_SENTINEL)}], check=True)
+sys.exit(bool(present_names))
+"""
 sys.path.insert(0, str(GIT_LOCAL_STRIP_REPO))
 from scripts.test import chunked_suite  # noqa: E402
+
+# test_runner reads this at import and, when set, writes a startup-coverage .pth into the running
+# interpreter's site-packages; import it without that so this guard never mutates shared site-packages.
+GIT_LOCAL_STRIP_RUNNER_COVERAGE_ENV = "SPENDGUARD_COVERAGE"
+with patch.dict(os.environ):
+    os.environ.pop(GIT_LOCAL_STRIP_RUNNER_COVERAGE_ENV, None)
+    import test_runner  # noqa: E402
 
 
 def verify_chunked_child_strips_git_repository_local_environment():
@@ -93,8 +122,31 @@ def verify_chunked_child_validation_refuses_git_repository_local_environment():
             raise AssertionError("validation accepted a leaked GIT_DIR")
 
 
+def verify_pytest_runner_child_strips_git_repository_local_environment():
+    assert (test_runner.MIN_RUNNER_SCALE <= GIT_LOCAL_STRIP_PYTEST_RUNNER_BUDGET_SCALE
+            <= test_runner.MAX_RUNNER_SCALE)
+    with tempfile.TemporaryDirectory() as repository_root, tempfile.TemporaryDirectory() as child_root:
+        repository = Path(repository_root)
+        subprocess.run(GIT_LOCAL_STRIP_INIT_COMMAND, cwd=repository, check=True)
+        git_directory = repository / GIT_LOCAL_STRIP_REPOSITORY_DIRECTORY
+        repository_config = git_directory / GIT_LOCAL_STRIP_CONFIG_FILENAME
+        original_config_bytes = repository_config.read_bytes()
+        child_script = Path(child_root) / GIT_LOCAL_STRIP_PYTEST_CHILD_FILENAME
+        child_script.write_text(GIT_LOCAL_STRIP_PYTEST_CHILD_CODE)
+        hook_environment = {
+            "GIT_DIR": str(git_directory),
+            "GIT_WORK_TREE": str(repository),
+            "GIT_INDEX_FILE": str(git_directory / GIT_LOCAL_STRIP_INDEX_FILENAME),
+        }
+        with patch.dict(os.environ, hook_environment):
+            test_runner.test_script(str(child_script), GIT_LOCAL_STRIP_PYTEST_RUNNER_BUDGET_SCALE)
+        assert repository_config.read_bytes() == original_config_bytes
+
+
 if __name__ == "__main__":
     verify_chunked_child_strips_git_repository_local_environment()
     print("[OK] chunked child stripped Git repository-local variables and preserved host config")
     verify_chunked_child_validation_refuses_git_repository_local_environment()
     print("[OK] chunked child validation refused a leaked GIT_DIR")
+    verify_pytest_runner_child_strips_git_repository_local_environment()
+    print("[OK] pytest runner child stripped Git repository-local variables and preserved host config")
