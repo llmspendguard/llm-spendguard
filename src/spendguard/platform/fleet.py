@@ -79,6 +79,7 @@ FLEET_TEST_ISOLATION_ENV = "SPENDGUARD_TEST_ISOLATED"
 FLEET_WHICH_NO_INSTALLATIONS_EXIT_CODE = 1
 FLEET_PIPX_INVENTORY_SOURCE = "pipx"
 FLEET_PIPX_INVENTORY_COMMAND = ("pipx", "list", "--json")
+FLEET_PIPX_HOME_ENV = "PIPX_HOME"
 FLEET_SNAPSHOT_ATTEMPTS = 3
 FLEET_SNAPSHOT_CHANGED = "consumer registry changed during read-only snapshot"
 _INTERPRETER_REGISTRATION_TABLE = "registered_interpreters"
@@ -1149,6 +1150,61 @@ def reconcile_registered_host_installations(discovered=None):
             "escapes": escapes, "gaps": gaps}
 
 
+def fleet_missing_pipx_inventory_gap():
+    """Prove all applicable pipx venv directories empty, or return a named gap."""
+    # pipx paths.py: explicit PIPX_HOME overrides platformdirs and historical homes;
+    # inspect both historical and current defaults when no override is set.
+    # https://github.com/pypa/pipx/blob/main/src/pipx/paths.py
+    override = os.environ.get(FLEET_PIPX_HOME_ENV)
+    if override:
+        homes = [pathlib.Path(override).expanduser()]
+    else:
+        try:
+            from platformdirs import user_data_path
+        except ImportError as exc:
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot resolve platform home: {exc}"}
+        home = pathlib.Path.home()
+        homes = [user_data_path(FLEET_PIPX_INVENTORY_SOURCE), home / ".local" / "pipx"]
+        if os.name == "nt":
+            homes.append(home / "pipx")
+    for home in homes:
+        venvs = home / "venvs"
+        try:
+            with os.scandir(venvs) as entries:
+                if next(entries, None) is not None:
+                    return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                            "reason": f"pipx executable missing; venvs exist in {venvs}"}
+        except FileNotFoundError as exc:
+            if not os.path.lexists(venvs):
+                continue
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot inventory {venvs}: {exc}"}
+        except OSError as exc:
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot inventory {venvs}: {exc}"}
+    return None
+
+
+def fleet_read_pipx_inventory(gaps):
+    """Read pipx's inventory, preserving absence and failures as distinct outcomes."""
+    try:
+        result = subprocess.run(FLEET_PIPX_INVENTORY_COMMAND, capture_output=True, text=True, check=False)
+        if result.returncode:
+            gaps.append({"source": FLEET_PIPX_INVENTORY_SOURCE,
+                         "reason": f"inventory failed: {result.stderr or result.stdout}"})
+            return {}
+        return json.loads(result.stdout)
+    except FileNotFoundError as exc:
+        gap = (fleet_missing_pipx_inventory_gap() if exc.filename == FLEET_PIPX_INVENTORY_COMMAND[0]
+               else {"source": FLEET_PIPX_INVENTORY_SOURCE, "reason": f"inventory unavailable: {exc}"})
+        if gap:
+            gaps.append(gap)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        gaps.append({"source": FLEET_PIPX_INVENTORY_SOURCE, "reason": f"inventory unavailable: {exc}"})
+    return {}
+
+
 def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
     """Discover PATH and pipx installations without guessing logical identity; resolved interpreter path is identity."""
     isolated_test = bool(os.environ.get(FLEET_TEST_ISOLATION_ENV))
@@ -1166,19 +1222,7 @@ def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
         if isolated_test:
             pipx_document = {}
         else:
-            try:
-                result = subprocess.run(FLEET_PIPX_INVENTORY_COMMAND,
-                                        capture_output=True, text=True, check=False)
-                if result.returncode:
-                    gaps.append({"source": FLEET_PIPX_INVENTORY_SOURCE,
-                                 "reason": f"inventory failed: {result.stderr or result.stdout}"})
-                    pipx_document = {}
-                else:
-                    pipx_document = json.loads(result.stdout)
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                gaps.append({"source": FLEET_PIPX_INVENTORY_SOURCE,
-                             "reason": f"inventory unavailable: {exc}"})
-                pipx_document = {}
+            pipx_document = fleet_read_pipx_inventory(gaps)
     candidates = []
     for cli_path in cli_paths:
         try:
