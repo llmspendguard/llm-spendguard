@@ -104,13 +104,25 @@ def combined_child(limit, mutate):
     local = Mock(CALL_TIMEOUT_S=STRESS_WAIT_S, STARTUP_TIMEOUT_S=STRESS_WAIT_S)
     broker = broker_module._CodexDaemonBroker(local)
     reaper = ledger_connection._LEDGER_THREAD_POOL_REAPER
+    round_barrier = None
+    round_barrier_lock = threading.Lock()
+    round_barrier_arrivals = 0
     def retain_combined_pool(pool):
         retained.append(pool)
     def combined_worker():
+        nonlocal round_barrier_arrivals
         try:
             ledger.record_event({**STRESS_EVENT, "dedup_key": uuid.uuid4().hex})
             connection = config.pooled_ledger_conn(STRESS_KEY, combined_ensure_table, path)
             connection.execute('SELECT COUNT(*) FROM combined_probe').fetchone()
+            if round_barrier is not None:
+                with round_barrier_lock:
+                    participate = round_barrier_arrivals < round_barrier.parties
+                    if participate:
+                        round_barrier_arrivals += 1
+                if participate:
+                    # SQLite parks closed db fds while the WAL writer pins the inode; round 1 must reach the full peak.
+                    round_barrier.wait(STRESS_WAIT_S)
             slot = dispatch._acquire_xp(STRESS_KEY, STRESS_SLOT_LIMIT, STRESS_WAIT_S)
             try:
                 result = broker._call_owner({}, attempt_cap=1)
@@ -130,6 +142,10 @@ def combined_child(limit, mutate):
         ), patch.object(ledger_connection, 'ledger_read_pool_settings', side_effect=(
             lambda: (limit, STRESS_WAIT_S)) if mutate else ledger_connection.ledger_read_pool_settings):
             for _ in range(STRESS_ROUNDS):
+                round_barrier = threading.Barrier(min(
+                    STRESS_WORKERS, ledger_connection.ledger_read_pool_settings()[0],
+                    config.ledger_connection_limit() - config.ledger_connection_count()))
+                round_barrier_arrivals = 0
                 workers = [threading.Thread(target=combined_worker) for _ in range(STRESS_WORKERS)]
                 for worker in workers:
                     worker.start()
@@ -142,6 +158,7 @@ def combined_child(limit, mutate):
                         ledger_connection._LEDGER_READ_POOL_CONDITION.wait_for(
                             lambda: not reaper.pools, timeout=STRESS_WAIT_S)
                 round_counts.append(combined_fd_count())
+            round_barrier = None
         if not mutate:
             socket_patch = patch.object(broker_module, '_socket_path', return_value=socket_path)
             socket_patch.start()
