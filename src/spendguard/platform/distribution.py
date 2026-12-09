@@ -735,10 +735,11 @@ def distribution_foreign_source_reason(python, probe, target, venv):
     checkout, checkout_error = distribution_enclosing_working_tree(venv_root)
     if checkout_error:
         return checkout_error
+    canonical_checkout = Path(target.get("checkout", Path(__file__).resolve().parents[3])).resolve()
     sites = [Path(path).resolve() for path in probe.get("site_packages", ())
              if Path(path).resolve().is_relative_to(venv_root)]
     imported = Path(probe["import_path"]).resolve()
-    allowed = (*sites, *((checkout,) if checkout else ()))
+    allowed = (canonical_checkout, *sites, *((checkout,) if checkout else ()))
     foreign = not any(imported.is_relative_to(root) for root in allowed)
     hook_sources = []
     for site in sites:
