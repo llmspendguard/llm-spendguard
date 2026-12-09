@@ -49,4 +49,14 @@ logic (pricing/reconcile/estimate/gate) needs a direct test.
 
 ### Local pre-push suite
 
-Run `./.venv.nosync/bin/python scripts/test/prepush_ci_parity_gate.py` before pushing. It runs the shared suite, including the pytest chaos tier, in a cached hook-less editable environment and again in `.venv.nosync`. The first run installs the CI extras; dependency or workflow changes rebuild the cache. Test children use the shared runner's isolated homes, stripped provider keys and dead proxy. A failed leg blocks a successful result and reports the failing files in its suite output. No Git hook is installed automatically.
+Run `./.venv.nosync/bin/python scripts/test/prepush_ci_parity_gate.py` before pushing. It runs the shared suite, including the pytest chaos tier, in a cached hook-less editable environment and again in `.venv.nosync`. The first run installs the CI extras; dependency or workflow changes rebuild the cache. Test children use the shared runner's isolated homes, stripped provider keys and dead proxy. A failed leg blocks a successful result and reports the failing files in its suite output. No hook is installed automatically. To opt in from the main checkout or any worktree, run:
+
+```bash
+install -m 755 scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+```
+
+This installs into the shared hooks directory, covering the main checkout and every worktree.
+
+- The hook runs the parity gate before every push except pushes that only delete refs. A failing gate blocks the push; a full run takes a few minutes. Use `git push --no-verify` to skip it for one push.
+- In a worktree without its own `.venv.nosync`, it symlinks the main checkout's `.venv.nosync` (the name is gitignored). It puts the checkout's own `src` first on `PYTHONPATH` so both legs test the code being pushed.
+- It clears git's repository-local variables (`git rev-parse --local-env-vars`, such as `GIT_DIR`) before the suite runs. Without that cleanup, the suite's git subprocesses act on the real repository; one run wrote `core.bare=true` into `.git/config`.
