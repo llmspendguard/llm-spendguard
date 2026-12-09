@@ -220,14 +220,16 @@ def record_estimate(sig, model, est_usd, est_count):
             "ON CONFLICT(sig) DO UPDATE SET model=excluded.model, estimated_at=excluded.estimated_at, "
             "est_usd=excluded.est_usd, est_count=excluded.est_count, updated_at=excluded.updated_at, "
             "est_usd_nano=excluded.est_usd_nano",
-            (sig, model, now, float(est_usd), int(est_count), now, *_gate_estimate_nano_amounts(est_usd)))
+            (sig, model, now, est_usd, int(est_count), now, *_gate_estimate_nano_amounts(est_usd)))
         _gate_db().commit()
-    # FORWARD IT TO THE LEARNED ESTIMATOR. This wrote gate_ledger and stopped. calibrate.pair() reads
-    # cost_predictions and NOTHING bridged the two, so every estimate spendguard's own gate recorded was
-    # invisible to spendguard's own calibrator — which then trained only on predictions an external consumer
-    # remembered to log by hand through a DIFFERENTLY NAMED function. Neither module was wrong on its own;
-    # the defect was the gap. Never raises: a calibration write must not be able to block an authorization.
+    # Forward known estimates to the learned estimator. The gate ledger authorizes
+    # work but calibration reads cost_predictions; both need the same prediction.
+    # Unknown lane value is not a numeric prediction and must stay absent from
+    # calibration rather than being converted to zero. Calibration is optional:
+    # failure to write its telemetry must not block an otherwise valid gate.
     try:
+        if est_usd is None:
+            return now
         from ... import calibrate
         calibrate.record_prediction(sig, f"gate:{sig[:12]}", model, float(est_usd), n=int(est_count),
                                     transport="batch")
@@ -296,7 +298,7 @@ def gate_status(sig, contract=None, data_sig=None):
     with config.ledger_op("bulkgate", _ensure_gate_schema) as db, _lock:
         r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
                           "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
-                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note "
+                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
@@ -328,7 +330,7 @@ def gate_status(sig, contract=None, data_sig=None):
             "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
             "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
             "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
-            "eval_score": r[17], "eval_note": r[18] or "", "eval_fresh": eval_fresh,
+            "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
             "reason": reason}
 
 
@@ -336,15 +338,16 @@ def _log_block(sig, model, count, est_usd, decision):
     """Telemetry — every block / would-block / override is logged (so the receipt can show 'M blocked', and overrides
     are never silent). Appended to a jsonl in spendguard's home; also a stderr line."""
     import sys
-    rec = {"ts": time.time(), "sig": sig, "model": model, "count": count, "est_usd": round(float(est_usd or 0), 4),
+    rec = {"ts": time.time(), "sig": sig, "model": model, "count": count, "est_usd": est_usd and round(float(est_usd), 4),
            "decision": decision}
     try:
         with open(os.path.join(os.path.dirname(config.db_path()), "gate_blocks.jsonl"), "a") as f:
             f.write(json.dumps(rec) + "\n")
     except Exception:
         pass
-    print("[bulkgate] %s %s (%s): %d reqs ~$%.2f without a fresh %s"
-          % (decision.upper(), sig, model, count, float(est_usd or 0),
+    amount = "cost not computed" if est_usd is None else f"~${float(est_usd):.2f}"
+    print("[bulkgate] %s %s (%s): %d reqs %s without a fresh %s"
+          % (decision.upper(), sig, model, count, amount,
              "estimate+test+eval" if require_eval() else "estimate+test"), file=sys.stderr)
 
 
@@ -1062,7 +1065,12 @@ def _eval_verdict_from_result(r):
             "rationale": str(obj.get("rationale") or "")[:500]}
 
 
-def eval_job(sig, bar, sample, model=None):
+def gate_eval_model(model=None):
+    """Resolve the judge once using the gate's configured precedence."""
+    return model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
+
+
+def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
     """Step 2.5 of estimate → test → EVAL → run: an AGENTIC judge scores the TEST SAMPLE against a STATED bar and
     records pass/fail, so a later scale run is authorized only when a fresh PASSING eval exists.
 
@@ -1076,19 +1084,17 @@ def eval_job(sig, bar, sample, model=None):
     bar = (bar or "").strip()
     if not bar:
         raise ValueError("eval_job needs a STATED bar (what a passing output looks like) — pass bar='...'.")
-    from ... import config
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     from ...advisor import META                                    # ONE source of the meta-intent prefix
-    judge = model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
+    judge = gate_eval_model(model)
     body = sample if isinstance(sample, str) else "\n---\n".join(str(x) for x in sample)
-    shown = body[:_EVAL_SAMPLE_CHARS]
-    more = "" if len(body) <= _EVAL_SAMPLE_CHARS else (       # HONEST bound — the judge is told it saw a prefix
-        "\n\n[showing the first %d of %d chars of the sample]" % (_EVAL_SAMPLE_CHARS, len(body)))
     prompt = ("STATED BAR (a passing sample must meet this):\n" + bar +
-              "\n\nSAMPLE OUTPUTS from the small test run:\n" + shown + more +
+              "\n\nSAMPLE OUTPUTS from the small test run:\n" + body +
               "\n\nDoes the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
     with _call_corpus_accessors.resolve_calls_context(intent=f"{META}:eval"):
-        r = _execution_accessors.resolve_call(judge, prompt, system=_EVAL_SYS, schema=_EVAL_SCHEMA, max_tokens=_EVAL_OUT_CEILING)
+        r = _execution_accessors.resolve_call(judge, prompt, system=_EVAL_SYS, schema=_EVAL_SCHEMA, max_tokens=_EVAL_OUT_CEILING,
+                                             no_metered_fallback=no_metered_fallback,
+                                             no_substitution=no_metered_fallback)
     v = _eval_verdict_from_result(r)
     record_eval(sig, bar, v["pass"], score=v.get("score"), note=v.get("rationale"), model=judge)
     return v
@@ -1165,9 +1171,10 @@ def gated_batch(sig, model):
             self._sample = test_job(sig, run_fn, n=n, verify_fn=verify_fn, contract=contract, items=items)
             return self._sample                                   # remembered so .eval() can judge it without re-running
 
-        def eval(self, bar, sample=None, model=None):
+        def eval(self, bar, sample=None, model=None, no_metered_fallback=False):
             """AGENTIC eval of the test sample against a STATED bar. Defaults to the sample .test() just produced."""
-            return eval_job(sig, bar, sample if sample is not None else self._sample, model=model)
+            return eval_job(sig, bar, sample if sample is not None else self._sample, model=model,
+                            no_metered_fallback=no_metered_fallback)
 
         def gated_submit(self, count, est_usd, submit_fn, force=False):
             from ... import output_contract
@@ -1217,3 +1224,5 @@ _admission_accessors.set_runaways_resolver(lambda *a, **k: runaways(*a, **k))
 _admission_accessors.set_sig_resolver(lambda *a, **k: sig(*a, **k))
 _admission_accessors.set_test_job_resolver(lambda *a, **k: test_job(*a, **k))
 _admission_accessors.set_unhonored_efforts_resolver(lambda *a, **k: unhonored_efforts(*a, **k))
+
+_admission_accessors.set_gate_eval_model_resolver(gate_eval_model)

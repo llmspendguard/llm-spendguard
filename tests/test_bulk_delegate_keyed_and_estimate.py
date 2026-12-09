@@ -79,7 +79,8 @@ ck("counts tasks vs DISTINCT calls (identical collapse)", est["n_tasks"] == 3 an
 ck("arms are the (provider:model) set the fan would use", est["arms"] == ["codex:gpt-x", "gemini:gem-y"])
 ck("worst-case ceiling = n_distinct × per-call price", abs(est["est_metered_usd_worst"] - 0.002) < 1e-9)
 ck("output basis is the MEASURED p99 (not a literal)", est["out_tok"] == 200 and "measured p99" in est["out_basis"])
-ck("makes no spend claim beyond the ceiling (note names $0 on lanes)", "$0 on the" in est["note"])
+ck("each lane uses catalog-priced plan value", all(row["estimated_plan_value_usd"] == 0.001 for row in est["lane_plan_values"]))
+ck("plan value is separate from metered ceiling", "Plan value is estimated separately" in est["note"])
 
 print("-- estimate_fan: an unpriced model is counted + EXCLUDED from the ceiling, never $0-hidden --")
 def reject_all_estimate_prices(model, i, o, provider=None):
@@ -87,6 +88,7 @@ def reject_all_estimate_prices(model, i, o, provider=None):
 pricing.realtime_cost = reject_all_estimate_prices
 est2 = lane_balance.estimate_fan(["x", "y"], "t-intent")
 ck("unpriced models counted", est2["n_unpriced"] == 2)
+ck("unpriced lane values remain unknown", all(row["estimated_plan_value_usd"] is None and row["basis"] == "unknown" for row in est2["lane_plan_values"]))
 ck("ceiling excludes unpriced (stays 0, with a note)", est2["est_metered_usd_worst"] == 0.0 and "unpriced" in est2["note"])
 
 print("-- estimate_fan: no viable lane → viable=False, $0, a reason (never an error) --")

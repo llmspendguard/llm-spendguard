@@ -1950,7 +1950,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_chatter(f"[spendguard] {lane_name} lane unavailable — cooling {int(_pool_cooldown_s())}s; the API "
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
-    if not _skip_lane and _configured_lane and (no_metered_fallback or _eff_executor in ("pool", _configured_lane)):
+    if not _skip_lane and (no_metered_fallback or (_configured_lane and _eff_executor in ("pool", _configured_lane))):
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
@@ -3114,3 +3114,11 @@ def _reset_consumer_registration_after_fork():
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_consumer_registration_after_fork)
+
+
+def expire_judge_lane_marks(lane):
+    from ... import lane_servability
+    return lane_servability.expire_lane_unserved_marks(lane)
+
+
+_execution_accessors.set_expire_judge_lane_marks_resolver(expire_judge_lane_marks)
