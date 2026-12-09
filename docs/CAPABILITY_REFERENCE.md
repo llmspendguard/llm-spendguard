@@ -311,8 +311,9 @@ Each absence below carries the registry's reviewed reason.
 | C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 | C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
+| C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
 
-Counts: ABSENT 106; DELIBERATE 106; PRESENT 755
+Counts: ABSENT 108; DELIBERATE 108; PRESENT 756
 
 ## Capability parameter contracts
 
@@ -2159,6 +2160,12 @@ Takes no parameters.
 ### C287: Review and explicitly resolve quarantined distribution restore conflicts
 
 CLI: spendguard release conflicts list; spendguard release conflicts resolve CONFLICT_ID --keep-live | --restore-quarantined. Listing is read-only; resolution records each operator choice.
+
+Takes no parameters.
+
+### C288: Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback.
+
+The ceiling applies to the calling process; invalid configuration and insufficient descriptors fail closed.
 
 Takes no parameters.
 
@@ -7651,6 +7658,18 @@ Never raises on a call failure — a failed replicate is counted (errors) and su
 | reasoning | Any | no | None | Run each prompt `k` times on its normal production path and report run-to-run variance.<br><br>`parse` (str -> hashable) extracts the comparable OUTCOME of each reply — a classification label, a decision — which<br>is PARSING a fixed-shape result, not judging meaning (so it stays on the right side of the agentic-decision rule);<br>the default compares the stripped raw text. For free-text where equivalence is a judgement, the caller passes a<br>`parse` that canonicalises, or scores the returned outcomes with its own agentic judge.<br><br>Returns a dict:<br>  model, k, n_prompts, executor (the path that served — a lane name or 'api', from the first served call)<br>  per_prompt: [{prompt_idx, outcomes:[o_1..o_k], distinct, stable (1 outcome & 0 errors), errors}]<br>  stable_frac: prompts stable across all k runs / n_prompts  (1.0 == fully reproducible at production settings)<br>  flipped:     prompt indices whose outcome was NOT identical across the k runs<br>  label_rate_by_run: {run_idx: {label: count}} — the per-RUN outcome distribution<br>  rate_spread: {label: {min_frac, max_frac, band}} — min..max of the label's per-run rate across runs; `band` is the<br>               nondeterminism amplitude (the 7.7%↔31.8% = 0.246 band the operator measured) to compare against the<br>               between-arm effect an A/B is trying to detect.<br>Never raises on a call failure — a failed replicate is counted (errors) and surfaced, never silently dropped. |
 
 Returns: `Any`
+
+<a id="core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73"></a>
+
+### `spendguard.store.configuration.ledger_connection:ledger_connection_limit`
+
+Source: `src/spendguard/store/configuration/ledger_connection.py:220`
+
+Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback.
+
+Takes no parameters.
+
+Returns: `int`
 
 <a id="core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be"></a>
 
