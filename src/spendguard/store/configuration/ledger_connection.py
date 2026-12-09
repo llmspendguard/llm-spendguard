@@ -217,7 +217,7 @@ class LedgerConnectionLimitError(BaseException):
     """
 
 
-def ledger_connection_limit():
+def ledger_connection_limit() -> int:
     """Read the live ceiling; invalid configuration fails closed."""
     soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     unlimited = soft_limit == resource.RLIM_INFINITY
