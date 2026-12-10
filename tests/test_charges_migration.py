@@ -9,6 +9,7 @@ a reconciliation MARKER row, a meta row) and asserts the migration into spend_ev
 
 Offline, isolated home, zero spend.
 """
+import hashlib
 import os, sys, tempfile
 from decimal import Decimal
 
@@ -19,7 +20,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from _script_checks import record_script_check  # noqa: E402
 
-from spendguard import budget, conv, migrate_charges
+from spendguard import budget, config, conv, migrate_charges
 from spendguard import ledger as L
 
 fails = []
@@ -75,6 +76,29 @@ record_script_check(fails, "idempotent — re-run leaves 6 rows + same $ (dedup,
 
 ok, bad = led.verify_audit_chain()
 record_script_check(fails, "spend_audit hash chain intact after bulk migration", ok)
+
+# An empty retired source cannot justify replacing a populated money ledger or copying it.
+db.execute("DELETE FROM charges")
+db.commit()
+_events_before_empty_cutover = led.query()
+db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+with open(config.db_path(), "rb") as _empty_cutover_file:
+    _empty_cutover_hash_before = hashlib.file_digest(_empty_cutover_file, "sha256").digest()
+_original_cutover_snapshot = budget.snapshot_once
+_empty_cutover_snapshots = []
+budget.snapshot_once = lambda reason: _empty_cutover_snapshots.append(reason)
+try:
+    _empty_cutover_result = migrate_charges.run_cutover()
+finally:
+    budget.snapshot_once = _original_cutover_snapshot
+record_script_check(fails, "empty charges skips cutover and snapshot",
+                    _empty_cutover_result.get("already_cutover") is False and not _empty_cutover_snapshots)
+record_script_check(fails, "empty charges preserves every existing event",
+                    L.SpendLedger().query() == _events_before_empty_cutover)
+with open(config.db_path(), "rb") as _empty_cutover_file:
+    _empty_cutover_hash_after = hashlib.file_digest(_empty_cutover_file, "sha256").digest()
+record_script_check(fails, "empty charges leaves ledger file byte-identical",
+                    _empty_cutover_hash_after == _empty_cutover_hash_before)
 
 
 # ── AND once the cutover is COMPLETE (charges dropped), the migration REFUSES — it must never touch the live

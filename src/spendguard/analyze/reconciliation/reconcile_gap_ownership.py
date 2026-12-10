@@ -17,6 +17,7 @@ RECONCILE_GAP_PERIOD_FORMAT = "%Y-%m"
 RECONCILE_GAP_OWNERSHIP_ACTOR = "reconcile-gap-ownership"
 RECONCILE_GAP_UNKNOWN_REASON = "no-row-local-provider-evidence"
 RECONCILE_GAP_LOCKED_REASON = "ownership-metadata-locked"
+RECONCILE_GAP_STALE_PLAN = "ownership change set changed during snapshot; retry"
 
 
 def derive_reconcile_gap_row_owner(row):
@@ -50,6 +51,24 @@ def migrate_reconcile_gap_provider_ownership(since=None):
     return apply_reconcile_gap_provider_ownership(budget.resolve__ledger(), since)
 
 
+def collect_reconcile_gap_ownership_changes(connection, ledger, condition, parameters, result):
+    """Collect the complete eligible change set and count unresolved rows."""
+    # Keep full rows for auditing the eventual update; no evidence is truncated.
+    # If the set cannot fit in memory, fail before taking a snapshot or mutating.
+    changes = []
+    for row in connection.execute("SELECT * FROM spend_events WHERE " + condition + " ORDER BY id", parameters):
+        if row["provider"] not in RECONCILE_GAP_UNOWNED_VALUES:
+            continue
+        owner = derive_reconcile_gap_row_owner(row)
+        if owner and not ledger._is_locked(row):
+            changes.append((row, owner))
+            continue
+        reason = RECONCILE_GAP_LOCKED_REASON if owner else RECONCILE_GAP_UNKNOWN_REASON
+        result["unowned"] += 1
+        result["gaps"][reason] = result["gaps"].get(reason, 0) + 1
+    return changes
+
+
 @serialize_ledger_function
 def apply_reconcile_gap_provider_ownership(source_ledger, since):
     """Apply the caller's snapshotted ledger facade on the owner connection."""
@@ -66,21 +85,28 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
         if since is not None:
             condition += " AND day>=?"
             parameters.append(since)
+        # The writer reservation spans both planning and applying the changes.
+        # No eligible rows means neither recovery I/O nor a write transaction.
+        changes = collect_reconcile_gap_ownership_changes(connection, ledger, condition, parameters, result)
+        if not changes:
+            return result
         budget.resolve_snapshot_once(RECONCILE_GAP_OWNERSHIP_ACTOR)
         connection.execute("BEGIN IMMEDIATE")
         try:
-            for row in connection.execute("SELECT * FROM spend_events WHERE " + condition, parameters):
-                if row["provider"] not in RECONCILE_GAP_UNOWNED_VALUES:
-                    continue
-                owner = derive_reconcile_gap_row_owner(row)
-                reason = RECONCILE_GAP_UNKNOWN_REASON
-                if owner and ledger._is_locked(row):
-                    owner = None
-                    reason = RECONCILE_GAP_LOCKED_REASON
-                if not owner:
-                    result["unowned"] += 1
-                    result["gaps"][reason] = result["gaps"].get(reason, 0) + 1
-                    continue
+            # The snapshot runs before SQLite acquires its write lock, so a
+            # different process can change existing rows or add new eligible
+            # rows during that interval. Repeat the complete selection after
+            # BEGIN IMMEDIATE: SQLite Row equality covers every selected column,
+            # and the paired owner covers changes to derivation or lock status.
+            # ORDER BY id makes the two complete sets comparable without relying
+            # on the query planner's incidental iteration order. A mismatch
+            # aborts the entire transaction before its first update or audit.
+            current_result = {"unowned": 0, "gaps": {}}
+            current_changes = collect_reconcile_gap_ownership_changes(
+                connection, ledger, condition, parameters, current_result)
+            if current_changes != changes:
+                raise RuntimeError(RECONCILE_GAP_STALE_PLAN)
+            for row, owner in changes:
                 connection.execute("UPDATE spend_events SET provider=?,revision=revision+1 WHERE id=?",
                                    (owner, row["id"]))
                 ledger._audit(row["id"], RECONCILE_GAP_OWNERSHIP_ACTOR, RECONCILE_GAP_OWNERSHIP_ACTOR,

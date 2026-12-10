@@ -36,6 +36,7 @@ import math
 import numbers
 import sys
 import time
+from types import SimpleNamespace
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -1032,69 +1033,94 @@ def due():
     return False, f"next sync in ~{int((secs - elapsed)//3600)}h (interval {interval})"
 
 
+SAAS_SYNC_PHASE_NAMES = (
+    "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "due", "contributor",
+    "batch_reconciliation", "realtime_reconciliation", "resources", "trust", "rollup", "insights", "workdone",
+    "status", "commands", "policy", "truth", "chat", "lane_value", "signal", "validation", "verify", "state",
+)
+SAAS_SYNC_PHASE = SimpleNamespace(**{name: name for name in SAAS_SYNC_PHASE_NAMES})
+SAAS_SYNC_RECONCILIATION_PHASES = (SAAS_SYNC_PHASE.batch_reconciliation, SAAS_SYNC_PHASE.realtime_reconciliation)
+
+
+def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
+    """Measure an attempted reconciliation, including a failed attempt."""
+    started = time.monotonic()
+    try:
+        return operation(**kwargs)
+    finally:
+        if durations is not None:
+            durations[phase] = time.monotonic() - started
+
+
 def sync(if_due=False, since=None):
     """Run the sync with one fresh recovery point for its destructive steps."""
     from spendguard.manage.admission import admission_accessors
     token = admission_accessors._recovery_run.set({})
     try:
-        return _sync_with_recovery_scope(if_due=if_due, since=since)
+        durations = {}
+        result = _sync_with_recovery_scope(if_due=if_due, since=since, phase_durations=durations)
+        result["phase_wall_seconds"] = {phase: durations[phase] for phase in SAAS_SYNC_PHASE_NAMES if phase in durations}
+        return result
     finally:
         admission_accessors._recovery_run.reset(token)
 
 
-def _sync_with_recovery_scope(if_due=False, since=None):
+def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
-    ok, reason = ready()
+    def timed_saas_sync_phase(phase, operation, **kwargs):
+        return measure_saas_reconciliation_phase(phase_durations, phase, operation, **kwargs)
+
+    ok, reason = timed_saas_sync_phase(SAAS_SYNC_PHASE.readiness, ready)
     if not ok:
         return {"skipped": f"not connected: {reason}"}
     try:                                                  # record GPU instances EVERY run (cheap, free) so a frequent
         from .. import resources as _r                     # scheduler captures short-lived/destroyed instances even
-        _r.record_instance_history()                      # when the full push isn't due yet
+        timed_saas_sync_phase(SAAS_SYNC_PHASE.instance_history, _r.record_instance_history)
     except Exception:
         pass
     prices = {}
     try:                                                  # keep the LiteLLM price layer fresh (self-limits to once per
         from .. import sync as _price_sync                 # pricing.refresh_days) so unit/ft:/new-model rates price
-        prices = _price_sync.refresh_if_stale()           # themselves — rides this sync, no dedicated price scheduler
+        prices = timed_saas_sync_phase(SAAS_SYNC_PHASE.prices, _price_sync.refresh_if_stale)
     except Exception:
         pass
     catalog_refresh = {}
     try:                                                  # and the live model-catalog (self-limits to once per
         from ..store.reference_data import reference_data_accessors as _reference_data_accessors
-        catalog_refresh = _reference_data_accessors.resolve_refresh_catalog_if_stale()
+        catalog_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.catalog, _reference_data_accessors.resolve_refresh_catalog_if_stale)
     except Exception as _ce:
         catalog_refresh = {"error": str(_ce)[:120]}       # SURFACED, never silent — a refresh that didn't happen
     #                                                       must be visible in the sync result (see out["catalog"])
     balances_refresh = {}
     try:                                                  # and per-vendor metered balances (self-limits to once per
         from .. import balances as _balances               # balances.refresh_hours) so routing can prefer idle
-        balances_refresh = _balances.refresh_balances_if_stale()   # sunk-pool credit — rides this sync, no scheduler
+        balances_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.balances, _balances.refresh_balances_if_stale)
     except Exception as _be:
         balances_refresh = {"error": str(_be)[:120]}      # SURFACED in out["balances"], never silent
     headroom_refresh = {}
     try:                                                  # and the per-lane QUOTA HEADROOM snapshot (self-limits to
         from spendguard.platform import platform_accessors as _platform_accessors
-        headroom_refresh = _platform_accessors.resolve_refresh_headroom_if_stale()
+        headroom_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.headroom, _platform_accessors.resolve_refresh_headroom_if_stale)
     except Exception as _he:
         headroom_refresh = {"error": str(_he)[:120]}      # SURFACED in out["headroom"], never silent
     if if_due:
-        d, why = due()
+        d, why = timed_saas_sync_phase(SAAS_SYNC_PHASE.due, due)
         if not d:
             return {"skipped": why}
-    cok, cwhy = contributor_ok()
+    cok, cwhy = timed_saas_sync_phase(SAAS_SYNC_PHASE.contributor, contributor_ok)
     if not cok:
         return {"skipped": cwhy}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        ledger_sync.reconcile_into_ledger(since=since)   # batch provider-truth gap → ledger
-        ledger_sync.reconcile_realtime(since=since)      # gate's realtime history (realtime_log) → ledger
+        timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        timed_saas_sync_phase(SAAS_SYNC_PHASE.realtime_reconciliation, ledger_sync.reconcile_realtime, since=since)
     except Exception:
         pass
     # work-done needs no gap-fill reconcile: it's re-derived from git + the call corpus (complete, idempotent push).
     try:                                                  # remote-compute (vast.ai GPU) → same org/project as LLM
         from .. import resources as _resources
-        res = _resources.sync()
+        res = timed_saas_sync_phase(SAAS_SYNC_PHASE.resources, _resources.sync)
     except Exception as e:
         res = {"skipped": f"resources unavailable: {str(e)[:80]}"}
     # PRE-PUSH TRUST GATE (fail-closed): never push a ledger that's far above provider billing — that's the
@@ -1102,35 +1128,37 @@ def _sync_with_recovery_scope(if_due=False, since=None):
     tg = {}
     try:
         from .. import trust
-        tg = trust.trust_report(since=since, with_server=False)
+        tg = timed_saas_sync_phase(SAAS_SYNC_PHASE.trust, trust.trust_report, since=since, with_server=False)
         if tg.get("ledger_verdict", {}).get("level") == "alarm":
             return {"skipped": "TRUST GATE — push blocked", "trust": tg["ledger_verdict"]["msg"],
                     "fix": "run `spendguard trust` + `spendguard reconcile-ledger`; do not push until recorded ≈ provider-billed"}
     except Exception:
         pass   # trust check must never *break* the sync — only block a clearly-bad one
-    out = {"rollup": push_rollup(since=since), "insights": push_insights(),
-           "workdone": push_workdone(since=since), "status": push_status(),
-           "resources": res, "commands": run_commands(since=since), "trust": tg.get("ledger_verdict"),
+    out = {"rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
+           "insights": timed_saas_sync_phase(SAAS_SYNC_PHASE.insights, push_insights),
+           "workdone": timed_saas_sync_phase(SAAS_SYNC_PHASE.workdone, push_workdone, since=since),
+           "status": timed_saas_sync_phase(SAAS_SYNC_PHASE.status, push_status),
+           "resources": res, "commands": timed_saas_sync_phase(SAAS_SYNC_PHASE.commands, run_commands, since=since), "trust": tg.get("ledger_verdict"),
            "prices": prices, "catalog": catalog_refresh, "balances": balances_refresh, "headroom": headroom_refresh,
-           "policy": pull_policy()}     # pull the org/team's effective caps so the gate applies them (advisory/enforced)
+           "policy": timed_saas_sync_phase(SAAS_SYNC_PHASE.policy, pull_policy)}
     try:                                                  # provider-truth totals (keys stay local) → the server's
         from .. import truth as _truth                     # monthly close statement reconciles ledger vs these
-        out["truth"] = _truth.push_truth(since=since)
+        out["truth"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.truth, _truth.push_truth, since=since)
     except Exception as e:
         out["truth"] = {"skipped": f"truth push: {str(e)[:80]}"}
     try:                                                  # claude.ai chat attribution loop (only if opted in)
         from .. import chat as _chat
-        out["chat"] = _chat.loop(run=True, quiet=True) if _chat._chat_enabled() else {"skipped": "chat not enabled"}
+        out["chat"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _chat.loop, run=True, quiet=True) if _chat._chat_enabled() else {"skipped": "chat not enabled"}
     except Exception as e:
         out["chat"] = {"skipped": f"chat loop: {str(e)[:80]}"}
     try:                                                  # ledger-valued lanes (gemini/zai) plan VALUE → the est-value
         from .. import lane_value as _lane_value           # dashboards (the client half of the server's EST_VALUE_CHANNELS)
-        out["lane_value"] = _lane_value.sync()
+        out["lane_value"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.lane_value, _lane_value.sync)
     except Exception as e:
         out["lane_value"] = {"skipped": f"lane_value sync: {str(e)[:80]}"}
     try:                                                  # per (project·intent·model) EFFICIENCY SIGNAL — cost + quality
         from . import signal as _signal                   # ($/good-result) + waste + tokens → /v1/signal → the server's
-        out["signal"] = _signal.push_signal()             # "by intent" P&L (the WHAT-KIND axis). Was only reachable via
+        out["signal"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.signal, _signal.push_signal)
         #                                                   the separate `spendguard signal push`; now it rides the sync
         #                                                   so intent-level cost+quality flows on the normal cadence.
     except Exception as e:
@@ -1140,12 +1168,12 @@ def _sync_with_recovery_scope(if_due=False, since=None):
         out["signal"] = {"skipped": f"signal push: {str(e)[:80]}"}
     try:                                                  # AUTO-FRESH living insights vs the CURRENT corpus every
         from .. import validate as _validate               # sync (cheap, deterministic, NO LLM) — re-checks each
-        out["validated"] = _validate.validate(verbose=False)   # learning: corroborate / contradict / decay-if-stale,
+        out["validated"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.validation, _validate.validate, verbose=False)
     except Exception:                                     # so stale advice sinks without a manual `spendguard validate`.
         pass
     try:                                                  # FORENSIC SELF-CHECK rides the sync: with the catalog now
         from .. import verify as _verify                   # fresh, confirm every money path still holds — model ids
-        _vd = _verify.verify_system(probe=False)          # served+priced · failover map · keys · economics ($0)
+        _vd = timed_saas_sync_phase(SAAS_SYNC_PHASE.verify, _verify.verify_system, probe=False)
         _bad = {"bad_model_ids": [r["spec"] for r in _vd["preflight"] if not r["usable"]],
                 "broken_failover": [r["lane"] for r in _vd["fallback"] if not r["ok"]],
                 "missing_keys": [k["lane"] for k in _vd["keys"] if not k["ok"]]}
@@ -1169,7 +1197,7 @@ def _sync_with_recovery_scope(if_due=False, since=None):
         out["uid_mismatches"] = _um
         out["alert"] = (f"uid MISMATCH x{_um}: client _row_uid disagrees with server rowUid — rows may re-key "
                         f"(double-count). The uid algorithms have drifted; check core.mjs rowUid vs saas._row_uid.")
-    _set_state(last_sync=time.time())
+    timed_saas_sync_phase(SAAS_SYNC_PHASE.state, _set_state, last_sync=time.time())
     return out
 
 

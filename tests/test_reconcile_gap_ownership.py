@@ -5,6 +5,7 @@ import tempfile
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -13,7 +14,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from spendguard import budget, ledger_sync, pricing, config
 from spendguard.reconcile_gap_ownership import (
-    migrate_reconcile_gap_provider_ownership, RECONCILE_GAP_UNKNOWN_REASON,
+    migrate_reconcile_gap_provider_ownership, RECONCILE_GAP_UNKNOWN_REASON, RECONCILE_GAP_STALE_PLAN,
 )
 from _script_checks import seed_test_spend_event
 
@@ -31,6 +32,7 @@ GAP_OWNER_CORRUPT_AMOUNT = "gap-ownership-corrupt-amount"
 GAP_OWNER_SEED_UNOWNED_COUNT = 1
 GAP_OWNER_SEED_BACKFILLED_COUNT = 2
 GAP_OWNER_FAULT_MESSAGE = "injected ownership audit failure"
+GAP_OWNER_UNCHANGED_SNAPSHOT_MESSAGE = "unchanged ownership must not snapshot"
 GAP_OWNER_INVOICE_PERIOD = "2026-06"
 GAP_OWNER_EXCLUDED_DAY = "2026-05-31"
 
@@ -49,6 +51,46 @@ gap_owner_connection.execute("UPDATE spend_events SET recon_marker=NULL WHERE da
 gap_owner_connection.commit()
 gap_owner_original_rows = [tuple(row) for row in gap_owner_connection.execute(
     "SELECT id,batch_usd,invoice_id,model,day FROM spend_events ORDER BY id")]
+gap_owner_audits_before_stale = gap_owner_connection.execute("SELECT COUNT(*) FROM spend_audit").fetchone()[0]
+
+
+def change_gap_rows_during_snapshot(_reason):
+    gap_owner_connection.execute("UPDATE spend_events SET revision=revision+1 WHERE recon_marker=?",
+                                 (budget._RECONCILED,))
+    gap_owner_connection.commit()
+
+
+with patch("spendguard.manage.admission.admission_accessors.resolve_snapshot_once",
+           side_effect=change_gap_rows_during_snapshot):
+    try:
+        migrate_reconcile_gap_provider_ownership()
+    except RuntimeError as gap_owner_stale_error:
+        assert str(gap_owner_stale_error) == RECONCILE_GAP_STALE_PLAN
+    else:
+        raise AssertionError("stale ownership change set was applied")
+assert gap_owner_connection.execute("SELECT COUNT(*) FROM spend_audit").fetchone()[0] == gap_owner_audits_before_stale
+gap_owner_connection.execute("UPDATE spend_events SET revision=revision-1 WHERE recon_marker=?",
+                             (budget._RECONCILED,))
+gap_owner_connection.commit()
+
+
+def make_gap_row_eligible_during_snapshot(_reason):
+    gap_owner_connection.execute("UPDATE spend_events SET recon_marker=?,invoice_id=? WHERE day=?",
+        (budget._RECONCILED, GAP_OWNER_PROVIDER + ":" + GAP_OWNER_INVOICE_PERIOD, GAP_OWNER_DAYS[3]))
+    gap_owner_connection.commit()
+
+
+with patch("spendguard.manage.admission.admission_accessors.resolve_snapshot_once",
+           side_effect=make_gap_row_eligible_during_snapshot):
+    try:
+        migrate_reconcile_gap_provider_ownership()
+    except RuntimeError as gap_owner_new_eligible_error:
+        assert str(gap_owner_new_eligible_error) == RECONCILE_GAP_STALE_PLAN
+    else:
+        raise AssertionError("newly eligible ownership row was not detected")
+assert gap_owner_connection.execute("SELECT COUNT(*) FROM spend_audit").fetchone()[0] == gap_owner_audits_before_stale
+gap_owner_connection.execute("UPDATE spend_events SET recon_marker=NULL,invoice_id=NULL WHERE day=?", (GAP_OWNER_DAYS[3],))
+gap_owner_connection.commit()
 gap_owner_first = migrate_reconcile_gap_provider_ownership()
 assert gap_owner_first["backfilled"] == GAP_OWNER_SEED_BACKFILLED_COUNT
 assert gap_owner_first["unowned"] == GAP_OWNER_SEED_UNOWNED_COUNT
@@ -57,7 +99,9 @@ assert gap_owner_original_rows == [tuple(row) for row in gap_owner_connection.ex
     "SELECT id,batch_usd,invoice_id,model,day FROM spend_events ORDER BY id")]
 gap_owner_after_first = [tuple(row) for row in gap_owner_connection.execute("SELECT * FROM spend_events ORDER BY id")]
 gap_owner_audits = gap_owner_connection.execute("SELECT COUNT(*) FROM spend_audit").fetchone()[0]
-gap_owner_second = migrate_reconcile_gap_provider_ownership()
+with patch("spendguard.manage.admission.admission_accessors.resolve_snapshot_once",
+           side_effect=AssertionError(GAP_OWNER_UNCHANGED_SNAPSHOT_MESSAGE)):
+    gap_owner_second = migrate_reconcile_gap_provider_ownership()
 assert gap_owner_second["backfilled"] == 0
 assert gap_owner_second["unowned"] == GAP_OWNER_SEED_UNOWNED_COUNT
 assert gap_owner_after_first == [tuple(row) for row in gap_owner_connection.execute("SELECT * FROM spend_events ORDER BY id")]
