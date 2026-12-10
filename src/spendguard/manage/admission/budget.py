@@ -406,16 +406,18 @@ def ingest_remote(label, project, rows):
     n, total = 0, 0.0
     # REPLACE into spend_events (the money-of-record): drop this box's prior rows, then re-book the current ones,
     # so re-syncing a box never double-counts. remote_dec / by_key (this box's only readers) read spend_events.
-    _ledger().delete(where={"conv_id": conv}, actor="ingest_remote", reason="re-sync remote box (replace)")
-    for i, r in enumerate(rows or []):
-        cost = float(r.get("cost") or 0)
-        if not cost:
-            continue
-        day = r.get("day") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        _record_spend_event(r.get("provider") or "?", r.get("model") or "?", "remote", cost, conv_id=conv,
-                            project=proj, occurred_at=day + "T00:00:00+00:00", source="remote",
-                            dedup_suffix=":%s:%d" % (conv, i))
-        n += 1; total += cost
+    ledger = _ledger()
+    with ledger.bulk():
+        ledger.delete(where={"conv_id": conv}, actor="ingest_remote", reason="re-sync remote box (replace)")
+        for i, r in enumerate(rows or []):
+            cost = float(r.get("cost") or 0)
+            if not cost:
+                continue
+            day = r.get("day") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+            _record_spend_event(r.get("provider") or "?", r.get("model") or "?", "remote", cost, conv_id=conv,
+                                project=proj, occurred_at=day + "T00:00:00+00:00", source="remote",
+                                dedup_suffix=":%s:%d" % (conv, i), maintenance_ledger=ledger)
+            n += 1; total += cost
     return n, total
 
 
