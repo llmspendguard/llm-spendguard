@@ -892,39 +892,6 @@ def publish_distribution_restore_exclusive(source, destination, *, allow_hardlin
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def clean_abandoned_collection_stages(directory, prefix):
-    """Remove only our unlocked, owner-controlled regular staging files.
-
-    The caller holds the directory lock, closing the create-before-lock race.
-    Active collectors retain an exclusive lock on their own staging inode.
-    """
-    for candidate in directory.iterdir():
-        if not candidate.name.startswith(prefix):
-            continue
-        try:
-            descriptor = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError as error:
-            if error.errno in (errno.ENOENT, errno.ELOOP):
-                continue
-            raise
-        try:
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & USER_SITE_UNSAFE_MODE:
-                continue
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                continue
-            try:
-                current = candidate.lstat()
-                if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
-                    candidate.unlink()
-            except FileNotFoundError:
-                pass
-        finally:
-            os.close(descriptor)
-
-
 def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern):
     """Stage complete lines and retain paid data if writing or publication fails."""
     destination = Path(destination)
@@ -933,7 +900,6 @@ def publish_distribution_stream_exclusive(destination, lines, partial, partial_n
     try:
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
         try:
-            clean_abandoned_collection_stages(destination.parent, prefix)
             descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=prefix)
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             stage_lock = os.dup(descriptor)
@@ -943,6 +909,7 @@ def publish_distribution_stream_exclusive(destination, lines, partial, partial_n
         os.close(directory_fd)
         raise
     rows = 0
+    published = False
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
             for line in lines:
@@ -951,12 +918,20 @@ def publish_distribution_stream_exclusive(destination, lines, partial, partial_n
             output.flush()
             os.fsync(output.fileno())
         os.fsync(directory_fd)
+        if any(reason.get('code') == 'INDEX_FAILURE' for reason in partial.get('reasons', [])):
+            os.unlink(temporary)
+            return None, rows
+        if partial.get('state') not in ('COMPLETE', 'INCOMPLETE'):
+            raise RuntimeError('Collection verdict missing or invalid; publication refused')
         if partial.get('state') == 'INCOMPLETE':
             destination = destination.with_name(partial_name_pattern.format(name=destination.name, state=partial['state']))
         publish_distribution_restore_exclusive(Path(temporary), destination, allow_hardlink=False)
+        published = True
         os.fsync(stage_lock)
         os.fsync(directory_fd)
     except Exception as error:
+        if published:
+            raise RuntimeError(f'Collection published at {destination}; durability unconfirmed: {error}') from error
         if rows and Path(temporary).exists():
             raise RuntimeError(f'Collection failed; paid rows retained in staging file {temporary}: {error}') from error
         if Path(temporary).exists():

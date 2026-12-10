@@ -1,50 +1,78 @@
 """Index submitted requests and vendor rows for embedding collection."""
 
 import json
+import sqlite3
+
+
+def _write_embed_collection_index(index, statement, values):
+    """Keep filesystem errors from index writes distinct from download failures."""
+    try:
+        index.execute(statement, values)
+    except OSError as error:
+        raise sqlite3.OperationalError(f"index write failed: {error}") from error
+
+
+def _record_invalid_embed_request(index, row, line, error):
+    """Retain the raw line if the decoded request cannot be serialized."""
+    try:
+        evidence_json = json.dumps(row)
+    except (ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+        evidence_json = json.dumps(str(line))
+    _write_embed_collection_index(index, "INSERT INTO invalid_requests VALUES (?, ?)",
+                                  (evidence_json, str(error)))
 
 
 def _index_embed_requests(client, batch, index):
-    """Read the entire request file; return its availability and any failure."""
+    """Read the entire request file and preserve malformed request evidence."""
     file_id = getattr(batch, "input_file_id", None)
+    invalid_count = 0
     try:
         if not file_id:
             raise ValueError("vendor input file ID unavailable")
-        invalid_count = 0
         with client.files.with_streaming_response.content(file_id) as response:
             for line in response.iter_lines():
                 if not line or not str(line).strip():
                     continue
+                row = str(line)
                 try:
                     row = json.loads(line)
                     cid = row["custom_id"]
                     value = row["body"]["input"]
-                    if not isinstance(cid, str) or not cid:
-                        raise ValueError("submitted batch row missing custom_id")
+                    if not isinstance(cid, str):
+                        raise ValueError("submitted batch row custom_id must be a string")
                     count = len(value) if isinstance(value, list) and (not value or not isinstance(value[0], int)) else 1
-                    index.execute("INSERT INTO submitted VALUES (?, ?)", (cid, count))
-                except (ValueError, TypeError, KeyError) as error:
+                    _write_embed_collection_index(index, "INSERT INTO submitted VALUES (?, ?, ?)",
+                                                  (cid, count, json.dumps(row)))
+                except (ValueError, TypeError, KeyError, OverflowError, RecursionError, MemoryError) as error:
                     invalid_count += 1
-                    index.execute("INSERT INTO invalid_requests VALUES (?, ?)", (str(line), str(error)))
-        if invalid_count:
-            index.execute("DELETE FROM submitted")
-            return f"invalid request rows: {invalid_count}"
-        return None
+                    _record_invalid_embed_request(index, row, line, error)
+        return f"invalid request rows: {invalid_count}" if invalid_count else None
+    except sqlite3.Error:
+        raise
     except Exception as error:
-        index.execute("DELETE FROM submitted")
         return f"{type(error).__name__}: {error}"
 
 
 def _index_embed_vendor_file(client, file_id, kind, index, corpus):
-    """Spool each vendor row once, retaining full evidence on disk."""
+    """Spool each vendor row once; download failures are out of band."""
     if not file_id:
         return None
-    failure = None
-    for cid, body, error, row in corpus.stream_embed_vendor_safely(client, file_id, corpus):
-        if isinstance(error, dict) and error.get("error") == "VENDOR_FILE_INCOMPLETE":
-            failure = error.get("reason")
-        else:
-            index.execute("INSERT INTO vendor (kind, cid, body, error, row) VALUES (?, ?, ?, ?, ?)",
-                          (kind, cid, json.dumps(body), json.dumps(error), json.dumps(row)))
-    return failure
-
-
+    raw_line = [None]
+    try:
+        for cid, body, error, row in corpus.stream_embed_vendor_safely(
+                client, file_id, corpus, raw_line_observer=lambda line: raw_line.__setitem__(0, line),
+                propagate_failure=True):
+            try:
+                encoded = json.dumps(body), json.dumps(error), json.dumps(row)
+            except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
+                cid = None
+                encoded = (json.dumps(None), json.dumps({"error": "ROW_SERIALIZATION_FAILURE",
+                           "reason": f"{type(exc).__name__}: {exc}"}), json.dumps(str(raw_line[0])))
+            _write_embed_collection_index(index,
+                "INSERT INTO vendor (kind, cid, body, error, row) VALUES (?, ?, ?, ?, ?)",
+                (kind, cid, *encoded))
+    except sqlite3.Error:
+        raise
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return None

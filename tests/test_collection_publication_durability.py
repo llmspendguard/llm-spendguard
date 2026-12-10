@@ -8,8 +8,15 @@ import tempfile
 import threading
 from unittest.mock import patch
 
+if os.environ.get('SPENDGUARD_PUBLICATION_TEST_CHILD') != '1':
+    with tempfile.TemporaryDirectory(prefix='spendguard-agent-publication-home-') as home:
+        environment = dict(os.environ, HOME=home, SPENDGUARD_HOME=home, SPENDGUARD_PUBLICATION_TEST_CHILD='1')
+        raise SystemExit(subprocess.call([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+                                         cwd=home, env=environment))
+
 from spendguard.platform import distribution_user_site as publication_module
 
+COMPLETE_COLLECTION = {'state': 'COMPLETE'}
 
 def run_collection_publication_durability_checks():
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-publication-') as work:
@@ -28,7 +35,7 @@ def run_collection_publication_durability_checks():
 
         with patch.object(publication_module.os, 'fsync', side_effect=record_collection_fsync), \
              patch.object(publication_module, 'publish_distribution_restore_exclusive', side_effect=record_collection_rename):
-            publication_module.publish_distribution_stream_exclusive(destination, ['one\n'], {}, '{name}.{state}')
+            publication_module.publish_distribution_stream_exclusive(destination, ['one\n'], COMPLETE_COLLECTION, '{name}.{state}')
         assert ordering == ['file', 'directory', 'rename', 'file', 'directory'], ordering
         destination.unlink()
 
@@ -36,8 +43,40 @@ def run_collection_publication_durability_checks():
         assert child.returncode != 0
         abandoned = set(destination.parent.iterdir())
         assert len(abandoned) == 1, abandoned
-        publication_module.publish_distribution_stream_exclusive(destination, ['two\n'], {}, '{name}.{state}')
-        assert set(destination.parent.iterdir()) == {destination}
+        publication_module.publish_distribution_stream_exclusive(destination, ['two\n'], COMPLETE_COLLECTION, '{name}.{state}')
+        assert set(destination.parent.iterdir()) == abandoned | {destination}
+        destination.unlink()
+        for path in abandoned:
+            path.unlink()
+
+        def fail_after_row():
+            yield 'paid\n'
+            raise ValueError('interrupted')
+
+        try:
+            publication_module.publish_distribution_stream_exclusive(destination, fail_after_row(), COMPLETE_COLLECTION, '{name}.{state}')
+            raise AssertionError('failed stream was published')
+        except RuntimeError as error:
+            retained = next(destination.parent.iterdir())
+            assert str(retained) in str(error) and retained.read_text() == 'paid\n'
+        publication_module.publish_distribution_stream_exclusive(destination, ['retry\n'], COMPLETE_COLLECTION, '{name}.{state}')
+        assert retained.read_text() == 'paid\n'
+        destination.unlink()
+        retained.unlink()
+
+        fsync_calls = []
+        def fail_after_rename(fd):
+            fsync_calls.append(fd)
+            if len(fsync_calls) == 3:
+                raise OSError('sync failed')
+            original_fsync(fd)
+        with patch.object(publication_module.os, 'fsync', side_effect=fail_after_rename):
+            try:
+                publication_module.publish_distribution_stream_exclusive(destination, ['published\n'], COMPLETE_COLLECTION, '{name}.{state}')
+                raise AssertionError('fsync failure was hidden')
+            except RuntimeError as error:
+                assert str(destination) in str(error) and 'durability unconfirmed' in str(error)
+        assert destination.read_text() == 'published\n'
         destination.unlink()
 
         entered, release = threading.Event(), threading.Event()
@@ -50,7 +89,7 @@ def run_collection_publication_durability_checks():
 
         def publish_held_collection():
             try:
-                publication_module.publish_distribution_stream_exclusive(destination, held_collection_lines(), {}, '{name}.{state}')
+                publication_module.publish_distribution_stream_exclusive(destination, held_collection_lines(), COMPLETE_COLLECTION, '{name}.{state}')
             except RuntimeError as error:
                 failures.append(str(error))
 
@@ -60,7 +99,7 @@ def run_collection_publication_durability_checks():
         active = set(destination.parent.iterdir())
         assert len(active) == 1
         try:
-            publication_module.publish_distribution_stream_exclusive(destination, ['other\n'], {}, '{name}.{state}')
+            publication_module.publish_distribution_stream_exclusive(destination, ['other\n'], COMPLETE_COLLECTION, '{name}.{state}')
             assert all(path.exists() for path in active)
         finally:
             release.set()
@@ -73,7 +112,7 @@ def crash_during_collection_stage(destination):
     def interrupted_collection_lines():
         yield 'retained\n'
         os._exit(os.EX_SOFTWARE)
-    publication_module.publish_distribution_stream_exclusive(Path(destination), interrupted_collection_lines(), {}, '{name}.{state}')
+    publication_module.publish_distribution_stream_exclusive(Path(destination), interrupted_collection_lines(), COMPLETE_COLLECTION, '{name}.{state}')
 
 
 if __name__ == '__main__':

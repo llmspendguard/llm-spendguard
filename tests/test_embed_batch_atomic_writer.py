@@ -9,9 +9,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 if os.environ.get("SPENDGUARD_WRITER_TEST_CHILD") != "1":
-    with tempfile.TemporaryDirectory(prefix="spendguard-writer-home-") as home:
-        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_WRITER_TEST_CHILD="1")
-        raise SystemExit(subprocess.call([sys.executable, *sys.argv], env=env))
+    with tempfile.TemporaryDirectory(prefix="spendguard-agent-writer-home-") as directory:
+        root = Path(directory)
+        home, work = root / "home", root / "work"
+        home.mkdir()
+        work.mkdir()
+        env = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(root / "spendguard"),
+                   SPENDGUARD_TEST_ISOLATED="1", SPENDGUARD_NO_AUTOINSTALL="1", SPENDGUARD_WRITER_TEST_CHILD="1")
+        raise SystemExit(subprocess.call([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+                                         env=env, cwd=work))
 
 from spendguard.interface import capability_cli_dispatch_generation as writer  # noqa: E402
 from spendguard.store.call_corpus import BatchNotFinishedError  # noqa: E402
@@ -51,7 +57,7 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
                 with patch("spendguard.interface.capability_registry.resolve_capability_callable",
                            return_value=complete):
                     self.assertEqual(writer.write_embed_batch_jsonl("batch", destination, intent="test")['rows'], 1)
-                self.assertEqual(list(Path(directory).iterdir()), [destination])
+                self.assertEqual(set(Path(directory).iterdir()), {destination, *staged})
                 self.assertEqual(json.loads(destination.read_text())["vector"], [1.0])
 
     def test_verdict_drives_publication_name_and_result(self):

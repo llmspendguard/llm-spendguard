@@ -17,9 +17,12 @@ def decode_embed_batch_vector(value):
             value = floats.tolist()
         except (ValueError, binascii.Error):
             return None
-    if (not isinstance(value, list) or not value or
-            any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item)
-                for item in value)):
+    try:
+        if (not isinstance(value, list) or not value or
+                any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item)
+                    for item in value)):
+            return None
+    except OverflowError:
         return None
     return value
 
@@ -101,20 +104,25 @@ def stream_embed_reconciliation(client, batch, seen, reconciliation):
                 yield None, None, {"error": "MISSING", "state": EMBED_COLLECTION_INCOMPLETE_STATE,
                                    "count": unidentified, "ids": "unavailable"}
 
-def stream_embed_vendor_safely(client, file_id, corpus):
+def stream_embed_vendor_safely(client, file_id, corpus, *, raw_line_observer=None, propagate_failure=False):
     """Preserve reachable rows when a vendor file download fails."""
     try:
         from .batch_output_rows import stream_openai_batch_output_rows
         yield from stream_openai_batch_output_rows(client, file_id, response_parser=interpret_batch_row_response,
-                                                   include_vendor_row=True)
+                                                   include_vendor_row=True, raw_line_observer=raw_line_observer)
     except Exception as error:
+        if propagate_failure:
+            raise
         yield None, None, {"error": "VENDOR_FILE_INCOMPLETE", "file_id": file_id,
                            "reason": f"{type(error).__name__}: {error}"}, None
 
 
 def summarize_collected_embeddings_stream(destination, rows, partial):
     """Report the published path and the collection verdict."""
-    result = {'output_path': str(destination), 'rows': rows, **partial}
+    result = {'output_path': str(destination) if destination is not None else None, 'rows': rows, **partial}
+    if destination is None:
+        result['message'] = 'Collection index failed; no file published.'
+        return result
     if partial.get('state') == EMBED_COLLECTION_INCOMPLETE_STATE:
         result['message'] = 'File holds an incomplete collection.'
         import sys
@@ -122,15 +130,22 @@ def summarize_collected_embeddings_stream(destination, rows, partial):
     return result
 
 
+class EmbedCollectionIndexFailure(RuntimeError):
+    """The temporary collection index failed after the verdict was streamed."""
+
+
 def serialize_collected_embeddings_rows(rows, partial):
     """Serialize vectors and anomalies, exposing the precomputed verdict."""
     import json
-
-    for custom_id, vector, info in rows:
-        if isinstance(info, dict) and info.get('error') == 'COLLECTION_VERDICT':
-            partial.update({key: value for key, value in info.items() if key != 'error'})
-            continue
-        yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
+    try:
+        for custom_id, vector, info in rows:
+            if isinstance(info, dict) and info.get('error') == 'COLLECTION_VERDICT':
+                partial.update({key: value for key, value in info.items() if key != 'error'})
+                continue
+            yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
+    except EmbedCollectionIndexFailure as error:
+        partial.update(state='INCOMPLETE', reasons=[{'code': 'INDEX_FAILURE', 'reason': str(error)}],
+                       counts={'anomalies': None, 'missing': None})
 
 
 def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, capabilities, resolver, capability_id,

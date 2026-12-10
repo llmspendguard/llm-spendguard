@@ -23,13 +23,24 @@ def _validate_embed_vectors(body, expected):
     return vectors
 
 
-def _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known):
-    """Judge a row against the fully populated join index."""
+def _embed_identity_conflict(index, kind, cid, row):
+    """Detect duplicate and cross-file identity conflicts."""
+    duplicates = index.execute("SELECT COUNT(*) FROM submitted WHERE cid = ?", (cid,)).fetchone()[0]
+    if duplicates > 1:
+        return {"error": "DUPLICATE_REQUEST_ID", "row": row}
     counts = index.execute("SELECT outputs, errors FROM id_counts WHERE cid = ?", (cid,)).fetchone()
     if kind == "output" and counts and counts[0] > 1:
-        return None, {"error": "DUPLICATE_OUTPUT_ID", "row": row}
+        return {"error": "DUPLICATE_OUTPUT_ID", "row": row}
     if counts and counts[0] and counts[1]:
-        return None, {"error": "ID_IN_OUTPUT_AND_ERROR", "row": row}
+        return {"error": "ID_IN_OUTPUT_AND_ERROR", "row": row}
+    return None
+
+
+def _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known):
+    """Judge a row against the fully populated join index."""
+    conflict = _embed_identity_conflict(index, kind, cid, row)
+    if conflict:
+        return None, conflict
     if error is not None:
         return None, {**error, "row": row}
     submitted = index.execute("SELECT count FROM submitted WHERE cid = ?", (cid,)).fetchone() if requests_known else None
@@ -43,16 +54,34 @@ def _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known):
     return vectors, {"usage": body.get("usage") or {}}
 
 
+def _contain_embed_row_interpretation(index, kind, cid, body, error, row, requests_known):
+    """Name content interpretation failures while preserving the complete row."""
+    try:
+        return _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known)
+    except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
+        return None, {"error": "ROW_INTERPRETATION_FAILURE", "reason": type(exc).__name__, "row": row}
+
+
 def _prepare_embed_collection(index, requests_known, reasons, batch):
     """Judge all rows and compute the one completeness verdict before emission."""
-    index.execute("CREATE TABLE id_counts AS SELECT cid, SUM(kind = 'output') AS outputs, "
-                  "SUM(kind = 'error') AS errors FROM vendor WHERE cid IS NOT NULL GROUP BY cid")
+    index.execute("CREATE TABLE id_counts (cid TEXT COLLATE BINARY, outputs INTEGER, errors INTEGER)")
+    index.execute("INSERT INTO id_counts SELECT cid, SUM(kind = 'output'), "
+                  "SUM(kind = 'error') FROM vendor WHERE cid IS NOT NULL GROUP BY cid COLLATE BINARY")
     index.execute("CREATE UNIQUE INDEX id_counts_cid ON id_counts (cid)")
     anomaly_count = 0
+    for row_json, error in index.execute("SELECT row, error FROM invalid_requests"):
+        info = {"error": "INVALID_REQUEST_ROW", "reason": error, "row": json.loads(row_json)}
+        index.execute("INSERT INTO emissions VALUES (?, ?, ?, ?)", (0, None, None, json.dumps(info)))
+        anomaly_count += 1
+    for cid, row_json in index.execute("SELECT cid, row FROM submitted WHERE cid IN "
+                                        "(SELECT cid FROM submitted GROUP BY cid HAVING COUNT(*) > 1)"):
+        info = {"error": "DUPLICATE_REQUEST_ID", "row": json.loads(row_json)}
+        index.execute("INSERT INTO emissions VALUES (?, ?, ?, ?)", (0, cid, None, json.dumps(info)))
+        anomaly_count += 1
     cursor = index.execute("SELECT seq, kind, cid, body, error, row FROM vendor ORDER BY seq")
     for seq, kind, cid, body_json, error_json, row_json in cursor:
         body, error, row = json.loads(body_json), json.loads(error_json), json.loads(row_json)
-        vectors, info = _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known)
+        vectors, info = _contain_embed_row_interpretation(index, kind, cid, body, error, row, requests_known)
         if vectors is None:
             anomaly_count += 1
             index.execute("INSERT INTO emissions VALUES (?, ?, ?, ?)", (seq, cid, None, json.dumps(info)))
@@ -79,5 +108,3 @@ def _prepare_embed_collection(index, requests_known, reasons, batch):
         reasons.append({"code": "MISSING_UNKNOWN", "count": None})
     return {"state": "INCOMPLETE" if reasons else "COMPLETE", "reasons": reasons,
             "counts": {"anomalies": anomaly_count, "missing": missing}}
-
-

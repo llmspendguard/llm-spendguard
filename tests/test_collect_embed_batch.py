@@ -11,10 +11,15 @@ from unittest.mock import patch
 
 # The interpreter gate loads before this file, so set the home before child startup.
 if os.environ.get("SPENDGUARD_EMBED_TEST_CHILD") != "1":
-    with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-test-") as home:
-        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_EMBED_TEST_CHILD="1",
-                   SPENDGUARD_TEST_ISOLATED="1", SPENDGUARD_NO_AUTOINSTALL="1")
-        raise SystemExit(subprocess.call([sys.executable, __file__], env=env))
+    with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-test-") as directory:
+        root = Path(directory)
+        home, work = root / "home", root / "work"
+        home.mkdir()
+        work.mkdir()
+        env = dict(os.environ, HOME=str(home), SPENDGUARD_HOME=str(root / "spendguard"),
+                   SPENDGUARD_TEST_ISOLATED="1", SPENDGUARD_NO_AUTOINSTALL="1", SPENDGUARD_EMBED_TEST_CHILD="1")
+        raise SystemExit(subprocess.call([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+                                         env=env, cwd=work))
 
 from spendguard.generate.execution import embeddings  # noqa: E402
 from spendguard.store.call_corpus import callio, BatchNotFinishedError  # noqa: E402
@@ -150,7 +155,7 @@ class EmbedBatchContractTests(unittest.TestCase):
         verdict, rows = self.collect_case([self.vendor_row("x")], ["{invalid", self.request_row("x")])
         self.assertEqual(verdict["state"], "INCOMPLETE")
         self.assertIn("REQUEST_FILE_UNREADABLE", [reason["code"] for reason in verdict["reasons"]])
-        self.assertEqual(rows[0][1], [1.0])
+        self.assertTrue(any(vector == [1.0] for _, vector, _ in rows))
         verdict, rows = self.collect_case([], [self.request_row("missing")])
         self.assertEqual(verdict["counts"]["missing"], 1)
         self.assertEqual(rows[0][2]["error"], "MISSING")

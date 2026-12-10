@@ -340,6 +340,7 @@
       "published_names": [
         "BatchNotFinishedError",
         "BatchTerminalError",
+        "EmbedCollectionIndexFailure",
         "batch_vendor_errors",
         "interpret_embed_batch_body",
         "resolve__oai_client",

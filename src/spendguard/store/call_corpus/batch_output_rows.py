@@ -3,7 +3,8 @@
 import json
 
 
-def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, include_vendor_row=False):
+def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, include_vendor_row=False,
+                                    raw_line_observer=None):
     """Stream output JSONL once, preserving the relationship to each request.
 
     Each yielded tuple contains the custom ID, response body, and error. A bad
@@ -26,17 +27,23 @@ def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, 
         for line in resp.iter_lines():
             if not line or not str(line).strip():
                 continue
+            if raw_line_observer is not None:
+                raw_line_observer(line)
             try:
                 row = json.loads(line)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError, MemoryError):
                 yield (None, None, {"error": "unparseable batch output line", "raw": str(line)}, str(line)) if include_vendor_row else (None, None, {"error": "unparseable batch output line", "raw": str(line)})
                 continue
             if not isinstance(row, dict):
                 yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)})
                 continue
             cid = row.get("custom_id")
-            if not cid:
-                yield (None, None, {"error": "batch output row missing custom_id", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output row missing custom_id", "raw": str(line)})
+            if not isinstance(cid, str):
+                message = "batch output row missing custom_id" if cid is None else "batch output row custom_id must be a string"
+                yield (None, None, {"error": message, "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": message, "raw": str(line)})
                 continue
-            body, error = response_parser(row)
+            try:
+                body, error = response_parser(row)
+            except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
+                body, error = None, {"error": "batch output row interpretation failed", "reason": str(exc)}
             yield (cid, body, error, row) if include_vendor_row else (cid, body, error)
