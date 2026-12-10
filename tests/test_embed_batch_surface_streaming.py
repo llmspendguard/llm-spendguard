@@ -18,6 +18,7 @@ if os.environ.get("SPENDGUARD_SURFACE_TEST_CHILD") != "1":
         raise SystemExit(subprocess.call([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
                                          env=env, cwd=work))
 
+from spendguard import adapters  # noqa: E402, F401 — initialize execution resolvers
 from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands  # noqa: E402
 from spendguard.interface.capability_surface_generation import capture_capability_tool_call  # noqa: E402
 from spendguard.store.call_corpus import EmbedCollectionIndexFailure  # noqa: E402
