@@ -314,37 +314,49 @@ def billed_violation_fields_complete(record):
     return isinstance(record, dict) and BILLED_VIOLATION_REQUIRED_FIELDS <= record.keys()
 
 
+BILLED_SQLITE_INTEGER_MIN = -(1 << 63)
+BILLED_SQLITE_INTEGER_MAX = (1 << 63) - 1
+
+
 def coerce_billed_audit_primitive(value):
     """Close a caller value over JSON and SQLite-safe audit primitives."""
+    import decimal
     import json
     import math
     if value is None or type(value) is bool:
         return value, None
-    if type(value) is int:
-        try:
-            json.dumps(value)
-            return value, None
-        except ValueError:
-            pass
-    if type(value) is float:
-        return (value, None) if math.isfinite(value) else (str(value), None)
-    if type(value) is str:
-        rendered, method = value, None
+    if isinstance(value, int):
+        number = int.__int__(value)
+        return (number if BILLED_SQLITE_INTEGER_MIN <= number <= BILLED_SQLITE_INTEGER_MAX else str(decimal.Decimal(number))), None
+    if isinstance(value, float):
+        number = float.__float__(value)
+        return (number if math.isfinite(number) else str(number)), None
+    if isinstance(value, str):
+        rendered, method = str.__str__(value), None
     else:
         try:
-            rendered = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            rendered = str.__str__(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
             method = "json"
-        except BaseException:
+        except Exception:
             try:
-                rendered, method = repr(value), "repr"
-            except BaseException:
+                rendered, method = str.__str__(repr(value)), "repr"
+            except Exception:
                 try:
                     kind = type(value)
                     rendered = type.__getattribute__(kind, "__module__") + "." + type.__getattribute__(kind, "__qualname__")
-                except BaseException:
+                except Exception:
                     rendered = "unknown"
                 rendered, method = rendered + " (rendering failed)", "type"
-    return rendered.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00"), method
+    safe = rendered.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00")
+    if safe != rendered:
+        method = f"{method},escaped" if method and method != "json" else "escaped"
+    return safe, method
+
+
+def billed_audit_rendering_fallbacks(fields):
+    """Describe failed renderers and lossy character escapes for each field."""
+    return [f"{field}:{part}" for field, method in fields for part in (method or "").split(",")
+            if part in ("repr", "type", "escaped")]
 
 
 def encode_audit_json(value):

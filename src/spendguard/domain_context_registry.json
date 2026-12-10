@@ -86,6 +86,7 @@
         "api_get",
         "api_get_text",
         "api_key",
+        "billed_audit_rendering_fallbacks",
         "billed_violation_fields_complete",
         "budget_backend",
         "budget_ledger_connection_memory",

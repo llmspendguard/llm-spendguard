@@ -1,4 +1,5 @@
 """Generated audit records and damaged storage exercise the delivery invariants."""
+import copy
 import inspect
 import json
 import math
@@ -11,6 +12,7 @@ import tempfile
 from collections import Counter
 from contextlib import redirect_stderr
 from io import StringIO
+from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +38,13 @@ AUDIT_INVALID_UTF8_PREFIX = 255
 AUDIT_RANDOM_BYTE_COUNT = 8
 AUDIT_ARBITRARY_LINE_BYTES = tuple(range(32, 127)) + tuple(range(128, 192))
 AUDIT_DEEP_NESTING = 1200
+AUDIT_HUGE_INTEGER = 1 << 64
+AUDIT_SQLITE_INTEGER_BOUND = 1 << 63
 AUDIT_MUTATION_INVARIANTS = {
+    "string-subclass-rendered": "Z1: string subclass content",
+    "interrupt-swallowed": "Z2: interrupt propagates",
+    "snapshot-shares-list": "Z3: snapshot shares mutable state",
+    "unreadable-count-zero": "A3: unreadable count",
     "text-fetch": "A3: damaged rows do not hide readable violations",
     "reader-raises": "A3: damaged rows do not break readers",
     "write-raises": "A1: delivery failures do not escape",
@@ -48,7 +56,8 @@ AUDIT_MUTATION_INVARIANTS = {
 AUDIT_VERIFY_MUTATIONS_ARGUMENT = "--verify-mutations"
 AUDIT_CATEGORY_NAMES = frozenset(("null", "bool", "number", "string", "array", "object", "nested",
     "empty", "long", "non_ascii", "surrogate", "nul", "large_float", "tiny_float", "mixed_keys",
-    "cycle", "bytes", "set", "repr_error", "str_error", "json_error", "deep", "nonfinite"))
+    "cycle", "bytes", "set", "repr_error", "str_error", "json_error", "deep", "nonfinite",
+    "str_enum", "str_mix_enum", "str_subclass", "int_enum", "huge_int", "hostile_repr"))
 
 
 class GeneratedAuditReprError:
@@ -72,6 +81,49 @@ class GeneratedAuditJsonError(dict):
         return "GeneratedAuditJsonError(content)"
 
 
+class GeneratedAuditStrEnum(StrEnum):
+    WORK = "work"
+
+
+class GeneratedAuditMixedStrEnum(str, Enum):
+    WORK = "work"
+
+
+class GeneratedAuditIntEnum(IntEnum):
+    WORK = 7
+
+
+class GeneratedAuditHostileString(str):
+    def __str__(self):
+        raise RuntimeError("string override")
+
+    def __repr__(self):
+        raise RuntimeError("repr override")
+
+    def encode(self, *args, **kwargs):
+        raise RuntimeError("encode override")
+
+
+class GeneratedAuditHostileInt(int):
+    def __int__(self):
+        raise RuntimeError("int override")
+
+
+class GeneratedAuditHostileFloat(float):
+    def __float__(self):
+        raise RuntimeError("float override")
+
+
+class GeneratedAuditHostileRepr:
+    def __repr__(self):
+        return GeneratedAuditHostileString("rendered")
+
+
+class GeneratedAuditInterruptRepr:
+    def __repr__(self):
+        raise KeyboardInterrupt("interrupt must propagate")
+
+
 def generated_audit_values(seed, coverage):
     """Generate every object category, including cycles and hostile renderers."""
     cycle = []
@@ -79,7 +131,9 @@ def generated_audit_values(seed, coverage):
     deep = []
     for _ in range(AUDIT_DEEP_NESTING):
         deep = [deep]
-    values = [("null", None), ("bool", bool(seed % 2)), ("number", seed), ("string", str(seed)),
+    values = [("str_enum", GeneratedAuditStrEnum.WORK), ("str_mix_enum", GeneratedAuditMixedStrEnum.WORK),
+        ("str_subclass", GeneratedAuditHostileString("work")), ("int_enum", GeneratedAuditIntEnum.WORK),
+        ("huge_int", AUDIT_HUGE_INTEGER), ("hostile_repr", GeneratedAuditHostileRepr()), ("null", None), ("bool", bool(seed % 2)), ("number", seed), ("string", str(seed)),
         ("array", [seed]), ("object", {"value": seed}), ("nested", {"list": [None, True, seed]}),
         ("empty", ""), ("long", "x" * AUDIT_LONG_STRING_LENGTH), ("non_ascii", "café"),
         ("surrogate", "\ud800"), ("nul", "\x00"), ("large_float", AUDIT_LARGE_FLOAT),
@@ -95,14 +149,19 @@ def generated_audit_values(seed, coverage):
 
 def expected_generated_audit_rendering(value):
     """Compute the specified first successful rendering independently of the writer."""
-    if value is None or type(value) in (bool, int, float, str):
+    if isinstance(value, str):
+        rendered = str.__str__(value)
+    elif isinstance(value, int) and type(value) is not bool:
+        number = int.__int__(value)
+        rendered = number if -AUDIT_SQLITE_INTEGER_BOUND <= number < AUDIT_SQLITE_INTEGER_BOUND else str(number)
+    elif value is None or type(value) in (bool, float):
         rendered = str(value) if type(value) is float and not math.isfinite(value) else value
     else:
         try:
             rendered = json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
         except Exception:
             try:
-                rendered = repr(value)
+                rendered = str.__str__(repr(value))
             except Exception:
                 return None
     if isinstance(rendered, str):
@@ -112,7 +171,34 @@ def expected_generated_audit_rendering(value):
 
 def install_generated_audit_mutation(mutation):
     """Revert one protection at its owning boundary for mutation testing."""
-    if mutation in {"text-fetch", "reader-raises"}:
+    if mutation in {"string-subclass-rendered", "interrupt-swallowed"}:
+        target = audit_ledger_config.coerce_billed_audit_primitive
+        source = inspect.getsource(target)
+        old, new = (('if isinstance(value, str):', 'if type(value) is str:')
+                    if mutation == "string-subclass-rendered" else
+                    ('rendered, method = str.__str__(repr(value)), "repr"\n            except Exception:',
+                     'rendered, method = str.__str__(repr(value)), "repr"\n            except BaseException:'))
+        assert old in source
+        namespace = audit_ledger_config.__dict__
+        exec(compile(source.replace(old, new), inspect.getsourcefile(target), "exec"), namespace)
+        configuration.coerce_billed_audit_primitive = namespace[target.__name__]
+    elif mutation == "snapshot-shares-list":
+        target = ceiling.BilledCeilingState.billed_ceiling_snapshot
+        source = __import__("textwrap").dedent(inspect.getsource(target))
+        old = "return copy.deepcopy({"
+        assert old in source
+        namespace = ceiling.__dict__
+        exec(compile(source.replace(old, "return dict({"), inspect.getsourcefile(target), "exec"), namespace)
+        ceiling.BilledCeilingState.billed_ceiling_snapshot = namespace[target.__name__]
+    elif mutation == "unreadable-count-zero":
+        original = config.read_billed_scope_violations
+        def zero_unreadable(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if kwargs.get("stats") is not None:
+                kwargs["stats"]["unreadable_violation_rows"] = 0
+            return result
+        config.read_billed_scope_violations = zero_unreadable
+    elif mutation in {"text-fetch", "reader-raises"}:
         target = audit_ledger_config.read_billed_scope_violations
         source = inspect.getsource(target)
         old, new = {"text-fetch": ('CAST(detail AS BLOB)', 'detail'),
@@ -130,8 +216,8 @@ def install_generated_audit_mutation(mutation):
     elif mutation == "repr-unguarded":
         target = audit_ledger_config.coerce_billed_audit_primitive
         source = inspect.getsource(target)
-        old = '            try:\n                rendered, method = repr(value), "repr"\n            except BaseException:'
-        new = '            rendered, method = repr(value), "repr"\n            if False:'
+        old = '            try:\n                rendered, method = str.__str__(repr(value)), "repr"\n            except Exception:'
+        new = '            rendered, method = str.__str__(repr(value)), "repr"\n            if False:'
         assert old in source
         namespace = audit_ledger_config.__dict__
         exec(compile(source.replace(old, new), inspect.getsourcefile(target), "exec"), namespace)
@@ -159,6 +245,39 @@ def install_generated_audit_mutation(mutation):
         raise ValueError(f"unknown mutation: {mutation}")
 
 
+def mutate_generated_snapshot_tree(value):
+    """Mutate every mapping and list reachable from a returned snapshot."""
+    if isinstance(value, dict):
+        for child in list(value.values()):
+            mutate_generated_snapshot_tree(child)
+        value["snapshot mutation"] = object()
+    elif isinstance(value, list):
+        for child in value:
+            mutate_generated_snapshot_tree(child)
+        value.append(object())
+
+
+def check_billed_audit_interrupt_propagation():
+    """A control-flow interrupt must escape the coercion directly."""
+    try:
+        configuration.coerce_billed_audit_primitive(GeneratedAuditInterruptRepr())
+    except KeyboardInterrupt:
+        return
+    raise AssertionError("Z2: interrupt propagates")
+
+
+def check_billed_audit_builtin_slots():
+    """Built-in slots ignore subclass overrides and preserve their values."""
+    for value, expected in ((GeneratedAuditHostileString("work"), "work"),
+                            (GeneratedAuditHostileInt(AUDIT_SCOPE_CEILING), AUDIT_SCOPE_CEILING),
+                            (GeneratedAuditHostileFloat(AUDIT_LARGE_FLOAT), AUDIT_LARGE_FLOAT)):
+        actual, _ = configuration.coerce_billed_audit_primitive(value)
+        assert type(actual) is type(expected) and actual == expected, "Z1: built-in slot"
+    escaped, marker = configuration.coerce_billed_audit_primitive("\x00")
+    literal, literal_marker = configuration.coerce_billed_audit_primitive("\\x00")
+    assert escaped == literal and marker == "escaped" and literal_marker is None, "Z4: escape marker"
+
+
 def check_generated_billed_audit(seed_count):
     """Exercise construction, storage and spool delivery for arbitrary caller objects."""
     coverage = Counter()
@@ -174,6 +293,10 @@ def check_generated_billed_audit(seed_count):
                     ceiling._active_billed_scopes.add(scope)
                 try:
                     token = ceiling.reserve_billed_request(value, value, AUDIT_SCOPE_CEILING)
+                    snapshot = scope.billed_ceiling_snapshot()
+                    baseline = copy.deepcopy(snapshot)
+                    mutate_generated_snapshot_tree(snapshot)
+                    assert scope.billed_ceiling_snapshot() == baseline, "Z3: snapshot shares mutable state"
                     ceiling.settle_billed_request(token, AUDIT_SCOPE_CEILING + 1, outcome="success")
                 finally:
                     with ceiling._billed_ceiling_lock:
@@ -185,20 +308,22 @@ def check_generated_billed_audit(seed_count):
                     if key == "rendering_fallbacks":
                         assert isinstance(item, list) and all(isinstance(part, str) for part in item), "A0"
                     else:
-                        assert item is None or type(item) in (bool, int, float, str), f"A0: {key} {category}"
-                fallback = ("repr" if category in {"mixed_keys", "cycle", "bytes", "set", "str_error", "json_error"}
+                        assert item is None or type(item) in (bool, int, float, str), f"Z3: snapshot shares mutable state: {key} {category}"
+                fallback = ("repr" if category in {"mixed_keys", "cycle", "bytes", "set", "str_error", "json_error", "hostile_repr"}
                             else "type" if category in {"repr_error", "deep"} else None)
                 for field in ("label", "intent", "model"):
                     if fallback:
                         assert f"{field}:{fallback}" in record["rendering_fallbacks"], f"A2: fallback metadata {category}"
+                if category in {"nul", "surrogate"}:
+                    assert all(f"{field}:escaped" in record["rendering_fallbacks"] for field in ("label", "intent", "model")), "Z4: escaping unmarked"
                 expected = expected_generated_audit_rendering(value)
                 if expected is not None:
-                    assert record["intent"] == expected, f"A2: intent content {category}"
+                    assert record["intent"] == expected, f"Z1: string subclass content: intent {category}"
                     assert record["model"] == expected, f"A2: model content {category}"
                     with sqlite3.connect(config.db_path()) as connection:
                         label = connection.execute("SELECT scope_label FROM billed_violation_events ORDER BY rowid DESC LIMIT 1").fetchone()[0]
                     assert label == str(expected), f"A2: label content {category}"
-                assert bulkgate.gate_status(scope.scope_id)["unreadable_violation_rows"] >= 0, "A3"
+                assert bulkgate.gate_status(scope.scope_id)["unreadable_violation_rows"] == 0, "A3: unreadable count"
                 with (patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("event failure"))):
                     ceiling._deliver_billed_records_safely([(scope, record, False)], [])
                 report = drain_spend_deadletter_events([path])
@@ -211,7 +336,7 @@ def check_generated_billed_audit(seed_count):
                                        ("generated", sqlite3.Binary(content), False))
             stats = {}
             config.read_billed_scope_violations(None, stats=stats)
-            assert stats["unreadable_violation_rows"] == 3, f"A3: {stats}"
+            assert stats["unreadable_violation_rows"] == 3, f"A3: unreadable count {stats}"
             with sqlite3.connect(config.db_path()) as connection:
                 connection.execute("DELETE FROM billed_violation_events")
         with (patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("event failure")),
@@ -254,6 +379,8 @@ if __name__ == "__main__":
         if mutation:
             install_generated_audit_mutation(mutation)
         try:
+            check_billed_audit_interrupt_propagation()
+            check_billed_audit_builtin_slots()
             check_generated_billed_audit(int(os.environ.get(AUDIT_GENERATOR_SWEEP_ENV, len(AUDIT_GENERATOR_SEEDS))))
         except (AssertionError, ValueError, sqlite3.Error, OSError, TypeError, RuntimeError, UnicodeError) as error:
             if mutation:

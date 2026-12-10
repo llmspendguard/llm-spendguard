@@ -44,6 +44,7 @@ in-memory snapshot is the last resort while the scope remains reachable.
 """
 
 import contextlib
+import copy
 import contextvars
 import decimal
 import os
@@ -137,10 +138,10 @@ class BilledCeilingState:
     def billed_ceiling_snapshot(self):
         """Return a consistent snapshot of billed-dollar state and request records."""
         with _billed_ceiling_lock:
-            violations = sorted((dict(record) for record in self._requests
+            violations = sorted((record for record in self._requests
                                  if record["outcome"] == "usage_exceeded_reservation"),
                                 key=lambda record: record["sequence"])
-            return {
+            return copy.deepcopy({
                 "label": self.label,
                 "scope_id": self.scope_id,
                 "ceiling": float(self._ceiling),
@@ -152,13 +153,13 @@ class BilledCeilingState:
                 "admitted": self._admitted,
                 "refused": self._refused,
                 "violation_event_write_failures": {"count": len(self._violation_event_write_failures),
-                    "records": sorted(map(dict, self._violation_event_write_failures),
+                    "records": sorted(self._violation_event_write_failures,
                                       key=lambda item: item["violation"].get("sequence", 0)
                                       if isinstance(item["violation"].get("sequence"), int) else 0)},
                 "bound_violation_count": len(violations),
                 "bound_violations": violations,
-                "requests": [dict(record) for record in self._requests],
-            }
+                "requests": list(self._requests),
+            })
 
 
 @contextlib.contextmanager
@@ -292,7 +293,7 @@ def _check_billed_scope_reservation(scopes, amount):
 def reserve_billed_request(intent, model, reserved_usd):
     """Atomically reserve a request in the governing scope, or refuse before send."""
     amount = _billed_decimal(reserved_usd)
-    from spendguard.store.configuration import coerce_billed_audit_primitive
+    from spendguard.store.configuration import billed_audit_rendering_fallbacks, coerce_billed_audit_primitive
     audit_intent, intent_rendering = coerce_billed_audit_primitive(intent)
     audit_model, model_rendering = coerce_billed_audit_primitive(model)
     audit_reserved, _ = coerce_billed_audit_primitive(float(amount))
@@ -304,9 +305,9 @@ def reserve_billed_request(intent, model, reserved_usd):
         entries = []
         for scope in scopes:
             record = {"intent": audit_intent, "model": audit_model, "reserved": audit_reserved,
-                      "rendering_fallbacks": [f"{field}:{method}" for field, method in
+                      "rendering_fallbacks": billed_audit_rendering_fallbacks(
                           (("label", scope._label_rendering), ("intent", intent_rendering),
-                           ("model", model_rendering)) if method in ("repr", "type")],
+                           ("model", model_rendering))),
                       "settled": None, "outcome": "outstanding"}
             scope._outstanding += amount
             scope._admitted += 1
