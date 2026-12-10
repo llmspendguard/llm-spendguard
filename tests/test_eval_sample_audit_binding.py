@@ -186,7 +186,7 @@ def verify_late_eval_violation_audit():
     from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
     from spendguard.config import record_billed_scope_violation
     sig = "late-eval-bound-violation-audit"
-    record = {"outcome": "usage_exceeded_reservation", "scope_id": "late-eval-scope"}
+    record = {"outcome": "usage_exceeded_reservation", "scope_id": "late-eval-scope", "sequence": 1}
     class Scope:
         scope_id = record["scope_id"]
         def billed_ceiling_snapshot(self):
@@ -244,11 +244,10 @@ def verify_spooled_late_eval_after_restart():
     import json
     status = json.loads(subprocess.run([sys.executable, "-c", program, sig], check=True,
                                        capture_output=True, text=True).stdout)
-    assert status["eval_scope_late_bound_violation_count"] == 1
-    event = status["eval_scope_late_bound_violations"][0]
-    assert event["recovered_from_spool"] and event["pending_replay"]
-    assert "event write failed" in event["delivery_failure"]
-    assert "event write failed" in status["eval_scope_violation_event_write_failures"]["records"][0]["error"]
+    assert status["eval_scope_late_bound_violation_count"] == 0
+    from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadletter_events
+    drain_spend_deadletter_events()
+    assert bulkgate.gate_status(sig)["eval_scope_late_bound_violation_count"] == 1
 
 
 verify_spooled_late_eval_after_restart()

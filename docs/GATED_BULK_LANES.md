@@ -225,8 +225,10 @@ receive `ambiguous_active_scopes`.
 violated; further admissions are refused. Each violation is announced and a durable event is attempted. Accounting
 failures do not replace a successful provider response. `violation_event_write_failures` in the snapshot records
 the errors and violations; reachable scope gate status exposes `eval_scope_violation_event_write_failures`. Failures
-are also handed to the existing dead-letter spool. If both a late event write and its spool write fail, the record
-survives only in the in-memory snapshot and on stderr.
+are handed to the existing dead-letter spool and reported on stderr. A spooled violation becomes visible in gate status after dead-letter replay commits it to the event table. The supervised MCP HTTP server schedules
+replay at startup and during its service loop at the configured drain interval; callers can also invoke the drain
+explicitly. If both a late event write and its spool write fail, the record survives only in the in-memory snapshot
+and on stderr.
 
 **S7. Exit and late reporting.** An open scope raises `BilledBoundViolation` at exit, or attaches it to a propagating
 exception. An in-scope violation fails an eval. A late violation cannot retroactively change an already returned
@@ -237,6 +239,7 @@ re-entry raises `billed_scope_already_entered` and repeated close raises `billed
 
 **S9. Locking.** Opening, closing, and admission share one registry lock. Only in-memory state changes occur under
 registry or scope locks. Each violation receives a per-scope monotonic `sequence` under that lock; delivery occurs
-after release and can arrive out of order across threads. Readers present records in sequence order. A thread death
-or propagating `BaseException` before delivery can lose the pending write; the in-memory snapshot is the last resort
+after release and can arrive out of order across threads. Readers present violation and delivery-failure records in
+sequence order; durable violation readers use the event table, with the spool serving only as replay input. A thread
+death or propagating `BaseException` before delivery can lose the pending write; the in-memory snapshot is the last resort
 while its scope remains reachable. Scope state currently uses the registry lock without a separate per-scope lock.

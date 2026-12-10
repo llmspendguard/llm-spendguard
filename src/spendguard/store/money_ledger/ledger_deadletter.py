@@ -29,7 +29,7 @@ def drain_spend_deadletter_events(paths=None):
 
 def stage_and_commit_spend_deadletters(paths, spool_locks):
     """Keep every spool locked until the one authoritative replay commit."""
-    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths, resolve_charge_to_event as charge_to_event, resolve__attribute as _attribute
+    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
     from .ledger import SpendLedger
     from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
     writer_connection = current_ledger_writer_connection()
@@ -63,17 +63,16 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         retained.append(line)
                         retention_reasons.append(retention_reason)
                         continue
-                    event = payload.get("event")
-                    if event is None:
-                        event = charge_to_event(payload["provider"], payload["model"], payload["kind"], payload["cost"],
-                                                intent=payload.get("intent", ""))
-                        _attribute(event, payload.get("project", ""))
-                        for field in ("in_tok", "out_tok", "occurred_at", "source"):
-                            if payload.get(field) is not None:
-                                event[field] = payload[field]
-                        event["dedup_key"] = hashlib.sha256(
-                            (str(retry_path) + str(line_number) + line).encode()).hexdigest()
-                        payload["event"] = event
+                    failure = payload.get("billed_violation_delivery_failure")
+                    if failure is not None:
+                        with isolate_nested_ledger_write(writer_connection):
+                            write_attempted = True
+                            config.record_billed_scope_violation(
+                                failure["scope_label"], failure["violation"], late=failure["late"])
+                        recovered_events.append(payload)
+                        report["committed"] += 1
+                        continue
+                    event = build_spend_deadletter_event(payload, retry_path, line_number, line)
                     ledger = SpendLedger()
                     try:
                         require_ledger_writer_request_live()
@@ -138,6 +137,23 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     return report
 
 
+def build_spend_deadletter_event(payload, retry_path, line_number, line):
+    """Convert legacy charge retries into deduplicated spend events."""
+    from spendguard.manage.admission.admission_accessors import resolve_charge_to_event as charge_to_event, resolve__attribute as _attribute
+    event = payload.get("event")
+    if event is None:
+        event = charge_to_event(payload["provider"], payload["model"], payload["kind"], payload["cost"],
+                                intent=payload.get("intent", ""))
+        _attribute(event, payload.get("project", ""))
+        for field in ("in_tok", "out_tok", "occurred_at", "source"):
+            if payload.get(field) is not None:
+                event[field] = payload[field]
+        event["dedup_key"] = hashlib.sha256(
+            (str(retry_path) + str(line_number) + line).encode()).hexdigest()
+        payload["event"] = event
+    return event
+
+
 def read_spend_deadletter_lines(retry_path):
     """Read complete spool lines; callers hold the spool lock."""
     with retry_path.open(newline="") as original_spool:
@@ -161,26 +177,6 @@ def replace_spend_deadletter_spool(retry_path, retained):
     finally:
         if os.path.exists(replacement):
             os.unlink(replacement)
-
-def read_pending_billed_spool_violations(scope_id):
-    """Read retained violation failures through the dead-letter spool reader."""
-    import json
-    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
-    events = []
-    for path in spend_event_retry_paths():
-        if not path.exists():
-            continue
-        with locked_spend_deadletter_path(path) as retry_path:
-            lines = read_spend_deadletter_lines(retry_path) if retry_path.exists() else []
-        for line in lines:
-            payload = json.loads(line)
-            failure = payload.get("billed_violation_delivery_failure")
-            if failure and failure["violation"].get("scope_id") == scope_id:
-                events.append({**failure["violation"], "late": bool(failure["late"]),
-                               "recovered_from_spool": True, "pending_replay": True,
-                               "delivery_failure": failure["error"]})
-    return events
-
 
 def spool_billed_delivery_failure(failure):
     """Attempt the existing dead-letter destinations and report their outcome."""

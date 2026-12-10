@@ -12,11 +12,12 @@ scopes receive ``ambiguous_active_scopes``.
 S6. Actual cost above the bound is
 accounted and returned, blocks subsequent admissions, and records a violation
 for every governing scope with a loud warning and a durable labelled event.
-Delivery failures are retained in the scope and existing dead-letter spool.
+Delivery failures are retained in the scope and existing dead-letter spool, and
+reported on stderr. Replay moves spooled violations into the event table.
 S7. An open scope raises at exit, failing the eval verdict, unless another exception
 propagates; then the violation is attached to that exception's context. A late
 violation cannot retroactively change the verdict because the eval has ended;
-gate_status reads its durable record and the closed snapshot reports it. If both
+gate_status reads its durable record once written or replayed, and the closed snapshot reports it. If both
 the event and spool writes fail, late evidence survives only in memory and stderr.
 
 S8. Lock order: registry lock, then per-scope lock. Scope state
@@ -26,6 +27,7 @@ and a second close raises ``billed_scope_not_open``.
 S9. Only in-memory changes occur under registry and scope locks. Violation records
 carry a per-scope sequence assigned under the lock; delivery occurs after release
 and may arrive out of order across threads. Readers present them by sequence.
+The MCP HTTP service schedules replay at startup and during service actions.
 Thread death or a BaseException before delivery can lose the pending write; the
 in-memory snapshot is the last resort while the scope remains reachable.
 """
@@ -136,7 +138,8 @@ class BilledCeilingState:
                 "admitted": self._admitted,
                 "refused": self._refused,
                 "violation_event_write_failures": {"count": len(self._violation_event_write_failures),
-                    "records": [dict(item) for item in self._violation_event_write_failures]},
+                    "records": sorted(map(dict, self._violation_event_write_failures),
+                                      key=lambda item: item["violation"]["sequence"])},
                 "bound_violation_count": len(violations),
                 "bound_violations": violations,
                 "requests": [dict(record) for record in self._requests],
@@ -324,28 +327,34 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
         for scope, record in entries:
             _settle_billed_scope_entry(scope, record, amount, actual, outcome)
         token[2] = True
-        pending, pending_error = _capture_billed_delivery(entries, actual > amount)
+        pending, pending_error = _capture_billed_delivery(entries) if actual > amount else ([], [])
     _deliver_billed_records_safely(pending, pending_error)
 
 
 def _deliver_billed_records_safely(pending, pending_error):
-    if pending_error is not None:
-        _report_billed_delivery_error(pending_error)
+    for error in pending_error:
+        _report_billed_delivery_error(error)
     try:
         _record_all_billed_violations(pending)
     except Exception as error:
         _report_billed_delivery_error(error)
 
 
-def _pending_billed_violations(entries, violated):
-    return [(scope, dict(record), record["late_violation"]) for scope, record in entries] if violated else []
+def _pending_billed_violations(scope, record):
+    return scope, dict(record), record["late_violation"]
 
 
-def _capture_billed_delivery(entries, violated):
-    try:
-        return _pending_billed_violations(entries, violated), None
-    except Exception as error:
-        return [], error
+def _capture_billed_delivery(entries):
+    pending = []
+    errors = []
+    for scope, record in entries:
+        try:
+            pending.append(_pending_billed_violations(scope, record))
+        except Exception as error:
+            errors.append(error)
+            minimal = {key: record[key] for key in ("scope_id", "sequence", "reserved", "settled", "outcome")}
+            pending.append((scope, minimal, record["late_violation"]))
+    return pending, errors
 
 
 def _record_all_billed_violations(entries):
@@ -440,7 +449,6 @@ _EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
 
 
 def _gate_setting(name, default, cast, *, raise_on_error=False):
-    import os
     from spendguard.store.configuration import reclaim_config_value
     v = os.getenv("SPENDGUARD_" + name.upper())
     if v is None:

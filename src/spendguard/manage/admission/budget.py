@@ -1027,12 +1027,6 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
     status["eval_scope_late_bound_violations"] = late
     from .billed_ceiling_scope import reachable_billed_scope_failures
     failures = reachable_billed_scope_failures(r[39])
-    if failures is None:
-        recovered = [event for event in events if event.get("recovered_from_spool")]
-        failures = {"count": len(recovered), "records": [
-            {"error": event["delivery_failure"], "violation": {key: value for key, value in event.items()
-             if key not in ("late", "delivery_failure", "pending_replay", "recovered_from_spool")},
-             "scope_label": r[38], "late": event["late"]} for event in recovered]} if recovered else None
     status["eval_scope_violation_event_write_failures"] = failures
     return status
 
@@ -1187,14 +1181,6 @@ def assign_legacy_gate_test_identities(connection):
     for (signature,) in rows.fetchall():
         connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
                            (uuid.uuid4().hex, signature))
-
-
-def read_billed_spool_via_ledger(scope_id):
-    from ... import ledger_deadletter
-    return ledger_deadletter.read_pending_billed_spool_violations(scope_id)
-
-
-config.billed_spool_reader = read_billed_spool_via_ledger
 
 
 def spool_billed_delivery_failure_via_budget(failure):

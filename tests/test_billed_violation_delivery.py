@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from io import StringIO
+import json
 from threading import Event
 from unittest.mock import patch
 import builtins
@@ -44,6 +45,11 @@ def check_billed_delivery_import_and_retention_failures():
                   patch.object(ceiling, "_retain_billed_delivery_failure", side_effect=OSError("retention failed") if failure_point == "retention" else ceiling._retain_billed_delivery_failure)):
                 assert wrapper(resource, model="model") is response
             assert scope.billed_ceiling_snapshot()["bound_violation_count"] == 1
+            if failure_point in ("import", "pending"):
+                paths = budget_ledger_access.spend_event_retry_paths()
+                records = [json.loads(line) for path in paths if path.exists() for line in path.read_text().splitlines()]
+                assert any(item.get("billed_violation_delivery_failure", {}).get("violation", {}).get("scope_id")
+                           == scope.scope_id for item in records)
         finally:
             try:
                 manager.__exit__(None, None, None)
@@ -146,10 +152,19 @@ def check_billed_delivery_spool_failure_is_visible():
         raise AssertionError("violation not raised")
 
 
+def check_billed_failure_sequence_order():
+    scope = ceiling.BilledCeilingState(DELIVERY_CEILING)
+    scope._violation_event_write_failures.extend(
+        {"violation": {"sequence": sequence}} for sequence in reversed(range(DELIVERY_WORKERS)))
+    records = scope.billed_ceiling_snapshot()["violation_event_write_failures"]["records"]
+    assert [item["violation"]["sequence"] for item in records] == list(range(DELIVERY_WORKERS))
+
+
 if __name__ == "__main__":
     check_billed_delivery_import_and_retention_failures()
     check_billed_pending_snapshot_survives_interruption()
     check_billed_delivery_failure()
     check_billed_delivery_does_not_hold_registry()
     check_billed_delivery_spool_failure_is_visible()
+    check_billed_failure_sequence_order()
     print("billed violation delivery: PASS")

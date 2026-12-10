@@ -568,31 +568,76 @@ def verify_billed_same_label_identity():
         failures = scope_module.reachable_billed_scope_failures(first.scope_id)
         assert failures and failures["count"] == 1
         assert not scope_module.reachable_billed_scope_failures(second.scope_id)["count"]
-        assert len(read_billed_scope_violations(first.scope_id)) == 1
+        assert not read_billed_scope_violations(first.scope_id)
         assert not read_billed_scope_violations(second.scope_id)
     MODEL_REACH.add("same-label")
 
 
 def verify_billed_spool_recovery():
-    """A late violation survives a sink failure and is readable after restart."""
+    """Replay a failed late delivery and suppress a committed duplicate."""
     from spendguard.store import configuration
+    from spendguard.manage.admission import budget_ledger_access
+    from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadletter_events
+    from spendguard.manage.admission import bulkgate
 
     manager = billed_request_ceiling(PROBE_CEILING)
     scope = manager.__enter__()
     token = reserve_billed_request("spooled", "model", PROBE_BOUND)
     manager.__exit__(None, None, None)
+    signature = scope.scope_id
+    metadata = (PROBE_CEILING, PROBE_BOUND, 0, PROBE_BOUND, PROBE_BOUND, 0, 0, "[]", scope.label, scope.scope_id)
+    bulkgate._record_eval_for_test(signature, "model bar", True, test_identity=None, ceiling_metadata=metadata)
+    before = bulkgate.gate_status(signature)
     with patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("model sink failure")):
         settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+    assert not read_billed_scope_violations(scope.scope_id)
+    assert bulkgate.gate_status(signature)["eval_scope_late_bound_violation_count"] == before["eval_scope_late_bound_violation_count"]
+    spool = budget_ledger_access.spend_event_retry_paths()[0]
+    payload = next(json.loads(line) for line in spool.read_text().splitlines()
+                   if line.startswith('{') and 'billed_violation_delivery_failure' in line
+                   and json.loads(line)['billed_violation_delivery_failure']['violation']['scope_id'] == scope.scope_id)
+    report = drain_spend_deadletter_events([spool])
+    assert report["committed"] >= PROBE_BOUND
     events = read_billed_scope_violations(scope.scope_id)
     assert len(events) == 1 and events[0]["late"]
-    assert events[0]["recovered_from_spool"] and events[0]["pending_replay"]
-    assert "model sink failure" in events[0]["delivery_failure"]
+    assert bulkgate.gate_status(signature)["eval_scope_late_bound_violation_count"] == 1
+    failure = payload["billed_violation_delivery_failure"]
+    configuration.record_billed_scope_violation(failure["scope_label"], failure["violation"], late=failure["late"])
+    assert read_billed_scope_violations(scope.scope_id) == events
     child = subprocess.run(
         [sys.executable, "-c", "import json,sys; from spendguard.config import read_billed_scope_violations; "
          "print(json.dumps(read_billed_scope_violations(sys.argv[1])))", scope.scope_id],
         capture_output=True, text=True, check=True, timeout=MODEL_REPLAY_TIMEOUT_SECONDS)
     assert json.loads(child.stdout.splitlines()[-1]) == events
     MODEL_REACH.add("spool-recovery")
+
+
+def verify_billed_construction_fallback():
+    """A failed first construction cannot discard either nested scope's audit."""
+    outer_manager = billed_request_ceiling(PROBE_CEILING)
+    inner_manager = billed_request_ceiling(PROBE_CEILING)
+    outer = outer_manager.__enter__()
+    inner = inner_manager.__enter__()
+    original = scope_module._pending_billed_violations
+    attempts = []
+    def fail_first_construction(scope, record):
+        attempts.append(scope)
+        if len(attempts) == PROBE_BOUND:
+            raise OSError("record construction failed")
+        return original(scope, record)
+    try:
+        token = reserve_billed_request("construction", "model", PROBE_BOUND)
+        with patch.object(scope_module, "_pending_billed_violations", fail_first_construction):
+            settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+        for scope in (outer, inner):
+            events = read_billed_scope_violations(scope.scope_id)
+            assert len(events) == 1 and events[0]["settled"] == PROBE_OVER_BOUND
+    finally:
+        for manager in (inner_manager, outer_manager):
+            try:
+                manager.__exit__(None, None, None)
+            except BilledBoundViolation:
+                pass
 
 
 def verify_billed_sequence_order():
@@ -676,10 +721,41 @@ def install_billed_model_mutation(mutation):
                 record_billed_scope_violation(scope.label, record, late=late)
         scope_module._record_all_billed_violations = propagate_sink_failure
         scope_module._deliver_billed_records_safely = lambda pending, error: propagate_sink_failure(pending)
-    elif mutation == "spool-invisible":
+    elif mutation == "construction-drop":
+        def drop_failed_construction(entries):
+            try:
+                return [scope_module._pending_billed_violations(scope, record) for scope, record in entries], []
+            except Exception as error:
+                return [], [error]
+        scope_module._capture_billed_delivery = drop_failed_construction
+    elif mutation == "replay-retain":
+        from spendguard.store.money_ledger import ledger_deadletter
+        original_retention = ledger_deadletter.spend_deadletter_retention_reason
+        ledger_deadletter.spend_deadletter_retention_reason = lambda payload, limit: (
+            "requires review" if payload.get("billed_violation_delivery_failure") else original_retention(payload, limit))
+    elif mutation == "spool-read":
+        from spendguard.manage.admission import budget_ledger_access
         original_reader = read_billed_scope_violations
-        globals()["read_billed_scope_violations"] = lambda scope_id: [
-            event for event in original_reader(scope_id) if not event.get("recovered_from_spool")]
+        def reader_with_spool(scope_id):
+            for path in budget_ledger_access.spend_event_retry_paths():
+                if path.exists():
+                    for line in path.read_text().splitlines():
+                        json.loads(line)
+            return original_reader(scope_id)
+        violation_event_config.read_billed_scope_violations = reader_with_spool
+    elif mutation == "idempotent-key":
+        from spendguard.store.configuration import config as ledger_config
+        read_billed_scope_violations("initialize")
+        with ledger_config.ledger_op("billed_violation_events", ledger_config._ensure_billed_violation_events) as connection:
+            connection.execute("DROP INDEX billed_violation_event_identity")
+        ledger_config._ensure_billed_violation_events = lambda connection: None
+        def insert_duplicate_violation(label, record, *, late):
+            with ledger_config.ledger_op("billed_violation_events", ledger_config._ensure_billed_violation_events) as connection:
+                connection.execute("INSERT INTO billed_violation_events (scope_label,detail,late) VALUES (?,?,?)",
+                                   (label, json.dumps(record), int(late)))
+        ledger_config.record_billed_scope_violation = insert_duplicate_violation
+        import spendguard.store.configuration as configuration
+        configuration.record_billed_scope_violation = insert_duplicate_violation
     elif mutation == "label-lookup":
         original_lookup = scope_module.reachable_billed_scope_failures
         scope_module.reachable_billed_scope_failures = lambda scope_id: original_lookup("shared-model-label")
@@ -762,6 +838,12 @@ if __name__ == "__main__":
         sys.exit()
     if len(sys.argv) > 1:
         install_billed_model_mutation(sys.argv[1])
+    from spendguard.manage.admission import budget_ledger_access
+    spool = budget_ledger_access.spend_event_retry_paths()[0]
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    with spool.open("a") as handle:
+        handle.write("{malformed\n")
+        handle.write(json.dumps({"realtime_log_gap": True}) + "\n")
     for interleaving_seed in INTERLEAVING_SEEDS:
         run_billed_scope_model_program(interleaving_seed)
         verify_model_sdk_outcomes(interleaving_seed)
@@ -773,6 +855,7 @@ if __name__ == "__main__":
     verify_billed_failed_event_sink()
     verify_billed_same_label_identity()
     verify_billed_spool_recovery()
+    verify_billed_construction_fallback()
     verify_billed_sequence_order()
     missing_reach = MODEL_REQUIRED_REACH - MODEL_REACH
     assert not missing_reach, f"model seeds did not reach: {sorted(missing_reach)}"

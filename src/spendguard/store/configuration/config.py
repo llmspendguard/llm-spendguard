@@ -307,6 +307,12 @@ def consumer_declaration_for(venv, repository=None):
 def _ensure_billed_violation_events(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS billed_violation_events ("
                        "scope_label TEXT NOT NULL, detail TEXT NOT NULL, late INTEGER NOT NULL)")
+    connection.execute("DELETE FROM billed_violation_events WHERE rowid NOT IN ("
+                       "SELECT MIN(rowid) FROM billed_violation_events GROUP BY "
+                       "json_extract(detail,'$.scope_id'),json_extract(detail,'$.sequence'))")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS billed_violation_event_identity ON "
+                       "billed_violation_events(json_extract(detail,'$.scope_id'),"
+                       "json_extract(detail,'$.sequence'))")
 
 
 def record_billed_scope_violation(label, record, *, late):
@@ -316,12 +322,12 @@ def record_billed_scope_violation(label, record, *, late):
 
     print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        connection.execute("INSERT INTO billed_violation_events (scope_label,detail,late) VALUES (?,?,?)",
+        connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late) VALUES (?,?,?)",
                            (label, json.dumps(record), int(late)))
 
 
 def read_billed_scope_violations(scope_id):
-    """Read persisted and pending delivery evidence for a unique scope."""
+    """Read persisted violation evidence for a unique scope."""
     import json
 
     if scope_id is None:
@@ -330,9 +336,4 @@ def read_billed_scope_violations(scope_id):
         rows = connection.execute("SELECT detail,late FROM billed_violation_events").fetchall()
     events = [{**record, "late": bool(late)} for detail, late in rows
               if (record := json.loads(detail)).get("scope_id") == scope_id]
-    events.extend(billed_spool_reader(scope_id))
     return sorted(events, key=lambda event: event.get("sequence", 0))
-
-
-def billed_spool_reader(scope_id):
-    raise RuntimeError("billed spool violation reader is not wired")

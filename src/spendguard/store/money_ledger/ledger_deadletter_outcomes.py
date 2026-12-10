@@ -10,9 +10,8 @@ LEDGER_DEADLETTER_ZERO_USD = Decimal("0")
 
 
 def spend_deadletter_retention_reason(payload, retry_limit):
-    if payload.get("realtime_log_gap") or payload.get("billed_violation_delivery_failure"):
-        return ("billed violation delivery failure requires review",
-                "realtime log capture gap requires review")[bool(payload.get("realtime_log_gap"))]
+    if payload.get("realtime_log_gap"):
+        return "realtime log capture gap requires review"
     if int(payload.get("retry_attempts", 0)) >= retry_limit:
         return "retry limit exhausted; evidence retained"
     return None
