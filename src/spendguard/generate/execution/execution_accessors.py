@@ -703,3 +703,16 @@ def set_expire_judge_lane_marks_resolver(resolver):
 def resolve_expire_judge_lane_marks(*args, **kwargs):
     return _invoke_execution_resolver(_expire_judge_lane_marks_resolver,
                                       "execution_accessors.expire_judge_lane_marks resolver not wired", args, kwargs)
+
+
+_safe_input_chars_resolver = None
+
+
+def set_safe_input_chars_resolver(resolver):
+    global _safe_input_chars_resolver
+    with _execution_accessor_lock:
+        _safe_input_chars_resolver = _late_bind_execution_module_function(resolver)
+
+
+def resolve_safe_input_chars(*args, **kwargs):
+    return _invoke_execution_resolver(_safe_input_chars_resolver, "execution_accessors.safe_input_chars resolver not wired", args, kwargs)

@@ -3122,3 +3122,5 @@ def expire_judge_lane_marks(lane):
 
 
 _execution_accessors.set_expire_judge_lane_marks_resolver(expire_judge_lane_marks)
+
+_execution_accessors.set_safe_input_chars_resolver(safe_input_chars)

@@ -32,9 +32,11 @@ from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_to
 GATE_ESTIMATE_NANO_COLUMNS = {column: f"{column}_nano" for column in ("est_usd",)}
 
 
+
 def _gate_estimate_nano_amounts(est_usd):
     # Fixed-signature writers accept only raw amounts; nano mirrors are derived.
     return (None if est_usd is None else real_usd_to_nano_usd(float(est_usd)),)
+
 
 
 def _backfill_gate_estimate_nano_columns(connection, missing_columns):
@@ -83,6 +85,7 @@ BULK_MIN_USD_DEFAULT = 0.25       # $-primary trigger DEFAULT (tunable: gate.bul
                                   # no enforcement (trivial / a single small call). At/above it AND multi-unit (count >
                                   # preview_max, so there IS a sample to test+eval) the lifecycle gate engages.
 FRESHNESS_HOURS_DEFAULT = 24      # flags expire — a stale test can't authorize a much-later run on changed data
+EVAL_JUDGES_WHOLE_SAMPLE = True
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 
@@ -122,6 +125,7 @@ def _initialize_gate_schema(c):
                       ("test_failed", "INTEGER"), ("test_failure", "TEXT"),
                       ("eval_at", "REAL"), ("eval_bar", "TEXT"), ("eval_verdict", "INTEGER"),
                       ("eval_score", "REAL"), ("eval_note", "TEXT"), ("eval_model", "TEXT"),
+                      ("eval_method", "TEXT"), ("eval_calls", "INTEGER"), ("eval_failure", "TEXT"),
                       *((column, "INTEGER") for column in GATE_ESTIMATE_NANO_COLUMNS.values())):
         if col in gate_existing_columns:
             continue
@@ -265,7 +269,7 @@ def record_tested(sig, test_n, verified=True, contract=None, result=None, data_s
 
 
 @serialize_ledger_function
-def record_eval(sig, bar, verdict, score=None, note=None, model=None):
+def record_eval(sig, bar, verdict, score=None, note=None, model=None, method=None, calls=None, failure=None):
     """Record the EVAL checkpoint for this call-class: a verdict on the test sample against a STATED bar. A bar is
     REQUIRED — an eval with no criterion is an empty rubber-stamp, so an empty bar is REFUSED rather than recorded as
     a meaningless pass. `verdict` is the pass/fail an LLM judge returned (see eval_job — the verdict is a JUDGEMENT,
@@ -278,12 +282,14 @@ def record_eval(sig, bar, verdict, score=None, note=None, model=None):
     now = time.time()
     with _lock:
         _gate_db().execute(
-            "INSERT INTO gate_ledger (sig,eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
+            "INSERT INTO gate_ledger (sig,eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,updated_at,"
+            "eval_method,eval_calls,eval_failure) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
             "eval_bar=excluded.eval_bar, eval_verdict=excluded.eval_verdict, eval_score=excluded.eval_score, "
-            "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at",
+            "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at, "
+            "eval_method=excluded.eval_method, eval_calls=excluded.eval_calls, eval_failure=excluded.eval_failure",
             (sig, now, bar, int(bool(verdict)), (float(score) if score is not None else None),
-             (str(note)[:500] if note else ""), (model or ""), now))
+             (str(note)[:500] if note else ""), (model or ""), now, method, calls, failure))
         _gate_db().commit()
     return now
 
@@ -298,7 +304,7 @@ def gate_status(sig, contract=None, data_sig=None):
     with config.ledger_op("bulkgate", _ensure_gate_schema) as db, _lock:
         r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
                           "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
-                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model "
+                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
@@ -315,22 +321,15 @@ def gate_status(sig, contract=None, data_sig=None):
     eval_ok = eval_fresh and eval_verdict and bool(eval_bar)
     need_eval = require_eval()
     fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
-    reason = ("" if fresh else
-              "estimate stale/missing" if not est_ok else
-              "test stale/missing" if not test_ok else
-              "the sample output did NOT match the declared contract" if not r[6] else
-              "the output contract CHANGED since the test" if not c_match else
-              "the test ran on DIFFERENT data" if not d_match else
-              "no eval yet — a STATED bar + an agentic verdict on the sample is required" if need_eval and not eval_fresh else
-              "the eval FAILED its stated bar (a failing eval keeps scale blocked until a passing one exists)"
-              if need_eval and not eval_verdict else
-              "the eval has no STATED bar" if need_eval and not eval_bar else "")
+    reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
+                                         eval_fresh, eval_verdict, eval_bar)
     return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
             "tested": test_ok, "test_n": r[5], "verified": bool(r[6]), "fresh": fresh,
             "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
             "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
             "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
             "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
+            "eval_method": r[20], "eval_calls": r[21], "eval_failure": r[22] or "",
             "reason": reason}
 
 
@@ -1048,7 +1047,6 @@ _EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
                                "score": {"type": "number"},            # 0..1 — how well the sample meets the bar
                                "rationale": {"type": "string"}},
                 "required": ["pass", "score", "rationale"], "nonempty": ["rationale"]}
-_EVAL_SAMPLE_CHARS = 12000       # how much of the sample the judge sees; over this, a WHOLE prefix + an HONEST note
 _EVAL_OUT_CEILING = 1500         # OUTPUT budget for the verdict — a structured {pass,score,rationale} needs room, and
                                  # a reasoning judge model must not have it eaten by hidden thinking (mirrors advisor._MINE_OUT)
 
@@ -1056,9 +1054,7 @@ _EVAL_OUT_CEILING = 1500         # OUTPUT budget for the verdict — a structure
 def _eval_verdict_from_result(r):
     """Parse the judge's structured verdict. FAIL-SAFE: an unparseable or empty judge reply is NOT a pass — an eval
     that did not clearly clear the bar cannot authorize scale, so ambiguity blocks rather than waves work through."""
-    from ... import output_contract
-    txt = (r or {}).get("text") or ""
-    obj, _ = output_contract.as_obj_lenient(txt)   # lenient: unparseable → (None, False), NEVER raises (fail-safe below)
+    obj = _eval_parse_object(r)
     if not isinstance(obj, dict):
         return {"pass": False, "score": 0.0, "rationale": "judge returned no parseable verdict — treated as FAIL"}
     return {"pass": bool(obj.get("pass")), "score": float(obj.get("score") or 0.0),
@@ -1068,6 +1064,25 @@ def _eval_verdict_from_result(r):
 def gate_eval_model(model=None):
     """Resolve the judge once using the gate's configured precedence."""
     return model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
+
+
+from .sample_judging import (_EVAL_CHUNK_SCHEMA as _EVAL_CHUNK_SCHEMA, _EVAL_COMBINE_SCHEMA as _EVAL_COMBINE_SCHEMA,
+                     _run_whole_sample_eval, _gate_status_failure_reason)
+
+
+def _eval_parse_object(result):
+    from ... import output_contract
+    obj, _ = output_contract.as_obj_lenient((result or {}).get("text") or "")
+    return obj if isinstance(obj, dict) else None
+
+
+
+def _eval_prompt_fits(judge, prompt, schema):
+    reply = _execution_accessors.resolve_output_budget(judge)
+    limit = _execution_accessors.resolve_safe_input_chars(judge, reply_tokens=reply, prompt_tokens=0)
+    # Include system and schema in the same character budget as the prompt.
+    return limit is not None and len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit
+
 
 
 def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
@@ -1080,24 +1095,18 @@ def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
     `bar` is REQUIRED (an eval with no criterion is an empty rubber-stamp — refused). `sample` is the test outputs
     (a list, or already-joined text). The judge is a CHEAP configured model (gate.eval_model, else
     config.advisor_judge_model), run under the meta intent so its own tiny spend is attributed and it never recurses
-    into this gate. The verdict is the LLM's — never decided here by keyword. Returns {pass, score, rationale}."""
+    into this gate. A sample exceeding one call can pass only if its bar is decidable from per-item findings;
+    otherwise use a judge with a larger input limit or a smaller sample. Returns {pass, score, rationale}."""
     bar = (bar or "").strip()
     if not bar:
         raise ValueError("eval_job needs a STATED bar (what a passing output looks like) — pass bar='...'.")
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     from ...advisor import META                                    # ONE source of the meta-intent prefix
     judge = gate_eval_model(model)
-    body = sample if isinstance(sample, str) else "\n---\n".join(str(x) for x in sample)
-    prompt = ("STATED BAR (a passing sample must meet this):\n" + bar +
-              "\n\nSAMPLE OUTPUTS from the small test run:\n" + body +
-              "\n\nDoes the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
-    with _call_corpus_accessors.resolve_calls_context(intent=f"{META}:eval"):
-        r = _execution_accessors.resolve_call(judge, prompt, system=_EVAL_SYS, schema=_EVAL_SCHEMA, max_tokens=_EVAL_OUT_CEILING,
-                                             no_metered_fallback=no_metered_fallback,
-                                             no_substitution=no_metered_fallback)
-    v = _eval_verdict_from_result(r)
-    record_eval(sig, bar, v["pass"], score=v.get("score"), note=v.get("rationale"), model=judge)
-    return v
+    return _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, _eval_prompt_fits,
+                                  _EVAL_SCHEMA, _EVAL_SYS, _eval_verdict_from_result, _eval_parse_object,
+                                  _execution_accessors.resolve_call, _call_corpus_accessors.resolve_calls_context,
+                                  record_eval, SpendGateRefused, _execution_accessors.resolve_output_budget(judge))
 
 
 _rt_window = {}    # sig -> [recent call timestamps] — in-process burst tracking for the realtime gate
