@@ -310,11 +310,41 @@ BILLED_VIOLATION_REQUIRED_FIELDS = frozenset((
 
 
 def billed_violation_fields_complete(record):
-    """Recognize both complete records and explicit construction fallbacks."""
-    keys = record.keys()
-    omitted = record["construction_omitted_fields"] if "construction_omitted_fields" in keys else []
-    return (isinstance(omitted, list) and all(isinstance(field, str) for field in omitted)
-            and BILLED_VIOLATION_REQUIRED_FIELDS <= keys | set(omitted))
+    """Recognize a complete writer-produced violation record."""
+    return isinstance(record, dict) and BILLED_VIOLATION_REQUIRED_FIELDS <= record.keys()
+
+
+def coerce_billed_audit_primitive(value):
+    """Close a caller value over JSON and SQLite-safe audit primitives."""
+    import json
+    import math
+    if value is None or type(value) is bool:
+        return value, None
+    if type(value) is int:
+        try:
+            json.dumps(value)
+            return value, None
+        except ValueError:
+            pass
+    if type(value) is float:
+        return (value, None) if math.isfinite(value) else (str(value), None)
+    if type(value) is str:
+        rendered, method = value, None
+    else:
+        try:
+            rendered = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            method = "json"
+        except BaseException:
+            try:
+                rendered, method = repr(value), "repr"
+            except BaseException:
+                try:
+                    kind = type(value)
+                    rendered = type.__getattribute__(kind, "__module__") + "." + type.__getattribute__(kind, "__qualname__")
+                except BaseException:
+                    rendered = "unknown"
+                rendered, method = rendered + " (rendering failed)", "type"
+    return rendered.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00"), method
 
 
 def encode_audit_json(value):
@@ -323,31 +353,6 @@ def encode_audit_json(value):
     if value is None:
         return None
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-
-def copy_billed_delivery_fallback(record):
-    """Retain each readable field and identify every field that failed to copy."""
-    import json
-    fallback, omitted = {}, []
-    if not isinstance(record, dict):
-        try:
-            json.dumps(record, ensure_ascii=True, sort_keys=True)
-            fallback["construction_original_content"] = record
-        except (TypeError, ValueError, OverflowError, RecursionError):
-            pass
-    try:
-        keys = {key for key in record.keys() if isinstance(key, str)} | BILLED_VIOLATION_REQUIRED_FIELDS
-    except (AttributeError, TypeError):
-        keys = BILLED_VIOLATION_REQUIRED_FIELDS
-    for key in keys:
-        try:
-            value = record[key]
-            json.dumps({key: value}, ensure_ascii=True, sort_keys=True)
-            fallback[key] = value
-        except Exception:
-            omitted.append(key)
-    fallback["construction_omitted_fields"] = sorted(omitted)
-    return fallback
 
 
 def _ensure_billed_violation_events(connection):
@@ -374,13 +379,7 @@ def record_billed_scope_violation(label, record, *, late):
     except Exception:
         pass
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        try:
-            if not isinstance(record, dict) or not billed_violation_fields_complete(record):
-                record = copy_billed_delivery_fallback(record)
-            detail = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
-        except (TypeError, ValueError, OverflowError, RecursionError):
-            detail = json.dumps(copy_billed_delivery_fallback(record), ensure_ascii=True,
-                                separators=(",", ":"), sort_keys=True)
+        detail = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
         event_key = hashlib.sha256(detail.encode("ascii")).hexdigest()
         connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late,event_key) "
                            "VALUES (?,?,?,?)", (label, detail, int(late), event_key))
@@ -399,7 +398,7 @@ def read_billed_scope_violations(scope_id, *, stats=None):
             record = json.loads(detail.decode("utf-8"))
         except (ValueError, TypeError, AttributeError, UnicodeDecodeError, RecursionError, MemoryError):
             record = None
-        if not isinstance(record, dict):
+        if not billed_violation_fields_complete(record):
             unreadable += 1
         elif scope_id is not None and record.get("scope_id") == scope_id:
             events.append({**record, "late": bool(late)})

@@ -186,7 +186,8 @@ def verify_late_eval_violation_audit():
     from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
     from spendguard.config import record_billed_scope_violation
     sig = "late-eval-bound-violation-audit"
-    record = {"outcome": "usage_exceeded_reservation", "scope_id": "late-eval-scope", "sequence": 1}
+    record = {"outcome": "usage_exceeded_reservation", "scope_id": "late-eval-scope", "sequence": 1,
+              "intent": "eval", "model": MODEL, "reserved": 0, "settled": 1, "late_violation": True}
     class Scope:
         scope_id = record["scope_id"]
         def billed_ceiling_snapshot(self):
@@ -209,9 +210,7 @@ def verify_late_eval_violation_audit():
     assert result["eval_scope_label"] in warning.getvalue()
     status = bulkgate.gate_status(sig)
     assert status["eval_verdict"] and status["eval_scope_late_bound_violation_count"] == 1
-    from spendguard.store.configuration import BILLED_VIOLATION_REQUIRED_FIELDS
-    assert status["eval_scope_late_bound_violations"] == [{**record, "late": True,
-        "construction_omitted_fields": sorted(BILLED_VIOLATION_REQUIRED_FIELDS - record.keys())}]
+    assert status["eval_scope_late_bound_violations"] == [{**record, "late": True}]
     from spendguard.store import configuration
     manager = billed_ceiling_scope.billed_request_ceiling(LATE_DELIVERY_CEILING, label=result["eval_scope_label"])
     reachable_scope = manager.__enter__()

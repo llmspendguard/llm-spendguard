@@ -3,7 +3,7 @@ from spendguard.domain_context_surface import install_domain_context_surface
 install_domain_context_surface(globals(), {
     "BILLED_VIOLATION_REQUIRED_FIELDS": "spendguard.store.configuration.config:BILLED_VIOLATION_REQUIRED_FIELDS",
     "billed_violation_fields_complete": "spendguard.store.configuration.config:billed_violation_fields_complete",
-    "copy_billed_delivery_fallback": "spendguard.store.configuration.config:copy_billed_delivery_fallback",
+    "coerce_billed_audit_primitive": "spendguard.store.configuration.config:coerce_billed_audit_primitive",
     "encode_audit_json": "spendguard.store.configuration.config:encode_audit_json",
     "get_config_value": "spendguard.store.configuration.config_accessors:get_config_value",
     "ConfigurationReadError": "spendguard.store.configuration.config:ConfigurationReadError",

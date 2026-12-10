@@ -615,14 +615,6 @@ def verify_billed_spool_recovery():
 
 def verify_billed_construction_fallback():
     """A failed first construction cannot discard either nested scope's audit."""
-    from spendguard.store.configuration import copy_billed_delivery_fallback
-
-    class UnreadableBilledField(dict):
-        def __getitem__(self, key):
-            if key == "settled":
-                raise ValueError("field unavailable")
-            return super().__getitem__(key)
-
     outer_manager = billed_request_ceiling(PROBE_CEILING)
     inner_manager = billed_request_ceiling(PROBE_CEILING)
     outer = outer_manager.__enter__()
@@ -644,10 +636,6 @@ def verify_billed_construction_fallback():
             events = read_billed_scope_violations(scope.scope_id)
             assert len(events) == 1 and events[0]["settled"] == PROBE_OVER_BOUND
             assert all(events[0].get(key) == value for key, value in expected[scope.scope_id].items()), events[0]
-        original_fields = expected[outer.scope_id]
-        fallback = copy_billed_delivery_fallback(UnreadableBilledField(original_fields))
-        assert fallback["construction_omitted_fields"] == ["settled"]
-        assert all(fallback[key] == value for key, value in original_fields.items() if key != "settled")
     finally:
         for manager in (inner_manager, outer_manager):
             try:
@@ -835,22 +823,7 @@ def install_billed_model_mutation(mutation):
         configuration.record_billed_scope_violation = insert_positional_violation
     elif mutation == "replay-accepts-nonmapping":
         from spendguard.store.money_ledger import ledger_deadletter
-        from spendguard.store.configuration import config as ledger_config
-        class AcceptedInvalidViolation(str):
-            def keys(self):
-                return set()
-        original_loads = ledger_deadletter.json.loads
-        def accept_invalid_replay_json(*args, **kwargs):
-            payload = original_loads(*args, **kwargs)
-            if isinstance(payload, dict) and "billed_violation_delivery_failure" in payload:
-                failure = payload["billed_violation_delivery_failure"]
-                if isinstance(failure.get("violation"), str):
-                    failure["violation"] = AcceptedInvalidViolation(failure["violation"])
-            return payload
-        ledger_deadletter.json.loads = accept_invalid_replay_json
-        ledger_deadletter.isinstance = lambda value, kind: (
-            True if isinstance(value, AcceptedInvalidViolation) and kind is dict else isinstance(value, kind))
-        ledger_config.BILLED_VIOLATION_REQUIRED_FIELDS = frozenset()
+        ledger_deadletter.validate_spooled_billed_violation = lambda violation: None
     elif mutation == "replay-retain":
         from spendguard.store.money_ledger import ledger_deadletter
         original_retention = ledger_deadletter.spend_deadletter_retention_reason

@@ -113,7 +113,7 @@ def check_billed_malformed_violation_replay_and_readers():
                            (FIXTURE_LABEL, "[" * depth + "]" * depth, 0))
     stats = {}
     records = config.read_billed_scope_violations(FIXTURE_SCOPE, stats=stats)
-    assert stats["unreadable_violation_rows"] == len(MALFORMED_VIOLATIONS)
+    assert stats["unreadable_violation_rows"] == len(MALFORMED_VIOLATIONS) + 1
     assert {**valid, "late": True} in records
     from spendguard import bulkgate
     assert bulkgate.gate_status(FIXTURE_SCOPE)["unreadable_violation_rows"] == stats["unreadable_violation_rows"]

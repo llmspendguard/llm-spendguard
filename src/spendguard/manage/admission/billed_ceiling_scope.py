@@ -29,6 +29,10 @@ S9. Only in-memory changes occur under registry and scope locks. Violation recor
 carry a per-scope sequence assigned under the lock; delivery occurs after release
 and may arrive out of order across threads. Readers present them by sequence;
 process identity distinguishes records produced by a forked child.
+A0. An audit record contains only audit primitives.
+Caller-supplied labels, intents, models and outcomes are rendered before taking
+the registry lock. This prevents arbitrary rendering code from blocking scope
+coordination, while preserving a stable snapshot for later delivery and replay.
 A1. Violation delivery returns normally for any record content.
 A2. Evidence survives in the event table or spool, or in the in-memory snapshot
 and stderr if both stores fail.
@@ -101,7 +105,10 @@ class BilledCeilingState:
 
     def __init__(self, ceiling_usd, label=None):
         self.scope_id = uuid.uuid4().hex
-        self.label = label or uuid.uuid4().hex
+        from spendguard.store.configuration import coerce_billed_audit_primitive
+        label_value, label_rendering = coerce_billed_audit_primitive(label if label is not None else uuid.uuid4().hex)
+        self.label = label_value if type(label_value) is str else coerce_billed_audit_primitive(str(label_value))[0]
+        self._label_rendering = label_rendering
         self._closed = False
         self._outstanding_at_close = None
         self._ceiling = _billed_decimal(ceiling_usd)
@@ -285,6 +292,10 @@ def _check_billed_scope_reservation(scopes, amount):
 def reserve_billed_request(intent, model, reserved_usd):
     """Atomically reserve a request in the governing scope, or refuse before send."""
     amount = _billed_decimal(reserved_usd)
+    from spendguard.store.configuration import coerce_billed_audit_primitive
+    audit_intent, intent_rendering = coerce_billed_audit_primitive(intent)
+    audit_model, model_rendering = coerce_billed_audit_primitive(model)
+    audit_reserved, _ = coerce_billed_audit_primitive(float(amount))
     with _billed_ceiling_lock:
         scopes = _effective_billed_scopes()
         if not scopes:
@@ -292,7 +303,10 @@ def reserve_billed_request(intent, model, reserved_usd):
         _check_billed_scope_reservation(scopes, amount)
         entries = []
         for scope in scopes:
-            record = {"intent": intent, "model": model, "reserved": float(amount),
+            record = {"intent": audit_intent, "model": audit_model, "reserved": audit_reserved,
+                      "rendering_fallbacks": [f"{field}:{method}" for field, method in
+                          (("label", scope._label_rendering), ("intent", intent_rendering),
+                           ("model", model_rendering)) if method in ("repr", "type")],
                       "settled": None, "outcome": "outstanding"}
             scope._outstanding += amount
             scope._admitted += 1
@@ -301,10 +315,10 @@ def reserve_billed_request(intent, model, reserved_usd):
         return [amount, entries, False]
 
 
-def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
+def _settle_billed_scope_entry(scope, record, amount, actual, outcome, audit_settled):
     scope._outstanding -= amount
     scope._settled += actual
-    record["settled"] = float(actual)
+    record["settled"] = audit_settled
     record["outcome"] = "usage_exceeded_reservation" if actual > amount else outcome
     if actual > amount:
         scope._violation_sequence += 1
@@ -312,6 +326,14 @@ def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
         record["scope_id"] = scope.scope_id
         record["late_violation"] = scope._closed
         record["process_id"] = os.getpid()
+
+
+def _coerce_billed_settlement(actual_usd, outcome):
+    from spendguard.store.configuration import coerce_billed_audit_primitive
+    audit_outcome, _ = coerce_billed_audit_primitive(outcome)
+    actual = _billed_decimal(actual_usd) if actual_usd is not None else None
+    audit_settled = coerce_billed_audit_primitive(float(actual))[0] if actual is not None else None
+    return actual, audit_settled, audit_outcome
 
 
 def settle_billed_request(token, actual_usd=None, *, outcome):
@@ -323,18 +345,18 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
     """
     if token is None:
         return
+    actual, audit_settled, audit_outcome = _coerce_billed_settlement(actual_usd, outcome)
     with _billed_ceiling_lock:
         if token[2]:
             raise RuntimeError("billed request reservation was already settled")
         amount, entries, _ = token
         if actual_usd is None:
             for _, record in entries:
-                record["outcome"] = outcome
+                record["outcome"] = audit_outcome
             token[2] = True
             return
-        actual = _billed_decimal(actual_usd)
         for scope, record in entries:
-            _settle_billed_scope_entry(scope, record, amount, actual, outcome)
+            _settle_billed_scope_entry(scope, record, amount, actual, audit_outcome, audit_settled)
         token[2] = True
         pending, pending_error = _capture_billed_delivery(entries) if actual > amount else ([], [])
     _deliver_billed_records_safely(pending, pending_error)
@@ -354,16 +376,13 @@ def _pending_billed_violations(scope, record):
 
 
 def _capture_billed_delivery(entries):
-    pending = []
-    errors = []
+    pending, errors = [], []
     for scope, record in entries:
         try:
             pending.append(_pending_billed_violations(scope, record))
         except Exception as error:
             errors.append(error)
-            from spendguard.store.configuration import copy_billed_delivery_fallback
-            fallback = copy_billed_delivery_fallback(record)
-            pending.append((scope, fallback, fallback.get("late_violation", scope._closed)))
+            pending.append((scope, dict(record), record["late_violation"]))
     return pending, errors
 
 
@@ -387,17 +406,9 @@ def _report_billed_delivery_error(error):
 
 
 def _retain_billed_delivery_failure(scope, record, late, error):
-    import json
-    try:
-        from spendguard.store.configuration import billed_violation_fields_complete
-        if not isinstance(record, dict) or not billed_violation_fields_complete(record):
-            raise TypeError("incomplete violation record")
-        json.dumps(record, ensure_ascii=True, sort_keys=True)
-        retained_record = record
-    except (TypeError, ValueError, OverflowError, RecursionError):
-        from spendguard.store.configuration import copy_billed_delivery_fallback
-        retained_record = copy_billed_delivery_fallback(record)
-    failure = {"error": repr(error), "violation": retained_record, "scope_label": scope.label, "late": late}
+    from spendguard.store.configuration import coerce_billed_audit_primitive
+    error_text, _ = coerce_billed_audit_primitive(error)
+    failure = {"error": error_text, "violation": record, "scope_label": scope.label, "late": late}
     with _billed_ceiling_lock:
         scope._violation_event_write_failures.append(failure)
     _billed_admission_accessors.resolve_spool_billed_delivery_failure_via_budget(failure)
