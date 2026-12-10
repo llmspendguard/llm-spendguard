@@ -304,36 +304,73 @@ def consumer_declaration_for(venv, repository=None):
     return None
 
 
+BILLED_VIOLATION_REQUIRED_FIELDS = frozenset((
+    "intent", "model", "reserved", "settled", "outcome", "sequence", "scope_id", "late_violation", "process_id",
+))
+
+
+def encode_audit_json(value):
+    """Losslessly encode structured metadata; bodies are never passed to this function."""
+    import json
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def copy_billed_delivery_fallback(record):
+    """Retain each readable field and identify every field that failed to copy."""
+    fallback, omitted = {}, []
+    for key in BILLED_VIOLATION_REQUIRED_FIELDS | record.keys():
+        try:
+            fallback[key] = record[key]
+        except Exception:
+            omitted.append(key)
+    fallback["construction_omitted_fields"] = sorted(omitted)
+    return fallback
+
+
 def _ensure_billed_violation_events(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS billed_violation_events ("
                        "scope_label TEXT NOT NULL, detail TEXT NOT NULL, late INTEGER NOT NULL)")
-    connection.execute("DELETE FROM billed_violation_events WHERE rowid NOT IN ("
-                       "SELECT MIN(rowid) FROM billed_violation_events GROUP BY "
-                       "json_extract(detail,'$.scope_id'),json_extract(detail,'$.sequence'))")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(billed_violation_events)")}
+    if "event_key" not in columns:
+        connection.execute("ALTER TABLE billed_violation_events ADD COLUMN event_key TEXT")
+    index_columns = list(connection.execute("PRAGMA index_info(billed_violation_event_identity)"))
+    if index_columns and index_columns[0][2] != "event_key":
+        connection.execute("DROP INDEX billed_violation_event_identity")
     connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS billed_violation_event_identity ON "
-                       "billed_violation_events(json_extract(detail,'$.scope_id'),"
-                       "json_extract(detail,'$.sequence'))")
+                       "billed_violation_events(event_key) WHERE event_key IS NOT NULL")
 
 
 def record_billed_scope_violation(label, record, *, late):
     """Record every violation durably and announce it even without a scope listener."""
-    import json
+    import hashlib
     import sys
 
     print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late) VALUES (?,?,?)",
-                           (label, json.dumps(record), int(late)))
+        detail = encode_audit_json(record)
+        event_key = hashlib.sha256(detail.encode("utf-8")).hexdigest()
+        connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late,event_key) "
+                           "VALUES (?,?,?,?)", (label, detail, int(late), event_key))
 
 
-def read_billed_scope_violations(scope_id):
+def read_billed_scope_violations(scope_id, *, stats=None):
     """Read persisted violation evidence for a unique scope."""
     import json
 
-    if scope_id is None:
-        return []
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
         rows = connection.execute("SELECT detail,late FROM billed_violation_events").fetchall()
-    events = [{**record, "late": bool(late)} for detail, late in rows
-              if (record := json.loads(detail)).get("scope_id") == scope_id]
-    return sorted(events, key=lambda event: event.get("sequence", 0))
+    events, unreadable = [], 0
+    for detail, late in rows:
+        try:
+            record = json.loads(detail)
+        except (ValueError, TypeError, UnicodeDecodeError, RecursionError, MemoryError):
+            record = None
+        if not isinstance(record, dict):
+            unreadable += 1
+        elif scope_id is not None and record.get("scope_id") == scope_id:
+            events.append({**record, "late": bool(late)})
+    if stats is not None:
+        stats["unreadable_violation_rows"] = unreadable
+    return sorted(events, key=lambda event: event.get("sequence") if isinstance(event.get("sequence"), int) else 0)

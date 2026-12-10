@@ -1008,6 +1008,9 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                           "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label,eval_scope_id "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
+        from spendguard.config import read_billed_scope_violations
+        violation_stats = {}
+        read_billed_scope_violations(None, stats=violation_stats)
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
                 "eval_required": require_eval(), "fresh": False,
                 "contract": "", "contract_match": False, "data_match": False,
@@ -1018,10 +1021,13 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                 "eval_binding": None, "eval_sample_verification": "recorded", "eval_exempt_count": None,
                 "eval_scope_bound_violation_count": None, "eval_scope_bound_violations": None,
                 "eval_scope_late_bound_violation_count": None, "eval_scope_late_bound_violations": None,
+                **violation_stats,
                 "reason": "never estimated or tested"}
     from spendguard.config import read_billed_scope_violations
     status = _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
-    events = read_billed_scope_violations(r[39])
+    violation_stats = {}
+    events = read_billed_scope_violations(r[39], stats=violation_stats)
+    status.update(violation_stats)
     late = [event for event in events if event["late"]]
     status["eval_scope_late_bound_violation_count"] = len(late)
     status["eval_scope_late_bound_violations"] = late

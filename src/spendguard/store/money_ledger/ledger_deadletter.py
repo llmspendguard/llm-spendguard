@@ -65,6 +65,10 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         continue
                     failure = payload.get("billed_violation_delivery_failure")
                     if failure is not None:
+                        from spendguard.store.configuration import BILLED_VIOLATION_REQUIRED_FIELDS
+                        violation = failure["violation"]
+                        if not isinstance(violation, dict) or not BILLED_VIOLATION_REQUIRED_FIELDS <= violation.keys():
+                            raise ValueError("invalid billed violation payload")
                         with isolate_nested_ledger_write(writer_connection):
                             write_attempted = True
                             config.record_billed_scope_violation(

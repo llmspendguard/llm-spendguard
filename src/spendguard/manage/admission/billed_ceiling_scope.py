@@ -13,7 +13,8 @@ S6. Actual cost above the bound is
 accounted and returned, blocks subsequent admissions, and records a violation
 for every governing scope with a loud warning and a durable labelled event.
 Delivery failures are retained in the scope and existing dead-letter spool, and
-reported on stderr. Replay moves spooled violations into the event table.
+reported on stderr. Replay moves spooled violations into the event table, using
+the canonical record digest for idempotence without deleting older records.
 S7. An open scope raises at exit, failing the eval verdict, unless another exception
 propagates; then the violation is attached to that exception's context. A late
 violation cannot retroactively change the verdict because the eval has ended;
@@ -26,7 +27,8 @@ A context manager is single-use: re-entry raises ``billed_scope_already_entered`
 and a second close raises ``billed_scope_not_open``.
 S9. Only in-memory changes occur under registry and scope locks. Violation records
 carry a per-scope sequence assigned under the lock; delivery occurs after release
-and may arrive out of order across threads. Readers present them by sequence.
+and may arrive out of order across threads. Readers present them by sequence;
+process identity distinguishes records produced by a forked child.
 The MCP HTTP service schedules replay at startup and during service actions.
 Thread death or a BaseException before delivery can lose the pending write; the
 in-memory snapshot is the last resort while the scope remains reachable.
@@ -303,6 +305,7 @@ def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
         record["sequence"] = scope._violation_sequence
         record["scope_id"] = scope.scope_id
         record["late_violation"] = scope._closed
+        record["process_id"] = os.getpid()
 
 
 def settle_billed_request(token, actual_usd=None, *, outcome):
@@ -352,8 +355,9 @@ def _capture_billed_delivery(entries):
             pending.append(_pending_billed_violations(scope, record))
         except Exception as error:
             errors.append(error)
-            minimal = {key: record[key] for key in ("scope_id", "sequence", "reserved", "settled", "outcome")}
-            pending.append((scope, minimal, record["late_violation"]))
+            from spendguard.store.configuration import copy_billed_delivery_fallback
+            fallback = copy_billed_delivery_fallback(record)
+            pending.append((scope, fallback, fallback.get("late_violation", scope._closed)))
     return pending, errors
 
 

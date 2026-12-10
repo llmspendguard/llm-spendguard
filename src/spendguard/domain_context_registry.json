@@ -69,6 +69,7 @@
         "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
+        "BILLED_VIOLATION_REQUIRED_FIELDS",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
@@ -98,12 +99,14 @@
         "consumer_audit_settings",
         "consumer_declaration_for",
         "content_hash",
+        "copy_billed_delivery_fallback",
         "daily_cap",
         "db_path",
         "disabled",
         "disk_guard_floor_bytes",
         "dotenv_key_shadow_report",
         "email_config",
+        "encode_audit_json",
         "ensure_ledger_schema",
         "escalation_baseline_epsilon",
         "escalation_ratio",

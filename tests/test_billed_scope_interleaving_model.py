@@ -5,6 +5,7 @@ import contextvars
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -614,14 +615,24 @@ def verify_billed_spool_recovery():
 
 def verify_billed_construction_fallback():
     """A failed first construction cannot discard either nested scope's audit."""
+    from spendguard.store.configuration import copy_billed_delivery_fallback
+
+    class UnreadableBilledField(dict):
+        def __getitem__(self, key):
+            if key == "settled":
+                raise ValueError("field unavailable")
+            return super().__getitem__(key)
+
     outer_manager = billed_request_ceiling(PROBE_CEILING)
     inner_manager = billed_request_ceiling(PROBE_CEILING)
     outer = outer_manager.__enter__()
     inner = inner_manager.__enter__()
     original = scope_module._pending_billed_violations
     attempts = []
+    expected = {}
     def fail_first_construction(scope, record):
         attempts.append(scope)
+        expected[scope.scope_id] = dict(record)
         if len(attempts) == PROBE_BOUND:
             raise OSError("record construction failed")
         return original(scope, record)
@@ -632,6 +643,11 @@ def verify_billed_construction_fallback():
         for scope in (outer, inner):
             events = read_billed_scope_violations(scope.scope_id)
             assert len(events) == 1 and events[0]["settled"] == PROBE_OVER_BOUND
+            assert all(events[0].get(key) == value for key, value in expected[scope.scope_id].items()), events[0]
+        original_fields = expected[outer.scope_id]
+        fallback = copy_billed_delivery_fallback(UnreadableBilledField(original_fields))
+        assert fallback["construction_omitted_fields"] == ["settled"]
+        assert all(fallback[key] == value for key, value in original_fields.items() if key != "settled")
     finally:
         for manager in (inner_manager, outer_manager):
             try:
@@ -676,6 +692,66 @@ def verify_billed_sequence_order():
         except BilledBoundViolation:
             pass
     MODEL_REACH.add("sequence")
+
+
+def verify_billed_event_identity_and_upgrade():
+    """Legacy rows survive migration and content, not position, identifies events."""
+    from spendguard.store.configuration import config as ledger_config
+    from spendguard.store import configuration
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE billed_violation_events (scope_label TEXT NOT NULL, detail TEXT NOT NULL, late INTEGER NOT NULL)")
+        legacy = ({}, {}, {"scope_id": "legacy", "sequence": PROBE_BOUND},
+                  {"scope_id": "legacy", "sequence": PROBE_BOUND, "intent": "different"})
+        connection.executemany("INSERT INTO billed_violation_events VALUES (?,?,?)",
+                               [("legacy", json.dumps(row), 0) for row in legacy])
+        ledger_config._ensure_billed_violation_events(connection)
+        rows = connection.execute("SELECT event_key FROM billed_violation_events").fetchall()
+        assert len(rows) == len(legacy) and all(row[0] is None for row in rows), rows
+    finally:
+        connection.close()
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    try:
+        token = reserve_billed_request("identity", "model", PROBE_BOUND)
+        settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+        first = read_billed_scope_violations(scope.scope_id)[0]
+        second = dict(first, intent="different")
+        configuration.record_billed_scope_violation(scope.label, second, late=second["late"])
+        assert len(read_billed_scope_violations(scope.scope_id)) == 2
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
+
+
+def verify_billed_replay_rejects_invalid_payload():
+    """Bad violation evidence stays in the spool and does not block valid evidence."""
+    from pathlib import Path
+    from spendguard.store.money_ledger.ledger_deadletter import drain_spend_deadletter_events
+
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    try:
+        token = reserve_billed_request("replay-validation", "model", PROBE_BOUND)
+        settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+        valid = read_billed_scope_violations(scope.scope_id)[0]
+        failure = {"scope_label": scope.label, "late": valid["late"], "violation": "invalid"}
+        bad = json.dumps({"billed_violation_delivery_failure": failure}) + "\n"
+        failure["violation"] = valid
+        good = json.dumps({"billed_violation_delivery_failure": failure}) + "\n"
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-model-spool-") as directory:
+            spool = Path(directory) / "events.jsonl"
+            spool.write_text(bad + good)
+            report = drain_spend_deadletter_events([spool])
+            assert report["committed"] == 1 and spool.read_text() == bad, report
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
 
 
 def install_billed_model_mutation(mutation):
@@ -728,6 +804,53 @@ def install_billed_model_mutation(mutation):
             except Exception as error:
                 return [], [error]
         scope_module._capture_billed_delivery = drop_failed_construction
+    elif mutation == "fallback-drops-fields":
+        original_capture = scope_module._capture_billed_delivery
+        def capture_without_request_fields(entries):
+            pending, errors = original_capture(entries)
+            if errors:
+                pending = [(scope, {key: value for key, value in record.items()
+                                    if key not in ("intent", "model")}, late)
+                           for scope, record, late in pending]
+            return pending, errors
+        scope_module._capture_billed_delivery = capture_without_request_fields
+    elif mutation == "dedup-delete":
+        from spendguard.store.configuration import config as ledger_config
+        original_ensure = ledger_config._ensure_billed_violation_events
+        def ensure_deleting_legacy_rows(connection):
+            original_ensure(connection)
+            connection.execute("DELETE FROM billed_violation_events WHERE rowid NOT IN "
+                               "(SELECT MIN(rowid) FROM billed_violation_events GROUP BY "
+                               "json_extract(detail,'$.scope_id'),json_extract(detail,'$.sequence'))")
+        ledger_config._ensure_billed_violation_events = ensure_deleting_legacy_rows
+    elif mutation == "positional-key":
+        from spendguard.store.configuration import config as ledger_config
+        import spendguard.store.configuration as configuration
+        def insert_positional_violation(label, record, *, late):
+            with ledger_config.ledger_op("billed_violation_events", ledger_config._ensure_billed_violation_events) as connection:
+                key = json.dumps((record.get("scope_id"), record.get("sequence")))
+                connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late,event_key) VALUES (?,?,?,?)",
+                                   (label, json.dumps(record), int(late), key))
+        ledger_config.record_billed_scope_violation = insert_positional_violation
+        configuration.record_billed_scope_violation = insert_positional_violation
+    elif mutation == "replay-accepts-nonmapping":
+        from spendguard.store.money_ledger import ledger_deadletter
+        from spendguard.store.configuration import config as ledger_config
+        class AcceptedInvalidViolation(str):
+            def keys(self):
+                return set()
+        original_loads = ledger_deadletter.json.loads
+        def accept_invalid_replay_json(*args, **kwargs):
+            payload = original_loads(*args, **kwargs)
+            if isinstance(payload, dict) and "billed_violation_delivery_failure" in payload:
+                failure = payload["billed_violation_delivery_failure"]
+                if isinstance(failure.get("violation"), str):
+                    failure["violation"] = AcceptedInvalidViolation(failure["violation"])
+            return payload
+        ledger_deadletter.json.loads = accept_invalid_replay_json
+        ledger_deadletter.isinstance = lambda value, kind: (
+            True if isinstance(value, AcceptedInvalidViolation) and kind is dict else isinstance(value, kind))
+        ledger_config.BILLED_VIOLATION_REQUIRED_FIELDS = frozenset()
     elif mutation == "replay-retain":
         from spendguard.store.money_ledger import ledger_deadletter
         original_retention = ledger_deadletter.spend_deadletter_retention_reason
@@ -857,6 +980,8 @@ if __name__ == "__main__":
     verify_billed_spool_recovery()
     verify_billed_construction_fallback()
     verify_billed_sequence_order()
+    verify_billed_event_identity_and_upgrade()
+    verify_billed_replay_rejects_invalid_payload()
     missing_reach = MODEL_REQUIRED_REACH - MODEL_REACH
     assert not missing_reach, f"model seeds did not reach: {sorted(missing_reach)}"
     missing_generated = MODEL_REQUIRED_GENERATED_PROBES - MODEL_GENERATED_REACH
