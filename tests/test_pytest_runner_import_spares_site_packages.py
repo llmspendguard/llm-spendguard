@@ -12,6 +12,7 @@ RUNNER_COV_PTH_TESTS = RUNNER_COV_PTH_REPO / "tests"
 RUNNER_COV_PTH_FILENAME = "_spendguard_cov_subprocess.pth"
 RUNNER_COV_PTH_COVERAGE_ENV = "SPENDGUARD_COVERAGE"
 RUNNER_COV_PTH_ISOLATED_ENV = "SPENDGUARD_TEST_ISOLATED"
+RUNNER_COV_PTH_HOOK_ENV = "SPENDGUARD_COVERAGE_HOOK"
 RUNNER_COV_PTH_ENABLED = "1"
 RUNNER_COV_PTH_SENTINEL = b"pre-existing coverage hook sentinel\n"
 RUNNER_COV_PTH_CHILD_CODE = """
@@ -44,6 +45,8 @@ print(json.dumps({
 def runner_cov_pth_child_environment(isolated):
     environment = os.environ.copy()
     environment[RUNNER_COV_PTH_COVERAGE_ENV] = RUNNER_COV_PTH_ENABLED
+    # Under coverage the outer controller exports its own hook; the import under test must start without one.
+    environment.pop(RUNNER_COV_PTH_HOOK_ENV, None)
     if isolated:
         environment[RUNNER_COV_PTH_ISOLATED_ENV] = RUNNER_COV_PTH_ENABLED
     else:
