@@ -12,11 +12,13 @@ import tempfile
 import shutil
 import time
 from types import SimpleNamespace
+from functools import partial
 from _script_checks import scripted_process_results
 
 LANE_AUTH_HOME_PREFIX = "sg-auth-robust-"
 LANE_AUTH_RACE_PREFIX = "codex-authrace-"
 LANE_AUTH_CODEX_HOME_PREFIX = "codex-home-"
+LANE_AUTH_NEAR_EXPIRY_SECONDS = 30
 
 def _lane_auth_owned_temp_dir(prefix):
     owned_path = tempfile.mkdtemp(prefix=prefix)
@@ -134,23 +136,25 @@ try:
     # 'not unexpired' (False) — correct for 'safe to rely on for a long call' — but the LOGOUT decision must use
     # margin=0 (exp still in the future ⇒ logged in). This is the ~2min-before-refresh window that fired the hourly
     # 'codex lane LOGGED OUT' banner despite a valid token.
+    _near_exp_now = int(time.time())
     with open(os.path.join(_codex_home, "auth.json"), "w") as fh:
-        json.dump({"tokens": {"access_token": _jwt(int(time.time()) + 30)}}, fh)   # exp 30s out, inside the 120s margin
-    fails += ck("near-exp token: default margin reports False (not safe to rely on for a long call)",
-                codex_exec._token_unexpired() is False)
-    fails += ck("near-exp token: margin=0 reports True (exp still in the future ⇒ LOGGED IN)",
-                codex_exec._token_unexpired(margin=0) is True)
-    # end-to-end: a flaky non-zero status + a near-exp VALID token → auth_status is authed True (no banner)
-    _sr, _sb = codex_exec.subprocess.run, codex_exec._bin
-    codex_exec._bin = lambda: "/usr/bin/true"
-    codex_exec.subprocess.run = (lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""))
-    try:
-        with patch.dict(os.environ):
-            os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
-            fails += ck("auth_status: non-zero status + near-exp valid token → authed True (the screenshot banner is gone)",
-                    codex_exec.auth_status() == {"authed": True})
-    finally:
-        codex_exec.subprocess.run, codex_exec._bin = _sr, _sb
+        json.dump({"tokens": {"access_token": _jwt(_near_exp_now + LANE_AUTH_NEAR_EXPIRY_SECONDS)}}, fh)
+    with patch.object(codex_exec, "_token_unexpired", partial(codex_exec._token_unexpired, now=_near_exp_now)):
+        fails += ck("near-exp token: default margin reports False (not safe to rely on for a long call)",
+                    codex_exec._token_unexpired() is False)
+        fails += ck("near-exp token: margin=0 reports True (exp still in the future ⇒ LOGGED IN)",
+                    codex_exec._token_unexpired(margin=0) is True)
+        # End-to-end, a flaky status plus a valid near-expiry token must not show a logout.
+        _sr, _sb = codex_exec.subprocess.run, codex_exec._bin
+        codex_exec._bin = lambda: "/usr/bin/true"
+        codex_exec.subprocess.run = (lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""))
+        try:
+            with patch.dict(os.environ):
+                os.environ.pop(config.CLI_TEST_OFFLINE_ENVIRONMENT_KEY, None)
+                fails += ck("auth_status: non-zero status + near-exp valid token → authed True (the screenshot banner is gone)",
+                        codex_exec.auth_status() == {"authed": True})
+        finally:
+            codex_exec.subprocess.run, codex_exec._bin = _sr, _sb
 finally:
     if _orig_codex_home is None:
         os.environ.pop("CODEX_HOME", None)

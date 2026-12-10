@@ -186,6 +186,60 @@ for f in sorted(HERE.glob("test_*.py")):
 check("isolation happens BEFORE spendguard is imported",
       not late, ", ".join(late) + " — the package resolves its paths at import time")
 
+
+def _unisolated_project_retag_calls(source):
+    """Find retag calls without a preceding unconditional redirect in the same lexical scope."""
+    tree = ast.parse(source)
+    calls = []
+
+    class ProjectRetagIsolationVisitor(ast.NodeVisitor):
+        def __init__(self):
+            self.redirects = []
+
+        def visit_scope(self, node):
+            self.redirects.append([])
+            for statement in node.body:
+                if isinstance(statement, ast.Assign) and _is_mkdtemp_call(statement.value):
+                    for target in statement.targets:
+                        if (isinstance(target, ast.Attribute) and target.attr == "_DEFAULT_TDIR"
+                                and isinstance(target.value, ast.Name) and target.value.id == "conv"):
+                            self.redirects[-1].append(statement.lineno)
+                self.visit(statement)
+            self.redirects.pop()
+
+        visit_Module = visit_scope
+        visit_FunctionDef = visit_scope
+        visit_AsyncFunctionDef = visit_scope
+        visit_ClassDef = visit_scope
+
+        def visit_Call(self, node):
+            if (isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"backfill_project_from_venv", "retag_deterministic"}
+                    and not any(line < node.lineno for scope in self.redirects for line in scope)):
+                calls.append(node.lineno)
+            self.generic_visit(node)
+
+    ProjectRetagIsolationVisitor().visit(tree)
+    return calls
+
+
+_backfill_violation = "tag.backfill_project_from_venv(ledger)\n"
+_backfill_redirect = 'conv._DEFAULT_TDIR = tempfile.mkdtemp()\n'
+check("unisolated indirect transcript read is detected", bool(_unisolated_project_retag_calls(_backfill_violation)))
+check("temporary transcript redirect is recognized", not _unisolated_project_retag_calls(
+    _backfill_redirect + _backfill_violation))
+check("late transcript redirect is rejected", bool(_unisolated_project_retag_calls(
+    _backfill_violation + _backfill_redirect)))
+check("uncalled function redirect is rejected", bool(_unisolated_project_retag_calls(
+    "def unused():\n    " + _backfill_redirect + _backfill_violation)))
+check("conditional redirect is rejected", bool(_unisolated_project_retag_calls(
+    "if False:\n    " + _backfill_redirect + _backfill_violation)))
+_unisolated_backfills = [(f.name, _unisolated_project_retag_calls(f.read_text()))
+                         for f in sorted(HERE.glob("test_*.py")) if f.name not in READ_ONLY]
+_unisolated_backfills = [(name, lines) for name, lines in _unisolated_backfills if lines]
+check("project retag tests isolate the transcript corpus", not _unisolated_backfills,
+      str(_unisolated_backfills))
+
 def _direct_host_helper_import_and_redirect(src):
     """Return direct helper import and proven temporary redirect assignment lines."""
     tree = ast.parse(src)

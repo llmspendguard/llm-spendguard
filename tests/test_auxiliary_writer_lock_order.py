@@ -4,12 +4,17 @@ import contextlib
 import subprocess
 import sys
 import tempfile
+import atexit
+import shutil
 from unittest.mock import patch
 
 
 def test_auxiliary_mutations_enter_writer_before_lock():
-    from spendguard import budget, tag
+    from spendguard import budget, conv, tag
     from spendguard.ledger_writer import current_ledger_writer_connection
+
+    conv._DEFAULT_TDIR = tempfile.mkdtemp(prefix="spendguard-aux-transcripts-")
+    atexit.register(shutil.rmtree, conv._DEFAULT_TDIR)
 
     class AuxiliaryWriterObservedLock:
         def __enter__(self):

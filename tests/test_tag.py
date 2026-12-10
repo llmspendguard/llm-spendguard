@@ -1,13 +1,15 @@
 """tag.py — the project-attribution cascade (the FREE deterministic pass + move/estimate). Money-relevant: wrong
 tags = wrong P&L. Pure, offline, isolated SPENDGUARD_HOME. Script-style (ck + sys.exit) like the rest of the suite."""
-import os, sys, tempfile
+import os, sys, tempfile, atexit, shutil
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-tag-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from spendguard import tag, budget
+from spendguard import tag, budget, conv
+conv._DEFAULT_TDIR = tempfile.mkdtemp(prefix="spendguard-tag-transcripts-")
+atexit.register(shutil.rmtree, conv._DEFAULT_TDIR)
 from spendguard import ledger as L
 from functools import partial
 from _script_checks import record_script_check, seed_test_spend_event
