@@ -1,0 +1,95 @@
+"""Offline regressions for lane fan refusals and zero-spend gate estimates."""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
+os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
+os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-cli-refusal-"))
+
+from spendguard import adapters, dispatch, lane_economics, lane_quota_cost  # noqa: E402
+from spendguard.manage.admission.gate import (  # noqa: E402
+    BILLED_CALL_REFUSED, LANE_REFUSAL_EXIT_CODES, LANE_UNAVAILABLE,
+    QUOTA_ADMISSION_REFUSED, QUOTA_EXHAUSTED,
+)
+from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused  # noqa: E402
+from spendguard.manage.routing import lane_balance  # noqa: E402
+from spendguard.platform import lanes  # noqa: E402
+
+
+def invoke_refusal_estimate_cli(arguments):
+    output, errors = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+        code = lanes.main(arguments)
+    return code, output.getvalue(), errors.getvalue()
+
+
+def check_cli_refusal_rows():
+    with tempfile.TemporaryDirectory() as directory:
+        task_path, out_path = Path(directory) / "tasks", Path(directory) / "out"
+        task_path.write_text('"first"\n"second"\n')
+        args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
+        for reason in (BILLED_CALL_REFUSED, LANE_UNAVAILABLE, QUOTA_ADMISSION_REFUSED, QUOTA_EXHAUSTED):
+            rows = [{"text": "completed", "lane": "lane", "error": None},
+                    {"text": None, "lane": "lane", "error": "refused", "refusal_class": reason}]
+            with patch.object(lane_balance, "bulk_delegate", return_value=rows):
+                code, output, errors = invoke_refusal_estimate_cli(args)
+            assert code == LANE_REFUSAL_EXIT_CODES[reason], (reason, code, output, errors)
+            assert json.loads(output)["reason_class"] == reason
+            assert [json.loads(line)["text"] for line in out_path.read_text().splitlines()] == ["completed", None]
+
+        checkpoint = Path(directory) / "checkpoint"
+        args += ["--refuse-billed", "--checkpoint", str(checkpoint)]
+        calls = []
+
+        def offline_refusing_lane(model, prompt, **kwargs):
+            calls.append(prompt)
+            if prompt == "second":
+                raise MeteredCallRefused("metered fallback refused")
+            return {"text": "completed", "cost": 0}
+
+        with (patch.object(lane_balance, "_bulk_arms", return_value=[("codex", "model")]),
+              patch.object(adapters, "call", side_effect=offline_refusing_lane),
+              patch.object(dispatch, "acquire_or_none", return_value=0),
+              patch.object(dispatch, "release")):
+            code, output, errors = invoke_refusal_estimate_cli(args)
+            assert code == LANE_REFUSAL_EXIT_CODES[BILLED_CALL_REFUSED], (code, output, errors)
+            assert json.loads(output)["reason_class"] == BILLED_CALL_REFUSED
+            assert json.loads(out_path.read_text().splitlines()[0])["text"] == "completed"
+            assert any(json.loads(line)["r"].get("text") == "completed" for line in checkpoint.read_text().splitlines())
+            calls.clear()
+            code, output, errors = invoke_refusal_estimate_cli(args)
+            assert code == LANE_REFUSAL_EXIT_CODES[BILLED_CALL_REFUSED] and "first" not in calls
+
+
+def check_cli_gate_estimate_no_calls():
+    with tempfile.TemporaryDirectory() as directory:
+        task_path = Path(directory) / "tasks"
+        task_path.write_text('"task"\n')
+        args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--gate", "--estimate",
+                "--quality-bar", "answer correctly", "--refuse-billed"]
+        with (patch.object(lane_balance, "bulk_delegate", side_effect=AssertionError("fan called")),
+              patch.object(lane_balance, "lane_bulk_gate_workflow", side_effect=AssertionError("gate called")),
+              patch.object(adapters, "call", side_effect=AssertionError("adapter called")),
+              patch.object(lane_balance, "_bulk_arms", return_value=[("test-lane", "test-model")]),
+              patch.object(lane_economics, "prompt_lane_reserved", return_value=False),
+              patch.object(lane_quota_cost, "quota_preflight", return_value=[]),
+              patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="test-judge")):
+            code, output, errors = invoke_refusal_estimate_cli(args)
+        assert code == 0, (code, output, errors)
+        plan = json.loads(output)
+        assert plan["sampled_task_indexes"] == [0]
+        assert plan["sample_size"] == 1 and plan["lanes"] and plan["eval_model"]
+        assert "metered_worst_case_ceiling_usd" in plan and "estimated_lane_plan_value_usd" in plan
+
+
+if __name__ == "__main__":
+    cases = {"refusal": check_cli_refusal_rows, "estimate": check_cli_gate_estimate_no_calls}
+    for case in ([cases[sys.argv[1]]] if len(sys.argv) > 1 else cases.values()):
+        case()
+    print("lane CLI regression: PASS")

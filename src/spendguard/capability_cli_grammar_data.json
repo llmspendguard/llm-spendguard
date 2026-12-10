@@ -896,7 +896,7 @@
     "help_entries": [
       {
         "group": "see the money",
-        "description": "daily · weekly · monthly, per provider (+ leak alert)",
+        "description": "daily \u00b7 weekly \u00b7 monthly, per provider (+ leak alert)",
         "group_order": 1,
         "entry_order": 2,
         "name": "report"
@@ -1227,7 +1227,7 @@
     "help_entries": [
       {
         "group": "see the money",
-        "description": "import an OTel GenAI trace (OpenLLMetry/Traceloop) → spend_events (idempotent)",
+        "description": "import an OTel GenAI trace (OpenLLMetry/Traceloop) \u2192 spend_events (idempotent)",
         "group_order": 1,
         "entry_order": 7,
         "name": "otel-ingest"
@@ -1284,7 +1284,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "resolve model ids (served + priced; stale→fix) BEFORE a batch — catches a bad id for $0",
+        "description": "resolve model ids (served + priced; stale\u2192fix) BEFORE a batch \u2014 catches a bad id for $0",
         "group_order": 4,
         "entry_order": 13,
         "name": "preflight"
@@ -1336,7 +1336,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "self-check every money path: model ids · failover map · keys · economics (--probe = live)",
+        "description": "self-check every money path: model ids \u00b7 failover map \u00b7 keys \u00b7 economics (--probe = live)",
         "group_order": 4,
         "entry_order": 14,
         "name": "verify"
@@ -1441,7 +1441,7 @@
     "help_entries": [
       {
         "group": "see the money",
-        "description": "`reconcile all|openai|anthropic` — ledger vs the provider's BILL",
+        "description": "`reconcile all|openai|anthropic` \u2014 ledger vs the provider's BILL",
         "group_order": 1,
         "entry_order": 3,
         "name": "reconcile"
@@ -1562,7 +1562,7 @@
                 "literal": "spendguard calibrate"
               },
               "description": {
-                "literal": "learned cost estimator — predicts a job's $ from YOUR captured history, correcting the naive tokens×price estimate (zero LLM spend)"
+                "literal": "learned cost estimator \u2014 predicts a job's $ from YOUR captured history, correcting the naive tokens\u00d7price estimate (zero LLM spend)"
               }
             }
           },
@@ -1661,7 +1661,7 @@
             ],
             "attributes": {
               "help": {
-                "literal": "held-out MAPE, learned vs naive — the ship gate"
+                "literal": "held-out MAPE, learned vs naive \u2014 the ship gate"
               }
             }
           },
@@ -1864,7 +1864,7 @@
     "help_entries": [
       {
         "group": "spend less (measured, not guessed)",
-        "description": "receipts for a judged number: `measurement inspect|list|reconstruct` — the judge/sample/rubric behind it",
+        "description": "receipts for a judged number: `measurement inspect|list|reconstruct` \u2014 the judge/sample/rubric behind it",
         "group_order": 2,
         "entry_order": 11,
         "name": "measurement"
@@ -2196,7 +2196,7 @@
     "help_entries": [
       {
         "group": "start here",
-        "description": "run ONE prompt across many LLMs — honest per-vendor coverage, $0 lanes",
+        "description": "run ONE prompt across many LLMs \u2014 honest per-vendor coverage, $0 lanes",
         "group_order": 0,
         "entry_order": 6,
         "name": "ask"
@@ -2318,7 +2318,7 @@
     "help_entries": [
       {
         "group": "start here",
-        "description": "fan a CORPUS across the $0 lanes (doc-mining/gap-analysis) — NOT Claude sub-agents; estimate-first",
+        "description": "fan a CORPUS across the $0 lanes (doc-mining/gap-analysis) \u2014 NOT Claude sub-agents; estimate-first",
         "group_order": 0,
         "entry_order": 7,
         "name": "comprehend"
@@ -2375,7 +2375,7 @@
     "help_entries": [
       {
         "group": "start here",
-        "description": "the ask surface over localhost HTTP — POST /ask from any tool/language",
+        "description": "the ask surface over localhost HTTP \u2014 POST /ask from any tool/language",
         "group_order": 0,
         "entry_order": 9,
         "name": "serve"
@@ -2552,7 +2552,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "run the full gate, then promote committed HEAD → green pointer (running MCP servers roll onto latest+best)",
+        "description": "run the full gate, then promote committed HEAD \u2192 green pointer (running MCP servers roll onto latest+best)",
         "group_order": 4,
         "entry_order": 20,
         "name": "deploy"
@@ -2643,7 +2643,7 @@
                 "literal": "spendguard bakeoff"
               },
               "description": {
-                "literal": "Measure cost×quality for a slate of models on a sample of an intent's tasks."
+                "literal": "Measure cost\u00d7quality for a slate of models on a sample of an intent's tasks."
               }
             }
           },
@@ -2710,7 +2710,7 @@
     "help_entries": [
       {
         "group": "spend less (measured, not guessed)",
-        "description": "measure cost×quality for a SLATE of untried models on an intent's tasks (feeds advise); --temperature/--seed for a deterministic A/B",
+        "description": "measure cost\u00d7quality for a SLATE of untried models on an intent's tasks (feeds advise); --temperature/--seed for a deterministic A/B",
         "group_order": 2,
         "entry_order": 1,
         "name": "bakeoff"
@@ -2792,7 +2792,7 @@
     "help_entries": [
       {
         "group": "spend less (measured, not guessed)",
-        "description": "measure a model/lane's RUN-TO-RUN variance at production settings (replicates) — the stability question temp=0 can't answer",
+        "description": "measure a model/lane's RUN-TO-RUN variance at production settings (replicates) \u2014 the stability question temp=0 can't answer",
         "group_order": 2,
         "entry_order": 2,
         "name": "stability"
@@ -2950,7 +2950,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "rebuild spend_events from charges (exact Decimal); proves Σ preserved",
+        "description": "rebuild spend_events from charges (exact Decimal); proves \u03a3 preserved",
         "group_order": 4,
         "entry_order": 29,
         "name": "migrate"
@@ -3196,7 +3196,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "`config` show all · `config set <section.key> <value>`",
+        "description": "`config` show all \u00b7 `config set <section.key> <value>`",
         "group_order": 4,
         "entry_order": 0,
         "name": "config"
@@ -3632,7 +3632,7 @@
     "help_entries": [
       {
         "group": "teams",
-        "description": "`saas link|sync|push|reconcile|reattribute` — org roll-up (opt-in)",
+        "description": "`saas link|sync|push|reconcile|reattribute` \u2014 org roll-up (opt-in)",
         "group_order": 3,
         "entry_order": 0,
         "name": "saas"
@@ -5303,7 +5303,7 @@
     "help_entries": [
       {
         "group": "see the money",
-        "description": "is what we recorded ≈ what you were billed?",
+        "description": "is what we recorded \u2248 what you were billed?",
         "group_order": 1,
         "entry_order": 4,
         "name": "trust"
@@ -5476,7 +5476,7 @@
     "help_entries": [
       {
         "group": "spend less (measured, not guessed)",
-        "description": "what spendguard SAVED — measured + counterfactual, by source (the 3rd axis, never summed)",
+        "description": "what spendguard SAVED \u2014 measured + counterfactual, by source (the 3rd axis, never summed)",
         "group_order": 2,
         "entry_order": 10,
         "name": "savings"
@@ -5505,7 +5505,7 @@
     "help_entries": [
       {
         "group": "spend less (measured, not guessed)",
-        "description": "per-provider token factors: `tokens calibrate` picks o200k→native AGENTICALLY from call_io stats (--dry-run=$0)",
+        "description": "per-provider token factors: `tokens calibrate` picks o200k\u2192native AGENTICALLY from call_io stats (--dry-run=$0)",
         "group_order": 2,
         "entry_order": 8,
         "name": "tokens"
@@ -5725,7 +5725,7 @@
     "help_entries": [
       {
         "group": "start here",
-        "description": "where can this machine spend? providers · agent tools · ungated venvs",
+        "description": "where can this machine spend? providers \u00b7 agent tools \u00b7 ungated venvs",
         "group_order": 0,
         "entry_order": 3,
         "name": "sources"
@@ -5753,7 +5753,7 @@
     "help_entries": [
       {
         "group": "start here",
-        "description": "what your local coding-agent work costs — no key, no network, 10s",
+        "description": "what your local coding-agent work costs \u2014 no key, no network, 10s",
         "group_order": 0,
         "entry_order": 0,
         "name": "scan"
@@ -5800,7 +5800,7 @@
       "src/spendguard/lanes.py:386 (lanes.main)"
     ],
     "parser_kind": "manual argv",
-    "nested_grammar_summary": "set-model <lane> [tier] <model>; --bulk/--enqueue consume stdin or --file; --bakeoff <intent> <task>; --propose <intent> <primary>; --confirm <intent> <substitute>; --delegate <task>. Branches may combine; --drain suppresses final summary.",
+    "nested_grammar_summary": "set-model <lane> [tier] <model>; --bulk/--enqueue consume stdin or --file; --bakeoff <intent> <task>; --propose <intent> <primary>; --confirm <intent> <substitute>; --delegate <task>. Branches may combine; --drain suppresses final summary. --bulk --gate --quality-bar TEXT estimates, tests and evaluates; --gate-sig SIG admits a fresh matching work class.",
     "review_status": "whole_handler_body_read; exact argparse topology and reviewed typed manual controls declared; execution preserves legacy raw argv policies",
     "parser_graphs": [],
     "manual_token_ids": [
@@ -5822,6 +5822,11 @@
       "lanes/--confirm",
       "lanes/--delegate",
       "lanes/--bulk",
+      "lanes/--gate",
+      "lanes/--gate-sig",
+      "lanes/--schema-file",
+      "lanes/--quality-bar",
+      "lanes/--eval-model",
       "lanes/--enqueue",
       "lanes/--queue",
       "lanes/--purge",
@@ -5841,6 +5846,7 @@
       "lanes/--ceiling",
       "lanes/--since",
       "lanes/--refuse-billed",
+      "lanes/--json",
       "lanes/--jsonl",
       "lanes/--force"
     ],
@@ -5876,7 +5882,7 @@
     "help_entries": [
       {
         "group": "teams",
-        "description": "bulk-lane routing groups: show/validate + `tiers set <group> <model…>`",
+        "description": "bulk-lane routing groups: show/validate + `tiers set <group> <model\u2026>`",
         "group_order": 3,
         "entry_order": 2,
         "name": "tiers"
@@ -6197,7 +6203,7 @@
     "help_entries": [
       {
         "group": "setup & plumbing",
-        "description": "sync per-model capabilities (vision, response_schema, …) + upper bounds from LiteLLM",
+        "description": "sync per-model capabilities (vision, response_schema, \u2026) + upper bounds from LiteLLM",
         "group_order": 4,
         "entry_order": 10,
         "name": "sync-capabilities"
