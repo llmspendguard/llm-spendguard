@@ -3,7 +3,7 @@
 import json
 import sqlite3
 
-from .embed_batch_row_validation import interpret_embed_vendor_schema, parse_embed_batch_json, validate_embed_batch_row_shape
+from .embed_batch_row_validation import classify_embed_request_support, interpret_embed_vendor_schema, parse_embed_batch_json
 
 
 def _write_embed_collection_index(index, statement, values):
@@ -38,12 +38,16 @@ def _index_embed_requests(client, batch, index):
                 row = str(line)
                 try:
                     row = parse_embed_batch_json(line)
-                    validate_embed_batch_row_shape("request", row)
+                    token_input, unsupported_encoding = classify_embed_request_support(row)
                     cid = row["custom_id"]
                     value = row["body"]["input"]
                     count = len(value) if isinstance(value, list) else 1
                     _write_embed_collection_index(index, "INSERT INTO submitted VALUES (?, ?, ?)",
                                                   (cid, count, json.dumps(row)))
+                    for enabled, code in ((token_input, "UNSUPPORTED_INPUT_TOKEN_ARRAYS"),
+                                          (unsupported_encoding, "UNSUPPORTED_VECTOR_ENCODING")):
+                        if enabled:
+                            _write_embed_collection_index(index, "INSERT INTO unsupported VALUES (?, ?)", (cid, code))
                 except (ValueError, TypeError, KeyError, OverflowError, RecursionError, MemoryError) as error:
                     invalid_count += 1
                     _record_invalid_embed_request(index, row, line, error)
@@ -77,4 +81,3 @@ def _index_embed_vendor_file(client, file_id, kind, index, corpus):
     except Exception as error:
         return f"{type(error).__name__}: {error}"
     return None
-

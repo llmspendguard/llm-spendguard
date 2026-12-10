@@ -227,6 +227,78 @@ class EmbedCliVerdictTests(unittest.TestCase):
             self.assertEqual(failure[-1].details['reasons'][0]['code'], 'INDEX_FAILURE')
             self.assertEqual(len(failure), 1)
 
+    def test_unsupported_shapes_match_across_surfaces(self):
+        from spendguard.generate.execution.embeddings import collect_embed_batch
+        from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands
+        from spendguard.interface.capability_surface_generation import capture_capability_tool_call
+        from spendguard.store import call_corpus
+
+        request = {'custom_id': 'one', 'body': {'input': 'text'}}
+        output = {'custom_id': 'one', 'response': {'status_code': 200,
+                  'body': {'data': [{'index': 0, 'embedding': [1.0]}]}}}
+        cases = [
+            (dict(request, body={'input': [1, 2]}), output, 'UNSUPPORTED_INPUT_TOKEN_ARRAYS'),
+            (dict(request, body={'input': [[1, 2], [3]]}), output, 'UNSUPPORTED_INPUT_TOKEN_ARRAYS'),
+            (request, dict(output, response={'status_code': 200, 'body': {'data': [
+                {'index': 0, 'embedding': 'AAAAAA=='}]}}), 'UNSUPPORTED_VECTOR_ENCODING'),
+            (dict(request, body={'input': 'text', 'encoding_format': 'base64'}), output,
+             'UNSUPPORTED_VECTOR_ENCODING'),
+        ]
+        for submitted, returned, reason in cases:
+            with self.subTest(submitted=submitted, returned=returned), \
+                    tempfile.TemporaryDirectory(prefix='spendguard-agent-unsupported-') as directory:
+                files = {_INPUT: [json.dumps(submitted)], _OUTPUT: [json.dumps(returned)], _ERROR: []}
+                class UnsupportedResponse:
+                    def __init__(self, file_id):
+                        self.file_id = file_id
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                    def iter_lines(self, payloads=files):
+                        yield from payloads[self.file_id]
+
+                batch = types.SimpleNamespace(status='completed', endpoint='/v1/embeddings',
+                    output_file_id=_OUTPUT, error_file_id=_ERROR, input_file_id=_INPUT, request_counts=None)
+                client = types.SimpleNamespace(batches=types.SimpleNamespace(retrieve=lambda _, value=batch: value),
+                    files=types.SimpleNamespace(with_streaming_response=types.SimpleNamespace(content=UnsupportedResponse)))
+                root = Path(directory)
+                with patch.object(call_corpus, 'resolve__oai_client', return_value=client):
+                    api_rows = list(collect_embed_batch(_BATCH, intent=_INTENT))
+                    expected = api_rows[-1].details
+                    _, variant = registered_callable_cli_commands()['collect-embed-batch']
+                    mcp = capture_capability_tool_call(variant, {'batch_id': _BATCH,
+                        'output_path': str(root / 'mcp'), 'intent': _INTENT})
+                env = dict(os.environ, **{_CHILD: json.dumps({'files': files})})
+                proc = subprocess.run([sys.executable, __file__, 'collect-embed-batch', '--batch-id', _BATCH,
+                                       '--output-path', str(root / 'cli'), '--intent', _INTENT],
+                                      env=env, text=True, capture_output=True, check=False)
+                self.assertNotEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+                cli_payload = json.loads(proc.stdout)
+                cli = cli_payload.get('result', cli_payload)
+                self.assertEqual(expected['state'], 'INCOMPLETE')
+                self.assertIn(reason, [item['code'] for item in expected['reasons']])
+                self.assertEqual(expected['counts']['anomalies'], 0)
+                self.assertEqual(expected['counts'][reason.lower()], 1)
+                self.assertFalse(any(vector is not None for _, vector, _ in api_rows[:-1]))
+                for surface in (mcp.get('result', mcp), cli):
+                    self.assertIn('state', surface, surface)
+                    self.assertEqual(surface['state'], expected['state'])
+                    self.assertEqual(surface['reasons'], expected['reasons'])
+                    self.assertEqual(surface['counts'], expected['counts'])
+
+    def test_unsupported_boundary_is_in_cli_help(self):
+        proc = subprocess.run([sys.executable, __file__, 'collect-embed-batch', '--help'],
+                              env=dict(os.environ, **{_CHILD: json.dumps({'files': {}})}),
+                              text=True, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for term in ('string-array', 'float vectors', 'UNSUPPORTED_INPUT_TOKEN_ARRAYS',
+                     'UNSUPPORTED_VECTOR_ENCODING'):
+            self.assertIn(term, proc.stdout)
+
     def test_real_entrypoint_reports_collection_verdict(self):
         submitted = {'custom_id': 'one', 'body': {'input': 'text'}}
         output = {'custom_id': 'one', 'response': {'status_code': 200,

@@ -15,6 +15,11 @@ _EXAMPLES = {
     "success": {"custom_id": "id", "error": None, "response": {"status_code": 200, "error": None,
         "body": {"error": None, "usage": {}, "data": [{"index": 0, "embedding": [1.0]}]}}},
     "error": {"custom_id": "id", "error": {"message": "bad"}, "response": None},
+    "request_token_array": {"custom_id": "id", "body": {"input": [1]}},
+    "request_token_arrays": {"custom_id": "id", "body": {"input": [[1]]}},
+    "success_base64": {"custom_id": "id", "response": {"status_code": 200,
+        "body": {"data": [{"index": 0, "embedding": "eA=="}]}}},
+    "unsupported_encoding": "base64",
 }
 
 

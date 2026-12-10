@@ -181,8 +181,9 @@ class EmbedBatchContractTests(unittest.TestCase):
         row["response"]["body"]["data"][0]["embedding"] = encoded
         verdict, rows = self.collect_case([row], [self.request_row("encoded")])
         self.assertEqual(verdict["state"], "INCOMPLETE")
-        self.assertIsNone(rows[0][1])
-        self.assertEqual(rows[0][2]["row"], row)
+        self.assertEqual(rows, [])
+        self.assertEqual(verdict["counts"]["unsupported_vector_encoding"], 1)
+        self.assertIn("UNSUPPORTED_VECTOR_ENCODING", [reason["code"] for reason in verdict["reasons"]])
         client = EmbedBatchClient(_FIXTURE)
         with patch.object(callio, "_oai_client", return_value=client):
             client.batch.endpoint = "/v1/chat/completions"

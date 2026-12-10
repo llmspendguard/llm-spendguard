@@ -1189,19 +1189,19 @@
           },
           "src/spendguard/generate/execution/embed_batch_collection.py": {
             "max_cc": 11,
-            "mi": 59.91747897163021
+            "mi": 59.64708855143022
           },
           "src/spendguard/generate/execution/embed_batch_indexing.py": {
-            "max_cc": 10,
-            "mi": 46.66337832761989
+            "max_cc": 12,
+            "mi": 45.95365654207294
           },
           "src/spendguard/generate/execution/embed_batch_row_validation.py": {
-            "max_cc": 2,
-            "mi": 54.715949079266025
+            "max_cc": 6,
+            "mi": 52.19452477632543
           },
           "src/spendguard/generate/execution/embed_batch_verdict.py": {
-            "max_cc": 14,
-            "mi": 30.92326891779714
+            "max_cc": 15,
+            "mi": 28.70225150590764
           },
           "src/spendguard/generate/execution/embeddings.py": {
             "max_cc": 38,

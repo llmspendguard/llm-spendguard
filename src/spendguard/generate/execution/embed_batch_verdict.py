@@ -2,6 +2,8 @@
 
 import json
 
+from .embed_batch_row_validation import embed_response_has_encoded_vectors
+
 
 def _validate_embed_vectors(body, expected):
     """Check every index and vector, preserving the original body on failure."""
@@ -44,6 +46,10 @@ def _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known):
         return None, {"error": "UNSUBMITTED_ID", "row": row}
     if kind == "error":
         return None, {"error": "ERROR_FILE_ROW", "row": row}
+    if embed_response_has_encoded_vectors(body):
+        index.execute("INSERT INTO unsupported VALUES (?, ?)", (cid, "UNSUPPORTED_VECTOR_ENCODING"))
+    if index.execute("SELECT 1 FROM unsupported WHERE cid = ?", (cid,)).fetchone():
+        return None, {"unsupported": True}
     vectors = _validate_embed_vectors(body, submitted[0] if submitted else None)
     if vectors is None:
         return None, {"error": "INVALID_EMBEDDING_RESPONSE", "row": row}
@@ -56,6 +62,17 @@ def _contain_embed_row_interpretation(index, kind, cid, body, error, row, reques
         return _judge_embed_vendor_row(index, kind, cid, body, error, row, requests_known)
     except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
         return None, {"error": "ROW_INTERPRETATION_FAILURE", "reason": type(exc).__name__, "row": row}
+
+
+def _count_embed_unsupported_rows(index, reasons):
+    """Count each unsupported request ID once for each named exclusion."""
+    counts = {}
+    for code in ("UNSUPPORTED_INPUT_TOKEN_ARRAYS", "UNSUPPORTED_VECTOR_ENCODING"):
+        count = index.execute("SELECT COUNT(DISTINCT cid) FROM unsupported WHERE code = ?", (code,)).fetchone()[0]
+        counts[code.lower()] = count
+        if count:
+            reasons.append({"code": code, "count": count})
+    return counts
 
 
 def _prepare_embed_collection(index, requests_known, reasons, batch):
@@ -78,6 +95,8 @@ def _prepare_embed_collection(index, requests_known, reasons, batch):
     for seq, kind, cid, body_json, error_json, row_json in cursor:
         body, error, row = json.loads(body_json), json.loads(error_json), json.loads(row_json)
         vectors, info = _contain_embed_row_interpretation(index, kind, cid, body, error, row, requests_known)
+        if info.get("unsupported"):
+            continue
         if vectors is None:
             anomaly_count += 1
             index.execute("INSERT INTO emissions VALUES (?, ?, ?, ?)", (seq, cid, None, json.dumps(info)))
@@ -90,6 +109,7 @@ def _prepare_embed_collection(index, requests_known, reasons, batch):
                               (seq, cid, json.dumps(vector), json.dumps(vector_info)))
     if anomaly_count:
         reasons.append({"code": "ANOMALIES", "count": anomaly_count})
+    unsupported_counts = _count_embed_unsupported_rows(index, reasons)
     missing = None
     if requests_known and not any(reason["code"] == "VENDOR_FILE_UNREADABLE" for reason in reasons):
         missing = index.execute("SELECT COUNT(*) FROM submitted WHERE cid NOT IN (SELECT cid FROM vendor WHERE cid IS NOT NULL)").fetchone()[0]
@@ -103,4 +123,4 @@ def _prepare_embed_collection(index, requests_known, reasons, batch):
     else:
         reasons.append({"code": "MISSING_UNKNOWN", "count": None})
     return {"state": "INCOMPLETE" if reasons else "COMPLETE", "reasons": reasons,
-            "counts": {"anomalies": anomaly_count, "missing": missing}}
+            "counts": {"anomalies": anomaly_count, "missing": missing, **unsupported_counts}}

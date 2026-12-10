@@ -40,6 +40,7 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
         index = sqlite3.connect("")
         index.execute("CREATE TABLE submitted (cid TEXT COLLATE BINARY, count INTEGER, row TEXT)")
         index.execute("CREATE TABLE invalid_requests (row TEXT, error TEXT)")
+        index.execute("CREATE TABLE unsupported (cid TEXT COLLATE BINARY, code TEXT)")
         index.execute("CREATE INDEX submitted_cid ON submitted (cid)")
         index.execute("CREATE TABLE vendor (seq INTEGER PRIMARY KEY, kind TEXT, cid TEXT COLLATE BINARY, body TEXT, error TEXT, row TEXT)")
         index.execute("CREATE INDEX vendor_cid ON vendor (cid)")
