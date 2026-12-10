@@ -1,4 +1,6 @@
 """Reconciliation timing records attempted phases, including failed attempts."""
+import ast
+import inspect
 from unittest.mock import patch
 
 from spendguard.egress import saas
@@ -42,3 +44,23 @@ with patch.object(saas, "_sync_with_recovery_scope", fake_saas_reconciliation_sy
     result = saas.sync()
 assert result["phase_wall_seconds"] == {saas.SAAS_SYNC_RECONCILIATION_PHASES[0]: 1.0}
 print("OK saas reconciliation phase timing")
+
+
+def check_declared_saas_sync_phase_coverage(source):
+    tree = ast.parse(source)
+    timed = {node.args[0].attr for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+             and node.func.id == "timed_saas_sync_phase" and node.args
+             and isinstance(node.args[0], ast.Attribute)
+             and isinstance(node.args[0].value, ast.Name) and node.args[0].value.id == "SAAS_SYNC_PHASE"}
+    assert timed == set(saas.SAAS_SYNC_PHASE_NAMES), (timed, saas.SAAS_SYNC_PHASE_NAMES)
+
+
+sync_source = inspect.getsource(saas._sync_with_recovery_scope)
+check_declared_saas_sync_phase_coverage(sync_source)
+try:
+    check_declared_saas_sync_phase_coverage(sync_source.replace("SAAS_SYNC_PHASE.trust", "SAAS_SYNC_PHASE.readiness"))
+except AssertionError:
+    print("OK mutation: removing a sync phase timing fails the coverage guard")
+else:
+    raise AssertionError("coverage guard accepted a missing sync phase")

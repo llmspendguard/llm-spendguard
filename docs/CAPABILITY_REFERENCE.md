@@ -7432,7 +7432,7 @@ elapsed. Always safe: not-connected / private / not-due all return a note instea
 | if_due | Any | no | False | Source parameter if_due at src/spendguard/saas.py:892; see complete callable contract. |
 | since | Any | no | None | Source parameter since at src/spendguard/saas.py:892; see complete callable contract. |
 
-Returns: `Sync result; status warnings name excluded rows and snapshot builder failures. phase_wall_seconds reports monotonic wall seconds for each attempted batch and realtime reconciliation phase; absent phases were not attempted.`
+Returns: `Sync result; status warnings name excluded rows and snapshot builder failures. phase_wall_seconds reports monotonic wall seconds for each attempted sync phase; absent phases were not attempted.`
 
 <a id="core-3dd568a724d46665511eefb11f79f5b9a484b8c8ee44c07f77796b85d4c450c4"></a>
 
