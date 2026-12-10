@@ -376,6 +376,16 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
         return {**base, "jsonl": jsonl_path, "error": str(e)[:200]}
 
 
+def collect_embed_batch(batch_id, *, intent, model=None):
+    """Index vendor files, then yield row results and a typed final verdict.
+
+    Single-input results retain (custom_id, vector, {usage}); multi-input
+    results add index to info. Unknown missing IDs make the verdict incomplete.
+    """
+    from .embed_batch_collection import stream_embed_batch_collection
+    return stream_embed_batch_collection(batch_id, intent=intent, model=model)
+
+
 _EMBED_COMPARE_SAMPLE = 200       # texts embedded per model for an A/B — a sample is enough for a STRUCTURE compare
 
 

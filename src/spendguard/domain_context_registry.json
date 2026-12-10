@@ -333,12 +333,28 @@
         "store.call_corpus.content_compression",
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
-        "store.call_corpus.routing_audit"
+        "store.call_corpus.batch_output_rows",
+        "store.call_corpus.routing_audit",
+        "store.call_corpus.batch_result_interpretation",
+        "store.call_corpus.embed_collection_output"
       ],
       "published_names": [
+        "BatchNotFinishedError",
+        "BatchTerminalError",
+        "EmbedCollectionIndexFailure",
+        "EmbedCollectionVerdict",
+        "batch_vendor_errors",
+        "interpret_batch_row_response",
+        "interpret_embed_batch_body",
+        "resolve__oai_client",
+        "resolve__stream_openai_batch_rows",
         "resolve_calls_current",
         "resolve_calls_intent_spend",
-        "resolve_calls_record_call"
+        "resolve_calls_record_call",
+        "stream_embed_reconciliation",
+        "stream_embed_vendor_safely",
+        "stream_missing_embed_ids",
+        "write_collected_embeddings_jsonl"
       ]
     },
     {
@@ -404,9 +420,14 @@
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
-        "generate.execution.lane_work_directories"
+        "generate.execution.lane_work_directories",
+        "generate.execution.embed_batch_collection",
+        "generate.execution.embed_batch_indexing",
+        "generate.execution.embed_batch_row_judgment",
+        "generate.execution.embed_batch_row_validation",
+        "generate.execution.embed_batch_verdict"
       ],
-      "published_names": ["cacheable_system", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
+      "published_names": ["cacheable_system", "embed_collection_cli_exit_code", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },
     {
       "id": "work_integrity",
@@ -448,6 +469,7 @@
         "check_envelope",
         "check_item",
         "check_items_against_contract",
+        "check_output_contract_schema",
         "compare_fingerprints",
         "compute_job_fingerprint",
         "contract_hash",
@@ -832,6 +854,7 @@
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "inspect_live_mcp_service",
+        "publish_distribution_stream_exclusive",
         "read_live_mcp_release_status",
         "release_version",
         "restart_and_verify_live_mcp"
@@ -855,6 +878,7 @@
         "interface.capability_registry",
         "interface.capability_cli_projection_models",
         "interface.capability_cli_parsing",
+        "interface.callable_cli_argument_validation",
         "interface.capability_cli_callable_generation",
         "interface.capability_cli_dispatch_generation",
         "interface.capability_cli_help_generation",

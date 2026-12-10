@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "publish_distribution_stream_exclusive": "spendguard.platform.distribution_user_site:publish_distribution_stream_exclusive",
     "release_version": "spendguard.platform._version:__version__",
     "RECLAIM_DEFAULT_CACHE_DIRECTORIES": "spendguard.platform.home_reclaim:RECLAIM_DEFAULT_CACHE_DIRECTORIES",
     "RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES": "spendguard.platform.home_reclaim:RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES",

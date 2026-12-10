@@ -583,6 +583,10 @@
             "max_cc": 0,
             "mi": 100.0
           },
+          "src/spendguard/interface/callable_cli_argument_validation.py": {
+            "max_cc": 9,
+            "mi": 60.03740974244316
+          },
           "src/spendguard/interface/capability_cli_callable_generation.py": {
             "max_cc": 13,
             "mi": 34.59780241815678
@@ -935,6 +939,18 @@
             "max_cc": 6,
             "mi": 29.16802351674683
           },
+          "src/spendguard/store/call_corpus/batch_output_rows.py": {
+            "max_cc": 13,
+            "mi": 80.00341503986746
+          },
+          "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
+            "max_cc": 11,
+            "mi": 45.31748905910149
+          },
+          "src/spendguard/store/call_corpus/embed_collection_output.py": {
+            "max_cc": 8,
+            "mi": 70.60132333025805
+          },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
             "mi": 6.834202915344901
@@ -1174,6 +1190,26 @@
           "src/spendguard/analyze/spend_reporting/spend_reporting_resolver_bootstrap.py": {
             "max_cc": 1,
             "mi": 100.0
+          },
+          "src/spendguard/generate/execution/embed_batch_collection.py": {
+            "max_cc": 13,
+            "mi": 54.397063469194585
+          },
+          "src/spendguard/generate/execution/embed_batch_indexing.py": {
+            "max_cc": 12,
+            "mi": 45.95365654207294
+          },
+          "src/spendguard/generate/execution/embed_batch_row_judgment.py": {
+            "max_cc": 12,
+            "mi": 38.73854980930619
+          },
+          "src/spendguard/generate/execution/embed_batch_row_validation.py": {
+            "max_cc": 7,
+            "mi": 51.87878607920025
+          },
+          "src/spendguard/generate/execution/embed_batch_verdict.py": {
+            "max_cc": 13,
+            "mi": 39.13412378447316
           },
           "src/spendguard/generate/execution/embeddings.py": {
             "max_cc": 38,
@@ -1499,7 +1535,8 @@
     "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity.",
     "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged.",
     "reviewed_intent_family_visibility": "Reviewed the new intent family visibility module: small status, rendering, and doctor reporting functions; measured without changing existing file baselines.",
-    "reviewed_ledger_fd_hygiene_modules": "Measured extracted SQLite audit and thread-owned ledger cleanup modules."
+    "reviewed_ledger_fd_hygiene_modules": "Measured extracted SQLite audit and thread-owned ledger cleanup modules.",
+    "reviewed_embed_collection_identity_and_failures": "Reviewed embedding collection identity validation, failure containment, and streaming publication; measured only branch-added modules after reducing functions to complexity 15 or less."
   },
   "dead_allowlist": [
     {

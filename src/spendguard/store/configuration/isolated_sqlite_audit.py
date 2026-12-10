@@ -10,6 +10,7 @@ ISOLATED_TEST_ENVIRONMENT_KEY = "SPENDGUARD_TEST_ISOLATED"
 ISOLATED_TEST_ENABLED_VALUE = "1"
 SQLITE_CONNECT_AUDIT_EVENT = "sqlite3.connect"
 SQLITE_MEMORY_DATABASE_NAME = ":memory:"
+SQLITE_TEMPORARY_DATABASE_NAME = ""
 SQLITE_FILE_URI_SCHEME = "file"
 SQLITE_MEMORY_MODE_QUERY_KEY = "mode"
 SQLITE_MEMORY_MODE_QUERY_VALUE = "memory"
@@ -30,12 +31,15 @@ class IsolatedSQLitePathError(RuntimeError):
 
 
 def isolated_sqlite_target_path(database):
-    """Return the resolved file target for a SQLite connect argument, or None for memory databases."""
+    """Return the file target, or None for memory and SQLite-managed temporary databases."""
     try:
         database_text = os.fsdecode(os.fspath(database))
     except TypeError:
         return None
-    if database_text == SQLITE_MEMORY_DATABASE_NAME:
+    # SQLite owns and deletes the database named by an empty filename. It is
+    # not a relative path to the process working directory, so resolving it
+    # as one would reject valid temporary connections in isolated tests.
+    if database_text in (SQLITE_MEMORY_DATABASE_NAME, SQLITE_TEMPORARY_DATABASE_NAME):
         return None
     parsed_database_uri = urlsplit(database_text)
     if parsed_database_uri.scheme == SQLITE_FILE_URI_SCHEME:
@@ -89,5 +93,3 @@ def isolated_sqlite_connect_audit_hook(event, arguments):
     if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY) != ISOLATED_TEST_ENABLED_VALUE:
         return
     validate_isolated_sqlite_open_path(arguments[0])
-
-

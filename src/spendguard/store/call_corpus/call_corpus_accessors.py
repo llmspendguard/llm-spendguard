@@ -6,6 +6,30 @@ import sys
 import types
 
 
+def _batch_vendor_errors(batch):
+    """Return the complete vendor error object in a serializable form."""
+    errors = getattr(batch, "errors", None)
+    return errors.model_dump() if hasattr(errors, "model_dump") else errors
+
+
+class BatchNotFinishedError(RuntimeError):
+    """The batch is still in progress and can be collected later."""
+
+    def __init__(self, batch_id, state):
+        self.batch_id, self.state = batch_id, state
+        super().__init__(f"batch {batch_id} is not finished (state={state})")
+
+
+class BatchTerminalError(RuntimeError):
+    """The provider ended a batch without completing it."""
+
+    def __init__(self, batch_id, state, reason, *, yielded=0, failed=0, missing=0, output_available=False):
+        self.batch_id, self.state, self.reason = batch_id, state, reason
+        self.yielded, self.failed, self.missing = yielded, failed, missing
+        self.output_available = output_available
+        super().__init__(f"batch {batch_id} ended (state={state}, reason={reason})")
+
+
 def _late_bind_call_corpus_module_function(resolver):
     """Preserve module-attribute dispatch while retaining safe callable fallback."""
     resolver_module_name = getattr(resolver, "__module__", None)

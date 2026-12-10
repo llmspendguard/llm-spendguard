@@ -315,8 +315,9 @@ Each absence below carries the registry's reviewed reason.
 | C289 | Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
+| C292 | Index embedding batch files and emit vectors, anomalies and a completeness verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 759
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 762
 
 ## Capability parameter contracts
 
@@ -2187,6 +2188,12 @@ Takes no parameters.
 ### C291: Estimate worst-case metered eval judging cost without network calls or spend.
 
 The strict figure bounds retry-free metered judging only for admitted text-only item shapes and output_chars limits; an output_tokens conversion is an assumption; expected cost is an estimate, not an enforcement limit. eval_job and gated_batch(...).eval accept approved_eval_billed_usd to fail closed against a billed-dollar ceiling. Chunked judging preflights item-decidability and an aggregation rule, judges whole items, and computes the verdict arithmetically; its request breakdown has a preflight and chunks, with no combining request. Shared context is included once per request and bound to evaluation identity. Unknown judge context limits fail closed with unknown_judge_input_limit. Lane gate signatures do not bind task-file contents; same-class files share a signature within gate.freshness_hours.
+
+Takes no parameters.
+
+### C292: Index embedding batch files and emit vectors, anomalies and a completeness verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list.
+
+All vendor files are indexed before emission. COMPLETE requires no anomalies or missing IDs and whole readable vendor files; an unknown missing count is INCOMPLETE. Single-input vectors retain their original shape; multi-input info includes index. CLI and MCP publish incomplete collections to a partial sibling and return the verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. If a JSONL gap record cannot be serialized or written, EMBED_GAP_RECORD_FAILURE counts affected IDs in the INCOMPLETE verdict; their IDs cannot be learned from that count. Read-back containment is per row: an earlier anomaly record for an ID may remain when a later row becomes a resource gap; distinct reasons are counted separately.
 
 Takes no parameters.
 
@@ -4824,6 +4831,26 @@ Read enforcement status and current budget usage Bind cmd=status; retain install
 
 Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
+<a id="core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861"></a>
+
+### `spendguard.generate.execution.embeddings:collect_embed_batch`
+
+Source: `src/spendguard/generate/execution/embeddings.py`
+
+Yield indexed vector and anomaly tuples, then an EmbedCollectionVerdict containing the final state. Multi-input info contains index; missing counts unknown means INCOMPLETE. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list.
+
+CLI DELIBERATE variant restriction: An iterator cannot be returned as a bounded CLI response; use the JSONL writer.
+
+MCP DELIBERATE variant restriction: An iterator cannot be returned as a bounded MCP response; use the JSONL writer.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| batch_id | Any | yes | required | Vendor batch identifier. |
+| intent | Any | yes | required | Submission intent. |
+| model | Any | no | None | Embedding model; resolved from configuration when omitted. |
+
+Returns: `Any`
+
 <a id="core-09f864bb727cece42a26a81cb08f84b4728f6b416b25b9b10011fe39cadc8a20"></a>
 
 ### `spendguard.guard:decisions_summary`
@@ -4922,6 +4949,23 @@ Match the mined intent map against our run nodes; report coverage; optionally wr
 | --- | --- | --- | --- | --- |
 | repo | Any | yes | required | Source parameter repo at src/spendguard/history.py:125; see complete callable contract. |
 | apply | Any | no | False | Source parameter apply at src/spendguard/history.py:125; see complete callable contract. |
+
+Returns: `Any`
+
+<a id="core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b"></a>
+
+### `spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl`
+
+Source: `src/spendguard/interface/capability_cli_dispatch_generation.py`
+
+Publish JSONL and return the completeness verdict, reasons and counts. Incomplete collections use a partial sibling and a nonzero CLI exit. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. If a JSONL gap record cannot be serialized or written, EMBED_GAP_RECORD_FAILURE counts affected IDs in the INCOMPLETE verdict; their IDs cannot be learned from that count. Read-back containment is per row: an earlier anomaly record for an ID may remain when a later row becomes a resource gap; distinct reasons are counted separately.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| batch_id | Any | yes | required | Vendor batch identifier. |
+| output_path | Any | yes | required | New destination JSONL file; fails if it already exists. |
+| intent | Any | yes | required | Submission intent. |
+| model | Any | no | None | Embedding model; resolved from configuration when omitted. |
 
 Returns: `Any`
 

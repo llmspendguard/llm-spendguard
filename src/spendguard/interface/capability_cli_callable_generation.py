@@ -3,6 +3,13 @@
 import argparse
 import json
 
+from spendguard.domain_context_surface import install_domain_context_surface
+
+install_domain_context_surface(globals(), {
+    "embed_collection_cli_exit_code": "spendguard.generate.execution:embed_collection_cli_exit_code",
+})
+
+
 
 def registered_callable_cli_commands():
     """Project explicitly exposed variant command names from registry data."""
@@ -12,15 +19,14 @@ def registered_callable_cli_commands():
     commands = {}
     for capability in CAPABILITIES:
         exposure = next(surface for surface in capability.surfaces if surface.surface == 'CLI')
-        if not exposure.present:
-            continue
-        for variant in capability.variants:
+        for variant in capability.variants if exposure.present else ():
             names = variant.cli_names or (capability_variant_export_name(capability, variant).replace('_', '-'),)
             for command in names:
-                if command in exposure.names:
-                    if command in commands:
-                        raise ValueError(f'Duplicate generated CLI command: {command}')
-                    commands[command] = (capability, variant)
+                if command not in exposure.names:
+                    continue
+                if command in commands:
+                    raise ValueError(f'Duplicate generated CLI command: {command}')
+                commands[command] = (capability, variant)
     return commands
 
 
@@ -38,11 +44,11 @@ def populate_callable_cli_parser(parser, capability, variant):
         target: source for source, target in variant.parameter_renames.items()
     }
     parser.description = capability.description
-    exposed_parameters = []
+    parser.epilog = 'Takes no flags.'
     for parameter in variant.parameters:
         if any(surface == 'CLI' for surface, _reason in parameter.surface_restrictions):
             continue
-        exposed_parameters.append(parameter)
+        parser.epilog = None
         converter = {'string': str, 'integer': int, 'number': float}.get(
             parameter.schema.type, decode_callable_cli_json)
         help_text = parameter.help
@@ -50,8 +56,8 @@ def populate_callable_cli_parser(parser, capability, variant):
             help_text += ' Supply a JSON value, including quotes around JSON strings.'
         public_name = public_parameter_names.get(parameter.name, parameter.name)
         option = '--' + public_name.replace('_', '-')
-        if (parameter.schema.type == 'array' and parameter.schema.items is not None
-                and parameter.schema.items.type == 'string'):
+        if (parameter.schema.type == 'array'
+                and getattr(parameter.schema.items, 'type', None) == 'string'):
             parser.add_argument(option, dest=public_name, action='append',
                                 required=parameter.required, default=argparse.SUPPRESS, help=help_text)
         elif parameter.schema.type == 'boolean' and parameter.default is False:
@@ -61,8 +67,6 @@ def populate_callable_cli_parser(parser, capability, variant):
             parser.add_argument(option, dest=public_name, type=converter,
                                 required=parameter.required and parameter.kind not in {'VAR_POSITIONAL', 'VAR_KEYWORD'},
                                 default=argparse.SUPPRESS, help=help_text)
-    if not exposed_parameters:
-        parser.epilog = 'Takes no flags.'
 
 
 def invoke_callable_cli_command(command, rest):
@@ -76,18 +80,8 @@ def invoke_callable_cli_command(command, rest):
     parser = argparse.ArgumentParser(prog='spendguard ' + command)
     populate_callable_cli_parser(parser, capability, variant)
     arguments = vars(parser.parse_args(rest))
-    for parameter in variant.parameters:
-        if parameter.kind == 'VAR_POSITIONAL' and parameter.name in arguments:
-            if not isinstance(arguments[parameter.name], list):
-                parser.error(f'--{parameter.name.replace("_", "-")} requires a JSON array')
-        if parameter.kind == 'VAR_KEYWORD' and parameter.name in arguments:
-            additional = arguments.pop(parameter.name)
-            if not isinstance(additional, dict):
-                parser.error(f'--{parameter.name.replace("_", "-")} requires a JSON object')
-            duplicate = set(additional).intersection(arguments)
-            if duplicate:
-                parser.error(f'Duplicate arguments in keyword object: {sorted(duplicate)}')
-            arguments.update(additional)
+    from .callable_cli_argument_validation import normalize_callable_cli_arguments
+    normalize_callable_cli_arguments(parser, variant, arguments)
     if variant.cli_result_is_exit_code:
         from .capability_surface_generation import invoke_capability_tool_variant
 
@@ -95,5 +89,15 @@ def invoke_callable_cli_command(command, rest):
         if not isinstance(result, int) or isinstance(result, bool):
             raise TypeError('Registered CLI exit-code result must be an integer')
         return True, result
-    print(json.dumps(capture_capability_tool_call(variant, arguments), ensure_ascii=False))
-    return True, 0
+    print(json.dumps(result := capture_capability_tool_call(variant, arguments), ensure_ascii=False))
+    from spendguard.generate.execution import embed_collection_cli_exit_code
+    payload = result['result'] if isinstance(result, dict) and {'result', 'stdout', 'stderr'} <= result.keys() else result
+    return True, embed_collection_cli_exit_code(capability.semantic_id, payload)
+
+
+def invoke_generated_cli_context(rest, command, argv):
+    """Dispatch a registered callable command through its generated parser."""
+    found, result = invoke_callable_cli_command(command, rest)
+    if not found:
+        raise ValueError(f"No generated CLI command registered: {command}")
+    return result
