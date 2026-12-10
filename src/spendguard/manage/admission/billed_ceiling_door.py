@@ -86,8 +86,8 @@ def scoped_sdk_call_wrapper(orig, act_fn, is_async):
         @functools.wraps(orig)
         async def async_billed_sdk_call(resource, *args, **request):
             with _billed_ceiling_lock:
-                reservation = (_reserve_sdk_billed_request(resource, args, request)
-                               if current_billed_ceiling_active() else None)
+                active = current_billed_ceiling_active()
+            reservation = _reserve_sdk_billed_request(resource, args, request) if active else None
             if reservation is None:
                 return await orig(resource, *args, **request)
             try:
@@ -102,8 +102,8 @@ def scoped_sdk_call_wrapper(orig, act_fn, is_async):
     @functools.wraps(orig)
     def sync_billed_sdk_call(resource, *args, **request):
         with _billed_ceiling_lock:
-            reservation = (_reserve_sdk_billed_request(resource, args, request)
-                           if current_billed_ceiling_active() else None)
+            active = current_billed_ceiling_active()
+        reservation = _reserve_sdk_billed_request(resource, args, request) if active else None
         if reservation is None:
             return orig(resource, *args, **request)
         try:
@@ -119,9 +119,8 @@ def scoped_sdk_call_wrapper(orig, act_fn, is_async):
 def scoped_sdk_stream_reservation(resource, args, request):
     """Reserve a streaming request before manager creation."""
     with _billed_ceiling_lock:
-        if current_billed_ceiling_active():
-            return _reserve_sdk_billed_request(resource, args, request)
-        return None
+        active = current_billed_ceiling_active()
+    return _reserve_sdk_billed_request(resource, args, request) if active else None
 
 
 class BilledStreamManager:

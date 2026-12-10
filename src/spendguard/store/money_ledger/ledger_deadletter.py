@@ -1,11 +1,9 @@
 """Durable spend capture retry, replayed through the ledger's sole writer."""
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 import tempfile
-import time
 from pathlib import Path
 
 from ... import config
@@ -14,46 +12,12 @@ from .ledger_deadletter_outcomes import (
     persist_spend_deadletter_outcome, spend_deadletter_retention_reason,
 )
 from .ledger_writer import (serialize_ledger_function, require_ledger_writer_request_live,
-                            LEDGER_WRITER_DEADLINE_POLL_DIVISOR, current_ledger_writer_connection,
-                            isolate_nested_ledger_write, ledger_connection_commit_deferred)
+                            current_ledger_writer_connection,
+                            isolate_nested_ledger_write, ledger_connection_commit_deferred,
+                            locked_spend_deadletter_path, append_spend_deadletter_event)
+from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX as LEDGER_DEADLETTER_LOCK_SUFFIX
 
 LEDGER_DEADLETTER_RETRY_LIMIT = 3
-LEDGER_DEADLETTER_LOCK_SUFFIX = ".lock"
-
-
-@contextlib.contextmanager
-def locked_spend_deadletter_path(path):
-    retry_path = Path(path)
-    retry_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(retry_path) + LEDGER_DEADLETTER_LOCK_SUFFIX, "a") as lock_handle:
-        from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
-        scope = current_ledger_request_scope()
-        if scope is None:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-        else:
-            while True:
-                require_ledger_writer_request_live()
-                try:
-                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    time.sleep(max(0, scope.deadline_at - time.monotonic())
-                               / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
-        try:
-            require_ledger_writer_request_live()
-            yield retry_path
-        finally:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-
-
-def append_spend_deadletter_event(path, payload):
-    """Return only after the complete retry evidence is durably written."""
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
-    with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
-        with open(retry_path, "a") as spool:
-            spool.write(json.dumps(payload) + "\n")
-            spool.flush()
-            os.fsync(spool.fileno())
 
 
 @serialize_ledger_function

@@ -32,18 +32,13 @@ from .budget_ledger_access import (
     _reset_ledger as _reset_ledger,
     budget_projection_reader as budget_projection_reader,
     budget_projection_snapshot,
+    append_admission_deadletter,
     finite_budget_projection,
     normalize_ledger_project_id,
     require_finite_budget_value,
     spend_event_retry_paths,
 )
 
-
-
-def append_admission_deadletter(path, payload):
-    """Write diagnostic evidence through the admission-owned ledger seam."""
-    from ...ledger_deadletter import append_spend_deadletter_event
-    return append_spend_deadletter_event(path, payload)
 
 
 def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", intent="", actor="", key_fp="",
@@ -1029,6 +1024,8 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
     late = [event for event in read_billed_scope_violations(r[38]) if event["late"]]
     status["eval_scope_late_bound_violation_count"] = len(late)
     status["eval_scope_late_bound_violations"] = late
+    from .billed_ceiling_scope import reachable_billed_scope_failures
+    status["eval_scope_violation_event_write_failures"] = reachable_billed_scope_failures(r[38])
     return status
 
 

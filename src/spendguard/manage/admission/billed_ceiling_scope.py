@@ -1,24 +1,30 @@
 """Billed ceilings are governed at admission, atomically with scope open and close.
 
-Every open scope in the request context governs, innermost first. Without an
+S1. Every open scope in the request context governs, innermost first. Without an
 open context scope, a sole process scope governs; multiple scopes refuse and
-no scope leaves the request ungoverned. All governing scopes reserve or none do.
-A request admitted before opening is not covered; one admitted while open
+no scope leaves the request ungoverned.
+S2. All governing scopes reserve or none do.
+S3. A request admitted before opening is not covered; one admitted while open
 remains covered after close. Open the scope before starting work it must cover.
-Closed snapshots retain outstanding reservations and receive later settlements.
-Refusals name the refusing scope; unrelated requests facing multiple open
-scopes receive ``ambiguous_active_scopes``. Actual cost above the bound is
+S4. Closed snapshots retain outstanding reservations and receive later settlements.
+S5. Refusals name the refusing scope; unrelated requests facing multiple open
+scopes receive ``ambiguous_active_scopes``.
+S6. Actual cost above the bound is
 accounted and returned, blocks subsequent admissions, and records a violation
 for every governing scope with a loud warning and a durable labelled event.
-An open scope raises at exit, failing the eval verdict, unless another exception
+Delivery failures are retained in the scope and existing dead-letter spool.
+S7. An open scope raises at exit, failing the eval verdict, unless another exception
 propagates; then the violation is attached to that exception's context. A late
 violation cannot retroactively change the verdict because the eval has ended;
-gate_status reads its durable record and the closed snapshot reports it.
+gate_status reads its durable record and the closed snapshot reports it. If both
+the event and spool writes fail, late evidence survives only in memory and stderr.
 
-Lock order: registry lock, then per-scope lock, then ledger lock. Scope state
+S8. Lock order: registry lock, then per-scope lock. Scope state
 currently uses the registry lock itself; there is no separate per-scope lock.
 A context manager is single-use: re-entry raises ``billed_scope_already_entered``
 and a second close raises ``billed_scope_not_open``.
+S9. Only in-memory changes occur under registry and scope locks; pending warnings
+and durable writes are emitted in order after every scope lock is released.
 """
 
 import contextlib
@@ -28,6 +34,7 @@ import os
 import sys
 import threading
 import uuid
+import weakref
 
 from .spend_refusal_error import SpendGateRefused
 
@@ -51,6 +58,7 @@ class BilledBoundViolation(SpendGateRefused):
 _billed_ceiling_context = contextvars.ContextVar("billed_ceiling_scopes", default=())
 _billed_ceiling_lock = threading.RLock()
 _active_billed_scopes = set()
+_reachable_billed_scopes = weakref.WeakValueDictionary()
 
 
 def scoped_sdk_retry_count(timeout_s):
@@ -89,6 +97,9 @@ class BilledCeilingState:
         self._admitted = 0
         self._refused = 0
         self._requests = []
+        self._violation_event_write_failures = []
+        with _billed_ceiling_lock:
+            _reachable_billed_scopes[self.label] = self
 
     @property
     def containment(self):
@@ -105,6 +116,8 @@ class BilledCeilingState:
     def billed_ceiling_snapshot(self):
         """Return a consistent snapshot of billed-dollar state and request records."""
         with _billed_ceiling_lock:
+            violations = [dict(record) for record in self._requests
+                          if record["outcome"] == "usage_exceeded_reservation"]
             return {
                 "label": self.label,
                 "ceiling": float(self._ceiling),
@@ -115,10 +128,10 @@ class BilledCeilingState:
                 "outstanding_at_close": self._outstanding_at_close,
                 "admitted": self._admitted,
                 "refused": self._refused,
-                "bound_violation_count": sum(record["outcome"] == "usage_exceeded_reservation"
-                                             for record in self._requests),
-                "bound_violations": [dict(record) for record in self._requests
-                                     if record["outcome"] == "usage_exceeded_reservation"],
+                "violation_event_write_failures": {"count": len(self._violation_event_write_failures),
+                    "records": [dict(item) for item in self._violation_event_write_failures]},
+                "bound_violation_count": len(violations),
+                "bound_violations": violations,
                 "requests": [dict(record) for record in self._requests],
             }
 
@@ -175,6 +188,9 @@ class _SingleUseBilledCeiling:
         self._manager = manager
         self._lifecycle = "new"
 
+    def __call__(self, *args, **kwargs):
+        raise TypeError("billed_request_ceiling is a context manager only; it cannot be used as a decorator")
+
     def __enter__(self):
         with _billed_ceiling_lock:
             if self._lifecycle != "new":
@@ -195,7 +211,7 @@ class _SingleUseBilledCeiling:
 
 
 def billed_request_ceiling(ceiling_usd, *, label=None):
-    """Create a single-use billed ceiling context manager."""
+    """Create a single-use billed ceiling context manager only."""
     return _SingleUseBilledCeiling(_billed_ceiling_context_manager(ceiling_usd, label=label))
 
 
@@ -277,7 +293,12 @@ def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
 
 
 def settle_billed_request(token, actual_usd=None, *, outcome):
-    """Settle actual usage, or retain the whole reservation when charge is unknown."""
+    """Settle actual usage, or retain the whole reservation when charge is unknown.
+
+    Capture complete violation records atomically with settlement. Deliver them
+    only after releasing the registry lock so a slow sink cannot block admissions.
+    A reservation may settle only once, including when the actual is unknown.
+    """
     if token is None:
         return
     with _billed_ceiling_lock:
@@ -293,23 +314,51 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
         for scope, record in entries:
             _settle_billed_scope_entry(scope, record, amount, actual, outcome)
         token[2] = True
-        if actual > amount:
-            _record_all_billed_violations(entries)
+        pending = _pending_billed_violations(entries, actual > amount)
+    _record_all_billed_violations(pending)
+
+
+def _pending_billed_violations(entries, violated):
+    return [(scope, dict(record), record["late_violation"]) for scope, record in entries] if violated else []
 
 
 def _record_all_billed_violations(entries):
     from spendguard.store.configuration import record_billed_scope_violation
-    # Each reservation has already been settled in memory before any ledger
-    # write starts. Attempt every write even if an earlier one fails, so one
-    # broken ledger operation cannot hide evidence for the remaining scopes.
-    failures = []
-    for scope, record in entries:
+    for scope, record, late in entries:
         try:
-            record_billed_scope_violation(scope.label, record, late=scope._closed)
+            record_billed_scope_violation(scope.label, record, late=late)
         except Exception as error:
-            failures.append(error)
-    if failures:
-        raise RuntimeError(f"billed violation ledger recording failed: {failures!r}") from failures[0]
+            _retain_billed_delivery_failure(scope, record, late, error)
+
+
+def _retain_billed_delivery_failure(scope, record, late, error):
+    failure = {"error": repr(error), "violation": dict(record), "scope_label": scope.label, "late": late}
+    with _billed_ceiling_lock:
+        scope._violation_event_write_failures.append(failure)
+    spool_error = None
+    try:
+        from .budget_ledger_access import spend_event_retry_paths
+        from .budget_ledger_access import append_admission_deadletter
+        for path in spend_event_retry_paths():
+            try:
+                append_admission_deadletter(path, {"billed_violation_delivery_failure": failure})
+                spool_error = None
+                break
+            except Exception as exc:
+                spool_error = exc
+    except Exception as exc:
+        spool_error = exc
+    try:
+        print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}", file=sys.stderr)
+    except Exception:
+        pass
+
+
+def reachable_billed_scope_failures(label):
+    """Return delivery failures while the labelled scope remains reachable."""
+    with _billed_ceiling_lock:
+        scope = _reachable_billed_scopes.get(label)
+        return scope.billed_ceiling_snapshot()["violation_event_write_failures"] if scope else None
 
 
 def refuse_unbounded_billed_request(reason, detail):

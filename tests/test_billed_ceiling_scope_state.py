@@ -122,6 +122,15 @@ def verify_billed_violation_preserves_propagating_exception():
         raise AssertionError("scope swallowed the body exception")
 
 
+def verify_billed_ceiling_rejects_decorator():
+    try:
+        billed_request_ceiling(CEILING)(lambda: None)
+    except TypeError as exc:
+        assert "context manager only" in str(exc)
+    else:
+        raise AssertionError("billed ceiling accepted decorator use")
+
+
 def verify_billed_violation_ledger_failure_settles_all():
     from spendguard.store import configuration as ledger_deadletter
     writes = []
@@ -132,17 +141,13 @@ def verify_billed_violation_ledger_failure_settles_all():
         with billed_request_ceiling(CEILING) as outer, billed_request_ceiling(CEILING) as inner:
             token = reserve_billed_request("failed-ledger", "model", CEILING / 2)
             with patch.object(ledger_deadletter, "record_billed_scope_violation", side_effect=failing_write):
-                try:
-                    settle_billed_request(token, CEILING, outcome="reported_usage")
-                except RuntimeError as exc:
-                    assert "ledger recording failed" in str(exc)
-                else:
-                    raise AssertionError("ledger failure was hidden")
+                settle_billed_request(token, CEILING, outcome="reported_usage")
             assert set(writes) == {outer.label, inner.label}
             for scope in (outer, inner):
                 state = scope.billed_ceiling_snapshot()
                 assert state["settled"] == CEILING and state["outstanding"] == 0
                 assert state["bound_violation_count"] == 1
+                assert state["violation_event_write_failures"]["count"] == 1
     except BilledBoundViolation:
         pass
     else:
@@ -157,5 +162,6 @@ if __name__ == "__main__":
     verify_uninstrumented_billed_workers()
     verify_billed_bound_violation_settlement()
     verify_billed_violation_preserves_propagating_exception()
+    verify_billed_ceiling_rejects_decorator()
     verify_billed_violation_ledger_failure_settles_all()
     print("billed ceiling scope state: PASS")

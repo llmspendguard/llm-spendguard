@@ -11,6 +11,9 @@ BAR = "Each output is correct."
 MODEL = "offline-judge"
 SAMPLE = [{"output": "tested"}]
 FAILURES = []
+LATE_DELIVERY_CEILING = 4
+LATE_DELIVERY_BOUND = 1
+LATE_DELIVERY_ACTUAL = 2
 
 
 def audit_check(label, callback):
@@ -204,6 +207,16 @@ def verify_late_eval_violation_audit():
     status = bulkgate.gate_status(sig)
     assert status["eval_verdict"] and status["eval_scope_late_bound_violation_count"] == 1
     assert status["eval_scope_late_bound_violations"] == [{**record, "late": True}]
+    from spendguard.store import configuration
+    manager = billed_ceiling_scope.billed_request_ceiling(LATE_DELIVERY_CEILING, label=result["eval_scope_label"])
+    reachable_scope = manager.__enter__()
+    token = billed_ceiling_scope.reserve_billed_request("late-delivery", MODEL, LATE_DELIVERY_BOUND)
+    manager.__exit__(None, None, None)
+    with mock.patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("ledger failed")):
+        billed_ceiling_scope.settle_billed_request(token, LATE_DELIVERY_ACTUAL, outcome="usage")
+    failures = bulkgate.gate_status(sig)["eval_scope_violation_event_write_failures"]
+    assert failures == reachable_scope.billed_ceiling_snapshot()["violation_event_write_failures"]
+    assert failures["count"] == 1 and "ledger failed" in failures["records"][0]["error"]
 
 
 verify_late_eval_violation_audit()

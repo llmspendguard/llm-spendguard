@@ -1,5 +1,6 @@
 """Compare deterministic scope/context schedules with an independent admission model."""
 
+import asyncio
 import contextvars
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from spendguard.manage.admission import billed_ceiling_door
@@ -31,9 +33,21 @@ MODEL_BOUNDS = (1, 2)
 MODEL_ACTUALS = (0, 1, 2, 3)
 RANDOM_PROGRAM_STEPS = 30
 INTERLEAVING_EVENT_TIMEOUT_SECONDS = 10
+INTERLEAVING_SINK_WORKERS = 2
+MIN_SDK_OUTCOMES_PER_PROGRAM = 1
 MODEL_REPLAY_TIMEOUT_SECONDS = 60
 MODEL_POOL_WORKERS = 1
 EMPTY_DOOR_CEILING = 0
+PROBE_BOUND = 1
+PROBE_CEILING = 4
+PROBE_OVER_BOUND = 2
+MODEL_REACH = set()
+MODEL_GENERATED_REACH = set()
+MODEL_REQUIRED_GENERATED_PROBES = {"sdk", "async", "blocked-sink", "sink-failure", "in-flight-close"}
+MODEL_REQUIRED_REACH = {"open", "close", "copy", "admit", "settle", "sdk", "async", "blocked-sink",
+                        "first-refuses", "second-refuses", "violated-scope-refuses", "ambiguity-refusal",
+                        "late-violation", "in-flight-at-close", "sink-failure", "sdk-success",
+                        "sdk-provider_exception", "sdk-timeout"}
 
 
 class InvalidBilledModelReplay(Exception):
@@ -48,19 +62,26 @@ class ScopeInterleavingOracle:
         self.requests = {}
 
     def open_scope(self, name, ceiling):
+        MODEL_REACH.add("open")
         self.scopes[name] = {"ceiling": ceiling, "open": True, "settled": 0,
                              "outstanding": 0, "requests": [], "violations": 0, "late": 0}
 
     def admit(self, request, chain, bound):
+        MODEL_REACH.add("admit")
         governing = [name for name in reversed(chain) if self.scopes[name]["open"]]
         if not governing:
             governing = [name for name, state in self.scopes.items() if state["open"]]
             if len(governing) > 1:
+                MODEL_REACH.add("ambiguity-refusal")
                 return False
-        if any(self.scopes[name]["violations"] or
-               self.scopes[name]["settled"] + self.scopes[name]["outstanding"] + bound >
-               self.scopes[name]["ceiling"] for name in governing):
-            return False
+        for index, name in enumerate(governing):
+            state = self.scopes[name]
+            if state["violations"]:
+                MODEL_REACH.add("violated-scope-refuses")
+                return False
+            if state["settled"] + state["outstanding"] + bound > state["ceiling"]:
+                MODEL_REACH.add("first-refuses" if index == 0 else "second-refuses")
+                return False
         for name in governing:
             state = self.scopes[name]
             state["outstanding"] += bound
@@ -69,6 +90,7 @@ class ScopeInterleavingOracle:
         return True
 
     def settle(self, request, actual):
+        MODEL_REACH.add("settle")
         governing, bound = self.requests[request]
         if actual is None:
             return
@@ -79,6 +101,8 @@ class ScopeInterleavingOracle:
             if actual > bound:
                 state["violations"] += 1
                 state["late"] += not state["open"]
+                if not state["open"]:
+                    MODEL_REACH.add("late-violation")
 
 
 def check_scope_model_states(oracle, actual_scopes):
@@ -118,6 +142,7 @@ def run_billed_scope_model_program(seed, replay=None):
         check_scope_model_states(oracle, scopes)
 
     def close_model_scope(name, with_exception=False):
+        MODEL_REACH.add("close")
         history.append(("close", name, with_exception))
         manager, context = managers[name]
         oracle.scopes[name]["open"] = False
@@ -125,7 +150,18 @@ def run_billed_scope_model_program(seed, replay=None):
         try:
             if with_exception:
                 error = LookupError("scope body")
-                contexts[context].run(manager.__exit__, LookupError, error, None)
+                def close_during_exception():
+                    try:
+                        raise error
+                    except LookupError:
+                        manager.__exit__(LookupError, error, None)
+                        raise
+                try:
+                    contexts[context].run(close_during_exception)
+                except LookupError as propagated:
+                    assert propagated is error
+                    if oracle.scopes[name]["violations"]:
+                        assert isinstance(propagated.__context__, BilledBoundViolation), name
             else:
                 contexts[context].run(manager.__exit__, None, None, None)
         except BilledBoundViolation:
@@ -198,12 +234,17 @@ def run_billed_scope_model_program(seed, replay=None):
                     if current_billed_ceiling_active():
                         raise InvalidBilledModelReplay()
                     verify_billed_door_admission_open_order()
+                elif kind == "probe":
+                    if current_billed_ceiling_active():
+                        raise InvalidBilledModelReplay()
+                    run_generated_billed_probe(*args)
                 else:
                     raise InvalidBilledModelReplay()
             return
         open_model_scope("outer", "main")
         contexts["stale"] = contexts["main"].copy()
         chains["stale"] = chains["main"].copy()
+        MODEL_REACH.add("copy")
         history.append(("copy", "main", "stale"))
         admit_model_request("pool", "main", pool=True)
         if pool_settles_first:
@@ -238,7 +279,8 @@ def run_billed_scope_model_program(seed, replay=None):
         # scopes. The model chooses governance from the state at each admission.
         pending = []
         for step in range(RANDOM_PROGRAM_STEPS):
-            operation = rng.choice(("open", "close", "copy", "admit", "settle"))
+            operation = rng.choice(("open", "close", "copy", "admit", "settle", "sdk", "async",
+                                    "blocked-sink", "sink-failure", "in-flight-close"))
             context = rng.choice(tuple(contexts))
             if operation == "open" and context in ("main", "other"):
                 open_model_scope(f"generated-scope-{step}", context)
@@ -257,6 +299,13 @@ def run_billed_scope_model_program(seed, replay=None):
             elif operation == "settle" and pending:
                 request = pending.pop(rng.randrange(len(pending)))
                 settle_model_request(request, rng.choice((*MODEL_ACTUALS, None)))
+            elif not current_billed_ceiling_active():
+                if operation in ("sdk", "async", "blocked-sink", "sink-failure", "in-flight-close"):
+                    value = (rng.choice(INTERLEAVING_SEEDS) if operation == "sdk"
+                             else rng.choice((*MODEL_ACTUALS, None)))
+                    history.append(("probe", operation, value))
+                    run_generated_billed_probe(operation, value)
+                    MODEL_GENERATED_REACH.add(operation)
         for context in ("main", "other"):
             while chains[context]:
                 close_model_scope(chains[context][-1], with_exception=rng.choice((True, False)))
@@ -271,6 +320,15 @@ def run_billed_scope_model_program(seed, replay=None):
             raise
         reduced = reduce_billed_model_failure(history, error, sys.argv[1] if len(sys.argv) > 1 else "")
         raise AssertionError(f"seed={seed}; reduced program={reduced!r}") from error
+
+
+def run_generated_billed_probe(kind, value):
+    probes = {"sdk": lambda: verify_model_sdk_outcomes(value),
+              "async": verify_billed_async_contexts,
+              "blocked-sink": verify_billed_blocked_event_sink,
+              "sink-failure": verify_billed_failed_event_sink,
+              "in-flight-close": lambda: verify_billed_close_with_inflight_request(value)}
+    probes[kind]()
 
 
 def verify_billed_door_admission_open_order():
@@ -312,6 +370,177 @@ def verify_billed_door_admission_open_order():
                 finish.set()
 
 
+def verify_billed_close_with_inflight_request(actual):
+    """Close in the owner thread while an admitted worker waits to settle."""
+    admitted, release = Event(), Event()
+    oracle = ScopeInterleavingOracle()
+    oracle.open_scope("concurrent", PROBE_CEILING)
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+
+    def worker_settles_after_close():
+        token = reserve_billed_request("in-flight", "model", PROBE_BOUND)
+        admitted.set()
+        assert release.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+        settle_billed_request(token, actual, outcome="unknown" if actual is None else "usage")
+
+    with ThreadPoolExecutor(max_workers=MODEL_POOL_WORKERS) as executor:
+        future = executor.submit(worker_settles_after_close)
+        try:
+            assert admitted.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+            assert oracle.admit("in-flight", [], PROBE_BOUND)
+            manager.__exit__(None, None, None)
+            oracle.scopes["concurrent"]["open"] = False
+            MODEL_REACH.add("in-flight-at-close")
+        finally:
+            release.set()
+        future.result()
+    oracle.settle("in-flight", actual)
+    check_scope_model_states(oracle, {"concurrent": scope})
+
+
+def verify_billed_exception_attachment():
+    """A violation is attached to the original exception on exceptional exit."""
+    try:
+        with billed_request_ceiling(PROBE_CEILING):
+            token = reserve_billed_request("exception", "model", PROBE_BOUND)
+            settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+            raise LookupError("scope body")
+    except LookupError as error:
+        assert isinstance(error.__context__, BilledBoundViolation)
+    else:
+        raise AssertionError("scope body exception did not propagate")
+
+
+def verify_model_sdk_outcomes(seed):
+    """Exercise the SDK wrapper and real reservation with an offline provider."""
+    from spendguard.store import reference_data
+
+    rng = random.Random(seed)
+    candidates = ("success", "provider_exception", "timeout")
+    outcomes = rng.sample(candidates, rng.randint(MIN_SDK_OUTCOMES_PER_PROGRAM, len(candidates)))
+    resource = SimpleNamespace(_client=SimpleNamespace(max_retries=0))
+    with patch.object(billed_ceiling_door, "_scoped_sdk_provider", return_value="openai"), \
+         patch.object(reference_data, "strict_request_billed_bound", return_value=PROBE_BOUND):
+        with billed_request_ceiling(PROBE_CEILING) as scope:
+            for outcome in outcomes:
+                def offline_provider(_resource, *, selected_outcome=outcome, **request):
+                    if selected_outcome == "provider_exception":
+                        raise ValueError("provider failed")
+                    if selected_outcome == "timeout":
+                        raise TimeoutError("provider timed out")
+                    return request
+
+                door = billed_ceiling_door.scoped_sdk_call_wrapper(offline_provider, lambda result: None, False)
+                try:
+                    response = door(resource, model="model")
+                except (ValueError, TimeoutError):
+                    assert outcome != "success"
+                else:
+                    assert outcome == "success" and response == {"model": "model"}
+                MODEL_REACH.add(f"sdk-{outcome}")
+            snapshot = scope.billed_ceiling_snapshot()
+            assert snapshot["admitted"] == len(outcomes)
+            assert snapshot["outstanding"] == len(outcomes) * PROBE_BOUND
+            MODEL_REACH.add("sdk")
+
+
+def verify_billed_async_contexts():
+    """Tasks created on either side of entry and executor workers are governed."""
+    async def run_async_context_schedule():
+        started, proceed = asyncio.Event(), asyncio.Event()
+
+        async def async_reservation(name):
+            started.set()
+            await proceed.wait()
+            token = reserve_billed_request(name, "model", PROBE_BOUND)
+            settle_billed_request(token, 0, outcome="usage")
+
+        earlier = asyncio.create_task(async_reservation("before"))
+        await started.wait()
+        with billed_request_ceiling(PROBE_CEILING) as scope:
+            later = asyncio.create_task(async_reservation("after"))
+            proceed.set()
+            await asyncio.gather(earlier, later)
+            loop = asyncio.get_running_loop()
+            token = await loop.run_in_executor(None, reserve_billed_request, "executor", "model", PROBE_BOUND)
+            settle_billed_request(token, 0, outcome="usage")
+            assert {record["intent"] for record in scope.billed_ceiling_snapshot()["requests"]} == {
+                "before", "after", "executor"}
+
+    asyncio.run(run_async_context_schedule())
+    MODEL_REACH.add("async")
+
+
+def verify_billed_blocked_event_sink():
+    """Blocked persistence cannot hold the registry lock or stop other scopes."""
+    from spendguard.store import configuration
+
+    entered, release, progressed = Event(), Event(), Event()
+    original_sink = configuration.record_billed_scope_violation
+
+    def blocked_violation_sink(*args, **kwargs):
+        entered.set()
+        release.wait()
+        return original_sink(*args, **kwargs)
+
+    def admit_and_open_other_scope():
+        with billed_request_ceiling(PROBE_CEILING):
+            token = reserve_billed_request("unrelated", "model", PROBE_BOUND)
+            settle_billed_request(token, 0, outcome="usage")
+        progressed.set()
+
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    try:
+        token = reserve_billed_request("blocked", "model", PROBE_BOUND)
+        with patch.object(configuration, "record_billed_scope_violation", blocked_violation_sink):
+            with ThreadPoolExecutor(max_workers=INTERLEAVING_SINK_WORKERS) as executor:
+                future = executor.submit(settle_billed_request, token, PROBE_OVER_BOUND, outcome="usage")
+                try:
+                    assert entered.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    other = executor.submit(admit_and_open_other_scope)
+                    assert progressed.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS), "registry locked during event write"
+                    MODEL_REACH.add("blocked-sink")
+                finally:
+                    release.set()
+                future.result()
+                other.result()
+        assert scope.billed_ceiling_snapshot()["bound_violation_count"] == 1
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
+
+
+def verify_billed_failed_event_sink():
+    """An SDK response survives a failed violation event with evidence retained."""
+    from spendguard.store import configuration, reference_data
+
+    response = SimpleNamespace(usage=object())
+    resource = SimpleNamespace(_client=SimpleNamespace(max_retries=0))
+    door = billed_ceiling_door.scoped_sdk_call_wrapper(lambda resource, **request: response, lambda result: (1, 1), False)
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    try:
+        with patch.object(billed_ceiling_door, "_scoped_sdk_provider", return_value="openai"), \
+             patch.object(reference_data, "strict_request_billed_bound", return_value=PROBE_BOUND), \
+             patch.object(reference_data, "realtime_cost", return_value=PROBE_OVER_BOUND), \
+             patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("sink failure")):
+            assert door(resource, model="model") is response
+        failure = scope.billed_ceiling_snapshot()["violation_event_write_failures"]
+        assert failure["count"] == 1
+        assert "sink failure" in failure["records"][0]["error"]
+        assert failure["records"][0]["violation"]["settled"] == PROBE_OVER_BOUND
+        MODEL_REACH.add("sink-failure")
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
+
+
 def install_billed_model_mutation(mutation):
     """Reintroduce one historical defect for an isolated mutation-probe process."""
     original = scope_module._effective_billed_scopes
@@ -342,6 +571,24 @@ def install_billed_model_mutation(mutation):
                 return result
             return call_without_admission_lock
         billed_ceiling_door.scoped_sdk_call_wrapper = unlocked_wrapper
+    elif mutation == "sink-lock":
+        original_delivery = scope_module._record_all_billed_violations
+        def delivery_under_registry_lock(entries):
+            with scope_module._billed_ceiling_lock:
+                return original_delivery(entries)
+        scope_module._record_all_billed_violations = delivery_under_registry_lock
+    elif mutation == "sink-response":
+        def raise_delivery_failure(scope, record, late, error):
+            raise RuntimeError("violation delivery failed") from error
+        scope_module._retain_billed_delivery_failure = raise_delivery_failure
+    elif mutation == "attachment":
+        original_exit = scope_module._SingleUseBilledCeiling.__exit__
+        def exit_without_violation_attachment(manager, *args):
+            result = original_exit(manager, *args)
+            if args[1] is not None:
+                args[1].__context__ = None
+            return result
+        scope_module._SingleUseBilledCeiling.__exit__ = exit_without_violation_attachment
     else:
         raise ValueError(f"unknown mutation: {mutation}")
 
@@ -406,4 +653,17 @@ if __name__ == "__main__":
         install_billed_model_mutation(sys.argv[1])
     for interleaving_seed in INTERLEAVING_SEEDS:
         run_billed_scope_model_program(interleaving_seed)
+        verify_model_sdk_outcomes(interleaving_seed)
+    for actual_usage in (0, PROBE_BOUND, PROBE_OVER_BOUND, None):
+        verify_billed_close_with_inflight_request(actual_usage)
+    verify_billed_exception_attachment()
+    verify_billed_async_contexts()
+    verify_billed_blocked_event_sink()
+    verify_billed_failed_event_sink()
+    missing_reach = MODEL_REQUIRED_REACH - MODEL_REACH
+    assert not missing_reach, f"model seeds did not reach: {sorted(missing_reach)}"
+    missing_generated = MODEL_REQUIRED_GENERATED_PROBES - MODEL_GENERATED_REACH
+    assert not missing_generated, f"model seeds did not generate: {sorted(missing_generated)}"
+    print(f"model reach: {', '.join(sorted(MODEL_REACH))}")
+    print(f"generated probes: {', '.join(sorted(MODEL_GENERATED_REACH))}")
     print(f"billed scope interleaving model: PASS ({len(INTERLEAVING_SEEDS)} seeds)")
