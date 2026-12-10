@@ -32,7 +32,7 @@ def embed_checker_accessed_keywords():
     return keywords
 
 
-def assert_embed_schema_keywords_checked(schemas):
+def validate_embed_schema_keyword_coverage(schemas):
     supported = embed_checker_accessed_keywords()
     pending = list(schemas.values())
     while pending:
@@ -48,13 +48,13 @@ def assert_embed_schema_keywords_checked(schemas):
 
 class EmbedSchemaKeywordCoverageTests(unittest.TestCase):
     def test_every_schema_keyword_is_checked(self):
-        assert_embed_schema_keywords_checked(EMBED_BATCH_ROW_SCHEMAS)
+        validate_embed_schema_keyword_coverage(EMBED_BATCH_ROW_SCHEMAS)
 
     def test_unchecked_keyword_mutation_fails(self):
         mutated = copy.deepcopy(EMBED_BATCH_ROW_SCHEMAS)
         mutated["success"]["properties"]["custom_id"][_MUTATED_KEYWORD] = True
         with self.assertRaisesRegex(AssertionError, _MUTATED_KEYWORD):
-            assert_embed_schema_keywords_checked(mutated)
+            validate_embed_schema_keyword_coverage(mutated)
 
 
 if __name__ == "__main__":
