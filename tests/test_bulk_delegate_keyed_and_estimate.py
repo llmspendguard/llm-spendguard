@@ -82,6 +82,30 @@ ck("output basis is the MEASURED p99 (not a literal)", est["out_tok"] == 200 and
 ck("each lane uses catalog-priced plan value", all(row["estimated_plan_value_usd"] == 0.001 for row in est["lane_plan_values"]))
 ck("plan value is separate from metered ceiling", "Plan value is estimated separately" in est["note"])
 
+_arm_costs = dict(zip(est["arms"], (est["est_metered_usd_worst"], est["est_metered_usd_worst"] * len(est["arms"]))))
+pricing.realtime_cost = lambda model, i, o, provider=None: _arm_costs[model]
+unequal = lane_balance.estimate_fan(["a", "b"], "t-intent")
+ck("ceiling prices every task at its most expensive arm", unequal["est_metered_usd_worst"] == len(tasks[:2]) * max(_arm_costs.values()))
+
+_tier_pool = [tuple(arm.split(":", 1)) for arm in est["arms"]]
+lane_economics.prompt_lane_reserved = lambda ln: ln == _tier_pool[-1][0]
+reserved = lane_balance.estimate_fan(["a"], "t-intent")
+ck("signed reserved arm remains in ceiling", reserved["est_metered_usd_worst"] == max(_arm_costs.values()))
+lane_economics.prompt_lane_reserved = lambda ln: False
+lane_balance._lane_gate_effective_pool = lambda lanes: [lane for lane, _ in _tier_pool]
+lane_balance._reference_data_accessors.resolve_lane_model_for_tier = lambda lane, tier: dict(_tier_pool)[lane]
+lane_balance._execution_accessors.resolve__lane_cooling = lambda lane: lane == _tier_pool[-1][0]
+cooling = lane_balance.estimate_fan(["a"], "t-intent", tier=__name__)
+ck("signed cooling tier arm remains in ceiling", cooling["est_metered_usd_worst"] == max(_arm_costs.values()))
+
+def reject_one_estimate_price(model, i, o, provider=None):
+    if model == est["arms"][-1]:
+        raise KeyError(model)
+    return _arm_costs[model]
+pricing.realtime_cost = reject_one_estimate_price
+mixed = lane_balance.estimate_fan(["x"], "t-intent")
+ck("one unpriced arm makes ceiling unknown and identifies it", mixed["est_metered_usd_worst"] is None and mixed.get("unpriced_models") == [est["arms"][-1]])
+
 print("-- estimate_fan: an unpriced model is counted + EXCLUDED from the ceiling, never $0-hidden --")
 def reject_all_estimate_prices(model, i, o, provider=None):
     raise KeyError(model)
@@ -89,7 +113,7 @@ pricing.realtime_cost = reject_all_estimate_prices
 est2 = lane_balance.estimate_fan(["x", "y"], "t-intent")
 ck("unpriced models counted", est2["n_unpriced"] == 2)
 ck("unpriced lane values remain unknown", all(row["estimated_plan_value_usd"] is None and row["basis"] == "unknown" for row in est2["lane_plan_values"]))
-ck("ceiling excludes unpriced (stays 0, with a note)", est2["est_metered_usd_worst"] == 0.0 and "unpriced" in est2["note"])
+ck("unpriced arms make ceiling unknown", est2["est_metered_usd_worst"] is None and set(est2.get("unpriced_models", [])) == set(est["arms"]))
 
 print("-- estimate_fan: no viable lane → viable=False, $0, a reason (never an error) --")
 lane_balance._bulk_arms = lambda intent, lanes=None: []

@@ -36,7 +36,8 @@ class LaneCostPreviewJob:
 
 for value in (2.5, None):
     job = LaneCostPreviewJob()
-    estimate = {"viable": True, "lane_plan_values": [{"lane": "example", "basis": "measured" if value else "unknown", "estimated_plan_value_usd": value}], "est_metered_usd_worst": 4.0, "n_unpriced": 0}
+    unpriced = [] if value else [__name__]
+    estimate = {"viable": True, "lane_plan_values": [{"lane": "example", "basis": "measured" if value else "unknown", "estimated_plan_value_usd": value}], "est_metered_usd_worst": 4.0 if value else None, "unpriced_models": unpriced}
     with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
           patch.object(lane_balance, "lane_bulk_work_signature", return_value="signature"),
           patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
@@ -51,9 +52,20 @@ for value in (2.5, None):
     assert result["estimated_lane_plan_value_usd"] == value
     assert result["estimated_lane_plan_value_by_lane"] == estimate["lane_plan_values"]
     assert result["billed_usd_by_refuse_billed_policy"] == 0
-    assert result["metered_worst_case_ceiling_usd"] == 4.0
+    assert result["metered_worst_case_ceiling_usd"] == estimate["est_metered_usd_worst"]
+    assert result["metered_ceiling_unpriced_models"] == unpriced
     assert "total" not in result
 print("[OK] full fan plan value, unknown and separated JSON costs")
+
+with (patch.object(lane_balance, "lane_bulk_work_signature", return_value="signature"),
+      patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
+      patch.object(routing_accessors, "resolve_lane_fan_estimate", return_value={"viable": True, "est_metered_usd_worst": 4.0})):
+    for special in ({"images_for": lambda task: []}, {"model_for": lambda task: None},
+                    {"prompt_for": lambda task: task}):
+        plan = lane_balance.lane_bulk_gate_plan(["task"], "intent", refuse_billed=True, quality_bar="bar",
+                                                template_id=__name__, template_version=__name__, **special)
+        assert plan["metered_worst_case_ceiling_usd"] is None
+print("[OK] unpriced work shape has unknown ceiling")
 
 with contextlib.redirect_stderr(io.StringIO()) as output:
     bulkgate._log_block("lane-bulk", "lanes", 30, None, "blocked")

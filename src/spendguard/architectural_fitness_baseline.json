@@ -711,6 +711,10 @@
             "max_cc": 25,
             "mi": 35.028116921535904
           },
+          "src/spendguard/manage/admission/sample_judging.py": {
+            "max_cc": 10,
+            "mi": 27.702729393658785
+          },
           "src/spendguard/manage/admission/semcache.py": {
             "max_cc": 16,
             "mi": 40.03484486801787

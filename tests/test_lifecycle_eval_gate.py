@@ -55,9 +55,9 @@ fails += ck("...and check_bulk still BLOCKS", _raises(
     lambda: bulkgate.check_bulk(SIG, MODEL, COUNT, EST), bulkgate.GateBlocked))
 
 print("\n-- a FAILING eval keeps scale blocked; a PASSING eval authorizes it (iteration is free) --")
-bulkgate.record_eval(SIG, bar=BAR, verdict=False, score=0.2, note="ids hallucinated")
+bulkgate.record_eval(SIG, bar=BAR, verdict=False, score=0.2, note="ids hallucinated", method="whole")
 fails += ck("a FAILING eval keeps scale BLOCKED", bulkgate.gate_status(SIG)["fresh"] is False)
-bulkgate.record_eval(SIG, bar=BAR, verdict=True, score=0.9, note="clean, cites real ids")
+bulkgate.record_eval(SIG, bar=BAR, verdict=True, score=0.9, note="clean, cites real ids", method="whole")
 fails += ck("estimate+test+PASSING eval → fresh/authorized", bulkgate.gate_status(SIG)["fresh"] is True)
 fails += ck("...and check_bulk now PASSES", bulkgate.check_bulk(SIG, MODEL, COUNT, EST) == "pass")
 
