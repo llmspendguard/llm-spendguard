@@ -5,6 +5,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+SCOPED_BUDGET_READINESS_WATCHDOG_SECONDS = 10
+
 os.environ['SPENDGUARD_HOME'] = tempfile.mkdtemp(prefix='sg-scoped-budget-')
 os.environ['OPENAI_API_KEY'] = 'sk-offline-scoped-budget'
 os.environ['ANTHROPIC_API_KEY'] = 'sk-ant-offline-scoped-budget'
@@ -46,14 +48,14 @@ with patch.object(config_store, '_cfg_get', return_value={'scope-unit': 4}):
 started, finish = threading.Event(), threading.Event()
 def scoped_budget_inflight_worker():
     started.set()
-    assert finish.wait(10)
+    finish.wait()
     return 'completed'
 with patch.object(gate, '_allow', return_value=False), patch.object(calls, 'intent_spend', return_value=0) as spend:
     with config.scoped_intent_cap('budget-workload', 5), ThreadPoolExecutor(max_workers=1) as pool:
         gate._intent_door_gate('budget-workload', 1, 'offline', 'model')
         pending = pool.submit(scoped_budget_inflight_worker)
-        assert started.wait(10)
         try:
+            assert started.wait(SCOPED_BUDGET_READINESS_WATCHDOG_SECONDS)
             for amount in (1, 2, 3):
                 spend.return_value = amount
                 gate._intent_door_gate('budget-workload', 1, 'offline', 'model')

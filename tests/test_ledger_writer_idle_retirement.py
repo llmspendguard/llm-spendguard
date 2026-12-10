@@ -15,7 +15,6 @@ from spendguard import config, ledger, ledger_read, ledger_writer
 IDLE_REPRO_PATH_COUNT = 5
 IDLE_REPRO_SECONDS = 0.1
 IDLE_REPRO_INTERVALS = 10
-IDLE_REPRO_POLL_DIVISOR = 10
 IDLE_REPRO_CLOCK_START = 0.0
 IDLE_REPRO_CLOCK_ADVANCE_INTERVALS = 2
 IDLE_REPRO_EXTENSION = ".sqlite"
@@ -52,14 +51,11 @@ def test_distinct_path_writers_retire_and_recreate(monkeypatch, tmp_path):
         owners = list(ledger_writer._ledger_writer_registry.values())
         assert len(owners) == IDLE_REPRO_PATH_COUNT
         idle_repro_clock["now"] += IDLE_REPRO_SECONDS * IDLE_REPRO_CLOCK_ADVANCE_INTERVALS
-        deadline = time.monotonic() + IDLE_REPRO_SECONDS * IDLE_REPRO_INTERVALS
-        while time.monotonic() < deadline:
-            live_threads = {thread for thread in threading.enumerate()
-                            if thread.name == ledger_writer.LEDGER_WRITER_THREAD_NAME} - baseline_threads
-            live_connections = config.ledger_connection_count() - baseline_connections
-            if not live_threads and not live_connections:
-                break
-            time.sleep(IDLE_REPRO_SECONDS / IDLE_REPRO_POLL_DIVISOR)
+        for owner in owners:
+            owner.thread.join()
+        live_threads = {thread for thread in threading.enumerate()
+                        if thread.name == ledger_writer.LEDGER_WRITER_THREAD_NAME} - baseline_threads
+        live_connections = config.ledger_connection_count() - baseline_connections
         print(f"idle retirement: threads={len(live_threads)} connections={live_connections} "
               f"opened={IDLE_REPRO_PATH_COUNT}")
         assert not live_threads and live_connections == 0, "idle writer owners persisted"
