@@ -3122,3 +3122,99 @@ _admission_accessors.set_refuse_metered_resolver(lambda *a, **k: refuse_metered(
 _admission_accessors.set_register_resolver(lambda *a, **k: register(*a, **k))
 _admission_accessors.set_require_resolver(lambda *a, **k: require(*a, **k))
 _admission_accessors.set_ungated_fans_resolver(lambda *a, **k: ungated_fans(*a, **k))
+
+
+from .spend_refusal_error import GateBlocked, LaneUnavailableRefusal
+
+
+class PlanQuotaRefusal(RuntimeError):
+    """A deliberate refusal before subscription-plan quota is consumed."""
+
+
+class PlanQuotaExhaustedRefusal(PlanQuotaRefusal):
+    """Known remaining plan quota cannot cover the requested work."""
+
+
+class LaneBulkInputError(ValueError):
+    """The supplied lane fan inputs cannot describe a valid run."""
+
+    reason_class = "input_error"
+"""Typed, stable subprocess failure records for lane fans.
+
+The numeric codes and reason strings are a public CLI contract. Provider details remain
+in ``message``; they are never inspected to determine a reason class.
+"""
+
+
+GATE_NOT_SATISFIED = "gate_not_satisfied"
+QUOTA_EXHAUSTED = "quota_exhausted"
+QUOTA_ADMISSION_REFUSED = "quota_admission_refused"
+LANE_UNAVAILABLE = "lane_unavailable"
+BILLED_CALL_REFUSED = "billed_call_refused"
+FAN_FAILED = "fan_failed"
+UNCLASSIFIED = "unclassified"
+INPUT_ERROR = "input_error"
+RESILIENCE_REFUSED = "resilience_refused"
+
+LANE_REFUSAL_EXIT_CODES = {
+    GATE_NOT_SATISFIED: 20,
+    QUOTA_EXHAUSTED: 21,
+    QUOTA_ADMISSION_REFUSED: 25,
+    LANE_UNAVAILABLE: 22,
+    BILLED_CALL_REFUSED: 23,
+    FAN_FAILED: 24,
+    UNCLASSIFIED: 26,
+    INPUT_ERROR: 27,
+    RESILIENCE_REFUSED: 28,
+}
+
+
+def lane_refusal_record(error, *, intent, count, threshold, signature, gate_status_reason=None, lane=None):
+    """Translate source exception identity into a JSON-ready refusal and exit code."""
+    if isinstance(error, GateBlocked):
+        reason_class = GATE_NOT_SATISFIED
+    elif isinstance(error, PlanQuotaExhaustedRefusal):
+        reason_class = QUOTA_EXHAUSTED
+    elif isinstance(error, PlanQuotaRefusal):
+        reason_class = QUOTA_ADMISSION_REFUSED
+    elif isinstance(error, LaneUnavailableRefusal):
+        reason_class = LANE_UNAVAILABLE
+    elif isinstance(error, MeteredCallRefused):
+        reason_class = BILLED_CALL_REFUSED
+    else:
+        reason_class = getattr(error, "reason_class", UNCLASSIFIED)
+        if reason_class not in LANE_REFUSAL_EXIT_CODES:
+            reason_class = UNCLASSIFIED
+    record = {"type": "refusal", "reason_class": reason_class, "message": str(error),
+              "intent": intent, "count": count, "threshold": threshold, "signature": signature,
+              "gate_status_reason": gate_status_reason, "lane": lane}
+    for field in ("blocked_party", "judge_model", "remedy_config_key", "remedy_cli_option"):
+        if hasattr(error, field):
+            record[field] = getattr(error, field)
+    return record, LANE_REFUSAL_EXIT_CODES[reason_class]
+
+
+def lane_failed_result_record(row, *, intent, count, threshold, signature):
+    """Translate a failed row's preserved source type; unknown errors stay generic."""
+    reason_class = row.get("refusal_class")
+    if reason_class not in LANE_REFUSAL_EXIT_CODES:
+        reason_class = UNCLASSIFIED
+    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error"),
+              "intent": intent, "count": count, "threshold": threshold, "signature": signature,
+              "gate_status_reason": None, "lane": row.get("lane")}
+    return record, LANE_REFUSAL_EXIT_CODES[reason_class]
+
+
+from . import admission_accessors as _refusal_accessors
+
+_refusal_accessors.set_lane_refusal_record_resolver(lane_refusal_record)
+_refusal_accessors.set_lane_failed_result_record_resolver(lane_failed_result_record)
+_refusal_accessors.set_lane_bulk_input_error_resolver(lambda: LaneBulkInputError)
+from spendguard.platform import platform_accessors as _quota_platform_accessors
+
+_quota_platform_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
+_quota_platform_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
+_refusal_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
+_refusal_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
+
+_refusal_accessors.set_lane_unavailable_reason_resolver(lambda: LANE_UNAVAILABLE)

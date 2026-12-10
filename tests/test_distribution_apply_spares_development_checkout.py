@@ -6,6 +6,7 @@ from pathlib import Path
 import site
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from unittest.mock import patch
 
@@ -15,6 +16,8 @@ APPLY_FIXTURE_VERSION = "1.0.0"
 APPLY_FIXTURE_GIT_NAME = "fixture"
 APPLY_FIXTURE_GIT_EMAIL = "fixture@example.invalid"
 APPLY_FIXTURE_TIMEOUT = 120
+INTERPRETER_BYTECODE_CACHE_DIRECTORY = '__pycache__'
+INTERPRETER_BYTECODE_SUFFIX = '.pyc'
 
 
 def apply_fixture_command(*args, env=None):
@@ -28,24 +31,11 @@ def apply_fixture_site_snapshot(site):
     return files, contents
 
 
-def describe_distribution_site_inventory_difference(before, after):
-    differences = []
-    for root in sorted(before.keys() | after.keys(), key=str):
-        previous = before.get(root, {})
-        current = after.get(root, {})
-        added = sorted(current.keys() - previous.keys())
-        removed = sorted(previous.keys() - current.keys())
-        changed = sorted(path for path in previous.keys() & current.keys()
-                         if previous[path] != current[path])
-        if added or removed or changed:
-            differences.append(f'{root}: added={added}, removed={removed}, changed={changed}')
-    return '\n'.join(differences)
-
-
 @contextlib.contextmanager
 def guard_distribution_running_interpreter_site():
     """Fail even when the fixture raises after mutating the test interpreter."""
-    roots = tuple(Path(path) for path in site.getsitepackages() if Path(path).is_dir())
+    paths = (*site.getsitepackages(), sysconfig.get_path('scripts'))
+    roots = tuple(Path(path) for path in paths if path and Path(path).is_dir())
     def inventory():
         result = {}
         for root in roots:
@@ -54,6 +44,12 @@ def guard_distribution_running_interpreter_site():
                 for name in (*names, *files):
                     path = Path(directory) / name
                     relative = path.relative_to(root).as_posix()
+                    if (name == INTERPRETER_BYTECODE_CACHE_DIRECTORY and path.is_dir()
+                            and not path.is_symlink()):
+                        continue
+                    if (INTERPRETER_BYTECODE_CACHE_DIRECTORY in path.relative_to(root).parts[:-1]
+                            and path.suffix == INTERPRETER_BYTECODE_SUFFIX and not path.is_symlink()):
+                        continue
                     if path.is_symlink():
                         entries[relative] = ('link', os.readlink(path))
                     elif path.is_file():
@@ -69,8 +65,15 @@ def guard_distribution_running_interpreter_site():
     finally:
         after = inventory()
         if after != before:
-            raise AssertionError('running interpreter site-packages changed during distribution fixture\n'
-                                 + describe_distribution_site_inventory_difference(before, after))
+            differences = []
+            for root in before.keys() | after.keys():
+                old, new = before.get(root, {}), after.get(root, {})
+                differences.extend(f'{kind}: {root / path}' for kind, paths in (
+                    ('added', new.keys() - old.keys()), ('removed', old.keys() - new.keys()),
+                    ('changed', {path for path in old.keys() & new.keys() if old[path] != new[path]}),
+                ) for path in sorted(paths))
+            raise AssertionError('running interpreter site-packages or scripts changed during distribution fixture:\n'
+                                 + '\n'.join(sorted(differences)))
 
 
 def exercise_distribution_apply_spares_development_checkout():

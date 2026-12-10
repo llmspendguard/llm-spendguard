@@ -11,6 +11,7 @@ item can belong to the DESKTOP app while the CLI is logged out, so keychain-only
 """
 
 from ..capability_cli_parsing import registered_cli_option_token
+from ..manage.admission import admission_accessors as _lane_refusal_accessors
 import math
 import os
 import subprocess
@@ -491,6 +492,197 @@ def _print_lane_reprobe_results():
         print("  no lane-model recoveries this pass.")
 
 
+def _run_lane_bulk_gate_cli(tasks, intent, system, lanes, tier, refuse, quality_bar, schema, eval_model, estimate=False):
+    import json as _json
+    from contextlib import redirect_stdout
+    from ..manage.admission import admission_accessors as _admission
+
+    from ..manage.routing import lane_balance
+    try:
+        with redirect_stdout(sys.stderr):
+            runner = lane_balance.lane_bulk_gate_plan if estimate else lane_balance.lane_bulk_gate_workflow
+            result = runner(tasks, intent, system=system, lanes=lanes, tier=tier,
+                            refuse_billed=refuse, quality_bar=quality_bar, schema=schema, eval_model=eval_model)
+    except Exception as error:
+        record, code = _lane_refusal_accessors.resolve_lane_refusal_record(error, intent=intent, count=len(tasks),
+                                           threshold=_admission.resolve_preview_max(),
+                                           signature=getattr(error, "signature", None),
+                                           gate_status_reason=getattr(error, "gate_status", {}).get("reason"))
+        print(_json.dumps(record))
+        print(str(error), file=sys.stderr)
+        return code
+    print(_json.dumps(result))
+    return 0
+
+
+def _read_lane_bulk_input(path):
+
+    try:
+        return Path(path).read_text()
+    except (OSError, UnicodeError) as error:
+        raise _lane_refusal_accessors.resolve_lane_bulk_input_error()(str(error)) from error
+
+
+def _parse_lane_bulk_schema(path):
+    import json
+
+    try:
+        return json.loads(_read_lane_bulk_input(path))
+    except json.JSONDecodeError as error:
+        raise _lane_refusal_accessors.resolve_lane_bulk_input_error()(str(error)) from error
+
+
+def _run_lane_bulk_cli(argv):
+    import json
+
+    try:
+        return _run_lane_bulk_cli_inner(argv)
+    except Exception as error:
+        record, code = _lane_refusal_accessors.resolve_lane_refusal_record(error, intent=None, count=None, threshold=None, signature=None)
+        if any(flag in argv for flag in (registered_cli_option_token('lanes/--jsonl'),
+                                         registered_cli_option_token('lanes/--json'))):
+            print(json.dumps(record))
+        print(str(error), file=sys.stderr)
+        return code
+
+
+def _run_lane_bulk_cli_inner(argv):
+    import json as _json
+    from ..cli_arguments import cli_option_value_after
+    rest = argv[argv.index(registered_cli_option_token('lanes/--bulk')) + 1:]
+
+    file_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--file'))
+    ck_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--checkpoint'))
+    out_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--out'))
+    sys_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--system'))
+    sysfile_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--system-file'))
+    tier_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--tier'))   # capability GROUP (advisor.tiers) → confine the fan-out to it
+    gate_sig_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--gate-sig'))
+    quality_bar_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--quality-bar'))
+    schema_file_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--schema-file'))
+    eval_model_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--eval-model'))
+    hedge_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--hedge-ms'))  # tail-hedge window (ms): race a straggling per-unit miss onto
+    #                                                   another healthy $0 lane in the SAME fan (spare-capacity-gated
+    #                                                   inside bulk_delegate; the hedge always runs no_fallback, so it
+    #                                                   can only cost a free lane miss). Absent → the config default (off).
+    lanes_p = (cli_option_value_after(rest, registered_cli_option_token('lanes/--lanes')) or os.environ.get("SPENDGUARD_BULK_LANES")
+               or config._cfg_get("advisor", "bulk_lanes", None))  # CSV lane subset → CONFINE the fan; now a
+    #    PERSISTENT config (advisor.bulk_lanes) too, not only the env, so 'bulk work skips the Anthropic lane' can
+    #    be set once (e.g. "codex,gemini,zai-coding") instead of exported in every shell/LaunchAgent
+                                                      # (bulk_delegate lanes=), fail-closed: a caller picks e.g.
+                                                      # "zai-coding,codex,gemini" to keep a job off a lane its
+                                                      # output does not suit. --lanes wins; else the env default
+                                                      # (a caller that cannot add the flag, e.g. symgrep's
+                                                      # hardened describe spawn, sets SPENDGUARD_BULK_LANES).
+    opt_vals = {v for v in (file_p, ck_p, out_p, sys_p, sysfile_p, tier_p, hedge_p, lanes_p, gate_sig_p, quality_bar_p, schema_file_p, eval_model_p) if v}  # opt values are NOT the positional intent
+    pos = [a for a in rest if not a.startswith("--") and a not in opt_vals]
+    intent = pos[0] if pos else None
+    if not intent:
+        raise _lane_refusal_accessors.resolve_lane_bulk_input_error()("bulk intent is required")
+    else:
+        src = _read_lane_bulk_input(file_p) if file_p else sys.stdin.read()
+        _jsonl = any(a == registered_cli_option_token('lanes/--jsonl') for a in rest)    # exact flag match (rest is argv list): one JSON-encoded task
+        if _jsonl:                                     # per line → MULTI-LINE bodies survive (plain-line splitting
+            tasks, _bad = [], 0                        # mangles a function body — symgrep's describe corpus)
+            for ln in src.splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    t = _json.loads(ln)
+                except Exception:
+                    _bad += 1                          # malformed JSONL line = a DROPPED task → count it, never silent
+                    continue
+                if isinstance(t, str) and t:
+                    tasks.append(t)
+                else:
+                    _bad += 1                          # non-string / empty JSON value is also a dropped task
+            if _bad:
+
+                raise _lane_refusal_accessors.resolve_lane_bulk_input_error()(f"{_bad} malformed/non-string JSONL line(s)")
+        else:
+            tasks = [ln.strip() for ln in src.splitlines() if ln.strip()]
+        if not tasks:
+
+            raise _lane_refusal_accessors.resolve_lane_bulk_input_error()("no tasks (empty --file / stdin)")
+        else:
+            from .. import lane_balance
+            system = _read_lane_bulk_input(sysfile_p) if sysfile_p else sys_p   # --system-file wins; instruction sent ONCE
+            schema = _parse_lane_bulk_schema(schema_file_p) if schema_file_p else None
+            refuse = any(a == registered_cli_option_token('lanes/--refuse-billed') for a in rest)
+            _force = any(a == registered_cli_option_token('lanes/--force') for a in rest)
+            hedge_ms = None                              # absent → bulk_delegate falls to the config default (off)
+            if hedge_p is not None:
+                try:
+                    hedge_ms = int(hedge_p)
+                except (TypeError, ValueError):
+                    hedge_ms = -1
+                if hedge_ms < 0:
+
+                    raise _lane_refusal_accessors.resolve_lane_bulk_input_error()(f"--hedge-ms must be a non-negative integer; got {hedge_p!r}")
+            if not ck_p and registered_cli_option_token('lanes/--gate') not in rest:
+                print("  note: no --checkpoint — a crash won't resume; pass --checkpoint <path> for a durable run.", file=sys.stderr)
+            _lanes = [ln.strip() for ln in lanes_p.split(",") if ln.strip()] if lanes_p else None
+
+            from ..manage.admission import admission_accessors as _admission
+            if registered_cli_option_token('lanes/--gate') in rest:
+                return _run_lane_bulk_gate_cli(tasks, intent, system, _lanes, tier_p, refuse, quality_bar_p, schema, eval_model_p,
+                                               estimate=registered_cli_option_token('lanes/--estimate') in rest)
+            if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the worst-case ceiling
+                e = lane_balance.estimate_fan(tasks, intent, system=system, lanes=_lanes, tier=tier_p)
+                if not e.get("viable"):
+                    print(f"[bulk {intent}] estimate: NOT runnable as asked — {e.get('reason')} · {e.get('note')}")
+                else:
+                    print(f"[bulk {intent}] estimate (ZERO SPEND): {e['n_tasks']} tasks · {e['n_distinct']} distinct "
+                          f"call(s) · arms {', '.join(e['arms'])}\n  {e['note']}")
+                return 0
+            _stats = {}
+            try:
+                res = lane_balance.bulk_delegate(tasks, intent, system=system, checkpoint=ck_p,
+                                                 refuse_billed=refuse, stats=_stats, force=_force, tier=tier_p,
+                                                 lanes=_lanes, hedge_ms=hedge_ms, gate_sig=gate_sig_p, schema=schema)
+            except Exception as error:
+                record, code = _lane_refusal_accessors.resolve_lane_refusal_record(error, intent=intent, count=len(tasks),
+                                                   threshold=_admission.resolve_preview_max(), signature=gate_sig_p,
+                                                   gate_status_reason=getattr(error, 'gate_status', {}).get('reason'),
+                                                   lane=getattr(error, 'lane', None))
+                if _jsonl or registered_cli_option_token('lanes/--json') in rest:
+                    print(_json.dumps(record))
+                print(str(error), file=sys.stderr)
+                return code
+            if out_p:
+                with open(out_p, "w") as f:
+                    for i, r in enumerate(res):
+                        f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
+            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class')), None)
+            if failed:
+                record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
+                                                        threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
+                if _jsonl or registered_cli_option_token('lanes/--json') in rest:
+                    print(_json.dumps(record))
+                print(record['message'], file=sys.stderr)
+                return code
+            if _jsonl or registered_cli_option_token('lanes/--json') in rest:
+                for i, row in enumerate(res):
+                    print(_json.dumps({"type": "task_result", "i": i, **row}))
+                return 0
+            spread, billed, errs = {}, 0, 0
+            for r in res:
+                spread[r.get("lane")] = spread.get(r.get("lane"), 0) + 1
+                billed += 1 if r.get("billed") else 0
+                errs += 1 if r.get("error") else 0
+            served = ", ".join(f"{k}:{v}" for k, v in sorted(spread.items(), key=lambda kv: -kv[1]))
+            print(f"[bulk {intent}] {len(tasks)} tasks · resumed {_stats.get('resumed', 0)} · "
+                  f"dispatched {_stats.get('dispatched', len(tasks))} · spread {served} · "
+                  f"{billed} billed(API-fallback) · {errs} errored")
+            if out_p:
+                print(f"  wrote {len(res)} results → {out_p}")
+            else:
+                for r in res[:3]:
+                    print(f"  {r.get('lane')} · {r.get('use_name')}: "
+                          + ((r.get("text") or r.get("error") or "")[:120].replace("\n", " ")))
+
+
 def main(argv=None):
     argv = list(argv or [])
     if argv and argv[0] == "set-model":
@@ -513,7 +705,8 @@ def main(argv=None):
     # so printing the summary each run wrote the banner + every lane's "ready" line ~11,261 times into a 15MB
     # lane-drain.log (measured 2026-10-08). Skip the operator chatter entirely in drain/daemon mode; the drain's own
     # queue + drained lines below are the only output it needs.
-    _operator_view = registered_cli_option_token('lanes/--drain') not in argv
+    _operator_view = not any(registered_cli_option_token(flag) in argv for flag in
+                             ('lanes/--drain', 'lanes/--gate', 'lanes/--jsonl', 'lanes/--json'))
     if _operator_view:
         for line in (lane_summary_lines() or ["subscription lanes: none enabled (advisor.executor = api) — set "
                                          "advisor.executor to claude-code / codex / zai-coding / gemini / pool "
@@ -606,7 +799,8 @@ def main(argv=None):
                 print("  answer: " + (r["text"][:300].replace("\n", " ")))
             else:
                 print("bake-off produced no winner (need ≥2 live lanes with configured models, and a judge model).")
-    if registered_cli_option_token('lanes/--estimate') in argv:                              # ZERO-SPEND: what would the bandit's judge cost?
+    if (registered_cli_option_token('lanes/--estimate') in argv
+            and registered_cli_option_token('lanes/--bulk') not in argv):                   # ZERO-SPEND: what would the bandit's judge cost?
         from .. import lane_bandit
         e = lane_bandit.estimate_judge_cost()
         per = e["per_bakeoff_usd"]
@@ -682,122 +876,10 @@ def main(argv=None):
                     print(f"⚠ {r['fallback_notice']}")
             else:
                 print(f"delegate failed: {r.get('error')}")
-    if registered_cli_option_token('lanes/--bulk') in argv:                                  # fan a LIST of similar tasks across ALL idle lanes at once
-        import json as _json
-        from ..cli_arguments import cli_option_value_after
-        rest = argv[argv.index(registered_cli_option_token('lanes/--bulk')) + 1:]
-
-        file_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--file'))
-        ck_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--checkpoint'))
-        out_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--out'))
-        sys_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--system'))
-        sysfile_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--system-file'))
-        tier_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--tier'))   # capability GROUP (advisor.tiers) → confine the fan-out to it
-        hedge_p = cli_option_value_after(rest, registered_cli_option_token('lanes/--hedge-ms'))  # tail-hedge window (ms): race a straggling per-unit miss onto
-        #                                                   another healthy $0 lane in the SAME fan (spare-capacity-gated
-        #                                                   inside bulk_delegate; the hedge always runs no_fallback, so it
-        #                                                   can only cost a free lane miss). Absent → the config default (off).
-        lanes_p = (cli_option_value_after(rest, registered_cli_option_token('lanes/--lanes')) or os.environ.get("SPENDGUARD_BULK_LANES")
-                   or config._cfg_get("advisor", "bulk_lanes", None))  # CSV lane subset → CONFINE the fan; now a
-        #    PERSISTENT config (advisor.bulk_lanes) too, not only the env, so 'bulk work skips the Anthropic lane' can
-        #    be set once (e.g. "codex,gemini,zai-coding") instead of exported in every shell/LaunchAgent
-                                                          # (bulk_delegate lanes=), fail-closed: a caller picks e.g.
-                                                          # "zai-coding,codex,gemini" to keep a job off a lane its
-                                                          # output does not suit. --lanes wins; else the env default
-                                                          # (a caller that cannot add the flag, e.g. symgrep's
-                                                          # hardened describe spawn, sets SPENDGUARD_BULK_LANES).
-        opt_vals = {v for v in (file_p, ck_p, out_p, sys_p, sysfile_p, tier_p, hedge_p, lanes_p) if v}  # opt values are NOT the positional intent
-        pos = [a for a in rest if not a.startswith("--") and a not in opt_vals]
-        intent = pos[0] if pos else None
-        if not intent:
-            print('usage: spendguard lanes --bulk <intent> [--file tasks.txt] [--jsonl] [--system TEXT | --system-file P] '
-                  '[--tier <group>] [--lanes a,b,c] [--hedge-ms N] [--estimate] [--refuse-billed] [--checkpoint ck.jsonl] [--out results.jsonl] [--force]')
-            print('       --estimate: ZERO-SPEND preview — how many distinct calls, which lanes, and the worst-case '
-                  'metered $ ceiling if every task fell to the API. Run it before a large fan (estimate-first).')
-            print('       --lanes a,b,c: CONFINE the fan to this lane subset (fail-closed) — e.g. keep an '
-                  'instruction-following job on completion lanes and off an agent-CLI lane whose output does not suit it.')
-            print('       --hedge-ms N: TAIL-HEDGE a straggling per-unit miss onto another healthy $0 lane in the SAME '
-                  'fan after N ms (spare-capacity-gated, always $0 — the hedge never bills). Rescues a unit stuck on one '
-                  'confined lane (e.g. an OAuth token that cannot refresh mid-run) WITHOUT waiting for the next pass. Off by default.')
-            print('       tasks: one per line from --file/stdin (or --jsonl = one JSON-encoded task per line, for '
-                  'MULTI-LINE bodies). --system = the shared instruction, sent ONCE not per task; --refuse-billed '
-                  'never bills (a lane miss errors); --checkpoint resumes by CONTENT; --out writes {i,task,text,lane,model,...}.')
-        else:
-            src = Path(file_p).read_text() if file_p else sys.stdin.read()
-            _jsonl = any(a == registered_cli_option_token('lanes/--jsonl') for a in rest)    # exact flag match (rest is argv list): one JSON-encoded task
-            if _jsonl:                                     # per line → MULTI-LINE bodies survive (plain-line splitting
-                tasks, _bad = [], 0                        # mangles a function body — symgrep's describe corpus)
-                for ln in src.splitlines():
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    try:
-                        t = _json.loads(ln)
-                    except Exception:
-                        _bad += 1                          # malformed JSONL line = a DROPPED task → count it, never silent
-                        continue
-                    if isinstance(t, str) and t:
-                        tasks.append(t)
-                    else:
-                        _bad += 1                          # non-string / empty JSON value is also a dropped task
-                if _bad:
-                    print(f"  note: {_bad} malformed/non-string JSONL line(s) skipped (each is one undescribed task).")
-            else:
-                tasks = [ln.strip() for ln in src.splitlines() if ln.strip()]
-            if not tasks:
-                print("no tasks (empty --file / stdin).")
-            else:
-                from .. import lane_balance
-                system = Path(sysfile_p).read_text() if sysfile_p else sys_p   # --system-file wins; instruction sent ONCE
-                refuse = any(a == registered_cli_option_token('lanes/--refuse-billed') for a in rest)
-                _force = any(a == registered_cli_option_token('lanes/--force') for a in rest)
-                hedge_ms = None                              # absent → bulk_delegate falls to the config default (off)
-                if hedge_p is not None:
-                    try:
-                        hedge_ms = int(hedge_p)
-                    except (TypeError, ValueError):
-                        hedge_ms = -1
-                    if hedge_ms < 0:
-                        print(f"--hedge-ms must be a non-negative integer (milliseconds); got {hedge_p!r}", file=sys.stderr)
-                        return 2
-                if not ck_p:
-                    print("  note: no --checkpoint — a crash won't resume; pass --checkpoint <path> for a durable run.")
-                _lanes = [ln.strip() for ln in lanes_p.split(",") if ln.strip()] if lanes_p else None
-                if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the worst-case ceiling
-                    e = lane_balance.estimate_fan(tasks, intent, system=system, lanes=_lanes, tier=tier_p)
-                    if not e.get("viable"):
-                        print(f"[bulk {intent}] estimate: NOT runnable as asked — {e.get('reason')} · {e.get('note')}")
-                    else:
-                        print(f"[bulk {intent}] estimate (ZERO SPEND): {e['n_tasks']} tasks · {e['n_distinct']} distinct "
-                              f"call(s) · arms {', '.join(e['arms'])}\n  {e['note']}")
-                    return 0
-                _stats = {}
-                try:
-                    res = lane_balance.bulk_delegate(tasks, intent, system=system, checkpoint=ck_p,
-                                                     refuse_billed=refuse, stats=_stats, force=_force, tier=tier_p,
-                                                     lanes=_lanes, hedge_ms=hedge_ms)
-                except lane_balance.BulkResilienceRefused as _e:
-                    print(f"\n  ⛔ {_e}\n  → add --checkpoint <path> and/or split into a durable run, or re-run with "
-                          f"--force to override.", file=sys.stderr)
-                    return 2
-                spread, billed, errs = {}, 0, 0
-                for r in res:
-                    spread[r.get("lane")] = spread.get(r.get("lane"), 0) + 1
-                    billed += 1 if r.get("billed") else 0
-                    errs += 1 if r.get("error") else 0
-                served = ", ".join(f"{k}:{v}" for k, v in sorted(spread.items(), key=lambda kv: -kv[1]))
-                print(f"[bulk {intent}] {len(tasks)} tasks · resumed {_stats.get('resumed', 0)} · "
-                      f"dispatched {_stats.get('dispatched', len(tasks))} · spread {served} · "
-                      f"{billed} billed(API-fallback) · {errs} errored")
-                if out_p:
-                    with open(out_p, "w") as f:
-                        for i, r in enumerate(res):
-                            f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
-                    print(f"  wrote {len(res)} results → {out_p}")
-                else:
-                    for r in res[:3]:
-                        print(f"  {r.get('lane')} · {r.get('use_name')}: "
-                              + ((r.get("text") or r.get("error") or "")[:120].replace("\n", " ")))
+    if registered_cli_option_token('lanes/--bulk') in argv:
+        bulk_exit = _run_lane_bulk_cli(argv)
+        if bulk_exit is not None:
+            return bulk_exit
     if registered_cli_option_token('lanes/--enqueue') in argv:                               # DURABLY append tasks (never blocks) — drain them later
         from .. import lane_queue
         rest = argv[argv.index(registered_cli_option_token('lanes/--enqueue')) + 1:]
@@ -811,7 +893,7 @@ def main(argv=None):
         if not intent:
             print('usage: spendguard lanes --enqueue <intent> [--file tasks.txt] [--priority N]   (tasks: --file or stdin)')
         else:
-            src = Path(file_p).read_text() if file_p else sys.stdin.read()
+            src = _read_lane_bulk_input(file_p) if file_p else sys.stdin.read()
             tasks = [ln.strip() for ln in src.splitlines() if ln.strip()]
             ids = lane_queue.enqueue_many(intent, tasks, priority=int(prio_p or 0))
             d = lane_queue.queue_depth()

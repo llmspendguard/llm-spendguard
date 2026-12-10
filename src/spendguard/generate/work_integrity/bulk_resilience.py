@@ -2,8 +2,13 @@
 import os
 import sys
 
+BULK_RESILIENCE_REFUSAL_CLASS = "resilience_refused"
+
+
 class BulkResilienceRefused(Exception):
     """A large submission lacks both real chunks and a durable checkpoint."""
+
+    reason_class = BULK_RESILIENCE_REFUSAL_CLASS
 
     def __init__(self, message, *, n_units, threshold, chunked, checkpointed, where):
         super().__init__(message)

@@ -1,4 +1,4 @@
-"""Importing the pytest runner in an isolated child must spare shared site-packages."""
+"""Importing the pytest runner must spare shared site-packages; only the hook's creator removes it."""
 import json
 import os
 from pathlib import Path
@@ -33,7 +33,7 @@ if json.loads(sys.argv[3]):
 
 import test_runner
 
-coverage_path = test_runner._COV_PTH
+coverage_path = test_runner._enable_startup_coverage() if json.loads(sys.argv[4]) else test_runner._COV_PTH
 print(json.dumps({
     "cov_pth": coverage_path,
     "exists_after_import": coverage_path is not None and Path(coverage_path).exists(),
@@ -51,10 +51,10 @@ def runner_cov_pth_child_environment(isolated):
     return environment
 
 
-def runner_cov_pth_run_child(purelib, isolated, patch_purelib):
+def runner_cov_pth_run_child(purelib, isolated, patch_purelib, install_hook=False):
     result = subprocess.run(
         [sys.executable, "-c", RUNNER_COV_PTH_CHILD_CODE, str(RUNNER_COV_PTH_TESTS),
-         str(purelib), json.dumps(patch_purelib)],
+         str(purelib), json.dumps(patch_purelib), json.dumps(install_hook)],
         cwd=RUNNER_COV_PTH_REPO, env=runner_cov_pth_child_environment(isolated),
         capture_output=True, text=True,
     )
@@ -74,22 +74,30 @@ def verify_isolated_runner_import_spares_temporary_purelib():
         assert list(purelib.iterdir()) == [], f"isolated import changed {purelib}"
 
 
-def verify_controller_runner_import_removes_owned_hook():
+def verify_controller_runner_import_installs_nothing():
+    with tempfile.TemporaryDirectory() as directory:
+        purelib = Path(directory)
+        report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True)
+        assert report["exists_after_import"] is False, report
+        assert list(purelib.iterdir()) == [], f"controller import changed {purelib}"
+
+
+def verify_startup_coverage_hook_creator_removes_owned_hook():
     with tempfile.TemporaryDirectory() as directory:
         purelib = Path(directory)
         hook = purelib / RUNNER_COV_PTH_FILENAME
-        report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True)
+        report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True, install_hook=True)
         assert report["cov_pth"] == str(hook), (report, hook)
         assert report["exists_after_import"] is True, (report, hook)
         assert not hook.exists(), f"controller-owned hook survived child exit: {hook}"
 
 
-def verify_controller_runner_import_preserves_existing_hook():
+def verify_startup_coverage_hook_preserves_existing_hook():
     with tempfile.TemporaryDirectory() as directory:
         purelib = Path(directory)
         hook = purelib / RUNNER_COV_PTH_FILENAME
         hook.write_bytes(RUNNER_COV_PTH_SENTINEL)
-        report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True)
+        report = runner_cov_pth_run_child(purelib, isolated=False, patch_purelib=True, install_hook=True)
         assert report["cov_pth"] == str(hook), (report, hook)
         assert report["exists_after_import"] is True, (report, hook)
         assert hook.read_bytes() == RUNNER_COV_PTH_SENTINEL, f"existing hook changed: {hook}"
@@ -111,9 +119,11 @@ def verify_isolated_runner_import_spares_real_purelib():
 if __name__ == "__main__":
     verify_isolated_runner_import_spares_temporary_purelib()
     print("[OK] isolated runner import spared temporary purelib")
-    verify_controller_runner_import_removes_owned_hook()
-    print("[OK] controller removed its own startup hook")
-    verify_controller_runner_import_preserves_existing_hook()
-    print("[OK] controller preserved a pre-existing startup hook")
+    verify_controller_runner_import_installs_nothing()
+    print("[OK] controller runner import installed no startup hook")
+    verify_startup_coverage_hook_creator_removes_owned_hook()
+    print("[OK] hook creator removed its own startup hook")
+    verify_startup_coverage_hook_preserves_existing_hook()
+    print("[OK] hook installer preserved a pre-existing startup hook")
     verify_isolated_runner_import_spares_real_purelib()
     print("[OK] isolated runner import spared real site-packages")
