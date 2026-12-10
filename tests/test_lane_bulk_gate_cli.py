@@ -56,7 +56,7 @@ judge_identity = "test-judge"
 def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False):
     assert no_metered_fallback and sample and bar
     assert model == judge_identity
-    bulkgate.record_eval(signature, bar, True, model=model)
+    bulkgate.record_eval(signature, bar, True, model=model, method="whole")
     return {"pass": True}
 bulkgate.eval_job = fake_lane_eval
 

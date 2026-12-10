@@ -1,6 +1,9 @@
 """Whole-sample evaluation prompts, chunking, and admission status helpers."""
 import json
+from collections.abc import Mapping
 
+_EVAL_DECIDABLE_SCHEMA = {"type": "object", "additionalProperties": False,
+                          "properties": {"decidable": {"type": "boolean"}}, "required": ["decidable"]}
 _EVAL_CHUNK_SCHEMA = {"type": "object", "additionalProperties": False,
                       "properties": {"items": {"type": "array", "items": {
                           "type": "object", "additionalProperties": False,
@@ -19,27 +22,36 @@ _EVAL_COMBINE_SCHEMA = {"type": "object", "additionalProperties": False,
 def _eval_sample_prompt(bar, body):
     return ("STATED BAR (a passing sample must meet this):\n" + bar +
             "\n\nSAMPLE OUTPUTS from the small test run:\n" + body +
-            "\n\nDoes the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
+            "\n\nWhen an item carries an input and an output, judge the output against that input. "
+            "Does the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
 
 
 
 def _eval_chunk_prompt(bar, items):
     return ("STATED BAR:\n" + bar + "\nJudge every item whole. Return its key, a result of pass, fail, or "
             "not applicable per item, and a short finding preserving what the bar needs. "
+            "When an item carries an input and an output, judge the output against that input. "
             "Also return a chunk_verdict.\nITEMS:\n" + json.dumps(items, ensure_ascii=False))
 
 
-def _eval_combine_prompt(bar, results):
-    return ("STATED BAR:\n" + bar + "\nITEM RESULTS:\n" + json.dumps(results, ensure_ascii=False) +
+def _eval_combine_prompt(bar, results, verdicts):
+    return ("STATED BAR:\n" + bar + "\nITEM RESULTS:\n" + json.dumps(results, ensure_ascii=False) + "\nCHUNK VERDICTS:\n" +
+            json.dumps(verdicts, ensure_ascii=False) +
             "\nDecide whether these results preserve everything needed to decide the bar over the entire sample. "
             "Return decidable, and if decidable the whole-sample pass, score and rationale.")
 
 
 
+def _eval_render_item(item):
+    if isinstance(item, Mapping):
+        item = dict(item)
+    return json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, (dict, list)) else str(item)
+
+
 def _eval_chunk_plan(judge, bar, sample, prompt_fits):
     chunks, current = [], []
     for key, item in enumerate(sample):
-        entry = {"key": key, "item": str(item)}
+        entry = {"key": key, "item": _eval_render_item(item)}
         candidate = current + [entry]
         if not prompt_fits(judge, _eval_chunk_prompt(bar, candidate), _EVAL_CHUNK_SCHEMA):
             if not current:
@@ -79,8 +91,10 @@ def _eval_combine_valid(obj):
             and isinstance(obj.get("rationale"), str))
 
 
-def _eval_combine_results(judge, bar, results, prompt_fits, judge_eval_part, parse_eval_object):
-    prompt = _eval_combine_prompt(bar, results)
+def _eval_combine_results(judge, bar, results, verdicts, prompt_fits, judge_eval_part, parse_eval_object):
+    if not results:
+        return None, "no per-item results to combine"
+    prompt = _eval_combine_prompt(bar, results, verdicts)
     if not prompt_fits(judge, prompt, _EVAL_COMBINE_SCHEMA):
         return None, "item results exceed one combining call"
     obj = parse_eval_object(judge_eval_part(prompt, _EVAL_COMBINE_SCHEMA))
@@ -95,14 +109,24 @@ def _judge_eval_chunks(judge, bar, sample, prompt_fits, judge_eval_part, parse_e
     chunks = _eval_chunk_plan(judge, bar, sample, prompt_fits)
     if chunks is None:
         return None, "single item exceeds one judge call"
-    results = []
+    preflight = ("STATED BAR:\n" + bar + "\nCan this bar be decided by judging each item independently "
+                 "and aggregating per-item pass/fail and short findings? Bars requiring relationships, ordering, "
+                 "duplicates, consistency across items, or information those results cannot carry are not decidable. "
+                 "Return decidable.")
+    if not prompt_fits(judge, preflight, _EVAL_DECIDABLE_SCHEMA):
+        return None, "bar not decidable from per-item results; sample exceeds one judge call"
+    eligibility = parse_eval_object(judge_eval_part(preflight, _EVAL_DECIDABLE_SCHEMA))
+    if not eligibility or eligibility.get("decidable") is not True:
+        return None, "bar not decidable from per-item results; sample exceeds one judge call"
+    results, verdicts = [], []
     for chunk in chunks:
         obj = parse_eval_object(judge_eval_part(_eval_chunk_prompt(bar, chunk), _EVAL_CHUNK_SCHEMA))
         rows = _eval_chunk_rows(obj, chunk)
         if rows is None:
             return None, "unparseable chunk reply"
         results.extend(rows)
-    return _eval_combine_results(judge, bar, results, prompt_fits, judge_eval_part, parse_eval_object)
+        verdicts.append({"chunk_verdict": obj["chunk_verdict"]})
+    return _eval_combine_results(judge, bar, results, verdicts, prompt_fits, judge_eval_part, parse_eval_object)
 
 
 def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar):
@@ -127,16 +151,30 @@ def _eval_whole_reply(result, parse_object, verdict_from_result):
     return verdict_from_result(result), None
 
 
+def _prepare_eval_sample(sample):
+    """Materialize once so prompt sizing cannot consume an iterator before judging.
+
+    Pre-joined text remains text; structured items retain their JSON rendering in
+    both whole and chunked paths. Empty input cannot support a positive verdict.
+    """
+    sample = sample if isinstance(sample, str) else list(sample)
+    if not sample:
+        raise ValueError("empty sample")
+    body = sample if isinstance(sample, str) else "\n---\n".join(_eval_render_item(x) for x in sample)
+    return sample, body
+
+
 def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, prompt_fits, eval_schema, eval_system,
                            verdict_from_result, parse_object, call, calls_context, record, refusal_type, output_cap):
-    body = sample if isinstance(sample, str) else "\n---\n".join(str(x) for x in sample)
-    prompt = _eval_sample_prompt(bar, body)
     calls = 0
-    method = "whole" if prompt_fits(judge, prompt, eval_schema) else "chunked"
+    method = None
     failure = None
     refusal = None
     v = None
     try:
+        sample, body = _prepare_eval_sample(sample)
+        prompt = _eval_sample_prompt(bar, body)
+        method = "whole" if prompt_fits(judge, prompt, eval_schema) else "chunked"
         with calls_context(intent=f"{META}:eval"):
             def judge_eval_part(part_prompt, schema):
                 nonlocal calls
@@ -167,3 +205,79 @@ def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, p
     if refusal is not None:
         raise refusal
     return v
+
+
+def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, lock, fresh_timestamp, require_eval,
+                               contract_hash):
+    """{estimated, tested, verified, fresh, contract, …} for this sig — freshness-aware.
+
+    Pass the CURRENT `contract` / `data_sig` and freshness additionally requires that they MATCH what was
+    tested. A test proves something about a shape and a data distribution; carrying it over to a different
+    shape or a different corpus is the "tested v1, ran v2" hole the sig already closes for the prompt."""
+    with config.ledger_op("bulkgate", ensure_schema) as db, lock:
+        r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
+                          "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
+                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
+                          "test_identity,eval_test_identity "
+                          "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+    if not r:
+        return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
+                "eval_required": require_eval(), "fresh": False,
+                "contract": "", "contract_match": False, "data_match": False,
+                "reason": "never estimated or tested"}
+    return _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
+
+
+def _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash):
+    est_ok, test_ok = fresh_timestamp(r[1]), fresh_timestamp(r[4])
+    c_match, d_match = _match_gate_test_contract(r, contract, data_sig, contract_hash)
+    # EVAL: a fresh, PASSING verdict against a STATED bar. Folded into `fresh` only when require_eval() is on, so a
+    # repo still on the estimate+test gate is unaffected; eval_ok is reported either way so the caller can see it.
+    eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval = _assess_gate_eval_binding(
+        r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval)
+    return _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match, eval_ok, need_eval,
+                                      eval_bar, eval_verdict, eval_fresh, reason)
+
+
+def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match, eval_ok, need_eval,
+                               eval_bar, eval_verdict, eval_fresh, reason):
+    return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
+            "tested": test_ok, "test_n": r[5], "verified": bool(r[6]), "fresh": fresh,
+            "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
+            "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
+            "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
+            "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
+            "eval_method": r[20], "eval_calls": r[21], "eval_failure": r[22] or "",
+            "reason": reason}
+
+
+def _match_gate_test_contract(r, contract, data_sig, contract_hash):
+    want_c = contract_hash(contract) if contract is not None else None
+    c_match = True if want_c is None else (want_c == (r[8] or ""))
+    d_match = True if not data_sig else (str(data_sig) == (r[9] or ""))
+    return c_match, d_match
+
+
+def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval):
+    eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok = _gate_eval_record_validity(r, fresh_timestamp)
+    need_eval = require_eval()
+    fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
+    reason = _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
+                                       eval_fresh, eval_verdict, eval_bar, eval_bound)
+    return eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval
+
+
+def _gate_eval_record_validity(r, fresh_timestamp):
+    eval_fresh, eval_bar, eval_verdict = fresh_timestamp(r[14]), (r[15] or ""), bool(r[16])
+    eval_bound = bool(r[23]) and r[23] == r[24]
+    eval_ok = eval_fresh and eval_verdict and bool(eval_bar) and bool(r[20]) and eval_bound
+    return eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok
+
+
+def _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
+                              eval_fresh, eval_verdict, eval_bar, eval_bound):
+    reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
+                                         eval_fresh, eval_verdict, eval_bar)
+    if not fresh and need_eval and eval_fresh and eval_verdict and (not r[20] or not eval_bound):
+        reason = "eval method or test binding missing/mismatched — re-run the eval for the current test"
+    return reason
