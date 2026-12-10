@@ -2,13 +2,16 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Thread
+from unittest.mock import patch
 
 from spendguard.manage.admission.billed_ceiling_scope import (
     BilledCeilingRefused,
     BilledBoundViolation,
+    UnboundedBilledRequestRefused,
     billed_request_ceiling,
     copy_billed_ceiling_context,
     reserve_billed_request,
+    refuse_unbounded_billed_request,
     settle_billed_request,
 )
 
@@ -30,7 +33,7 @@ def verify_billed_scope_state():
         unknown = reserve_billed_request("probe", "model", CEILING / 2)
         settle_billed_request(unknown, outcome="unknown")
         state = scope.billed_ceiling_snapshot()
-        assert (state["settled"], state["outstanding"], state["admitted"], state["refused"]) == (CEILING, 0, 2, 1)
+        assert (state["settled"], state["outstanding"], state["admitted"], state["refused"]) == (CEILING / 2, CEILING / 2, 2, 1)
         assert [request["intent"] for request in state["requests"]] == ["work", "probe"]
 
 
@@ -53,6 +56,16 @@ def verify_billed_scope_worker_race():
         assert scope.billed_ceiling_snapshot()["outstanding"] == CEILING
         assert scope.billed_ceiling_snapshot()["refused"] == 1
         settle_billed_request(next(result for result in results if result is not None), outcome="unknown")
+
+
+def verify_unbounded_refusal_names_governing_scope():
+    with billed_request_ceiling(CEILING) as scope:
+        try:
+            refuse_unbounded_billed_request("unbounded_test", "missing bound")
+        except UnboundedBilledRequestRefused as exc:
+            assert exc.reason == "unbounded_test" and scope.label in str(exc)
+        else:
+            raise AssertionError("unbounded request was admitted")
 
 
 def verify_uninstrumented_billed_workers():
@@ -90,7 +103,7 @@ def verify_billed_bound_violation_settlement():
             assert state["requests"][0]["settled"] == CEILING
     except RuntimeError as exc:
         assert type(exc).__name__ == "BilledBoundViolation"
-        assert exc.snapshot == state
+        assert exc.snapshot == {**state, "closed": True, "outstanding_at_close": 0.0}
     else:
         raise AssertionError("scope exit did not report underestimated bound")
 
@@ -109,11 +122,40 @@ def verify_billed_violation_preserves_propagating_exception():
         raise AssertionError("scope swallowed the body exception")
 
 
+def verify_billed_violation_ledger_failure_settles_all():
+    from spendguard.store import configuration as ledger_deadletter
+    writes = []
+    def failing_write(label, record, *, late):
+        writes.append(label)
+        raise OSError(label)
+    try:
+        with billed_request_ceiling(CEILING) as outer, billed_request_ceiling(CEILING) as inner:
+            token = reserve_billed_request("failed-ledger", "model", CEILING / 2)
+            with patch.object(ledger_deadletter, "record_billed_scope_violation", side_effect=failing_write):
+                try:
+                    settle_billed_request(token, CEILING, outcome="reported_usage")
+                except RuntimeError as exc:
+                    assert "ledger recording failed" in str(exc)
+                else:
+                    raise AssertionError("ledger failure was hidden")
+            assert set(writes) == {outer.label, inner.label}
+            for scope in (outer, inner):
+                state = scope.billed_ceiling_snapshot()
+                assert state["settled"] == CEILING and state["outstanding"] == 0
+                assert state["bound_violation_count"] == 1
+    except BilledBoundViolation:
+        pass
+    else:
+        raise AssertionError("scope exit did not report the violation")
+
+
 
 if __name__ == "__main__":
     verify_billed_scope_state()
     verify_billed_scope_worker_race()
+    verify_unbounded_refusal_names_governing_scope()
     verify_uninstrumented_billed_workers()
     verify_billed_bound_violation_settlement()
     verify_billed_violation_preserves_propagating_exception()
+    verify_billed_violation_ledger_failure_settles_all()
     print("billed ceiling scope state: PASS")

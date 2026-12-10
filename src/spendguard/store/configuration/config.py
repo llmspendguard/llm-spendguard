@@ -304,3 +304,29 @@ def consumer_declaration_for(venv, repository=None):
     return None
 
 
+def _ensure_billed_violation_events(connection):
+    connection.execute("CREATE TABLE IF NOT EXISTS billed_violation_events ("
+                       "scope_label TEXT NOT NULL, detail TEXT NOT NULL, late INTEGER NOT NULL)")
+
+
+def record_billed_scope_violation(label, record, *, late):
+    """Record every violation durably and announce it even without a scope listener."""
+    import json
+    import sys
+
+    print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
+    with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
+        connection.execute("INSERT INTO billed_violation_events (scope_label,detail,late) VALUES (?,?,?)",
+                           (label, json.dumps(record), int(late)))
+
+
+def read_billed_scope_violations(label):
+    """Read durable violation evidence for one uniquely labelled scope."""
+    import json
+
+    if label is None:
+        return []
+    with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
+        rows = connection.execute("SELECT detail,late FROM billed_violation_events WHERE scope_label=?",
+                                  (label,)).fetchall()
+    return [{**json.loads(detail), "late": bool(late)} for detail, late in rows]

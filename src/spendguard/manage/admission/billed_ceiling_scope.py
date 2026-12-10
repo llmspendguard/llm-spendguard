@@ -1,4 +1,25 @@
-"""Atomic, context-local reservations for an explicit billed-dollar ceiling."""
+"""Billed ceilings are governed at admission, atomically with scope open and close.
+
+Every open scope in the request context governs, innermost first. Without an
+open context scope, a sole process scope governs; multiple scopes refuse and
+no scope leaves the request ungoverned. All governing scopes reserve or none do.
+A request admitted before opening is not covered; one admitted while open
+remains covered after close. Open the scope before starting work it must cover.
+Closed snapshots retain outstanding reservations and receive later settlements.
+Refusals name the refusing scope; unrelated requests facing multiple open
+scopes receive ``ambiguous_active_scopes``. Actual cost above the bound is
+accounted and returned, blocks subsequent admissions, and records a violation
+for every governing scope with a loud warning and a durable labelled event.
+An open scope raises at exit, failing the eval verdict, unless another exception
+propagates; then the violation is attached to that exception's context. A late
+violation cannot retroactively change the verdict because the eval has ended;
+gate_status reads its durable record and the closed snapshot reports it.
+
+Lock order: registry lock, then per-scope lock, then ledger lock. Scope state
+currently uses the registry lock itself; there is no separate per-scope lock.
+A context manager is single-use: re-entry raises ``billed_scope_already_entered``
+and a second close raises ``billed_scope_not_open``.
+"""
 
 import contextlib
 import contextvars
@@ -6,6 +27,7 @@ import decimal
 import os
 import sys
 import threading
+import uuid
 
 from .spend_refusal_error import SpendGateRefused
 
@@ -57,7 +79,10 @@ def _billed_decimal(value):
 class BilledCeilingState:
     """One ceiling and its in-memory reservations, safe to share across workers."""
 
-    def __init__(self, ceiling_usd):
+    def __init__(self, ceiling_usd, label=None):
+        self.label = label or uuid.uuid4().hex
+        self._closed = False
+        self._outstanding_at_close = None
         self._ceiling = _billed_decimal(ceiling_usd)
         self._settled = decimal.Decimal(0)
         self._outstanding = decimal.Decimal(0)
@@ -81,9 +106,13 @@ class BilledCeilingState:
         """Return a consistent snapshot of billed-dollar state and request records."""
         with _billed_ceiling_lock:
             return {
+                "label": self.label,
                 "ceiling": float(self._ceiling),
+                "closed": self._closed,
+                "late_bound_violation_count": sum(record.get("late_violation", False) for record in self._requests),
                 "settled": float(self._settled),
                 "outstanding": float(self._outstanding),
+                "outstanding_at_close": self._outstanding_at_close,
                 "admitted": self._admitted,
                 "refused": self._refused,
                 "bound_violation_count": sum(record["outcome"] == "usage_exceeded_reservation"
@@ -95,7 +124,7 @@ class BilledCeilingState:
 
 
 @contextlib.contextmanager
-def billed_request_ceiling(ceiling_usd):
+def _billed_ceiling_context_manager(ceiling_usd, *, label=None):
     """Limit visible metered requests; inspect ``containment`` for covered paths.
 
     Subscription-lane CLI subprocesses billed to a plan reserve nothing. A lane
@@ -106,7 +135,7 @@ def billed_request_ceiling(ceiling_usd):
     conservatively counted against the sole open scope; multiple open scopes
     cause such requests to be refused.
     """
-    scope = BilledCeilingState(ceiling_usd)
+    scope = BilledCeilingState(ceiling_usd, label=label)
     if "arm_billed_ceiling_transports" not in _billed_admission_accessors._admission_resolvers:
         raise UnboundedBilledRequestRefused("gate_unarmed", "the spendguard gate must be installed before entering")
     _billed_admission_accessors.resolve_arm_billed_ceiling_transports()
@@ -118,13 +147,16 @@ def billed_request_ceiling(ceiling_usd):
     finally:
         with _billed_ceiling_lock:
             _active_billed_scopes.remove(scope)
+            scope._closed = True
+            scope._outstanding_at_close = float(scope._outstanding)
+            scope._close_snapshot = scope.billed_ceiling_snapshot()
         try:
             _billed_ceiling_context.reset(token)
         except ValueError:
             # A context token can only be reset in its originating context.
             # Registry membership makes any remaining reference harmless.
             pass
-        snapshot = scope.billed_ceiling_snapshot()
+        snapshot = scope._close_snapshot
         if snapshot["bound_violation_count"]:
             violation = BilledBoundViolation("reported billed cost exceeded its reservation; ceiling guarantee was violated")
             violation.snapshot = snapshot
@@ -135,6 +167,38 @@ def billed_request_ceiling(ceiling_usd):
             error.__context__ = violation
 
 
+
+class _SingleUseBilledCeiling:
+    """Reject repeated entry or close with a stable lifecycle reason."""
+
+    def __init__(self, manager):
+        self._manager = manager
+        self._lifecycle = "new"
+
+    def __enter__(self):
+        with _billed_ceiling_lock:
+            if self._lifecycle != "new":
+                raise RuntimeError("billed_scope_already_entered")
+            self._lifecycle = "open"
+        try:
+            return self._manager.__enter__()
+        except BaseException:
+            self._lifecycle = "closed"
+            raise
+
+    def __exit__(self, *args):
+        with _billed_ceiling_lock:
+            if self._lifecycle != "open":
+                raise RuntimeError("billed_scope_not_open")
+            self._lifecycle = "closed"
+        return self._manager.__exit__(*args)
+
+
+def billed_request_ceiling(ceiling_usd, *, label=None):
+    """Create a single-use billed ceiling context manager."""
+    return _SingleUseBilledCeiling(_billed_ceiling_context_manager(ceiling_usd, label=label))
+
+
 def current_billed_ceiling_active():
     """Whether this context or the process has an active billed ceiling."""
     with _billed_ceiling_lock:
@@ -143,8 +207,9 @@ def current_billed_ceiling_active():
 
 def _effective_billed_scopes():
     scopes = _billed_ceiling_context.get()
-    if scopes and scopes[-1] in _active_billed_scopes:
-        return (scopes[-1],)
+    active_context = tuple(scope for scope in reversed(scopes) if scope in _active_billed_scopes)
+    if active_context:
+        return active_context
     if len(_active_billed_scopes) > 1:
         raise UnboundedBilledRequestRefused("ambiguous_active_scopes", "request has no scope context")
     return tuple(_active_billed_scopes)
@@ -152,8 +217,9 @@ def _effective_billed_scopes():
 
 def refuse_unreserved_scoped_transport(reason, detail):
     """Reject an intercepted transport that cannot reserve its request."""
-    if current_billed_ceiling_active():
-        refuse_unbounded_billed_request(reason, detail)
+    with _billed_ceiling_lock:
+        if current_billed_ceiling_active():
+            refuse_unbounded_billed_request(reason, detail)
 
 
 from . import admission_accessors as _billed_admission_accessors
@@ -173,13 +239,13 @@ def _refuse_billed_scope_reservation(scopes, error):
 
 
 def _check_billed_scope_reservation(scopes, amount):
-    if any(any(record["outcome"] == "usage_exceeded_reservation" for record in scope._requests)
-           for scope in scopes):
-        _refuse_billed_scope_reservation(
-            scopes, UnboundedBilledRequestRefused("bound_violation", "a previous request exceeded its bound"))
-    if any(scope._settled + scope._outstanding + amount > scope._ceiling for scope in scopes):
-        _refuse_billed_scope_reservation(
-            scopes, BilledCeilingRefused("request exceeds the scoped billed-dollar ceiling"))
+    for scope in scopes:
+        if any(record["outcome"] == "usage_exceeded_reservation" for record in scope._requests):
+            _refuse_billed_scope_reservation(
+                scopes, UnboundedBilledRequestRefused("bound_violation", f"scope {scope.label} exceeded its bound"))
+        if scope._settled + scope._outstanding + amount > scope._ceiling:
+            _refuse_billed_scope_reservation(
+                scopes, BilledCeilingRefused(f"scope {scope.label} exceeds its billed-dollar ceiling"))
 
 
 def reserve_billed_request(intent, model, reserved_usd):
@@ -201,6 +267,15 @@ def reserve_billed_request(intent, model, reserved_usd):
         return [amount, entries, False]
 
 
+def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
+    scope._outstanding -= amount
+    scope._settled += actual
+    record["settled"] = float(actual)
+    record["outcome"] = "usage_exceeded_reservation" if actual > amount else outcome
+    if actual > amount:
+        record["late_violation"] = scope._closed
+
+
 def settle_billed_request(token, actual_usd=None, *, outcome):
     """Settle actual usage, or retain the whole reservation when charge is unknown."""
     if token is None:
@@ -209,22 +284,43 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
         if token[2]:
             raise RuntimeError("billed request reservation was already settled")
         amount, entries, _ = token
-        actual = amount if actual_usd is None else _billed_decimal(actual_usd)
-        violated = actual > amount
+        if actual_usd is None:
+            for _, record in entries:
+                record["outcome"] = outcome
+            token[2] = True
+            return
+        actual = _billed_decimal(actual_usd)
         for scope, record in entries:
-            scope._outstanding -= amount
-            scope._settled += actual
-            record["settled"] = float(actual)
-            record["outcome"] = "usage_exceeded_reservation" if violated else outcome
+            _settle_billed_scope_entry(scope, record, amount, actual, outcome)
         token[2] = True
+        if actual > amount:
+            _record_all_billed_violations(entries)
+
+
+def _record_all_billed_violations(entries):
+    from spendguard.store.configuration import record_billed_scope_violation
+    # Each reservation has already been settled in memory before any ledger
+    # write starts. Attempt every write even if an earlier one fails, so one
+    # broken ledger operation cannot hide evidence for the remaining scopes.
+    failures = []
+    for scope, record in entries:
+        try:
+            record_billed_scope_violation(scope.label, record, late=scope._closed)
+        except Exception as error:
+            failures.append(error)
+    if failures:
+        raise RuntimeError(f"billed violation ledger recording failed: {failures!r}") from failures[0]
 
 
 def refuse_unbounded_billed_request(reason, detail):
     """Count a request that cannot safely be bounded and refuse it before send."""
     with _billed_ceiling_lock:
-        for scope in _effective_billed_scopes():
+        scopes = _effective_billed_scopes()
+        for scope in scopes:
             scope._refused += 1
-    raise UnboundedBilledRequestRefused(reason, detail)
+        if scopes:
+            detail = f"scope {scopes[0].label}: {detail}"
+        raise UnboundedBilledRequestRefused(reason, detail)
 
 
 from .admission_accessors import (  # noqa: E402

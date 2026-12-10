@@ -94,7 +94,7 @@ def verify_adapter_healing_ceiling_propagates():
                 assert state["admitted"] == 2
                 assert [record["outcome"] for record in state["requests"]] == ["unknown_charge", "reported_usage"]
                 total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"], total) and total <= state["ceiling"]
+                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
                 first_bound = state["requests"][0]["reserved"]
             hits.clear()
             charges.clear()
@@ -108,7 +108,7 @@ def verify_adapter_healing_ceiling_propagates():
                 state = scope.billed_ceiling_snapshot()
                 assert len(hits) == 1 and state["admitted"] == 1 and state["refused"] == 1
                 total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"], total) and total <= state["ceiling"]
+                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
     finally:
         client.close()
 
@@ -229,7 +229,7 @@ def verify_adapter_retransmit_reservations():
                 assert len(hits) == 2 and state["admitted"] == 2
                 assert [row["outcome"] for row in state["requests"]] == ["unknown_charge", "reported_usage"]
                 total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"], total) and total <= state["ceiling"]
+                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
                 first_bound = state["requests"][0]["reserved"]
             hits.clear()
             charges.clear()
@@ -243,7 +243,7 @@ def verify_adapter_retransmit_reservations():
                 state = scope.billed_ceiling_snapshot()
                 assert len(hits) == 1 and state["refused"] == 1
                 total = state["requests"][0]["reserved"] + sum(charges)
-                assert math.isclose(state["settled"], total) and total <= state["ceiling"]
+                assert math.isclose(state["settled"] + state["outstanding"], total) and total <= state["ceiling"]
     finally:
         client.close()
 
@@ -319,7 +319,7 @@ def verify_adapter_timeout_retains_reservation():
                 state = scope.billed_ceiling_snapshot()
                 assert len(hits) == 1 and state["admitted"] == 1
                 assert state["requests"][0]["outcome"] == "unknown_charge"
-                assert state["settled"] == state["requests"][0]["reserved"] > 0
+                assert state["settled"] == 0 and state["outstanding"] == state["requests"][0]["reserved"] > 0
                 assert state["settled"] <= state["ceiling"]
     finally:
         client.close()

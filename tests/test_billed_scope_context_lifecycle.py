@@ -30,10 +30,10 @@ def verify_nested_billed_scope_selection():
             token = reserve_billed_request("nested", "model", _REQUEST_COST)
             settle_billed_request(token, outcome="unknown")
         assert inner.billed_ceiling_snapshot()["admitted"] == 1
-        assert outer.billed_ceiling_snapshot()["admitted"] == 0
+        assert outer.billed_ceiling_snapshot()["admitted"] == 1
         token = reserve_billed_request("outer", "model", _REQUEST_COST)
         settle_billed_request(token, outcome="unknown")
-        assert outer.billed_ceiling_snapshot()["admitted"] == 1
+        assert outer.billed_ceiling_snapshot()["admitted"] == 2
 
 
 def verify_stale_context_ambiguity_and_settlement():
@@ -41,7 +41,7 @@ def verify_stale_context_ambiguity_and_settlement():
         stale = copy_billed_ceiling_context()
         token = reserve_billed_request("before-close", "model", _REQUEST_COST)
     settle_billed_request(token, outcome="unknown")
-    assert closed.billed_ceiling_snapshot()["settled"] == _REQUEST_COST
+    assert closed.billed_ceiling_snapshot()["outstanding"] == _REQUEST_COST
     with billed_request_ceiling(_SCOPE_CEILING), billed_request_ceiling(_SCOPE_CEILING):
         try:
             stale.run(reserve_billed_request, "ambiguous-stale", "model", _REQUEST_COST)
@@ -78,10 +78,29 @@ def verify_exception_closes_billed_scope():
     assert not current_billed_ceiling_active()
 
 
+def verify_billed_scope_single_use():
+    manager = billed_request_ceiling(_SCOPE_CEILING)
+    manager.__enter__()
+    try:
+        manager.__enter__()
+    except RuntimeError as exc:
+        assert str(exc) == "billed_scope_already_entered"
+    else:
+        raise AssertionError("re-entry succeeded")
+    manager.__exit__(None, None, None)
+    try:
+        manager.__exit__(None, None, None)
+    except RuntimeError as exc:
+        assert str(exc) == "billed_scope_not_open"
+    else:
+        raise AssertionError("second close succeeded")
+
+
 if __name__ == "__main__":
     verify_closed_context_resolves_open_scope()
     verify_nested_billed_scope_selection()
     verify_stale_context_ambiguity_and_settlement()
     verify_cross_thread_billed_scope_close()
     verify_exception_closes_billed_scope()
+    verify_billed_scope_single_use()
     print("billed scope context lifecycle: PASS")

@@ -1,5 +1,6 @@
 """Offline checks for evaluation sample and refusal audit binding."""
 import contextlib
+import io
 import os
 from unittest import mock
 
@@ -152,7 +153,7 @@ def verify_eval_bound_violation_audit():
             return {"settled": 2, "outstanding": 0, "admitted": 1, "refused": 0,
                     "bound_violation_count": 1, "bound_violations": [record]}
     @contextlib.contextmanager
-    def scope_stub(approved):
+    def scope_stub(approved, *, label):
         yield Scope()
     def judge(*args, **kwargs):
         args[-3](sig, BAR, False, method="whole", calls=1)
@@ -174,6 +175,64 @@ def verify_eval_bound_violation_audit():
 
 
 verify_eval_bound_violation_audit()
+
+
+def verify_late_eval_violation_audit():
+    from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
+    from spendguard.config import record_billed_scope_violation
+    sig = "late-eval-bound-violation-audit"
+    record = {"outcome": "usage_exceeded_reservation"}
+    class Scope:
+        def billed_ceiling_snapshot(self):
+            return {"settled": 0, "outstanding": 0, "admitted": 0, "refused": 0}
+    @contextlib.contextmanager
+    def scope_stub(approved, *, label):
+        yield Scope()
+    def judge(*args, **kwargs):
+        args[-3](sig, BAR, True, method="whole", calls=1)
+        return {"pass": True}
+    with mock.patch.object(billed_ceiling_door, "plan_actual_eval_billed", return_value={"strict": 0, "reason": None}), \
+         mock.patch.object(billed_ceiling_scope, "billed_request_ceiling", side_effect=scope_stub), \
+         mock.patch.object(sample_judging, "_run_whole_sample_eval", side_effect=judge), \
+         mock.patch.object(bulkgate._execution_accessors, "resolve_output_budget", return_value=1):
+        result = bulkgate.eval_job(sig, BAR, SAMPLE, model=MODEL, approved_eval_billed_usd=0)
+    assert bulkgate.gate_status(sig)["eval_scope_late_bound_violation_count"] == 0
+    warning = io.StringIO()
+    with contextlib.redirect_stderr(warning):
+        record_billed_scope_violation(result["eval_scope_label"], record, late=True)
+    assert result["eval_scope_label"] in warning.getvalue()
+    status = bulkgate.gate_status(sig)
+    assert status["eval_verdict"] and status["eval_scope_late_bound_violation_count"] == 1
+    assert status["eval_scope_late_bound_violations"] == [{**record, "late": True}]
+
+
+verify_late_eval_violation_audit()
+
+
+def verify_eval_uses_closed_scope_snapshot():
+    from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
+    sig = "eval-close-snapshot"
+    class Scope:
+        _close_snapshot = None
+        def billed_ceiling_snapshot(self):
+            return {"settled": 0, "outstanding": 1, "admitted": 1, "refused": 0}
+    @contextlib.contextmanager
+    def scope_stub(approved, *, label):
+        scope = Scope()
+        yield scope
+        scope._close_snapshot = {"settled": 1, "outstanding": 0, "admitted": 1, "refused": 0}
+    def judge(*args, **kwargs):
+        args[-3](sig, BAR, True, method="whole", calls=1)
+        return {"pass": True}
+    with mock.patch.object(billed_ceiling_door, "plan_actual_eval_billed", return_value={"strict": 0, "reason": None}), \
+         mock.patch.object(billed_ceiling_scope, "billed_request_ceiling", side_effect=scope_stub), \
+         mock.patch.object(sample_judging, "_run_whole_sample_eval", side_effect=judge), \
+         mock.patch.object(bulkgate._execution_accessors, "resolve_output_budget", return_value=1):
+        result = bulkgate.eval_job(sig, BAR, SAMPLE, model=MODEL, approved_eval_billed_usd=0)
+    assert result["eval_scope_settled_usd"] == 1 and result["eval_scope_outstanding_usd"] == 0
+
+
+verify_eval_uses_closed_scope_snapshot()
 
 
 def verify_eval_binding_config_read_failure():

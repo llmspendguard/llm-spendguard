@@ -204,10 +204,26 @@ When you pass `schema=`, each row (and `adapters.call`'s result) carries `parsed
 it did not decode — alongside `text`. Scatter `parsed` to your demux; never re-`json.loads` `text` and reinvent a
 salvage (an un-decoded body reaching a demux scatters nothing and reads as "the model had little to say", not as a
 decode failure). `text` stays for provenance.
-# Process-wide ceiling fallback
+## Billed ceiling governance
 
-While a billed ceiling is open, an unrelated concurrent metered request in the
-same process without a copied scope is conservatively counted against that
-scope. If more than one scope is open, a request with no scope context is
-refused because its owner is ambiguous. A reported charge above its reservation
-is recorded at the actual amount and raises `BilledBoundViolation`.
+Opening, closing, and admission share one registry lock. Every open scope in a
+request's context governs it, from inner to outer. If the context contains no
+open scope, the sole process-wide scope governs; multiple open scopes refuse
+with `ambiguous_active_scopes`, and no open scope leaves it ungoverned. Every
+governing scope must accept the strict bound before any reservation is made.
+
+Admission defines coverage: work admitted before a scope opens is not covered,
+while work admitted while open remains covered after close. Open the scope
+before starting the work it must cover. Closed snapshots retain outstanding
+reservations and receive late settlement. Scope managers are single-use:
+re-entry raises `billed_scope_already_entered` and repeated close raises
+`billed_scope_not_open`.
+
+An actual charge above its bound is accounted normally and marks every
+reserving scope violated; further admissions are refused. Each violation is
+announced and durably recorded with its scope label. An open scope raises
+`BilledBoundViolation` at exit, or attaches it to a propagating exception.
+An in-scope violation fails an eval. A late violation cannot retroactively change
+an already returned verdict, but appears in the closed snapshot and gate status.
+The lock order is registry, per-scope, then ledger; scope state currently uses
+the registry lock without a separate per-scope lock.

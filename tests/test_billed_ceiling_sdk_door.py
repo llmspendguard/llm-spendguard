@@ -162,7 +162,7 @@ def sdk_door_unknown_charge_test():
                 raise AssertionError("transport timeout must propagate")
             state = scope.billed_ceiling_snapshot()
             assert len(hits) == 1
-            assert state["settled"] == bound
+            assert state["settled"] == 0 and state["outstanding"] == bound
             assert state["requests"][0]["outcome"] == "unknown_charge"
             try:
                 client.chat.completions.create(**_REQUEST)
@@ -241,7 +241,7 @@ def sdk_door_status_settlement_test():
                     raise AssertionError("provider status must propagate")
                 state = scope.billed_ceiling_snapshot()
                 assert state["requests"][0]["outcome"] == expected, (status, state)
-                assert state["settled"] == bound
+                assert state["settled"] == 0 and state["outstanding"] == bound
         client.close()
 
 
@@ -295,7 +295,7 @@ def anthropic_status_and_timeout_settlement_test():
                     else:
                         raise AssertionError("provider failure must propagate")
                     state = scope.billed_ceiling_snapshot()
-                    assert state["settled"] == (bound if timeout else 0), state
+                    assert state["settled"] == 0 and state["outstanding"] == (bound if timeout else 0), state
                     assert state["requests"][0]["outcome"] == (
                         "unknown_charge" if timeout else "unbilled_provider_error"), state
         finally:

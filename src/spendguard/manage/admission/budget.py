@@ -1010,7 +1010,7 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                           "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
                           "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
                           "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
-                          "eval_scope_bound_violation_count,eval_scope_bound_violations "
+                          "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
@@ -1022,8 +1022,14 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                 "test_sample_hash": None, "eval_sample_hash": None, "eval_shared_context_hash": None,
                 "eval_binding": None, "eval_sample_verification": "recorded", "eval_exempt_count": None,
                 "eval_scope_bound_violation_count": None, "eval_scope_bound_violations": None,
+                "eval_scope_late_bound_violation_count": None, "eval_scope_late_bound_violations": None,
                 "reason": "never estimated or tested"}
-    return _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
+    from spendguard.config import read_billed_scope_violations
+    status = _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
+    late = [event for event in read_billed_scope_violations(r[38]) if event["late"]]
+    status["eval_scope_late_bound_violation_count"] = len(late)
+    status["eval_scope_late_bound_violations"] = late
+    return status
 
 
 def _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash):
@@ -1112,6 +1118,7 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
                                        verdict_from_result, parse_object, call):
     from decimal import Decimal
     import json
+    import uuid
     from .spend_refusal_error import SpendGateRefused
     from .billed_ceiling_door import plan_actual_eval_billed
     from .billed_ceiling_scope import (BilledBoundViolation, BilledCeilingRefused, BilledCeilingState, UnboundedBilledRequestRefused,
@@ -1129,17 +1136,16 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
     snapshot = {"settled": 0.0, "outstanding": 0.0, "admitted": 0, "refused": 0}
     verdict = None
     violation = None
+    scope_label = uuid.uuid4().hex
     if not failure:
+        scope = None
         try:
-            with billed_request_ceiling(approved) as scope:
-                try:
-                    verdict = _run_whole_sample_eval(
-                        sig, bar, sample, judge, no_metered_fallback, meta, prompt_fits,
-                        _EVAL_SCHEMA, _EVAL_SYS, verdict_from_result, parse_object, call, calls_context,
-                        lambda *args, **kwargs: captured.append((args, kwargs)), SpendGateRefused, output_cap,
-                        approved_ceiling_mode=True, **context_options)
-                finally:
-                    snapshot = scope.billed_ceiling_snapshot()
+            with billed_request_ceiling(approved, label=scope_label) as scope:
+                verdict = _run_whole_sample_eval(
+                    sig, bar, sample, judge, no_metered_fallback, meta, prompt_fits,
+                    _EVAL_SCHEMA, _EVAL_SYS, verdict_from_result, parse_object, call, calls_context,
+                    lambda *args, **kwargs: captured.append((args, kwargs)), SpendGateRefused, output_cap,
+                    approved_ceiling_mode=True, **context_options)
         except BilledBoundViolation as exc:
             violation = exc
             failure = "billed_bound_violation"
@@ -1147,6 +1153,9 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
             failure = "billed_ceiling_refused"
         except UnboundedBilledRequestRefused as exc:
             failure = exc.reason
+        finally:
+            if scope is not None:
+                snapshot = getattr(scope, "_close_snapshot", None) or scope.billed_ceiling_snapshot()
     if failure:
         calls = captured[-1][1].get("calls", 0) if captured else 0
         method = captured[-1][1].get("method", "failed") if captured else "failed"
@@ -1156,11 +1165,11 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
                                         "method": method, "calls": calls, "failure": failure})]
     metadata = (approved, strict, snapshot["settled"], snapshot["outstanding"],
                 snapshot["admitted"], snapshot["refused"], snapshot.get("bound_violation_count", 0),
-                json.dumps(snapshot.get("bound_violations", [])))
+                json.dumps(snapshot.get("bound_violations", [])), scope_label)
     record(*captured[-1][0], **captured[-1][1], ceiling_metadata=metadata)
     verdict.update(dict(zip(("eval_approved_billed_usd", "eval_planned_strict_usd", "eval_scope_settled_usd",
                              "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused",
-                             "eval_scope_bound_violation_count", "eval_scope_bound_violations"), metadata)))
+                             "eval_scope_bound_violation_count", "eval_scope_bound_violations", "eval_scope_label"), metadata)))
     verdict["eval_scope_bound_violations"] = json.loads(verdict["eval_scope_bound_violations"])
     if violation is not None:
         raise violation

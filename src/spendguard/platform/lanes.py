@@ -35,6 +35,10 @@ _QUOTA_WARN_PCT = 25          # DISPLAY-ONLY: the headroom bar flags yellow belo
 _PARTIAL_RESULTS_SUFFIX = ".partial-results"
 
 
+def _lane_fan_row_completed(result):
+    return bool(result.get('text') and not (result.get('fan_refused') or result.get('refusal_class') or result.get('error')))
+
+
 def _write_lane_fan_results_atomically(out_path, tasks, results, *, completed_only=False):
     import json
     target = Path(out_path)
@@ -44,7 +48,7 @@ def _write_lane_fan_results_atomically(out_path, tasks, results, *, completed_on
                                          prefix=target.name + _PARTIAL_RESULTS_SUFFIX + "." if completed_only else None) as output:
             temporary_path = output.name
             for index, result in enumerate(results):
-                if completed_only and (not result.get('text') or result.get('fan_refused') or result.get('refusal_class') or result.get('error')):
+                if completed_only and not _lane_fan_row_completed(result):
                     continue
                 output.write(json.dumps({"i": index, "task": tasks[index], **result}) + "\n")
         if completed_only:
@@ -678,7 +682,9 @@ def _run_lane_bulk_cli_inner(argv):
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
                                                         threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
-                if out_p:
+                record['completed_rows'] = sum(_lane_fan_row_completed(row) for row in res)
+                record['partial_results_path'] = None
+                if out_p and record['completed_rows']:
                     try:
                         partial_path = _write_lane_fan_results_atomically(out_p, tasks, res, completed_only=True)
                     except Exception as error:

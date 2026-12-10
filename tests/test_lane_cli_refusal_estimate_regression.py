@@ -42,6 +42,7 @@ def check_cli_refusal_rows():
                 code, output, errors = invoke_refusal_estimate_cli(args)
             assert code == LANE_REFUSAL_EXIT_CODES[reason], (reason, code, output, errors)
             assert json.loads(output)["reason_class"] == reason
+            assert json.loads(output)["completed_rows"] == 1
             partial = Path(json.loads(output)["partial_results_path"])
             assert [json.loads(line)["text"] for line in partial.read_text().splitlines()] == ["completed"]
             assert not out_path.exists()
@@ -80,9 +81,13 @@ def check_refused_fan_preserves_existing_output():
         sibling.write_bytes(original)
         args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
         refused = {"text": None, "fan_refused": True, "refusal_class": LANE_UNAVAILABLE}
+        before = set(out_path.parent.iterdir())
         with patch.object(lane_balance, "bulk_delegate", return_value=[refused, refused]):
-            code, _, _ = invoke_refusal_estimate_cli(args)
+            code, output, _ = invoke_refusal_estimate_cli(args)
         assert code == LANE_REFUSAL_EXIT_CODES[LANE_UNAVAILABLE]
+        assert json.loads(output)["completed_rows"] == 0
+        assert json.loads(output)["partial_results_path"] is None
+        assert set(out_path.parent.iterdir()) == before
         assert out_path.read_bytes() == original and sibling.read_bytes() == original
 
         completed = {"text": "completed", "lane": "lane", "error": None}
@@ -136,9 +141,10 @@ def check_fan_partial_write_failure_preserves_refusal():
         assert code == LANE_REFUSAL_EXIT_CODES[LANE_UNAVAILABLE], (code, record, errors)
         assert record["reason_class"] == LANE_UNAVAILABLE
         assert baseline_code == code
+        assert record["completed_rows"] == 1
         assert {key: value for key, value in record.items() if key != "partial_results_write_error"} == json.loads(baseline_output)
         assert record["partial_results_write_error"] and record["partial_results_write_error"] in errors
-        assert "partial_results_path" not in record
+        assert record["partial_results_path"] is None
 
 
 def check_cli_gate_estimate_no_calls():
