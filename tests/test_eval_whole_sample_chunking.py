@@ -37,7 +37,7 @@ def run_whole_judging_regression(case):
             result = {"items": rows}
         elif "decidable" in properties:
             result = {"decidable": case != "cross-item", "criterion": "each item", "aggregation": "all",
-                      "minimum_fraction": None}
+                      "minimum_fraction": None, "allows_exemptions": False}
         else:
             passed = bad not in prompt
             result = {"pass": passed, "score": int(passed), "rationale": "checked sample"}
@@ -119,8 +119,8 @@ def fake_whole_sample_judge(model, prompt, **kwargs):
         return {"text": "invalid"}
     if "decidable" in kwargs["schema"].get("properties", {}):
         reply = {"decidable": reply_mode[0] != "undecidable", "criterion": "all pass",
-                 "aggregation": "all", "minimum_fraction": None}
-    elif kwargs["schema"] == bulkgate._EVAL_CHUNK_SCHEMA:
+                 "aggregation": "all", "minimum_fraction": None, "allows_exemptions": False}
+    elif "items" in kwargs["schema"].get("properties", {}):
         if reply_mode[0] == "unparseable":
             return {"text": "invalid"}
         items = json.loads(prompt.split("\nITEMS:\n", 1)[1])

@@ -6,8 +6,11 @@ _EVAL_DECIDABLE_SCHEMA = {"type": "object", "additionalProperties": False,
                           "properties": {"decidable": {"type": "boolean"},
                                          "criterion": {"type": "string"},
                                          "aggregation": {"type": "string", "enum": ["all", "fraction", "none"]},
-                                         "minimum_fraction": {"type": ["number", "null"]}},
-                          "required": ["decidable", "criterion", "aggregation", "minimum_fraction"]}
+                                         "minimum_fraction": {"type": ["number", "null"]},
+                                         "allows_exemptions": {"type": "boolean"}},
+                          "required": ["decidable", "criterion", "aggregation", "minimum_fraction", "allows_exemptions"]}
+_EVAL_EXEMPTION_RESULTS = {False: ["pass", "fail"], True: ["pass", "fail", "not applicable per item"]}
+_EVAL_EXEMPTION_PROMPT = {False: "", True: "or not applicable per item, "}
 _EVAL_CHUNK_SCHEMA = {"type": "object", "additionalProperties": False,
                       "properties": {"items": {"type": "array", "items": {
                           "type": "object", "additionalProperties": False,
@@ -28,9 +31,10 @@ def _eval_sample_prompt(bar, body, shared_context=""):
             "Does the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
 
 
-def _eval_chunk_prompt(criterion, items, shared_context=""):
+def _eval_chunk_prompt(criterion, items, shared_context="", allows_exemptions=True):
     return ("PER-ITEM CRITERION:\n" + json.dumps(criterion, ensure_ascii=False) + _eval_shared_prompt(shared_context) +
-            "\nJudge every item whole. Return its key, pass, fail, or not applicable per item, and a finding. "
+            "\nJudge every item whole. Return its key, pass, fail, " +
+            _EVAL_EXEMPTION_PROMPT[allows_exemptions] + "and a finding. "
             "When an item carries an input and an output, judge the output against that input.\nITEMS:\n" +
             json.dumps(items, ensure_ascii=False))
 
@@ -55,33 +59,28 @@ def _eval_chunk_plan(judge, criterion, sample, prompt_fits, shared_context=""):
     for key, item in enumerate(sample):
         entry = {"key": key, "item": _eval_render_item(item)}
         candidate = current + [entry]
-        if not prompt_fits(judge, _eval_chunk_prompt(criterion, candidate, shared_context), _EVAL_CHUNK_SCHEMA):
-            if not current:
-                return None
-            chunks.append(current)
-            current = [entry]
-            if not prompt_fits(judge, _eval_chunk_prompt(criterion, current, shared_context), _EVAL_CHUNK_SCHEMA):
-                return None
-        else:
+        if prompt_fits(judge, _eval_chunk_prompt(criterion, candidate, shared_context), _EVAL_CHUNK_SCHEMA):
             current = candidate
+            continue
+        if not current or not prompt_fits(judge, _eval_chunk_prompt(criterion, [entry], shared_context), _EVAL_CHUNK_SCHEMA):
+            return None
+        chunks.append(current)
+        current = [entry]
     if current:
         chunks.append(current)
     return chunks
 
 
-def _eval_chunk_row_valid(row):
+def _eval_chunk_row_valid(row, allows_exemptions):
     return (isinstance(row, dict) and set(row) == {"key", "result", "finding"}
-            and type(row["key"]) is int and row["result"] in ("pass", "fail", "not applicable per item")
+            and type(row["key"]) is int and row["result"] in _EVAL_EXEMPTION_RESULTS[allows_exemptions]
             and isinstance(row["finding"], str))
 
 
-def _eval_chunk_rows(obj, chunk):
-    if not isinstance(obj, dict):
-        return None
-    rows = obj.get("items")
-    if not isinstance(rows, list) or not all(_eval_chunk_row_valid(row) for row in rows):
-        return None
-    if sorted(row["key"] for row in rows) != [entry["key"] for entry in chunk]:
+def _eval_chunk_rows(obj, chunk, allows_exemptions):
+    rows = obj.get("items") if isinstance(obj, dict) else None
+    if (not isinstance(rows, list) or not all(_eval_chunk_row_valid(row, allows_exemptions) for row in rows)
+            or sorted(row["key"] for row in rows) != [entry["key"] for entry in chunk]):
         return None
     return rows
 
@@ -93,6 +92,7 @@ def _eval_decidability_prompt(bar, shared_context=""):
             "or the sample as a whole are not decidable. Return decidable, the per-item criterion, and the "
             "aggregation rule stated by the bar: all applicable items pass, a stated minimum passing fraction, "
             "or none if no rule is derivable. Return minimum_fraction only for fraction. "
+            "Set allows_exemptions true only if the bar itself explicitly permits exempt or not applicable items. "
             "The criterion must be no longer than the bar.")
 
 
@@ -150,10 +150,11 @@ def _eval_valid_passing_fraction(fraction):
 def _eval_aggregate_chunk_rows(results, minimum):
     applicable = [row for row in results if row["result"] != "not applicable per item"]
     if not applicable:
-        return None, "no applicable items"
+        return {"exempt_count": len(results)}, "no applicable items"
     score = sum(row["result"] == "pass" for row in applicable) / len(applicable)
     rationale = "\n".join(f"Item {row['key']}: {row['finding']}" for row in applicable if row["result"] == "fail")
-    return {"pass": score >= minimum, "score": score, "rationale": rationale}, None
+    return {"pass": score >= minimum, "score": score, "rationale": rationale,
+            "exempt_count": len(results) - len(applicable)}, None
 
 
 def _judge_eval_chunks(judge, bar, plan, prompt_fits, judge_eval_part, parse_eval_object, shared_context=""):
@@ -162,12 +163,18 @@ def _judge_eval_chunks(judge, bar, plan, prompt_fits, judge_eval_part, parse_eva
     criterion, minimum, failure = _eval_chunk_criterion(eligibility, bar)
     if failure:
         return None, failure
+    allows_exemptions = eligibility.get("allows_exemptions")
+    if type(allows_exemptions) is not bool:
+        return None, "invalid exemption rule"
     results = []
     for request in plan["requests"][1:]:
-        prompt = _eval_chunk_prompt(criterion, request["chunk"], shared_context)
-        if not prompt_fits(judge, prompt, request["schema"]):
+        import copy
+        schema = copy.deepcopy(request["schema"])
+        schema["properties"]["items"]["items"]["properties"]["result"]["enum"] = _EVAL_EXEMPTION_RESULTS[allows_exemptions]
+        prompt = _eval_chunk_prompt(criterion, request["chunk"], shared_context, allows_exemptions)
+        if not prompt_fits(judge, prompt, schema):
             return None, "per-item criterion exceeds planned judge input"
-        rows = _eval_chunk_rows(parse_eval_object(judge_eval_part(prompt, request["schema"])), request["chunk"])
+        rows = _eval_chunk_rows(parse_eval_object(judge_eval_part(prompt, schema)), request["chunk"], allows_exemptions)
         if rows is None:
             return None, "unparseable chunk reply"
         results.extend(rows)
@@ -231,19 +238,10 @@ def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, p
         if isinstance(exc, refusal_type):
             refusal = exc
     if failure:
-        v = {"pass": False, "score": 0.0, "rationale": failure}
+        v = {**(v or {}), "pass": False, "score": 0.0, "rationale": failure}
     record(sig, bar, v["pass"], score=v.get("score"), note=v.get("rationale"), model=judge,
-                method=method, calls=calls, failure=failure)
+                method=method, calls=calls, failure=failure, exempt_count=v.get("exempt_count"))
     v.update({"method": method, "calls": calls, "model": judge, "failure": failure})
     if refusal is not None:
         raise refusal
     return v
-
-
-def assign_legacy_gate_test_identities(connection):
-    """Identify existing tests without retroactively binding their older eval verdicts."""
-    import uuid
-    rows = connection.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL")
-    for (signature,) in rows.fetchall():
-        connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
-                           (uuid.uuid4().hex, signature))

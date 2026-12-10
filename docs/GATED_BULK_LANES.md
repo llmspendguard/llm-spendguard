@@ -35,7 +35,8 @@ with bulkgate.gated_batch(sig, "lane-fan") as job:
     # TEST runs a SMALL REAL fan on the SAME lanes+schema path, so the shape is proven where it will actually run.
     # force=True skips bulk_delegate's OWN bulk gate on the sample itself (the sample IS the test).
     job.test(n=8,
-             run_fn=lambda: lane_balance.bulk_delegate(tasks[:8], intent, schema=SCHEMA, tier="cheap", force=True),
+             run_fn=lambda n: [row["parsed"] for row in lane_balance.bulk_delegate(
+                 tasks[:n], intent, schema=SCHEMA, tier="cheap", force=True)],
              contract=SCHEMA, items=tasks[:8])
     job.eval(bar="a valid {results:[{id,label}]} envelope, one object per card id")
 
@@ -53,6 +54,16 @@ Answers to the four seam questions:
   lambda: bulk_delegate(..., force=True))` also works, but then `bulk_delegate` must `force=True` or it double-gates.
 - **`job.test` run_fn — a fan or a single call?** A SMALL REAL FAN (`bulk_delegate(tasks[:n], …, force=True)`), so the
   test exercises the lanes+schema path the real run will take.
+
+`gate_status` reports `eval_binding` as `explicit_identity` or `implicit_current_test` and
+`eval_sample_verification` as `verified` or `recorded`. A `record_eval` call without an identity binds the current
+test implicitly; a test recorded without a sample hash cannot verify the judged sample. Set
+`gate.require_verified_eval_binding` (or `SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING=1`) to require explicit identity
+and a verified sample hash before the gate passes. The setting defaults off.
+
+For `spendguard lanes --bulk --out PATH`, a fully successful fan atomically replaces `PATH`. If any row fails or is
+refused, the existing output is left untouched and completed rows are written atomically to the sibling
+`PATH.partial-results`; the refusal JSON and stderr identify that file. A checkpoint retains completed work for resume.
 
 ## 2. Degrade a lane miss to BATCH, not per-task realtime
 
@@ -189,3 +200,10 @@ When you pass `schema=`, each row (and `adapters.call`'s result) carries `parsed
 it did not decode — alongside `text`. Scatter `parsed` to your demux; never re-`json.loads` `text` and reinvent a
 salvage (an un-decoded body reaching a demux scatters nothing and reads as "the model had little to say", not as a
 decode failure). `text` stays for provenance.
+# Process-wide ceiling fallback
+
+While a billed ceiling is open, an unrelated concurrent metered request in the
+same process without a copied scope is conservatively counted against that
+scope. If more than one scope is open, a request with no scope context is
+refused because its owner is ambiguous. A reported charge above its reservation
+is recorded at the actual amount and raises `BilledBoundViolation`.

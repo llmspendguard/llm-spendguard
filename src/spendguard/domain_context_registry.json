@@ -494,6 +494,7 @@
       ],
       "published_names": [
         "LaneUnavailableRefusal",
+        "SpendGateRefused",
         "estimate_eval_billed_cost",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",

@@ -1009,7 +1009,8 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                           "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
                           "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
                           "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
-                          "test_sample_hash,eval_sample_hash,eval_shared_context_hash "
+                          "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
+                          "eval_scope_bound_violation_count,eval_scope_bound_violations "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
@@ -1019,6 +1020,8 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                 "eval_scope_settled_usd": None, "eval_scope_outstanding_usd": None,
                 "eval_scope_admitted": None, "eval_scope_refused": None, "test_identity": None,
                 "test_sample_hash": None, "eval_sample_hash": None, "eval_shared_context_hash": None,
+                "eval_binding": None, "eval_sample_verification": "recorded", "eval_exempt_count": None,
+                "eval_scope_bound_violation_count": None, "eval_scope_bound_violations": None,
                 "reason": "never estimated or tested"}
     return _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
 
@@ -1036,6 +1039,7 @@ def _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, requ
 
 def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match, eval_ok, need_eval,
                                eval_bar, eval_verdict, eval_fresh, reason):
+    import json
     return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
             "tested": test_ok, "test_n": r[5], "verified": bool(r[6]), "fresh": fresh,
             "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
@@ -1046,7 +1050,10 @@ def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match,
             "eval_approved_billed_usd": r[25], "eval_planned_strict_usd": r[26],
             "eval_scope_settled_usd": r[27], "eval_scope_outstanding_usd": r[28],
             "eval_scope_admitted": r[29], "eval_scope_refused": r[30], "test_identity": r[23],
-            "test_sample_hash": r[31], "eval_sample_hash": r[32], "eval_shared_context_hash": r[33], "reason": reason}
+            "test_sample_hash": r[31], "eval_sample_hash": r[32], "eval_shared_context_hash": r[33],
+            "eval_binding": r[34], "eval_sample_verification": _gate_eval_sample_verification(r),
+            "eval_exempt_count": r[35], "eval_scope_bound_violation_count": r[36],
+            "eval_scope_bound_violations": json.loads(r[37]) if r[37] is not None else None, "reason": reason}
 
 
 def _match_gate_test_contract(r, contract, data_sig, contract_hash):
@@ -1058,11 +1065,24 @@ def _match_gate_test_contract(r, contract, data_sig, contract_hash):
 
 def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval):
     eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok = _gate_eval_record_validity(r, fresh_timestamp)
-    need_eval = require_eval()
+    from .billed_ceiling_scope import _gate_setting
+    strict_binding = _gate_setting("require_verified_eval_binding", False,
+                                   lambda value: str(value).lower() not in ("0", "false", "off", "no"))
+    need_eval = require_eval() or strict_binding
+    binding_reason = ("eval_binding_not_explicit" if r[34] != "explicit_identity" else
+                      "eval_sample_not_verified" if _gate_eval_sample_verification(r) != "verified" else "")
+    if strict_binding and binding_reason:
+        eval_ok = False
     fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
     reason = _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
                                        eval_fresh, eval_verdict, eval_bar, eval_bound)
+    if strict_binding and binding_reason and eval_fresh and eval_verdict and eval_bound:
+        reason = binding_reason
     return eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval
+
+
+def _gate_eval_sample_verification(r):
+    return "verified" if r[31] and r[31] == r[32] and r[23] and r[23] == r[24] else "recorded"
 
 
 def _gate_eval_record_validity(r, fresh_timestamp):
@@ -1084,9 +1104,10 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
                                        calls_context, record, output_cap, shared_context, prompt_fits,
                                        verdict_from_result, parse_object, call):
     from decimal import Decimal
+    import json
     from .spend_refusal_error import SpendGateRefused
     from .billed_ceiling_door import plan_actual_eval_billed
-    from .billed_ceiling_scope import (BilledCeilingRefused, BilledCeilingState, UnboundedBilledRequestRefused,
+    from .billed_ceiling_scope import (BilledBoundViolation, BilledCeilingRefused, BilledCeilingState, UnboundedBilledRequestRefused,
                                        billed_request_ceiling, _EVAL_SCHEMA, _EVAL_SYS)
     from .sample_judging import _prepare_eval_sample, _run_whole_sample_eval
 
@@ -1100,6 +1121,7 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
     captured = []
     snapshot = {"settled": 0.0, "outstanding": 0.0, "admitted": 0, "refused": 0}
     verdict = None
+    violation = None
     if not failure:
         try:
             with billed_request_ceiling(approved) as scope:
@@ -1111,6 +1133,9 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
                         approved_ceiling_mode=True, **context_options)
                 finally:
                     snapshot = scope.billed_ceiling_snapshot()
+        except BilledBoundViolation as exc:
+            violation = exc
+            failure = "billed_bound_violation"
         except BilledCeilingRefused:
             failure = "billed_ceiling_refused"
         except UnboundedBilledRequestRefused as exc:
@@ -1123,8 +1148,21 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
         captured = [((sig, bar, False), {"score": 0.0, "note": failure, "model": judge,
                                         "method": method, "calls": calls, "failure": failure})]
     metadata = (approved, strict, snapshot["settled"], snapshot["outstanding"],
-                snapshot["admitted"], snapshot["refused"])
+                snapshot["admitted"], snapshot["refused"], snapshot.get("bound_violation_count", 0),
+                json.dumps(snapshot.get("bound_violations", [])))
     record(*captured[-1][0], **captured[-1][1], ceiling_metadata=metadata)
     verdict.update(dict(zip(("eval_approved_billed_usd", "eval_planned_strict_usd", "eval_scope_settled_usd",
-                             "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused"), metadata)))
+                             "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused",
+                             "eval_scope_bound_violation_count", "eval_scope_bound_violations"), metadata)))
+    verdict["eval_scope_bound_violations"] = json.loads(verdict["eval_scope_bound_violations"])
+    if violation is not None:
+        raise violation
     return verdict
+
+def assign_legacy_gate_test_identities(connection):
+    """Identify existing tests without retroactively binding their older eval verdicts."""
+    import uuid
+    rows = connection.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL")
+    for (signature,) in rows.fetchall():
+        connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
+                           (uuid.uuid4().hex, signature))

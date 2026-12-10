@@ -1697,7 +1697,7 @@ Takes no parameters.
 
 ### C216: Execute generic resilient concurrent task fan
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature. Automatic lane gate signatures bind intent, shared system instruction, lane/model pool, routing settings, schema, reasoning, image/model settings, and declared template identity/version. They do not bind individual task contents: task files of the same work class share a signature within gate.freshness_hours. Gated image fans fail with image_fan_text_judge_unsupported because the text judge cannot inspect images.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature. Automatic lane gate signatures bind intent, shared system instruction, lane/model pool, routing settings, schema, reasoning, image/model settings, and declared template identity/version. They do not bind individual task contents: task files of the same work class share a signature within gate.freshness_hours. Gated image fans fail with image_fan_text_judge_unsupported because the text judge cannot inspect images. With --out, fully successful fans replace the destination atomically; a failure preserves it and writes completed rows to a sibling .partial-results file, named in the refusal record and stderr.
 
 Takes no parameters.
 
@@ -2174,7 +2174,7 @@ Takes no parameters.
 
 ### C289: Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths.
 
-The yielded state exposes containment and billed_ceiling_snapshot().
+The yielded state exposes containment and billed_ceiling_snapshot(). Unscoped metered requests are charged to the sole active process scope, or refused with ambiguous_active_scopes when multiple scopes are active. Snapshots expose bound_violation_count and bound_violations; exceeding a reservation settles actual billed cost and raises BilledBoundViolation. Gate evaluation status exposes eval_binding, eval_sample_verification, eval_exempt_count and bound violation evidence. gate.require_verified_eval_binding (SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING) requires explicit binding and sample verification when enabled.
 
 Takes no parameters.
 

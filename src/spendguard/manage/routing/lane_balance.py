@@ -860,17 +860,48 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
 
     import hashlib as _hl
 
+    _MAX_IMAGE_BYTES = 32 * 1024 * 1024
+
+    def _image_too_big(imgs):
+        for im in imgs:
+            try:
+                sz = len(im) if (isinstance(im, str) and im.startswith("data:")) else _os.path.getsize(im)
+            except Exception as e:
+                return ("image_unreadable", f"image unreadable ({type(e).__name__}: {str(e)[:50]})")
+            if sz > _MAX_IMAGE_BYTES:
+                return ("image_too_big", f"image {sz // 1024}KB exceeds {_MAX_IMAGE_BYTES // 1024}KB cap — downscale first")
+        return None
+
+    _checkpoint_images = {}
+    _checkpoint_image_failures = {}
+
     # The gate and checkpoint share the complete work-class identity. Old checkpoint keys miss safely.
     _checkpoint_work = lane_bulk_work_signature(
         intent, system, lanes, tier, refuse_billed, schema, reasoning, metered_only,
         images_for is not None, template_id, template_version, vision_model, pinned_model, _signed_arms) if checkpoint else None
 
-    def _content_key(task):
+    def _content_key(index, task):
         per_task_model = model_for(task) if callable(model_for) else None
-        identity = _json.dumps([_checkpoint_work, task, per_task_model], sort_keys=True, default=str)
+        image_identity = None
+        if checkpoint and images_for is not None:
+            import uuid
+            try:
+                images = list(images_for(task) if callable(images_for) else (images_for or []))
+                image_failure = _image_too_big(images)
+                if image_failure:
+                    _checkpoint_image_failures[index] = image_failure
+                    raise ValueError(image_failure[1])
+                loaded = [_execution_accessors.resolve__load_image(image) for image in images]
+                _checkpoint_images[index] = loaded
+                image_identity = [_hl.sha256(image["data_uri"].encode("utf-8")).hexdigest() for image in loaded]
+            except Exception as exc:
+                _checkpoint_image_failures.setdefault(index, ("image_unreadable", f"image read failed: {exc}"))
+                # A failed image read must never resume a prior success.
+                image_identity = uuid.uuid4().hex
+        identity = _json.dumps([_checkpoint_work, task, per_task_model, image_identity], sort_keys=True, default=str)
         return _hl.sha256(identity.encode("utf-8", "replace")).hexdigest()[:24]
 
-    _keys = [_content_key(t) for t in tasks]
+    _keys = [_content_key(i, t) for i, t in enumerate(tasks)]
     results = [None] * len(tasks)
     if checkpoint and _os.path.exists(checkpoint):   # RESUME by CONTENT KEY (never by position)
         done, _stale = {}, 0
@@ -947,22 +978,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     # nor pile onto a saturated fan — worst case one free lane miss.
     _hedge_ms = int(hedge_ms if hedge_ms is not None else dispatch._limit("lane_hedge_ms", 0))
 
-    _MAX_IMAGE_BYTES = 32 * 1024 * 1024               # bound raw image bytes so a giant file is a LOUD row, not an OOM
     import spendguard.manage.admission.admission_accessors as _gate
     _STOP_TYPES = tuple(_gate.resolve_deliberate_stop_types())  # includes DispatchTimeout — fail CLOSED (no degrading fallback)
-
-    def _image_too_big(imgs):
-        # size BEFORE load: a data: URL by its string length, a path by its file size. Returns (reason_code, message)
-        # so callers branch on the CODE (structured), not free-form text — an image that would OOM fails loud and
-        # re-runnable instead. None when every image is within cap.
-        for im in imgs:
-            try:
-                sz = len(im) if (isinstance(im, str) and im.startswith("data:")) else _os.path.getsize(im)
-            except Exception as e:
-                return ("image_unreadable", f"image unreadable ({type(e).__name__}: {str(e)[:50]})")
-            if sz > _MAX_IMAGE_BYTES:
-                return ("image_too_big", f"image {sz // 1024}KB exceeds {_MAX_IMAGE_BYTES // 1024}KB cap — downscale first")
-        return None
 
     def _run_task_on_api(i, task):
         # The GOVERNED PINNED-MODEL runner — one core for a TEXT pinned-vendor matrix AND a VISION task. It rides the
@@ -983,11 +1000,16 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if not _vm:
             return i, {**_b, "reason": "no_model", "outcome": _vc.PREFLIGHT_UNMET,
                        "error": "model_for returned no model for this task"}
-        _imgs = list(images_for(task) if callable(images_for) else (images_for or []))
+        if i in _checkpoint_image_failures:
+            reason, error = _checkpoint_image_failures[i]
+            return i, {**_b, "reason": reason, "outcome": _vc.PREFLIGHT_UNMET, "error": error}
+        _imgs = _checkpoint_images.get(i)
+        if _imgs is None:
+            _imgs = list(images_for(task) if callable(images_for) else (images_for or []))
         if _vision and not _imgs:                        # a VISION task genuinely needs an image; a TEXT pinned task does not
             return i, {**_b, "reason": "no_image", "outcome": _vc.PREFLIGHT_UNMET,
                        "error": "images_for returned empty — a vision task needs an image"}
-        if _imgs:
+        if _imgs and i not in _checkpoint_images:
             _big = _image_too_big(_imgs)
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
@@ -1203,6 +1225,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         return i, _arity_checked(row, task, expect_ids)
 
     def _hedged_attempt(i, task, lane, use_name):
+        import contextvars
         # TAIL-HEDGING (opt-in via _hedge_ms): run the PRIMARY; if it hasn't returned a SERVED row within _hedge_ms,
         # fire a DUPLICATE on the most-free OTHER lane and take whichever yields text FIRST. Kills the per-CALL tail
         # (one stalled request stretching the whole batch wall) that dynamic dispatch alone can't — dispatch balances
@@ -1229,7 +1252,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                 (_hedge_coordinator_deadline - _hedge_started_at)}
 
         try:
-            primary = pool.submit(_attempt_on_lane, i, task, lane, use_name, refuse_billed)
+            primary = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, lane, use_name, refuse_billed)
             try:
                 res = primary.result(timeout=_hedge_ms / 1000.0)   # a deliberate stop re-raises here → halts the fan
             except _cf.TimeoutError:
@@ -1253,7 +1276,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     return primary.result(timeout=max(0.0, _hedge_coordinator_deadline - _time.monotonic()))
                 except _cf.TimeoutError:
                     return _hedge_timeout_result()
-            hedge = pool.submit(_attempt_on_lane, i, task, hlane, hname, True)   # hedge is ALWAYS $0 (no_fallback=True)
+            hedge = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, hlane, hname, True)
             pending = {hedge} if res is not None else {primary, hedge}
             fallback = res                                    # a primary miss we already hold; returned iff the hedge misses too
             while pending:
@@ -1310,7 +1333,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
-            _fut_idx = {ex.submit(_run_task_on_lane, i, tasks[i]): i for i in chunk}
+            import contextvars
+            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i]): i for i in chunk}
 
             def _settle_fan_future(fut, future_indices=_fut_idx):
                 nonlocal _spent

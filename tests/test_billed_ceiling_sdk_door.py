@@ -65,6 +65,69 @@ def sdk_door_reservation_test():
     client.close()
 
 
+def sdk_door_uninstrumented_thread_test():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Thread
+
+    hits = []
+    def respond(request):
+        hits.append(request)
+        raise AssertionError("unreserved SDK request reached transport")
+
+    client = openai.OpenAI(api_key=_API_KEY, max_retries=0,
+                           http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    def attempt():
+        try:
+            client.chat.completions.create(**_REQUEST)
+        except BilledCeilingRefused:
+            return True
+        return False
+
+    try:
+        with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=True):
+            with billed_request_ceiling(0) as scope:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    assert pool.submit(attempt).result()
+                results = []
+                thread = Thread(target=lambda: results.append(attempt()))
+                thread.start()
+                thread.join()
+                assert results == [True]
+                assert scope.billed_ceiling_snapshot()["refused"] == 2
+                assert not hits
+    finally:
+        client.close()
+
+
+def sdk_door_reported_usage_bound_violation_test():
+    from spendguard.manage.admission.billed_ceiling_scope import BilledBoundViolation
+
+    def respond(request):
+        return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
+                                        "model": _MODEL, "choices": [],
+                                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+    client = openai.OpenAI(api_key=_API_KEY, max_retries=0,
+                           http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    try:
+        with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=True):
+            bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
+            with patch("spendguard.store.reference_data.realtime_cost", return_value=bound * 2):
+                with billed_request_ceiling(bound) as scope:
+                    try:
+                        client.chat.completions.create(**_REQUEST)
+                    except BilledBoundViolation:
+                        pass
+                    else:
+                        raise AssertionError("underestimated SDK usage was not reported")
+                    state = scope.billed_ceiling_snapshot()
+                    assert state["settled"] == bound * 2 and state["outstanding"] == 0
+                    assert state["bound_violation_count"] == 1
+                    assert state["bound_violations"][0]["settled"] == bound * 2
+    finally:
+        client.close()
+
+
 def sdk_door_unknown_charge_test():
     hits = []
 
@@ -259,6 +322,8 @@ def sdk_raw_response_control_header_test():
 
 if __name__ == "__main__":
     sdk_door_reservation_test()
+    sdk_door_uninstrumented_thread_test()
+    sdk_door_reported_usage_bound_violation_test()
     sdk_door_unknown_charge_test()
     sdk_door_retry_configuration_test()
     sdk_door_unbounded_request_reasons_test()

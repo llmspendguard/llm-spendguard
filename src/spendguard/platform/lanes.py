@@ -32,9 +32,10 @@ _PROBE_PROMPT = "Reply with exactly: OK"
 _PROBE_TIER = lane_registry.probe_tiers()   # {lane: probe tier} — derived from the ONE registry (None = lane default)
 _QUOTA_WARN_PCT = 25          # DISPLAY-ONLY: the headroom bar flags yellow below this. NOT a routing threshold (that is
 #                               config-driven + evidence-based, Phase 2) — this only colours a human-facing gauge.
+_PARTIAL_RESULTS_SUFFIX = ".partial-results"
 
 
-def _write_lane_fan_results_atomically(out_path, tasks, results):
+def _write_lane_fan_results_atomically(out_path, tasks, results, *, completed_only=False):
     import json
     target = Path(out_path)
     temporary_path = None
@@ -42,6 +43,8 @@ def _write_lane_fan_results_atomically(out_path, tasks, results):
         with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as output:
             temporary_path = output.name
             for index, result in enumerate(results):
+                if completed_only and (result.get('fan_refused') or result.get('refusal_class') or result.get('error')):
+                    continue
                 output.write(json.dumps({"i": index, "task": tasks[index], **result}) + "\n")
         os.replace(temporary_path, target)
     finally:
@@ -253,6 +256,7 @@ def _run_lane_probe(ln, mod, timeout_s):
 def probe(timeout_s=None, deadline=None, scheduling=None):
     """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
+    import contextvars
     mods = _lane_mods()
     rows = []
     facts = _lane_probe_scheduling_facts()
@@ -269,7 +273,7 @@ def probe(timeout_s=None, deadline=None, scheduling=None):
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
             else:
                 started = time.monotonic()
-                pending[pool.submit(_scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
+                pending[pool.submit(contextvars.copy_context().run, _scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         done, unfinished = wait(pending, timeout=remaining)
         for future in done:
@@ -666,16 +670,21 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(str(error), file=sys.stderr)
                 return code
-            if out_p and any(not (row.get('fan_refused') or row.get('refusal_class')) for row in res):
-                _write_lane_fan_results_atomically(out_p, tasks, res)
-            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class')), None)
+            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class') or row.get('error')), None)
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
                                                         threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
+                if out_p:
+                    partial_path = str(Path(out_p).with_name(Path(out_p).name + _PARTIAL_RESULTS_SUFFIX))
+                    _write_lane_fan_results_atomically(partial_path, tasks, res, completed_only=True)
+                    record['partial_results_path'] = partial_path
+                    print(f"  partial results → {partial_path}", file=sys.stderr)
                 if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                     print(_json.dumps(record))
                 print(record['message'], file=sys.stderr)
                 return code
+            if out_p:
+                _write_lane_fan_results_atomically(out_p, tasks, res)
             if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                 for i, row in enumerate(res):
                     print(_json.dumps({"type": "task_result", "i": i, **row}))

@@ -41,7 +41,9 @@ def check_cli_refusal_rows():
                 code, output, errors = invoke_refusal_estimate_cli(args)
             assert code == LANE_REFUSAL_EXIT_CODES[reason], (reason, code, output, errors)
             assert json.loads(output)["reason_class"] == reason
-            assert [json.loads(line)["text"] for line in out_path.read_text().splitlines()] == ["completed", None]
+            partial = Path(json.loads(output)["partial_results_path"])
+            assert [json.loads(line)["text"] for line in partial.read_text().splitlines()] == ["completed"]
+            assert not out_path.exists()
 
         checkpoint = Path(directory) / "checkpoint"
         args += ["--refuse-billed", "--checkpoint", str(checkpoint)]
@@ -60,7 +62,7 @@ def check_cli_refusal_rows():
             code, output, errors = invoke_refusal_estimate_cli(args)
             assert code == LANE_REFUSAL_EXIT_CODES[BILLED_CALL_REFUSED], (code, output, errors)
             assert json.loads(output)["reason_class"] == BILLED_CALL_REFUSED
-            assert json.loads(out_path.read_text().splitlines()[0])["text"] == "completed"
+            assert json.loads(Path(json.loads(output)["partial_results_path"]).read_text().splitlines()[0])["text"] == "completed"
             assert any(json.loads(line)["r"].get("text") == "completed" for line in checkpoint.read_text().splitlines())
             calls.clear()
             code, output, errors = invoke_refusal_estimate_cli(args)
@@ -81,6 +83,19 @@ def check_refused_fan_preserves_existing_output():
         assert out_path.read_bytes() == original
 
         completed = {"text": "completed", "lane": "lane", "error": None}
+        with patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]):
+            code, output, errors = invoke_refusal_estimate_cli(args)
+        record = json.loads(output)
+        assert code != 0 and out_path.read_bytes() == original
+        partial = Path(record["partial_results_path"])
+        assert partial.parent == out_path.parent and str(partial) in errors
+        assert [json.loads(line)["text"] for line in partial.read_text().splitlines()] == ["completed"]
+
+        with patch.object(lane_balance, "bulk_delegate", return_value=[completed, {"error": "failed"}]):
+            code, output, _ = invoke_refusal_estimate_cli(args)
+        assert code != 0 and out_path.read_bytes() == original
+        assert json.loads(output)["partial_results_path"] == str(partial)
+
         with (patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]),
               patch.object(lanes.os, "replace", side_effect=OSError("rename failed"))):
             code, _, errors = invoke_refusal_estimate_cli(args)

@@ -1,7 +1,7 @@
 """Exercise atomic billed reservations without reaching a provider."""
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Thread
 
 from spendguard.manage.admission.billed_ceiling_scope import (
     BilledCeilingRefused,
@@ -54,7 +54,48 @@ def verify_billed_scope_worker_race():
         settle_billed_request(next(result for result in results if result is not None), outcome="unknown")
 
 
+def verify_uninstrumented_billed_workers():
+    with billed_request_ceiling(CEILING) as scope:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            token = pool.submit(reserve_billed_request, "pool", "model", CEILING / 2).result()
+        assert token is not None, "unscoped pool bypassed reservation"
+        tokens = []
+        thread = Thread(target=lambda: tokens.append(reserve_billed_request("thread", "model", CEILING / 2)))
+        thread.start()
+        thread.join()
+        assert tokens[0] is not None, "unscoped thread bypassed reservation"
+        assert scope.billed_ceiling_snapshot()["admitted"] == 2
+        settle_billed_request(token, outcome="unknown")
+        settle_billed_request(tokens[0], outcome="unknown")
+
+    with billed_request_ceiling(CEILING), billed_request_ceiling(CEILING):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                pool.submit(reserve_billed_request, "ambiguous", "model", CEILING).result()
+            except Exception as exc:
+                assert getattr(exc, "reason", None) == "ambiguous_active_scopes"
+            else:
+                raise AssertionError("ambiguous unscoped request was admitted")
+
+
+def verify_billed_bound_violation_settlement():
+    with billed_request_ceiling(CEILING) as scope:
+        token = reserve_billed_request("bound", "model", CEILING / 2)
+        try:
+            settle_billed_request(token, CEILING, outcome="reported_usage")
+        except RuntimeError as exc:
+            assert type(exc).__name__ == "BilledBoundViolation"
+        else:
+            raise AssertionError("underestimated bound was not reported")
+        state = scope.billed_ceiling_snapshot()
+        assert state["settled"] == CEILING and state["outstanding"] == 0
+        assert state["bound_violation_count"] == 1
+        assert state["requests"][0]["settled"] == CEILING
+
+
 if __name__ == "__main__":
     verify_billed_scope_state()
     verify_billed_scope_worker_race()
+    verify_uninstrumented_billed_workers()
+    verify_billed_bound_violation_settlement()
     print("billed ceiling scope state: PASS")

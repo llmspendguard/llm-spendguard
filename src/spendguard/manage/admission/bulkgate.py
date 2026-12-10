@@ -132,6 +132,8 @@ def _initialize_gate_schema(c):
                       ("eval_method", "TEXT"), ("eval_calls", "INTEGER"), ("eval_failure", "TEXT"),
                       ("test_identity", "TEXT"), ("eval_test_identity", "TEXT"),
                       ("test_sample_hash", "TEXT"), ("eval_sample_hash", "TEXT"), ("eval_shared_context_hash", "TEXT"),
+                      ("eval_binding", "TEXT"), ("eval_exempt_count", "INTEGER"),
+                      ("eval_scope_bound_violation_count", "INTEGER"), ("eval_scope_bound_violations", "TEXT"),
                       ("eval_approved_billed_usd", "REAL"), ("eval_planned_strict_usd", "REAL"),
                       ("eval_scope_settled_usd", "REAL"), ("eval_scope_outstanding_usd", "REAL"),
                       ("eval_scope_admitted", "INTEGER"), ("eval_scope_refused", "INTEGER"),
@@ -144,7 +146,7 @@ def _initialize_gate_schema(c):
             pass                                  # already present
     _ensure_gate_response_schema(c)
     if c.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL").fetchone():
-        from .sample_judging import assign_legacy_gate_test_identities
+        from .budget import assign_legacy_gate_test_identities
         assign_legacy_gate_test_identities(c)
     if missing_nano_columns:
         _backfill_gate_estimate_nano_columns(c, missing_nano_columns)
@@ -289,35 +291,39 @@ def record_eval(sig, bar, verdict, score=None, note=None, model=None, method=Non
 @serialize_ledger_function
 def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, method=None, calls=None, failure=None,
                           *, test_identity, ceiling_metadata=None, reject_mismatch=False, sample_hash=None,
-                          shared_context_hash=None):
+                          shared_context_hash=None, exempt_count=None):
     bar = (bar or "").strip()
     if not bar:
         raise ValueError("eval needs a STATED bar (what a passing output looks like) — an eval without a bar is an "
                          "empty rubber-stamp and cannot authorize a run. Pass bar='...'.")
     now = time.time()
     with _lock:
+        binding = "implicit_current_test" if test_identity is _CURRENT_TEST_BINDING else "explicit_identity"
         if test_identity is _CURRENT_TEST_BINDING:
             test_identity = _gate_test_identity(sig)
         elif reject_mismatch and test_identity != _gate_test_identity(sig):
             raise ValueError("test identity no longer current")
         _gate_db().execute(
             "INSERT INTO gate_ledger (sig,eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,updated_at,"
-            "eval_method,eval_calls,eval_failure,eval_test_identity,eval_sample_hash,eval_shared_context_hash) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
+            "eval_method,eval_calls,eval_failure,eval_test_identity,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
             "eval_bar=excluded.eval_bar, eval_verdict=excluded.eval_verdict, eval_score=excluded.eval_score, "
             "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at, "
             "eval_method=excluded.eval_method, eval_calls=excluded.eval_calls, eval_failure=excluded.eval_failure, "
             "eval_test_identity=excluded.eval_test_identity, eval_sample_hash=excluded.eval_sample_hash, "
-            "eval_shared_context_hash=excluded.eval_shared_context_hash, eval_approved_billed_usd=NULL, "
+            "eval_shared_context_hash=excluded.eval_shared_context_hash, eval_binding=excluded.eval_binding, "
+            "eval_exempt_count=excluded.eval_exempt_count, eval_approved_billed_usd=NULL, "
             "eval_planned_strict_usd=NULL, eval_scope_settled_usd=NULL, eval_scope_outstanding_usd=NULL, "
-            "eval_scope_admitted=NULL, eval_scope_refused=NULL",
+            "eval_scope_admitted=NULL, eval_scope_refused=NULL, eval_scope_bound_violation_count=NULL, "
+            "eval_scope_bound_violations=NULL",
             (sig, now, bar, int(bool(verdict)), (float(score) if score is not None else None),
              (str(note)[:500] if note else ""), (model or ""), now, method, calls, failure, test_identity, sample_hash,
-             shared_context_hash))
+             shared_context_hash, binding, exempt_count))
         if ceiling_metadata is not None:
             _gate_db().execute(
                 "UPDATE gate_ledger SET eval_approved_billed_usd=?,eval_planned_strict_usd=?,"
-                "eval_scope_settled_usd=?,eval_scope_outstanding_usd=?,eval_scope_admitted=?,eval_scope_refused=? "
+                "eval_scope_settled_usd=?,eval_scope_outstanding_usd=?,eval_scope_admitted=?,eval_scope_refused=?,"
+                "eval_scope_bound_violation_count=?,eval_scope_bound_violations=? "
                 "WHERE sig=?", (*ceiling_metadata, sig))
         _gate_db().commit()
     return now

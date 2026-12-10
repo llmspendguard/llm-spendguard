@@ -200,7 +200,8 @@ def test_eval_chunk_boundary_real_openai(storm=False):
             entries = json.loads(prompt.split("ITEMS:\n", 1)[1])
             result = {"items": [{"key": item["key"], "result": "pass", "finding": "ok"} for item in entries]}
         elif "decidable" in properties:
-            result = {"decidable": True, "criterion": _BAR, "aggregation": "all", "minimum_fraction": None}
+                result = {"decidable": True, "criterion": _BAR, "aggregation": "all", "minimum_fraction": None,
+                          "allows_exemptions": False}
         else:
             result = _RESULT
         # SDK wire controls are not part of the priced model request.
