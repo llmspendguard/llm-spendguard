@@ -75,7 +75,7 @@ def _batch_intents(since):
 
 
 def build_workdone(since=None):
-    """Per (day, project) work-done record: git commit subjects + batch intents + counts. Deterministic, free."""
+    """Per (day, project) work done; commit days retain legacy text ordering, identical for numbers and equivalent ISO-second strings."""
     from spendguard.store.call_corpus.call_corpus_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
     since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since")) or config.month_start_utc()
     by = defaultdict(lambda: {"commits": [], "intents": defaultdict(int)})

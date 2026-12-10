@@ -48,10 +48,10 @@ def check_receipt_count_time_boundary():
 
 def check_attribution_window_precision():
     with patch.object(ledger_read, "_read_complete_grouped_report", return_value=()) as report:
-        ledger_read.read_cc_attribution_evidence(windows=((0.0000001, 0.0000001),))
+        ledger_read.read_cc_attribution_evidence(windows=((0.1, 0.1),))
     parameters = report.call_args_list[1].args[1]
-    assert parameters == ("1970-01-01T00:00:01+00:00",) * 2
-    assert parameters != (PRESENCE_EPOCH,) * 2  # Old datetime conversion rounded both down.
+    assert parameters == ("1970-01-01T00:00:00.100000+00:00",) * 2
+    assert parameters != ("1970-01-01T00:00:01+00:00",) * 2
 
 
 def check_represented_cell_legacy_day_label():

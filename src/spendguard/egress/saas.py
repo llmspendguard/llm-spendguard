@@ -1218,7 +1218,10 @@ def crosscheck(since=None):
     pushed) · server-only (stale, should be pruned). Scoped to the ACTUAL-$ axis (batch · realtime · GPU); est-VALUE
     rows (claude-code/claude-ai, billed=false) are excluded — they're reconciled by the chat loop, not here, so they'd
     otherwise read as false server_only. The trust layer over the sync. Free (no spend)."""
-    since = since or config.month_start_utc()
+    if since is None or since == "":
+        since = config.month_start_utc()
+    from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since"))
     ok, reason = ready()
     if not ok:
         return {"error": f"not connected: {reason}"}
@@ -1236,7 +1239,7 @@ def crosscheck(since=None):
     except Exception:
         gpu_ok = False
     try:
-        resp = _request("GET", "/v1/ledger?since=" + since)
+        resp = _request("GET", "/v1/ledger?" + urllib.parse.urlencode({"since": since}))
     except Exception as e:
         return {"error": str(e)}
     srv = {row["uid"]: row for row in (resp.get("rows") or []) if _is_actual_row(row)}   # ACTUAL-$ axis only

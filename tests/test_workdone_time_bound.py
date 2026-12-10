@@ -40,7 +40,15 @@ def test_workdone_normalizes_entry_window():
             raise AssertionError("boolean time bound must be rejected")
 
 
+def test_workdone_day_numeric_string_equivalence():
+    with patch.object(workdone, "_repos", return_value={"repo": "project"}), \
+         patch.object(workdone, "_git_commits", return_value=[("1970-01-01", "commit")]), \
+         patch.object(workdone, "_batch_intents", return_value={}):
+        assert workdone.build_workdone(0) == workdone.build_workdone("1970-01-01T00:00:00+00:00") == []
+
+
 if __name__ == "__main__":
     test_workdone_numeric_time_boundary()
     test_workdone_normalizes_entry_window()
+    test_workdone_day_numeric_string_equivalence()
     print("workdone numeric time boundary passed")

@@ -238,6 +238,28 @@ def check_fractional_operator_time_bounds():
         assert ledger_read.bind_ledger_time_bound(whole) == TIME_BOUND_AT
 
 
+def check_attribution_fractional_legacy_bindings():
+    legacy = load_legacy_time_reader()
+    fractions = (0.0, 0.000001, 0.1, 0.5, 0.999999)
+    bases = (-1000000000, -1, 0, 1000000000, 2**35)
+    comparisons = 0
+    for base in bases:
+        for fraction in fractions:
+            value = base + fraction
+            captured = []
+            for module in (legacy, ledger_read):
+                with patch.object(module, "_read_complete_grouped_report", return_value=()) as query:
+                    module.read_cc_attribution_evidence(((value, value),))
+                    captured.append(query.call_args_list[1].args[1])
+            assert captured[0] == captured[1], (value, captured)
+            comparisons += len(captured[0])
+    start = ledger_read.normalize_ledger_time_bound(0.1, "window_start")
+    event = datetime.datetime.fromtimestamp(0.5, datetime.timezone.utc).isoformat()
+    assert event >= ledger_read.bind_ledger_time_bound(start, precision="fractional")
+    assert not event >= ledger_read.bind_ledger_time_bound(start, precision="second")
+    print(f"attribution differential: {comparisons} bound comparisons; second-precision mutation rejected")
+
+
 def check_iso_offset_time_bounds():
     offset = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
     local = TIME_BOUND_AWARE.astimezone(offset)
@@ -381,6 +403,7 @@ if __name__ == "__main__":
     check_absolute_time_bound_regressions()
     check_all_time_readers_refuse_before_sql()
     check_fractional_operator_time_bounds()
+    check_attribution_fractional_legacy_bindings()
     check_iso_offset_time_bounds()
     check_literal_time_comparison_guard()
     print("ledger absolute time bound regressions passed")

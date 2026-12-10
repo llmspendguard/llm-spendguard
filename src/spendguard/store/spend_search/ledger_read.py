@@ -54,12 +54,16 @@ class _LedgerNormalizedTimeBound(str):
         return instance
 
 
-def bind_ledger_time_bound(bound):
+def bind_ledger_time_bound(bound, precision="second"):
     """Accept only a normalized absolute-time SQL parameter."""
     if bound is None:
         return None
     if not isinstance(bound, _LedgerNormalizedTimeBound):
         raise TypeError("time comparison requires a normalized ledger time bound")
+    if precision not in ("second", "fractional"):
+        raise ValueError("unsupported ledger column precision")
+    if precision == "fractional":
+        return getattr(bound, "fractional_text", str(bound))
     return str(bound)
 
 
@@ -107,6 +111,7 @@ def normalize_ledger_time_bound(value, parameter, operator=">="):
             raise ValueError("day equality requires a calendar date string")
         if not isinstance(value, (int, float, datetime.datetime)) or isinstance(value, bool):
             raise ValueError("unsupported bound type")
+        exact = ledger_utc_instant(value)
         if isinstance(value, (int, float)):
             seconds = math.ceil(value) if operator in (">=", "<") else math.floor(value)
             instant = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
@@ -114,12 +119,21 @@ def normalize_ledger_time_bound(value, parameter, operator=">="):
             instant = ledger_utc_instant(value)
             if instant.microsecond and operator in (">=", "<"):
                 instant += datetime.timedelta(seconds=1)
-        return _LedgerNormalizedTimeBound(instant.isoformat(timespec="seconds"), operator, _LEDGER_TIME_BOUND_TOKEN)
+        bound = _LedgerNormalizedTimeBound(instant.isoformat(timespec="seconds"), operator, _LEDGER_TIME_BOUND_TOKEN)
+        bound.fractional_text = exact.isoformat()
+        return bound
     except (TypeError, ValueError, OverflowError, OSError) as exc:
         raise LedgerTimeBoundError(
             f"{parameter} must be None, an empty or ISO date/datetime string, "
             "finite epoch seconds, or a timezone-aware datetime"
         ) from exc
+
+
+def normalize_ledger_bound_or_default(value, parameter, default):
+    """Use a lazy legacy default only for missing or empty bounds."""
+    if value is None or value == "":
+        value = default()
+    return normalize_ledger_time_bound(value, parameter)
 
 
 CC_RESIDENCY_SOURCE = "claude-code"
@@ -1141,7 +1155,7 @@ def read_conversation_spend_since(since, conv, *, deadline_s=config.LEDGER_QUERY
 
 
 def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None, where=None, path=None):
-    """Count every matching record without materializing it or applying a row cap."""
+    """Count matching records; day rows retain legacy text ordering, identical for numbers and equivalent ISO-second strings."""
     since = normalize_ledger_time_bound(since, "since")
     until = normalize_ledger_time_bound(until, "until", "<=")
     if table not in LEDGER_READ_ALLOWED_TABLES:
@@ -1260,6 +1274,7 @@ def read_recent_calls(since=None, until=None, where=None, limit=None, path=None)
 
 
 def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, path=None):
+    """Aggregate day rows with legacy text ordering, identical for numbers and equivalent ISO-second strings."""
     since = normalize_ledger_time_bound(since, "since")
     until = normalize_ledger_time_bound(until, "until", "<=")
     from ...ledger import NON_BILLED_FAILURE_KIND, SPEND_EVENT_NANO_COLUMNS, USD_COLS, spend_event_nano_sum_to_decimal
@@ -1842,9 +1857,9 @@ def read_cc_attribution_evidence(windows=(), path=None):
         window_predicates.append("(occurred_at>=? AND occurred_at<?)")
         window_parameters.extend((
             bind_ledger_time_bound(normalize_ledger_time_bound(
-                window_start, "window_start", ">=")),
+                window_start, "window_start", ">="), precision="fractional"),
             bind_ledger_time_bound(normalize_ledger_time_bound(
-                window_end, "window_end", "<"))))
+                window_end, "window_end", "<"), precision="fractional")))
     projection = ("SELECT " + ",".join(CC_ATTRIBUTION_WINDOW_COLUMNS) + " "
                   "FROM spend_events WHERE " + CC_ESTIMATE_PREDICATE)
     grouping = " GROUP BY mo,conv_id ORDER BY mo,conv_id"
@@ -1904,7 +1919,7 @@ def read_cc_compaction_scan(min_context, min_turns, min_day=None, limit=None, pa
     cap = limit if limit is not None else config.LEDGER_READ_ROW_CAP
     if cap <= 0:
         raise ValueError("Compaction scan page size must be positive")
-    min_day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(min_day, "min_day"))
+    min_day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(min_day, "min_day"), precision="fractional")
     parameters = (CC_RESIDENCY_SOURCE, min_day_bound, min_day_bound, min_turns, min_turns,
                   min_turns, min_context, min_turns, min_context, min_turns, min_context)
     with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
@@ -1936,7 +1951,7 @@ def read_cc_conversation_turns(min_day=None, path=None):
     where, parameters = "source='claude-code'", ()
     if min_day is not None and min_day != "":
         where += " AND occurred_at>=?"
-        parameters = (bind_ledger_time_bound(min_day),)
+        parameters = (bind_ledger_time_bound(min_day, precision="fractional"),)
     return read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_CONVERSATION_TURN_COLUMNS,
         where, parameters, order_by=("conv_id", "occurred_at")), path)
 
@@ -2103,6 +2118,8 @@ def print_lane_failure_visibility(indent=""):
         print(indent + line)
 
 _ledger_read_accessors.set_stream_advisor_evidence_resolver(lambda *a, **k: stream_advisor_evidence(*a, **k))
+
+_ledger_read_accessors.set_normalize_ledger_bound_or_default_resolver(normalize_ledger_bound_or_default)
 
 _ledger_read_accessors.set_stream_bakeoff_measurements_resolver(lambda *a, **k: stream_bakeoff_measurements(*a, **k))
 

@@ -290,7 +290,8 @@ def _lane_activity(since=None):
     month start): {executor: {calls, in_tok, out_tok}}. This is the thing the user asked to see inline — a plan
     served these prompts ($0 billed), and now the receipt can name it instead of it being invisible. Cheap indexed
     read; {} on any error or on an older db written before the executor column existed (guarded, never raises)."""
-    since = since or _windows()[2]
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_bound_or_default as normalize_ledger_bound_or_default
+    since = normalize_ledger_bound_or_default(since, "since", lambda: _windows()[2])
     from spendguard.store.spend_search.ledger_read_accessors import resolve_read_receipt_lane_activity as read_receipt_lane_activity
     try:
         rows = read_receipt_lane_activity(since)
