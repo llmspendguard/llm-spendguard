@@ -17,8 +17,8 @@ REGISTRY_PATH = PACKAGE_ROOT / "domain_context_registry.json"
 EXPECTED_CONTEXT_COUNT = 21
 EXPECTED_KIND_COUNT = 7
 EXPECTED_UNIQUE_PACKAGE_DIRECTORY_COUNT = 25
-EXPECTED_TAXONOMY_CORPUS_COUNT = 317
-EXPECTED_LIVE_CORPUS_COUNT = 319
+EXPECTED_TAXONOMY_CORPUS_COUNT = 320
+EXPECTED_LIVE_CORPUS_COUNT = 322
 FIXTURE_BACKING_MODULE_NAME = "domain_context_lazy_fixture_backing"
 FIXTURE_PUBLISHED_NAME = "public_value"
 FIXTURE_BACKING_ATTRIBUTE_NAME = "BACKING_VALUE"
@@ -39,6 +39,9 @@ REALTIME_FLOOR_MODULE = "analyze.reconciliation.realtime_log_floor"
 DEADLETTER_OUTCOMES_MODULE = "store.money_ledger.ledger_deadletter_outcomes"
 COST_KIND_REPAIR_MODULE = "manage.admission.budget_cost_kind_repair"
 SAMPLE_JUDGING_MODULE = "manage.admission.sample_judging"
+BILLED_CEILING_SCOPE_MODULE = "manage.admission.billed_ceiling_scope"
+BILLED_CEILING_DOOR_MODULE = "manage.admission.billed_ceiling_door"
+REQUEST_BILLED_BOUND_MODULE = "store.reference_data.request_billed_bound"
 
 
 def load_domain_context_registry():
@@ -191,6 +194,9 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert assignments[DEADLETTER_OUTCOMES_MODULE] == "money_ledger"
     assert assignments[COST_KIND_REPAIR_MODULE] == "admission"
     assert assignments[SAMPLE_JUDGING_MODULE] == "admission"
+    assert assignments[BILLED_CEILING_SCOPE_MODULE] == "admission"
+    assert assignments[BILLED_CEILING_DOOR_MODULE] == "admission"
+    assert assignments[REQUEST_BILLED_BOUND_MODULE] == "reference_data"
 
 
 def test_context_imports_leave_sdk_and_gate_state_unchanged():

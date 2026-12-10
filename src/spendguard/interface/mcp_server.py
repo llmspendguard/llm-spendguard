@@ -545,6 +545,7 @@ HEALTH_MCP_RESPONSE_RESERVE_S = 1.0
 def capability_health_operation(args: dict):
     """Bound the complete MCP operation, including persistence and ledger reads."""
     import threading
+    import contextvars
     import time
     from .. import reliability
 
@@ -565,7 +566,8 @@ def capability_health_operation(args: dict):
         finally:
             completed.set()
 
-    threading.Thread(target=run_health_operation, name="spendguard-mcp-health", daemon=True).start()
+    threading.Thread(target=contextvars.copy_context().run, args=(run_health_operation,),
+                     name="spendguard-mcp-health", daemon=True).start()
     completed.wait(max(0.0, response_deadline - time.monotonic()))
     if not completed.is_set():
         return {**progress, "partial": True,

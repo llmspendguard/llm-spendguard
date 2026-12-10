@@ -841,6 +841,7 @@ def classify_evidence(chunks, run=False, batch_size=20):
         ui.estimate_only(action="agentic recall: classify %d cost-candidate chunks (spend-evidence + lesson)" % len(todo), cost=est)
         return res
     import concurrent.futures as _cf
+    import contextvars
 
     def _run_batch(arg):                                  # one nano call per batch; PARALLEL (corpus = 100s of batches)
         b, body = arg
@@ -848,7 +849,8 @@ def classify_evidence(chunks, run=False, batch_size=20):
             r = _execution_accessors.resolve_call(model, body, max_tokens=25 * len(b) + 200, system=_EVIDENCE_SYS)
         return b, r
     with _cf.ThreadPoolExecutor(max_workers=8) as ex:
-        for b, r in ex.map(_run_batch, zip(batches, bodies)):
+        for b, r in (future.result() for future in
+                     [ex.submit(contextvars.copy_context().run, _run_batch, arg) for arg in zip(batches, bodies)]):
             if r.get("error"):
                 continue                                  # a failed batch leaves its chunks at _NONE_EV — see note below
             for o in _parse_evidence(r.get("text", "")):

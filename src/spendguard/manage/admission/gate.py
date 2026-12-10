@@ -1738,12 +1738,34 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
     return w
 
 
+def _scoped_gate_orig(orig, is_async, scoped):
+    if scoped is None:
+        return orig
+    from .billed_ceiling_door import scoped_sdk_call_wrapper, scoped_unsupported_sdk_wrapper
+    if scoped is False:
+        return scoped_unsupported_sdk_wrapper(orig, is_async)
+    return scoped_sdk_call_wrapper(orig, scoped, is_async)
+
+
+def _deferred_scoped_gate_orig(orig, is_async, scoped):
+    if is_async:
+        @functools.wraps(orig)
+        async def deferred_async(*args, **kwargs):
+            return await _scoped_gate_orig(orig, is_async, scoped)(*args, **kwargs)
+        return deferred_async
+
+    @functools.wraps(orig)
+    def deferred_sync(*args, **kwargs):
+        return _scoped_gate_orig(orig, is_async, scoped)(*args, **kwargs)
+    return deferred_sync
+
+
 def _wrap_rt(orig, est_fn, act_fn, is_async):
     # Two fail-open halves around the real call: pre-check (only deliberate enforcement may block) and post-account
     # (never raises, never alters the result). The user's LLM call must be untouched by any gate bug. See
     # tests/test_gate_properties.py for the invariants this upholds. Structure shared via _wrap_gated.
     return _wrap_gated(
-        orig, is_async,
+        _deferred_scoped_gate_orig(orig, is_async, act_fn), is_async,
         pre=lambda self, a, kw: _rt_precheck_guard(est_fn, kw),
         post=lambda kw, r, t0: _account_failopen(r, kw.get("model"), kw, est_fn, act_fn, t0, is_async),
     )
@@ -1897,13 +1919,18 @@ _STREAM_PASSTHROUGH = "passthrough:inner-create-records"
 def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
     @functools.wraps(orig)
     def stream(self, *a, **kw):
+        from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
+        reservation = None
+        if final_attr != _STREAM_PASSTHROUGH:
+            reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
         t0 = time.time()
         try:
-            return _GatedAsyncStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
-                                            final_attr, est_fn, act_fn)
+            gated = _GatedAsyncStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
+                                             final_attr, est_fn, act_fn)
+            return wrap_billed_stream_manager(gated, reservation, final_attr, act_fn)
         except SpendGateRefused:
             raise                                     # never fail-open on a deliberate stop
         except Exception as e:                        # LOUD fail-open: a wrapper bug must not break the caller's
@@ -1917,13 +1944,18 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
 def _wrap_stream(orig, final_attr, est_fn, act_fn):
     @functools.wraps(orig)
     def stream(self, *a, **kw):
+        from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
+        reservation = None
+        if final_attr != _STREAM_PASSTHROUGH:
+            reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
         t0 = time.time()
         try:
-            return _GatedStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
-                                       final_attr, est_fn, act_fn)
+            gated = _GatedStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
+                                        final_attr, est_fn, act_fn)
+            return wrap_billed_stream_manager(gated, reservation, final_attr, act_fn)
         except SpendGateRefused:
             raise                                     # never fail-open on a deliberate stop
         except Exception as e:                        # LOUD fail-open: an un-proxied stream beats a broken call,
@@ -2101,7 +2133,7 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
         except Exception as e:
             print(f"[spend_gate] WARN unit accounting failed ({e}); call unaffected", file=sys.stderr)
         return r
-    return _wrap_gated(orig, is_async, pre=_unit_pre, post=_unit_post)
+    return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async, pre=_unit_pre, post=_unit_post)
 
 
 def _apply_units(module_path, class_name, method, est_usd_fn, act_fn, is_async):
@@ -2159,7 +2191,8 @@ def _guard(gate_fn, kw, a):
 def _gate_wrap(orig, gate_fn, is_async):
     # Batch surfaces: a single pre-call guard (only SpendGateRefused propagates; all else fails open), no accounting.
     # Structure shared via _wrap_gated.
-    return _wrap_gated(orig, is_async, pre=lambda self, a, kw: _guard(gate_fn, kw, a))
+    return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async,
+                       pre=lambda self, a, kw: _guard(gate_fn, kw, a))
 
 
 def _apply(module_path, class_name, method, gate_fn, is_async):
@@ -2409,6 +2442,9 @@ def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
     try:                                         # raw-HTTP visibility net (capture-first, never blocks) — SDK-originated
         from ... import http_capture               # traffic is suppressed via the _call_orig ContextVar (no double count)
         http_capture.install()
+        global arm_billed_ceiling_transports
+        arm_billed_ceiling_transports = http_capture.arm_billed_ceiling_transports
+        _admission_accessors.set_arm_billed_ceiling_transports_resolver(arm_billed_ceiling_transports)
     except Exception as e:
         print(f"[spend_gate] WARN raw-HTTP capture skipped: {e}", file=sys.stderr)
     if register_interpreter:
@@ -3199,7 +3235,7 @@ def lane_failed_result_record(row, *, intent, count, threshold, signature):
     reason_class = row.get("refusal_class")
     if reason_class not in LANE_REFUSAL_EXIT_CODES:
         reason_class = UNCLASSIFIED
-    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error"),
+    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error") or row.get("reason"),
               "intent": intent, "count": count, "threshold": threshold, "signature": signature,
               "gate_status_reason": None, "lane": row.get("lane")}
     return record, LANE_REFUSAL_EXIT_CODES[reason_class]

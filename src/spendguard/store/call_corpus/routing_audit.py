@@ -7,6 +7,7 @@ import json
 import logging
 from decimal import Decimal, localcontext
 
+from ..configuration import encode_audit_json as encode_audit_json
 from ...schema_indexes import ensure_ordered_index_coverage
 from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 
@@ -48,13 +49,6 @@ ROUTING_SNAPSHOT_FIELDS = (
     "intent", "plan_usage_pct", "on_overage", "lane_health", "candidate_estimates",
     "basis", "reason_class", "named_gaps",
 )
-
-
-def encode_audit_json(value):
-    """Losslessly encode structured metadata; bodies are never passed to this function."""
-    if value is None:
-        return None
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def decode_audit_json(value):

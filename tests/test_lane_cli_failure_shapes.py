@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as directory:
     task_row = {"text": None, "error": "failed", "lane": "lane"}
     with patch.object(lane_balance, "bulk_delegate", return_value=[task_row]):
         code, records = run_lane_failure_case(args)
-    assert code == 0 and records[0]["type"] == "task_result" and records[0]["error"] == "failed"
+    assert code != 0 and records[0]["type"] == "refusal" and records[0]["message"] == "failed"
     fan_row = {**task_row, "fan_refused": True, "refusal_class": "lane_unavailable"}
     with patch.object(lane_balance, "bulk_delegate", return_value=[fan_row]):
         code, records = run_lane_failure_case(args)

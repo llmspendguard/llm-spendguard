@@ -18,6 +18,7 @@
         "store.reference_data.models",
         "store.reference_data.money_scale",
         "store.reference_data.pricing",
+        "store.reference_data.request_billed_bound",
         "store.reference_data.pricing_accessors",
         "store.reference_data.reasoning_equivalence",
         "store.reference_data.reference_data_accessors",
@@ -27,11 +28,17 @@
         "store.reference_data.sync_capabilities"
       ],
       "published_names": [
+        "UnboundedRequestCost",
         "all_lanes",
+        "apply_model_call_params",
+        "canonical_model_id",
         "lane_spec",
+        "model_record",
+        "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
-        "resolve_merge_lane_observation"
+        "resolve_merge_lane_observation",
+        "strict_request_billed_bound"
       ]
     },
     {
@@ -62,6 +69,7 @@
         "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
+        "BILLED_VIOLATION_REQUIRED_FIELDS",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
@@ -78,6 +86,8 @@
         "api_get",
         "api_get_text",
         "api_key",
+        "billed_audit_rendering_fallbacks",
+        "billed_violation_fields_complete",
         "budget_backend",
         "budget_ledger_connection_memory",
         "cap",
@@ -87,6 +97,7 @@
         "codex_daemon_pool_settings",
         "codex_daemon_worker_home_stale_age_s",
         "codex_session_reap_settings",
+        "coerce_billed_audit_primitive",
         "configured_agent_near_cap_threshold",
         "consumer_audit_settings",
         "consumer_declaration_for",
@@ -97,6 +108,7 @@
         "disk_guard_floor_bytes",
         "dotenv_key_shadow_report",
         "email_config",
+        "encode_audit_json",
         "ensure_ledger_schema",
         "escalation_baseline_epsilon",
         "escalation_ratio",
@@ -145,7 +157,8 @@
         "provider_key_status",
         "read_json_cache_entry",
         "recall_model",
-        "reclaim_config_value",
+      "reclaim_config_value",
+      "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
         "report_ledger_connection_counts",
@@ -323,6 +336,7 @@
         "store.call_corpus.routing_audit"
       ],
       "published_names": [
+        "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call"
       ]
@@ -392,7 +406,7 @@
         "generate.execution.zcode_exec",
         "generate.execution.lane_work_directories"
       ],
-      "published_names": []
+      "published_names": ["cacheable_system", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },
     {
       "id": "work_integrity",
@@ -469,6 +483,8 @@
         "manage.admission.semcache",
         "manage.admission.gate",
         "manage.admission.intent_family_visibility",
+        "manage.admission.billed_ceiling_scope",
+        "manage.admission.billed_ceiling_door",
         "manage.admission.budget",
         "manage.admission.budget_ledger_access",
         "manage.admission.budget_accessors",
@@ -484,10 +500,13 @@
       ],
       "published_names": [
         "LaneUnavailableRefusal",
+        "SpendGateRefused",
+        "estimate_eval_billed_cost",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
         "resolve__ledger_db",
-        "resolve__lock"
+        "resolve__lock",
+        "scoped_sdk_retry_count"
       ]
     },
     {
@@ -570,7 +589,7 @@
         "analyze.cost_estimation.expected_output",
         "analyze.cost_estimation.provider_tokens"
       ],
-      "published_names": []
+      "published_names": ["expected_output_tokens", "provider_char_ratio"]
     },
     {
       "id": "treasury",

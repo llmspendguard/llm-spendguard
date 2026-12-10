@@ -180,6 +180,7 @@ def _probe_metered_one(prov, mid, timeout_s):
 def sweep(run=False, timeout_s=20, deadline=None):
     """Estimate or concurrently probe lanes and metered providers within one monotonic deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
+    import contextvars
     if deadline is None:
         deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     if not run:
@@ -222,13 +223,13 @@ def sweep(run=False, timeout_s=20, deadline=None):
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
     for prov, mid in pl["metered"]:
-        futures[pool.submit(_probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
+        futures[pool.submit(contextvars.copy_context().run, _probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
     try:
         done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # Do not start CPU-heavy CLIs while metered requests are in flight.
         if pl["lanes"] and not unfinished and time.monotonic() < deadline:
             started = time.monotonic()
-            lane_future = pool.submit(_platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
                                       scheduling=out["lane_scheduling"])
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
@@ -398,6 +399,7 @@ def _persist_lane_remediation_verdict(sig, kind, resource, out):
 def remediate(sweep_result, model=None, deadline=None):
     """Classify failed resources concurrently, returning pending actions at the monotonic deadline."""
     import time
+    import contextvars
     from concurrent.futures import ThreadPoolExecutor, wait
 
     down = [(kind, name, fields) for kind, group in (("lane", "lanes"), ("metered", "metered"))
@@ -405,7 +407,7 @@ def remediate(sweep_result, model=None, deadline=None):
     if not down:
         return []
     pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
-    pending = {pool.submit(_classify_remediation, kind, name, fields.get("reason"), model, fields, deadline):
+    pending = {pool.submit(contextvars.copy_context().run, _classify_remediation, kind, name, fields.get("reason"), model, fields, deadline):
                (kind, name, fields) for kind, name, fields in down}
     timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
     done, unfinished = wait(pending, timeout=timeout)

@@ -53,7 +53,7 @@ adapters.call = fake_lane_call
 expected_schema = None
 judge_identity = "test-judge"
 
-def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False):
+def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False, shared_context=None):
     assert no_metered_fallback and sample and bar
     assert model == judge_identity
     bulkgate.record_eval(signature, bar, True, model=model, method="whole")

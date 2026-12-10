@@ -13,6 +13,7 @@ import json
 import threading
 import functools
 import contextlib
+import contextvars
 import sys
 from ... import config, pricing
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
@@ -2096,7 +2097,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                 _abox["m"] = _s.get_final_message()
                         except BaseException as _be:          # capture ALL (incl. the close-induced error); caller decides
                             _abox["e"] = _be
-                    _ath = threading.Thread(target=_astream, daemon=True)   # daemon: an abandoned hung stream must not hold the process
+                    _astream_context = contextvars.copy_context()
+                    _ath = threading.Thread(target=lambda: _astream_context.run(_astream), daemon=True)
                     _ath.start()
                     _ath.join(float(timeout_s))
                     if _ath.is_alive():
@@ -2329,7 +2331,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         _box["r"] = _raw_create(**cw)
                     except BaseException as _be:              # capture ALL (incl. a close-induced error); main thread decides
                         _box["e"] = _be
-                _th = threading.Thread(target=_worker, daemon=True)   # daemon: an abandoned hung call must not hold the process
+                _worker_context = contextvars.copy_context()
+                _th = threading.Thread(target=lambda: _worker_context.run(_worker), daemon=True)
                 _th.start()
                 _th.join(float(timeout_s))
                 if _th.is_alive():
@@ -2465,7 +2468,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             r = _bounded_create_with_catalog_output_cap(max_tokens, "max_tokens")
                             break
                         except Exception as e2:
-                            if isinstance(e2, _CallDeadline):
+                            if isinstance(e2, (_CallDeadline, *_og.resolve_deliberate_stop_types())):
                                 raise                        # a wall-clock deadline HALTS — do not walk to the next rung
                             _last = e2
                             continue
@@ -2515,7 +2518,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                   f"result under dropped_why).", file=_s.stderr)
                         break
                     except Exception as e2:
-                        if isinstance(e2, _CallDeadline):
+                        if isinstance(e2, (_CallDeadline, *_og.resolve_deliberate_stop_types())):
                             raise                        # a wall-clock deadline HALTS — do not try the next rung
                         okw[_rung] = _saved               # that rung was not the problem — put it back
                         _last = e2
@@ -2695,7 +2698,10 @@ def _heal_token_budget(create_fn, start_budget, model):
             return None                                # not a real output ceiling → don't shrink further, don't learn
         try:
             r = create_fn(_try)
-        except Exception:
+        except Exception as error:
+            import spendguard.manage.admission.admission_accessors as _heal_admission
+            if _heal_admission.resolve_is_deliberate_stop(error):
+                raise
             continue                                   # still refused at this budget → keep halving
         try:
             from ... import models as _mm, pricing as _pr

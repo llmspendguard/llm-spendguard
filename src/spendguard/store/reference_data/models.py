@@ -430,6 +430,17 @@ def _pick_effort(tier, accepted):
     return below[-1] if below else acc[0]                # nearest accepted at-or-below the tier, else the floor
 
 
+def _optional_model_effort_discovery(model, provider):
+    """Allow unavailable discovery while preserving deliberate spending stops."""
+    from . import reference_data_accessors as _rda
+    try:
+        return (_rda.resolve_effort_discovery(provider(), str(model).split(":", 1)[-1]) or {}).get("accepted")
+    except Exception as error:
+        if _rda.resolve_deliberate_stop(error):
+            raise
+        return None
+
+
 def heal_reasoning(model, kw, err):
     """If a call failed while sending a reasoning_effort this model does not take, substitute a value it DOES take
     and return True so the caller retries. Else False.
@@ -474,12 +485,8 @@ def heal_reasoning(model, kw, err):
     # rejected param bills nothing) and pick a value that PRESERVES the requested tier. Recorded UNVERIFIED;
     # confirm_reasoning marks it verified once a retry with it actually succeeds, so one good heal serves every
     # later call (and normalize_reasoning, so a BATCH builder reading it sends the right value up front).
-    try:
-        from . import reference_data_accessors as _rda
-        _prov = model.split(":", 1)[0] if ":" in model else (profile(model).get("provider") or "")
-        _acc = (_rda.resolve_effort_discovery(_prov, model.split(":", 1)[-1]) or {}).get("accepted")
-    except Exception:
-        _acc = None
+    _acc = _optional_model_effort_discovery(model, lambda: model.split(":", 1)[0] if ":" in model else
+                                           (profile(model).get("provider") or ""))
     pick = _pick_effort(sent, _acc)
     if not pick or pick == sent:
         return False                           # discovery unavailable, or its only accepted value is the one that failed
@@ -514,12 +521,8 @@ def resolve_effort(model, level):
     prof = profile(model)
     if base is None or not (prof.get("provider") == "openai" or ":" in str(model)):
         return base                                      # non-reasoning model, or not an OpenAI-shape endpoint
-    try:
-        from . import reference_data_accessors as _rda
-        _prov = str(model).split(":", 1)[0] if ":" in str(model) else prof.get("provider")
-        _acc = (_rda.resolve_effort_discovery(_prov, str(model).split(":", 1)[-1]) or {}).get("accepted")
-    except Exception:
-        _acc = None
+    _acc = _optional_model_effort_discovery(model, lambda: str(model).split(":", 1)[0] if ":" in str(model)
+                                           else prof.get("provider"))
     if _acc and base not in set(_acc):                   # the family value is NOT actually accepted → correct it
         pick = _pick_effort(level, _acc)
         if pick:

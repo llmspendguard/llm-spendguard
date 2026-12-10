@@ -1,4 +1,4 @@
-"""Offline checks for complete sample evaluation and chunk combination."""
+"""Offline checks for complete sample evaluation and per-item aggregation."""
 import json
 import os
 
@@ -11,8 +11,7 @@ call_prompts = []
 reply_mode = ["pass"]
 TAIL_FAILURE = "failure-at-the-tail"
 OLD_PREFIX_LENGTH = 12000
-bulkgate._eval_prompt_fits = lambda judge, prompt, schema: (
-    (prompt.count("test-item-") <= WHOLE_ITEM_LIMIT) if schema != bulkgate._EVAL_COMBINE_SCHEMA else True)
+bulkgate._eval_prompt_fits = lambda judge, prompt, schema: prompt.count("test-item-") <= WHOLE_ITEM_LIMIT
 
 
 # Selectable offline reproductions run before the historical script checks.
@@ -35,14 +34,10 @@ def run_whole_judging_regression(case):
             items = json.loads(prompt.split("\nITEMS:\n", 1)[1])
             rows = [{"key": row["key"], "result": "fail" if bad in str(row["item"]) else "pass",
                      "finding": "failed" if bad in str(row["item"]) else "passed"} for row in items]
-            result = {"items": rows, "chunk_verdict": "fail" if any(row["result"] == "fail" for row in rows) else "pass"}
-        elif "decidable" in properties and "pass" not in properties:
-            result = {"decidable": case != "cross-item"}
+            result = {"items": rows}
         elif "decidable" in properties:
-            passed = '"fail"' not in prompt and bad not in prompt
-            if case == "chunk-verdict":
-                passed = '"chunk_verdict"' in prompt and '"fail"' not in prompt
-            result = {"decidable": True, "pass": passed, "score": int(passed), "rationale": "checked results"}
+            result = {"decidable": case != "cross-item", "criterion": "each item", "aggregation": "all",
+                      "minimum_fraction": None, "allows_exemptions": False}
         else:
             passed = bad not in prompt
             result = {"pass": passed, "score": int(passed), "rationale": "checked sample"}
@@ -58,7 +53,7 @@ def run_whole_judging_regression(case):
         preflight = prompts[0]
         assert all(item not in preflight for item in sample)
         assert all(requirement in preflight for requirement in
-                   ("independently", "pass/fail", "short findings", "relationships", "ordering",
+                   ("independently", "relationships", "ordering",
                     "duplicates", "consistency across items", "not decidable"))
     elif case == "iterable":
         sample[-1] += bad
@@ -94,21 +89,14 @@ def run_whole_judging_regression(case):
         assert verdict["pass"] and all('"a"' in json.loads(prompt.split("\nITEMS:\n", 1)[1])[0]["item"]
                                        for prompt in prompts if "\nITEMS:\n" in prompt)
         assert all("input" in prompt and "output" in prompt for prompt in prompts if "\nITEMS:\n" in prompt)
-    elif case == "zero-results":
-        from spendguard.manage.admission.sample_judging import _eval_combine_results
-        verdict, failure = _eval_combine_results("judge", "bar", [], [], fit_regression_prompt,
-                                                  lambda *args: (_ for _ in ()).throw(AssertionError()), lambda x: x)
-        assert verdict is None and failure
     elif case == "chunk-item":
         sample[-1] += bad
         verdict = bulkgate.eval_job(case, "each item passes", sample, model="judge")
         assert not verdict["pass"] and any(bad in prompt for prompt in prompts)
-        combined = next(prompt for prompt in prompts if "\nITEM RESULTS:\n" in prompt)
-        rows = json.loads(combined.split("\nITEM RESULTS:\n", 1)[1].split("\nCHUNK VERDICTS:\n", 1)[0])
-        assert len(rows) == len(sample) and any(row["result"] == "fail" for row in rows)
-    elif case == "chunk-verdict":
+        assert verdict["score"] == WHOLE_ITEM_LIMIT / len(sample) and "failed" in verdict["rationale"]
+    elif case == "all-pass":
         verdict = bulkgate.eval_job(case, "each item passes", sample, model="judge")
-        assert verdict["pass"] and '"chunk_verdict"' in prompts[-1]
+        assert verdict["pass"] and verdict["score"] == 1 and verdict["calls"] == 3
     bulkgate._eval_prompt_fits = original_fit
     print("OK regression", case)
 
@@ -118,7 +106,7 @@ if selected_regression:
     run_whole_judging_regression(selected_regression)
     sys.exit(0)
 for regression_case in ("cross-item", "iterable", "empty", "conversion", "resolver", "json",
-                        "json-chunk", "chunk-item", "chunk-verdict", "zero-results"):
+                        "json-chunk", "chunk-item", "all-pass"):
     run_whole_judging_regression(regression_case)
 
 def fake_whole_sample_judge(model, prompt, **kwargs):
@@ -129,23 +117,16 @@ def fake_whole_sample_judge(model, prompt, **kwargs):
         return {"error": "offline provider rejection"}
     if reply_mode[0] == "whole malformed":
         return {"text": "invalid"}
-    if set(kwargs["schema"].get("properties", {})) == {"decidable"}:
-        reply = {"decidable": True}
-    elif kwargs["schema"] == bulkgate._EVAL_CHUNK_SCHEMA:
+    if "decidable" in kwargs["schema"].get("properties", {}):
+        reply = {"decidable": reply_mode[0] != "undecidable", "criterion": "all pass",
+                 "aggregation": "all", "minimum_fraction": None, "allows_exemptions": False}
+    elif "items" in kwargs["schema"].get("properties", {}):
         if reply_mode[0] == "unparseable":
             return {"text": "invalid"}
         items = json.loads(prompt.split("\nITEMS:\n", 1)[1])
         rows = [{"key": item["key"], "result": "fail" if TAIL_FAILURE in item["item"] else "pass",
                  "finding": "failed" if TAIL_FAILURE in item["item"] else "passed"} for item in items]
-        reply = {"items": rows, "chunk_verdict": "fail" if any(row["result"] == "fail" for row in rows) else "pass"}
-    elif kwargs["schema"] == bulkgate._EVAL_COMBINE_SCHEMA:
-        if reply_mode[0] == "combine malformed":
-            return {"text": "invalid"}
-        rows = json.loads(prompt.split("\nITEM RESULTS:\n", 1)[1].split("\nCHUNK VERDICTS:\n", 1)[0])
-        verdicts = json.loads(prompt.split("\nCHUNK VERDICTS:\n", 1)[1].split("\nDecide ", 1)[0])
-        passed = bool(rows and verdicts) and all(row["result"] != "fail" for row in rows) and all(
-            verdict["chunk_verdict"] != "fail" for verdict in verdicts)
-        reply = {"decidable": reply_mode[0] != "undecidable", "pass": passed, "score": int(passed), "rationale": "checked"}
+        reply = {"items": rows}
     else:
         passed = TAIL_FAILURE not in prompt
         reply = {"pass": passed, "score": int(passed), "rationale": "checked whole sample"}
@@ -155,7 +136,7 @@ def fake_whole_sample_judge(model, prompt, **kwargs):
 bulkgate._execution_accessors.resolve_call = fake_whole_sample_judge
 sample = [f"test-item-{index}" + "x" * OLD_PREFIX_LENGTH for index in range(WHOLE_ITEM_LIMIT + 1)]
 verdict = bulkgate.eval_job("whole-sample-test", "all pass", sample, model="judge")
-assert verdict["pass"] and verdict["method"] == "chunked" and verdict["calls"] == 4
+assert verdict["pass"] and verdict["method"] == "chunked" and verdict["calls"] == 3
 assert all(sum(item in prompt for prompt in call_prompts) == 1 for item in sample)
 bulkgate.eval_job("whole-sample-test", "all pass", sample, model="judge")
 assert bulkgate._gate_db().execute(
@@ -178,7 +159,7 @@ verdict = bulkgate.eval_job("whole-parse-test", "all pass", sample, model="judge
 assert not verdict["pass"] and verdict["failure"] == "unparseable chunk reply"
 reply_mode[0] = "undecidable"
 verdict = bulkgate.eval_job("whole-undecidable-test", "all pass", sample, model="judge")
-assert not verdict["pass"] and verdict["failure"] == "bar not decidable from per-item results; sample exceeds one judge call"
+assert not verdict["pass"] and verdict["failure"] == "bar not item-decidable" and verdict["calls"] == 1
 bulkgate._eval_prompt_fits = lambda judge, prompt, schema: False
 call_prompts.clear()
 verdict = bulkgate.eval_job("whole-oversized-string", "all pass", "oversized", model="judge")
@@ -194,22 +175,11 @@ reply_mode[0] = "call error"
 verdict = bulkgate.eval_job("whole-call-error", "all pass", sample, model="judge")
 assert not verdict["pass"] and verdict["failure"].startswith("judge call error:")
 assert bulkgate.gate_status("whole-call-error")["eval_failure"] == verdict["failure"]
-bulkgate._eval_prompt_fits = lambda judge, prompt, schema: (
-    (prompt.count("test-item-") <= WHOLE_ITEM_LIMIT) if schema != bulkgate._EVAL_COMBINE_SCHEMA else True)
+bulkgate._eval_prompt_fits = lambda judge, prompt, schema: prompt.count("test-item-") <= WHOLE_ITEM_LIMIT
 reply_mode[0] = "returned error"
 verdict = bulkgate.eval_job("returned-call-error", "all pass", sample, model="judge")
 assert not verdict["pass"] and verdict["failure"].startswith("judge call error:")
 assert bulkgate.gate_status("returned-call-error")["eval_failure"] == verdict["failure"]
-reply_mode[0] = "combine malformed"
-verdict = bulkgate.eval_job("combine-malformed", "all pass", sample, model="judge")
-assert not verdict["pass"] and verdict["failure"] == "unparseable combining reply"
-assert bulkgate.gate_status("combine-malformed")["eval_failure"] == verdict["failure"]
-reply_mode[0] = "pass"
-bulkgate._eval_prompt_fits = lambda judge, prompt, schema: (
-    prompt.count("test-item-") <= WHOLE_ITEM_LIMIT if schema != bulkgate._EVAL_COMBINE_SCHEMA else False)
-verdict = bulkgate.eval_job("combine-oversized", "all pass", sample, model="judge")
-assert not verdict["pass"] and verdict["failure"] == "item results exceed one combining call"
-assert bulkgate.gate_status("combine-oversized")["eval_failure"] == verdict["failure"]
 for signature in ("whole-parse-test", "whole-undecidable-test", "whole-oversized-string", "whole-oversized-item"):
     status = bulkgate.gate_status(signature)
     assert status["eval_failure"] and not status["eval_verdict"]

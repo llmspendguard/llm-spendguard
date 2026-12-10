@@ -18,6 +18,12 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from .admission_accessors import BUDGET_AUXILIARY_POOL_KEY, UNATTRIBUTED_PROJECT
 
 
+def append_admission_deadletter(path, payload):
+    """Write diagnostic evidence through the admission-owned ledger seam."""
+    from ...ledger_writer import append_spend_deadletter_event
+    return append_spend_deadletter_event(path, payload)
+
+
 def require_finite_budget_value(value):
     """Reject incomplete monetary arithmetic instead of manufacturing a cap."""
     finite = value.is_finite() if isinstance(value, Decimal) else (
@@ -312,11 +318,11 @@ def _attribute(ev, project):
         proj = UNATTRIBUTED_PROJECT
     try:
         from ... import conv as _conv_mod
-        org, team = _conv_mod._prior_org_team(proj) if proj else ("", "")
+        org, team = _conv_mod._prior_org_team(proj)
     except Exception:
         org, team = "", ""
     ev["project_primary"] = proj
-    ev["projects"] = [proj] if proj else []
+    ev["projects"] = [proj]
     ev["org"], ev["team"] = org, team
 
 

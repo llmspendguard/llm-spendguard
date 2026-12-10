@@ -304,3 +304,116 @@ def consumer_declaration_for(venv, repository=None):
     return None
 
 
+BILLED_VIOLATION_REQUIRED_FIELDS = frozenset((
+    "intent", "model", "reserved", "settled", "outcome", "sequence", "scope_id", "late_violation",
+))
+
+
+def billed_violation_fields_complete(record):
+    """Recognize a complete writer-produced violation record."""
+    return isinstance(record, dict) and BILLED_VIOLATION_REQUIRED_FIELDS <= record.keys()
+
+
+BILLED_SQLITE_INTEGER_MIN = -(1 << 63)
+BILLED_SQLITE_INTEGER_MAX = (1 << 63) - 1
+
+
+def coerce_billed_audit_primitive(value):
+    """Close a caller value over JSON and SQLite-safe audit primitives."""
+    import decimal
+    import json
+    import math
+    if value is None or type(value) is bool:
+        return value, None
+    if isinstance(value, int):
+        number = int.__int__(value)
+        return (number if BILLED_SQLITE_INTEGER_MIN <= number <= BILLED_SQLITE_INTEGER_MAX else str(decimal.Decimal(number))), None
+    if isinstance(value, float):
+        number = float.__float__(value)
+        return (number if math.isfinite(number) else str(number)), None
+    if isinstance(value, str):
+        rendered, method = str.__str__(value), None
+    else:
+        try:
+            rendered = str.__str__(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+            method = "json"
+        except Exception:
+            try:
+                rendered, method = str.__str__(repr(value)), "repr"
+            except Exception:
+                try:
+                    kind = type(value)
+                    rendered = type.__getattribute__(kind, "__module__") + "." + type.__getattribute__(kind, "__qualname__")
+                except Exception:
+                    rendered = "unknown"
+                rendered, method = rendered + " (rendering failed)", "type"
+    safe = rendered.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00")
+    if safe != rendered:
+        method = f"{method},escaped" if method and method != "json" else "escaped"
+    return safe, method
+
+
+def billed_audit_rendering_fallbacks(fields):
+    """Describe failed renderers and lossy character escapes for each field."""
+    return [f"{field}:{part}" for field, method in fields for part in (method or "").split(",")
+            if part in ("repr", "type", "escaped")]
+
+
+def encode_audit_json(value):
+    """Losslessly encode structured metadata; bodies are never passed to this function."""
+    import json
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _ensure_billed_violation_events(connection):
+    connection.execute("CREATE TABLE IF NOT EXISTS billed_violation_events ("
+                       "scope_label TEXT NOT NULL, detail TEXT NOT NULL, late INTEGER NOT NULL)")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(billed_violation_events)")}
+    if "event_key" not in columns:
+        connection.execute("ALTER TABLE billed_violation_events ADD COLUMN event_key TEXT")
+    index_columns = list(connection.execute("PRAGMA index_info(billed_violation_event_identity)"))
+    if index_columns and index_columns[0][2] != "event_key":
+        connection.execute("DROP INDEX billed_violation_event_identity")
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS billed_violation_event_identity ON "
+                       "billed_violation_events(event_key) WHERE event_key IS NOT NULL")
+
+
+def record_billed_scope_violation(label, record, *, late):
+    """Record every violation durably and announce it even without a scope listener."""
+    import hashlib
+    import json
+    import sys
+
+    try:
+        print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
+    except Exception:
+        pass
+    with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
+        detail = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        event_key = hashlib.sha256(detail.encode("ascii")).hexdigest()
+        connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late,event_key) "
+                           "VALUES (?,?,?,?)", (label, detail, int(late), event_key))
+
+
+def read_billed_scope_violations(scope_id, *, stats=None):
+    """Read persisted violation evidence for a unique scope."""
+    import json
+
+    with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
+        rows = connection.execute("SELECT CAST(detail AS BLOB), CASE WHEN late THEN 1 ELSE 0 END "
+                                  "FROM billed_violation_events").fetchall()
+    events, unreadable = [], 0
+    for detail, late in rows:
+        try:
+            record = json.loads(detail.decode("utf-8"))
+        except (ValueError, TypeError, AttributeError, UnicodeDecodeError, RecursionError, MemoryError):
+            record = None
+        if not billed_violation_fields_complete(record):
+            unreadable += 1
+        elif scope_id is not None and record.get("scope_id") == scope_id:
+            events.append({**record, "late": bool(late)})
+    if stats is not None:
+        stats["unreadable_violation_rows"] = unreadable
+    return sorted(events, key=lambda event: event.get("sequence") if isinstance(event.get("sequence"), int) else 0)

@@ -679,6 +679,14 @@
             "max_cc": 2,
             "mi": 100.0
           },
+          "src/spendguard/manage/admission/billed_ceiling_door.py": {
+            "max_cc": 9,
+            "mi": 31.24650940942856
+          },
+          "src/spendguard/manage/admission/billed_ceiling_scope.py": {
+            "max_cc": 7,
+            "mi": 34.59211053885806
+          },
           "src/spendguard/manage/admission/bulkgate.py": {
             "max_cc": 35,
             "mi": 4.479017862910724
@@ -1062,6 +1070,10 @@
           "src/spendguard/store/reference_data/pricing_accessors.py": {
             "max_cc": 2,
             "mi": 52.48083475823707
+          },
+          "src/spendguard/store/reference_data/request_billed_bound.py": {
+            "max_cc": 10,
+            "mi": 42.27582743045928
           },
           "src/spendguard/store/reference_data/reasoning_equivalence.py": {
             "max_cc": 18,

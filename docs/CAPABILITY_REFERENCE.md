@@ -240,7 +240,7 @@ Each absence below carries the registry's reviewed reason.
 | C214 | Confirm a proposed model substitution | lanes | spendguard.lane_balance.confirm_substitute(intent, substitute) | capability_lanes__17_lane_balance_confirm_substitute | [spendguard.lane_balance:confirm_substitute](#core-3f109b35b1bf688a76d42f91663c9d8c85ea1691cd3a1ae8352fbee7f0a9f211) |
 | C215 | Run a one-shot task on a viable idle subscription lane | lanes | spendguard.lane_balance.delegate(task, system=None, lanes=None, reasoning='low', max_tokens=None, intent=None, enqueue=False, priority=None, schema=None, refuse_billed=False) | capability_lanes__18_lane_balance_delegate | [spendguard.lane_balance:delegate](#core-d25c092df161c0f7945bda126685f54b33aa813e858eb57cf8fe78b8c2c872f2) |
 | C216 | Execute generic resilient concurrent task fan | lanes | spendguard.lane_balance.bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None, deadline_s=120.0, checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None, schema=None, expect_ids=None, gate_sig=None, lanes=None, images_for=None, vision_model=None, model_for=None, prompt_for=None, task_key=None, return_keyed=False, on_miss=None, batch_submit=None, batch_model=None, batch_cap=None, hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True, budget_usd=None, auth_over_quota=False); governing inputs: tasks,intent,system,reasoning,max_workers,deadline_s,checkpoint,chunk_size,refuse_billed,stats,force,tier,schema,expect_ids,gate_sig,lanes,images_for,vision_model,model_for,prompt_for,task_key,return_keyed,on_miss,batch_submit,batch_model,batch_cap,hedge_ms,strategy,metered_only,sla_class,record_route,budget_usd,auth_over_quota | capability_api_contract_10_lane_balance_bulk_delegate | [spendguard.lane_balance:bulk_delegate](#core-3a95c6dbcc309be1f46006b559696b715b926059da92d2a097eb45bfe3e99237) |
-| C217 | Estimate a confined bulk fan and fallback ceiling | lanes | spendguard.lane_balance.estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None) | capability_lanes__20_lane_balance_estimate_fan | [spendguard.lane_balance:estimate_fan](#core-3ef84fd65013aac7caa70bc75e435d895b158bb30362778f25cca47a77fd4145) |
+| C217 | Estimate a confined bulk fan and most-expensive-arm fallback cost | lanes | spendguard.lane_balance.estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None) | capability_lanes__20_lane_balance_estimate_fan | [spendguard.lane_balance:estimate_fan](#core-3ef84fd65013aac7caa70bc75e435d895b158bb30362778f25cca47a77fd4145) |
 | C218 | Durably enqueue subscription-lane tasks | lanes | spendguard.lane_queue.enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None, sla_class='batch', deadline_ts=None, dedup=True) | capability_lanes__21_lane_queue_enqueue_many | [spendguard.lane_queue:enqueue_many](#core-54e5561dce65f9d44ec8f456e9519013568678fbd6fc48be7c6a03a5b1b86fe2) |
 | C219 | Drain durable tasks onto idle subscription lanes | lanes | spendguard.lane_queue.drain(worker=None, batch=None, lease_s=None, idle_rounds=None, idle_sleep=None, load_ceiling=None, forever=False, max_iters=None) | ABSENT (DELIBERATE): Draining the durable queue owns host worker process lifecycle. | [spendguard.lane_queue:drain](#core-cfc85a9600677ff20dfe9c0a25629293e8eca80e9ca7bf0e92dd2f7a780e0aed) |
 | C220 | Read durable subscription-lane queue depth | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
@@ -312,8 +312,11 @@ Each absence below carries the registry's reviewed reason.
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 | C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
 | C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
+| C289 | Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
+| C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
+| C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
 
-Counts: ABSENT 108; DELIBERATE 108; PRESENT 756
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 759
 
 ## Capability parameter contracts
 
@@ -1694,13 +1697,13 @@ Takes no parameters.
 
 ### C216: Execute generic resilient concurrent task fan
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature. Automatic lane gate signatures bind intent, shared system instruction, lane/model pool, routing settings, schema, reasoning, image/model settings, and declared template identity/version. They do not bind individual task contents: task files of the same work class share a signature within gate.freshness_hours. Gated image fans fail with image_fan_text_judge_unsupported because the text judge cannot inspect images. With --out, fully successful fans replace the destination atomically; a failure preserves it and writes completed rows to a new unique sibling .partial-results file, named in the refusal record and stderr; a write failure retains the refusal and reports partial_results_write_error. If no rows completed, no partial file is created; the refusal reports completed_rows=0 and partial_results_path=null.
 
 Takes no parameters.
 
-### C217: Estimate a confined bulk fan and fallback ceiling
+### C217: Estimate a confined bulk fan and most-expensive-arm fallback cost
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT --estimate; governing flags: see command inventory `lanes`. CLI lane bulk gating: --bulk INTENT --gate --quality-bar TEXT runs estimate, lane test, and agentic evaluation and returns a signature, status, and sampled_task_indexes (zero-based task indexes). Gate JSON reports billed_usd_by_refuse_billed_policy, estimated_lane_plan_value_usd, estimated_lane_plan_value_by_lane, metered_worst_case_ceiling_usd, and metered_ceiling_unpriced_models; unknown values are null. --gate-sig SIG supplies the signature for a fan. Its freshness is controlled by bulkgate.freshness_hours; it binds intent, shared instruction, schema/contract, tier or effective lanes, and billed-refusal policy, and is reusable across chunks and checkpoint resumes of that work class. API and MCP use the underlying admission and lane fan cores; the CLI orchestration is deliberately CLI-only. --schema-file PATH supplies a JSON output schema to both the gate preview and the bulk fan. --eval-model MODEL selects the gate judge, taking precedence over SPENDGUARD_EVAL_MODEL, gate.eval_model, and the default; it must be admissible on a ready subscription lane. --gate --estimate performs no calls and reports sample_size, sampled_task_indexes, lanes, eval_model and cost fields. Gate signatures also bind reasoning, metered_only, image presence and effective lane models. Callable prompt_for or model_for requires caller-declared template_id and template_version. estimate_fan reports effective lane names in lanes. bulk_delegate rejects refuse_billed with metered_only or paid miss policies.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT --estimate; governing flags: see command inventory `lanes`. CLI lane bulk gating: --bulk INTENT --gate --quality-bar TEXT runs estimate, lane test, and agentic evaluation and returns a signature, status, and sampled_task_indexes (zero-based task indexes). Gate JSON reports billed_usd_by_refuse_billed_policy, estimated_lane_plan_value_usd, estimated_lane_plan_value_by_lane, metered_most_expensive_arm_estimate_usd, metered_most_expensive_arm_estimate_basis, and metered_estimate_unpriced_models; unknown values are null. --gate-sig SIG supplies the signature for a fan. Its freshness is controlled by bulkgate.freshness_hours; it binds intent, shared instruction, schema/contract, tier or effective lanes, and billed-refusal policy, and is reusable across chunks and checkpoint resumes of that work class. API and MCP use the underlying admission and lane fan cores; the CLI orchestration is deliberately CLI-only. --schema-file PATH supplies a JSON output schema to both the gate preview and the bulk fan. --eval-model MODEL selects the gate judge, taking precedence over SPENDGUARD_EVAL_MODEL, gate.eval_model, and the default; it must be admissible on a ready subscription lane. --gate --estimate performs no calls and reports sample_size, sampled_task_indexes, lanes, eval_model and cost fields. Gate signatures also bind reasoning, metered_only, image presence and effective lane models. Callable prompt_for or model_for requires caller-declared template_id and template_version. estimate_fan reports effective lane names in lanes. bulk_delegate rejects refuse_billed with metered_only or paid miss policies. Each distinct task is priced at its most expensive arm using an estimated output size; this is not a spend ceiling. Unpriced arms make the estimate null and are listed.
 
 Takes no parameters.
 
@@ -2166,6 +2169,24 @@ Takes no parameters.
 ### C288: Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback.
 
 The ceiling applies to the calling process; invalid configuration and insufficient descriptors fail closed.
+
+Takes no parameters.
+
+### C289: Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths.
+
+The yielded state exposes containment and billed_ceiling_snapshot(). Unscoped metered requests are charged to the sole active process scope, or refused with ambiguous_active_scopes when multiple scopes are active. Snapshots expose bound_violation_count and bound_violations. Exceeding a reservation settles actual billed cost and returns the provider response for normal accounting; further requests are refused before send with reason bound_violation. On scope exit BilledBoundViolation carries the snapshot in its snapshot attribute; if another exception is propagating, the violation is attached to its exception context instead. Gate evaluation status exposes eval_binding, eval_sample_verification, eval_exempt_count and bound violation evidence. gate.require_verified_eval_binding (SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING) requires explicit binding and sample verification when enabled. All open context scopes govern atomically at admission. A closed scope receives late settlements. Each violation is warned and durably recorded by scope id; snapshots expose late_bound_violation_count and gate status reports late violations. Context manager only, not a decorator; managers are single-use. The optional label is for display; scope_id uniquely identifies a scope. Snapshots also expose label, closed and outstanding_at_close; eval status exposes eval_scope_late_bound_violation_count and eval_scope_late_bound_violations, and eval results expose eval_scope_label. Snapshots expose violation_event_write_failures with errors and violation records; Gate status exposes eval_scope_violation_event_write_failures while the scope is reachable. Violation readers read the event table; a failed event write is spooled and reported on stderr, then becomes visible in gate status after dead-letter replay commits it. The supervised MCP HTTP server schedules replay at startup and during its service loop at the configured drain interval; callers can also invoke the drain explicitly. Violation records carry per-scope sequence numbers; readers order by sequence and concurrent delivery may arrive out of order. If emission is interrupted, the in-memory snapshot is the record of last resort. Eval results expose eval_scope_id. Failures go to the existing dead-letter spool; a late event whose spool write also fails survives only in memory and stderr. Event identity is a canonical record digest; legacy rows are preserved. Gate status reports unreadable_violation_rows for stored payloads that are not mappings.
+
+Takes no parameters.
+
+### C290: Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded.
+
+The callable is process-local and does not perform a provider request.
+
+Takes no parameters.
+
+### C291: Estimate worst-case metered eval judging cost without network calls or spend.
+
+The strict figure bounds retry-free metered judging only for admitted text-only item shapes and output_chars limits; an output_tokens conversion is an assumption; expected cost is an estimate, not an enforcement limit. eval_job and gated_batch(...).eval accept approved_eval_billed_usd to fail closed against a billed-dollar ceiling. Chunked judging preflights item-decidability and an aggregation rule, judges whole items, and computes the verdict arithmetically; its request breakdown has a preflight and chunks, with no combining request. Shared context is included once per request and bound to evaluation identity. Unknown judge context limits fail closed with unknown_judge_input_limit. Lane gate signatures do not bind task-file contents; same-class files share a signature within gate.freshness_hours.
 
 Takes no parameters.
 
@@ -5178,11 +5199,10 @@ a plan dict, never touches a lane or an API:
   · arms — the (lane, model) set the fan WOULD spread across, resolved the SAME way bulk_delegate resolves it
     (tier= → each lane's right-sized model; else the bandit's GOOD lanes for this intent), reserved lanes
     filtered out identically; or `viable=False` + a reason when none is available (no spend either way);
-  · est_metered_usd_worst — the CEILING: every DISTINCT task falls off its lane to that model's METERED API
-    (the refuse_billed=False worst case). On plan-served lanes the real spend is $0; this is the number to
-    approve a fan against, never the expected cost. Priced from `pricing` (never a literal); INPUT tokens are
-    exact from the task+system text, OUTPUT from the intent's MEASURED p99 (bulkgate.maxtokens) when known,
-    else `out_est`, else a config nominal — `out_basis` says which so the estimate is auditable.
+  · est_metered_usd_worst — an estimate pricing each distinct task at its most expensive arm's metered API.
+    Input tokens are counted from task and system text; output tokens are estimated from measured p99,
+    caller input, or a configured nominal. The result is not a spend ceiling or generation limit.
+    `metered_most_expensive_arm_estimate_basis` identifies the selected models and output estimate basis.
 Mirrors crossllm's "budget_usd is None → estimate only, never spends" pattern for the lane fan.
 
 | Parameter | Type | Required | Default | Contract |
@@ -5984,6 +6004,61 @@ Compare provider batch truth with accounted and live-captured local ledger spend
 | since | Any | no | None | Inclusive reconciliation start day; omission uses the current UTC month start. |
 
 Returns: `Any`
+
+<a id="core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46"></a>
+
+### `spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost`
+
+Source: `src/spendguard/manage/admission/billed_ceiling_door.py`
+
+Estimate worst-case metered eval judging cost without network calls or spend. Returns strict and expected billed cost, request breakdown, largest request, resolved model, components, output size basis and any named refusal. Shared context is included in request planning and pricing.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| bar | string | yes | required | Complete quality bar text. |
+| task_inputs | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | yes | required | Complete input text of each sampled task. |
+| judged_model | string | yes | required | Model producing the task outputs. |
+| output_chars | integer | no | None | Per-item output bound in characters. |
+| output_tokens | integer | no | None | Per-item judged-model output token cap, converted on the documented assumed basis. |
+| model | string | no | None | Optional eval judge model; resolved as in eval_job. |
+| shared_context | string | no | '' | Shared instruction included once in each judge request and bound to the evaluation identity. |
+
+Returns: `dict`
+
+<a id="core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d"></a>
+
+### `spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling`
+
+Source: `src/spendguard/manage/admission/billed_ceiling_scope.py`
+
+Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| ceiling_usd | number | yes | required | Ceiling in billed US dollars. |
+| label | string | no | None | Optional durable scope label; defaults to a generated unique label. |
+
+Returns: `ContextManager[BilledCeilingState]`
+
+<a id="core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d"></a>
+
+### `spendguard.manage.admission.bulkgate:eval_job`
+
+Source: `src/spendguard/manage/admission/bulkgate.py`
+
+Judge the sample and record its verdict. An approved_eval_billed_usd ceiling preflights strict cost and contains metered judging; gated_batch(...).eval accepts the same ceiling. Shared context is included once per judge request and bound to the evaluation identity.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| sig | any | yes | required | Job signature. |
+| bar | any | yes | required | Quality bar text. |
+| sample | any | yes | required | Actual items to judge. |
+| model | any | no | None | Optional eval judge model. |
+| no_metered_fallback | any | no | False | Refuse metered fallback when requested. |
+| approved_eval_billed_usd | any | no | None | Optional approved ceiling in billed US dollars. |
+| shared_context | string | no | '' | Shared instruction included once in each judge request and bound to the evaluation identity. |
+
+Returns: `dict`
 
 <a id="core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745"></a>
 
@@ -7691,6 +7766,22 @@ Return the catalog token limit, enforced conservative character fallback, and co
 
 Returns: `dict`
 
+<a id="core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49"></a>
+
+### `spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound`
+
+Source: `src/spendguard/store/reference_data/request_billed_bound.py`
+
+Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| model | string | yes | required | Provider model identifier. |
+| provider | string | yes | required | Provider family. |
+| request | object | yes | required | Complete provider request including its output cap. |
+
+Returns: `float`
+
 <a id="core-a974e1222b3cc14a610664eebd44b8cbc0e24e14506a23b3b5bd00b3ede9cad2"></a>
 
 ### `spendguard.submit:guarded_submit`
@@ -8794,6 +8885,8 @@ which data (`data_sig`), and how the sample actually did (`result` from output_c
 
 `verified` used to mean only "a test ran". It now means "the output matched the declared shape", which is
 the claim a bulk run is actually relying on.
+
+record_eval without a test identity implicitly binds the current test at recording time; if the test was replaced after judging, this can bind the verdict to the wrong test. A record_tested call without a sample hash leaves the judged sample unverified: its content cannot be matched to the test. Set gate.require_verified_eval_binding (default off) to require explicit identity and a verified sample, closing these gaps.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
