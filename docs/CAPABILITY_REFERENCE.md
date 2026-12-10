@@ -312,8 +312,10 @@ Each absence below carries the registry's reviewed reason.
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 | C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
 | C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
+| C289 | Request a process-local billed request ceiling; currently fails closed with transport_containment_unavailable because not all provider transports are contained. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
+| C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 
-Counts: ABSENT 108; DELIBERATE 108; PRESENT 756
+Counts: ABSENT 112; DELIBERATE 112; PRESENT 758
 
 ## Capability parameter contracts
 
@@ -2166,6 +2168,18 @@ Takes no parameters.
 ### C288: Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback.
 
 The ceiling applies to the calling process; invalid configuration and insufficient descriptors fail closed.
+
+Takes no parameters.
+
+### C289: Request a process-local billed request ceiling; currently fails closed with transport_containment_unavailable because not all provider transports are contained.
+
+Entering the context currently raises a typed refusal until all metered transport paths are contained.
+
+Takes no parameters.
+
+### C290: Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded.
+
+The callable is process-local and does not perform a provider request.
 
 Takes no parameters.
 
@@ -5985,6 +5999,20 @@ Compare provider batch truth with accounted and live-captured local ledger spend
 
 Returns: `Any`
 
+<a id="core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d"></a>
+
+### `spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling`
+
+Source: `src/spendguard/manage/admission/billed_ceiling_scope.py`
+
+Request a process-local billed request ceiling; currently fails closed with transport_containment_unavailable because not all provider transports are contained.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| ceiling_usd | number | yes | required | Ceiling in billed US dollars. |
+
+Returns: `ContextManager[BilledCeilingState]`
+
 <a id="core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745"></a>
 
 ### `spendguard.manage.admission.model_preflight:metered_call_readiness`
@@ -7690,6 +7718,22 @@ Return the catalog token limit, enforced conservative character fallback, and co
 | model_id | str | yes | required | Embedding model id whose enforced limits are requested. |
 
 Returns: `dict`
+
+<a id="core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49"></a>
+
+### `spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound`
+
+Source: `src/spendguard/store/reference_data/request_billed_bound.py`
+
+Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| model | string | yes | required | Provider model identifier. |
+| provider | string | yes | required | Provider family. |
+| request | object | yes | required | Complete provider request including its output cap. |
+
+Returns: `float`
 
 <a id="core-a974e1222b3cc14a610664eebd44b8cbc0e24e14506a23b3b5bd00b3ede9cad2"></a>
 

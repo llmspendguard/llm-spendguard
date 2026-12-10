@@ -18,6 +18,7 @@
         "store.reference_data.models",
         "store.reference_data.money_scale",
         "store.reference_data.pricing",
+        "store.reference_data.request_billed_bound",
         "store.reference_data.pricing_accessors",
         "store.reference_data.reasoning_equivalence",
         "store.reference_data.reference_data_accessors",
@@ -27,11 +28,14 @@
         "store.reference_data.sync_capabilities"
       ],
       "published_names": [
+        "UnboundedRequestCost",
         "all_lanes",
         "lane_spec",
+        "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
-        "resolve_merge_lane_observation"
+        "resolve_merge_lane_observation",
+        "strict_request_billed_bound"
       ]
     },
     {
@@ -323,6 +327,7 @@
         "store.call_corpus.routing_audit"
       ],
       "published_names": [
+        "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call"
       ]
@@ -392,7 +397,7 @@
         "generate.execution.zcode_exec",
         "generate.execution.lane_work_directories"
       ],
-      "published_names": []
+      "published_names": ["provider_default_api_roots"]
     },
     {
       "id": "work_integrity",
@@ -469,6 +474,8 @@
         "manage.admission.semcache",
         "manage.admission.gate",
         "manage.admission.intent_family_visibility",
+        "manage.admission.billed_ceiling_scope",
+        "manage.admission.billed_ceiling_door",
         "manage.admission.budget",
         "manage.admission.budget_ledger_access",
         "manage.admission.budget_accessors",
@@ -487,7 +494,8 @@
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
         "resolve__ledger_db",
-        "resolve__lock"
+        "resolve__lock",
+        "scoped_sdk_retry_count"
       ]
     },
     {
