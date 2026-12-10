@@ -1,4 +1,4 @@
-"""Compare stamp bytes and resolution counts with the frozen origin/main loop."""
+"""Compare stamp bytes and resolution counts with frozen historical implementations."""
 import datetime
 import hashlib
 import json
@@ -100,8 +100,8 @@ def exercise_pricing_composition_identity():
     from spendguard.store.reference_data import lane_catalog, reference_data_accessors
 
     def origin_function(module, symbol):
-        relative = Path(module.__file__).resolve().relative_to(Path.cwd())
-        source = subprocess.check_output(["git", "show", f"origin/main:{relative}"], text=True)
+        relative = Path(__file__).parent / "fixtures" / f"{Path(module.__file__).stem}_10a805bb.txt"
+        source = relative.read_text()
         tree = ast.parse(source)
         node = next(item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == symbol)
         compiled = compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), str(relative), "exec")
@@ -246,7 +246,6 @@ import ast
 import contextlib
 import os
 import runpy
-import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -276,8 +275,8 @@ if timing == "before":
         assert not lane_stamp_pricing.lane_stamp_dispatch_is_genuine(accessors, vars(lane_catalog))
 else:
     from spendguard.store.reference_data import lane_stamp_pricing
-source_path = Path(lane_catalog.__file__).resolve().relative_to(Path.cwd())
-source = subprocess.check_output(["git", "show", f"origin/main:{source_path}"], text=True)
+source_path = Path("tests/fixtures/lane_catalog_10a805bb.txt")
+source = source_path.read_text()
 node = next(item for item in ast.parse(source).body if isinstance(item, ast.FunctionDef) and item.name == "use_name_cost")
 namespace = dict(vars(lane_catalog))
 exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), str(source_path), "exec"), namespace)
