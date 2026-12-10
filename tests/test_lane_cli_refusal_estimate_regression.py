@@ -107,6 +107,8 @@ def check_cli_gate_estimate_no_calls():
         assert plan["sampled_task_indexes"] == [0]
         assert plan["sample_size"] == 1 and plan["lanes"] and plan["eval_model"]
         assert "metered_worst_case_ceiling_usd" in plan and "estimated_lane_plan_value_usd" in plan
+        assert "does not bind individual task contents" in plan["signature_scope"]
+        assert "gate.freshness_hours" in plan["signature_scope"]
 
 
 if __name__ == "__main__":

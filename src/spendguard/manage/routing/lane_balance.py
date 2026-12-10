@@ -2007,6 +2007,8 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
         raise LaneBulkInputError("lane gate preview requires --refuse-billed")
     if not tasks or not (quality_bar or "").strip():
         raise LaneBulkInputError("lane gate needs tasks and a stated quality bar")
+    if images_for is not None:
+        raise LaneBulkInputError("image_fan_text_judge_unsupported: a text judge cannot assess image evidence")
     if (callable(prompt_for) or callable(model_for)) and not (template_id and template_version):
         raise LaneBulkInputError("callable work requires template_id and template_version")
     if refuse_billed and metered_only:
@@ -2024,6 +2026,10 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
                                         vision_model, pinned_model)
     sample_indexes = _lane_gate_sample_indexes(tasks, signature, _lane_gate_accessors.resolve_preview_max())
     return {"signature": signature, "sampled_task_indexes": sample_indexes, "sample_size": len(sample_indexes),
+            "signature_scope": "Binds intent, shared system instruction, configured lane pool and models, routing options, "
+                               "schema, reasoning, image and model settings, and template identity/version; "
+                               "does not bind individual task contents. Different task files in this work class "
+                               "share authorization within gate.freshness_hours.",
             "lanes": estimate.get("lanes", []), "eval_model": judge,
             "billed_usd_by_refuse_billed_policy": 0.0, "estimated_lane_plan_value_usd": lane_cost,
             "estimated_lane_plan_value_by_lane": lane_values,
@@ -2045,23 +2051,28 @@ def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, r
     _preflight_lane_gate_judge(judge)
     from spendguard.manage.routing import routing_accessors
     preview = [tasks[index] for index in sample_indexes]
+    prompts = [prompt_for(task) if callable(prompt_for) else task for task in preview]
+    indexed_preview = list(enumerate(preview))
     with _lane_gate_accessors.resolve_gated_batch(signature, LANE_FAN_MODEL) as job:
         job.note_estimate(plan["estimated_lane_plan_value_usd"], len(tasks))
         def run_preview(_n):
             with _lane_gate_preview_scope():
-                return routing_accessors.resolve_bulk_delegate(preview, intent, system=system, lanes=lanes, tier=tier,
+                outputs = routing_accessors.resolve_bulk_delegate(indexed_preview, intent, system=system, lanes=lanes, tier=tier,
                                                   refuse_billed=True, schema=schema, reasoning=reasoning,
                                                   images_for=images_for,
-                                                  vision_model=vision_model, model_for=model_for, prompt_for=prompt_for,
+                                                  vision_model=vision_model,
+                                                  model_for=(lambda item: model_for(item[1])) if callable(model_for) else model_for,
+                                                  prompt_for=lambda item: prompts[item[0]],
                                                   template_id=template_id, template_version=template_version,
                                                   pinned_model=pinned_model)
+                return [{"task": task, "prompt": prompt, "output": output} for task, prompt, output in
+                        zip(preview, prompts, outputs, strict=True)]
         sample = job.test(len(preview), run_preview,
                           verify_fn=lambda rows: len(rows) == len(preview) and all(
-                              row.get("text") is not None and not row.get("error") and not row.get("billed")
+                              row["output"].get("text") is not None and not row["output"].get("error")
+                              and not row["output"].get("billed")
                               for row in rows))
-        evidence = [{"task": task, "output": output} for task, output in zip(preview, sample, strict=True)]
-        json.dumps(evidence, ensure_ascii=False)
-        verdict = job.eval(quality_bar, sample=evidence, model=judge, no_metered_fallback=True)
+        verdict = job.eval(quality_bar, sample=sample, model=judge, no_metered_fallback=True, shared_context=system)
     status = _lane_gate_accessors.resolve_gate_status(signature)
     if not status.get("fresh") or not verdict.get("pass"):
         error = GateBlocked(f"Lane gate did not pass: {status.get('reason') or verdict.get('rationale')}")

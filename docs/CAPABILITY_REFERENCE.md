@@ -1697,7 +1697,7 @@ Takes no parameters.
 
 ### C216: Execute generic resilient concurrent task fan
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature. Automatic lane gate signatures bind intent, shared system instruction, lane/model pool, routing settings, schema, reasoning, image/model settings, and declared template identity/version. They do not bind individual task contents: task files of the same work class share a signature within gate.freshness_hours. Gated image fans fail with image_fan_text_judge_unsupported because the text judge cannot inspect images.
 
 Takes no parameters.
 
@@ -2186,7 +2186,7 @@ Takes no parameters.
 
 ### C291: Estimate worst-case metered eval judging cost without network calls or spend.
 
-The strict estimate bounds retry-free metered judging; expected cost is an estimate, not an enforcement limit. eval_job and gated_batch(...).eval accept approved_eval_billed_usd to fail closed against a billed-dollar ceiling.
+The strict estimate bounds retry-free metered judging; expected cost is an estimate, not an enforcement limit. eval_job and gated_batch(...).eval accept approved_eval_billed_usd to fail closed against a billed-dollar ceiling. Chunked judging preflights item-decidability and an aggregation rule, judges whole items, and computes the verdict arithmetically; its request breakdown has a preflight and chunks, with no combining request. Shared context is included once per request and bound to evaluation identity. Unknown judge context limits fail closed with unknown_judge_input_limit. Lane gate signatures do not bind task-file contents; same-class files share a signature within gate.freshness_hours.
 
 Takes no parameters.
 
@@ -6012,7 +6012,7 @@ Returns: `Any`
 
 Source: `src/spendguard/manage/admission/billed_ceiling_door.py`
 
-Estimate worst-case metered eval judging cost without network calls or spend. Returns strict and expected billed cost, request breakdown, largest request, resolved model, components, output size basis and any named refusal.
+Estimate worst-case metered eval judging cost without network calls or spend. Returns strict and expected billed cost, request breakdown, largest request, resolved model, components, output size basis and any named refusal. Shared context is included in request planning and pricing.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -6022,6 +6022,7 @@ Estimate worst-case metered eval judging cost without network calls or spend. Re
 | output_chars | integer | no | None | Per-item output bound in characters. |
 | output_tokens | integer | no | None | Per-item judged-model output token cap, converted on the documented assumed basis. |
 | model | string | no | None | Optional eval judge model; resolved as in eval_job. |
+| shared_context | string | no | '' | Shared instruction included once in each judge request and bound to the evaluation identity. |
 
 Returns: `dict`
 
@@ -6045,7 +6046,7 @@ Returns: `ContextManager[BilledCeilingState]`
 
 Source: `src/spendguard/manage/admission/bulkgate.py`
 
-Judge the sample and record its verdict. An approved_eval_billed_usd ceiling preflights strict cost and contains metered judging; gated_batch(...).eval accepts the same ceiling.
+Judge the sample and record its verdict. An approved_eval_billed_usd ceiling preflights strict cost and contains metered judging; gated_batch(...).eval accepts the same ceiling. Shared context is included once per judge request and bound to the evaluation identity.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -6055,6 +6056,7 @@ Judge the sample and record its verdict. An approved_eval_billed_usd ceiling pre
 | model | any | no | None | Optional eval judge model. |
 | no_metered_fallback | any | no | False | Refuse metered fallback when requested. |
 | approved_eval_billed_usd | any | no | None | Optional approved ceiling in billed US dollars. |
+| shared_context | string | no | '' | Shared instruction included once in each judge request and bound to the evaluation identity. |
 
 Returns: `dict`
 

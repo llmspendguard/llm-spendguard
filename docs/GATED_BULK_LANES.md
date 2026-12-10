@@ -12,6 +12,12 @@ fan**; the `model` argument to `gated_batch` is only the estimate's label. Open 
 estimate→test→eval, then hand the **same** sig to `bulk_delegate(gate_sig=…)` — whose own bulk gate then reads
 `gate_status(sig).fresh` and lets the fan run instead of printing `WOULD-BLOCK`.
 
+The automatic lane gate signature binds the intent, shared system instruction, effective lane and model pool,
+routing options, schema, reasoning, image and model settings, and template identity and version. It does not bind
+individual task contents: different task files in the same work class share the signature during
+`gate.freshness_hours`, allowing chunked and resumed fans. The gate preview JSON reports this scope. A gated image
+fan is refused with `image_fan_text_judge_unsupported`: the text judge cannot see its image evidence.
+
 ```python
 from spendguard import bulkgate, lane_balance
 

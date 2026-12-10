@@ -249,19 +249,7 @@ def _eval_pricing_request(judge, prompt, schema, output_cap):
     return provider, raw, request
 
 
-def _eval_combining_bound_prompt(judge, schema, output_cap):
-    from spendguard.generate.execution import resolve_safe_input_chars
-    from .billed_ceiling_scope import _EVAL_SYS
-    limit = resolve_safe_input_chars(judge, reply_tokens=output_cap, prompt_tokens=0)
-    if limit is None:
-        raise ValueError("unknown_judge_input_limit")
-    # JSON encoding expands a control character at least as much as any other
-    # Unicode scalar, both in bytes and in escaped request representation.
-    available = max(0, limit - len(_EVAL_SYS + json.dumps(schema)))
-    return _WORST_JSON_CHARACTER * available
-
-
-def plan_actual_eval_billed(bar, sample, judge):
+def plan_actual_eval_billed(bar, sample, judge, shared_context=""):
     """Price the actual sample's shared judging plan, without making a call."""
     from spendguard.generate.execution import resolve_output_budget
     from spendguard.store.reference_data import strict_request_billed_bound, UnboundedRequestCost
@@ -269,15 +257,13 @@ def plan_actual_eval_billed(bar, sample, judge):
     from .sample_judging import _plan_sample_judge_requests
     try:
         output_cap = resolve_output_budget(judge)
-        plan = _plan_sample_judge_requests(judge, bar, sample, _eval_prompt_fits, _EVAL_SCHEMA)
+        plan = _plan_sample_judge_requests(judge, bar, sample, _eval_prompt_fits, _EVAL_SCHEMA,
+                                           shared_context=shared_context)
         if plan["failure"]:
             return {"strict": None, "reason": plan["failure"], "plan": plan, "components": []}
         components = []
         for part in plan["requests"]:
-            prompt = part["prompt"]
-            if prompt is None:
-                prompt = _eval_combining_bound_prompt(judge, part["schema"], output_cap)
-            provider, raw, request = _eval_pricing_request(judge, prompt, part["schema"], output_cap)
+            provider, raw, request = _eval_pricing_request(judge, part["prompt"], part["schema"], output_cap)
             amount = strict_request_billed_bound(raw, provider, request)
             components.append({"kind": part["kind"], "strict": amount, "request": request,
                                "provider": provider, "model": raw})
@@ -313,7 +299,7 @@ def _eval_estimate_components(priced, judge):
     from spendguard.analyze.cost_estimation import provider_char_ratio, expected_output_tokens
     from spendguard.generate.execution import resolve_output_budget
     from spendguard.store.reference_data import realtime_cost
-    counts = {kind: 0 for kind in ("decidability", "chunk", "combining", "whole")}
+    counts = {kind: 0 for kind in ("decidability", "chunk", "whole")}
     components = []
     expected = 0.0
     for entry in priced["components"]:
@@ -329,7 +315,7 @@ def _eval_estimate_components(priced, judge):
     return counts, components, expected
 
 
-def _eval_estimate_chunk_envelope(priced, judge, bar, sample):
+def _eval_estimate_chunk_envelope(priced, judge, bar, sample, shared_context):
     """Bound the whole alternative and any redistributed chunk.
 
     Greedy chunk boundaries can only advance when item lengths decrease:
@@ -340,7 +326,8 @@ def _eval_estimate_chunk_envelope(priced, judge, bar, sample):
     from spendguard.generate.execution import resolve_output_budget
     from spendguard.store.reference_data import strict_request_billed_bound
     from .billed_ceiling_scope import _EVAL_SCHEMA
-    from .sample_judging import _EVAL_CHUNK_SCHEMA, _eval_sample_prompt, _prepare_eval_sample
+    from .sample_judging import (_eval_sample_prompt, _prepare_eval_sample, _eval_chunk_prompt,
+                                 _eval_render_item, _EVAL_CHUNK_SCHEMA)
 
     cap = resolve_output_budget(judge)
     def component(kind, prompt, schema):
@@ -349,16 +336,21 @@ def _eval_estimate_chunk_envelope(priced, judge, bar, sample):
                 "request": request, "provider": provider, "model": raw}
 
     _, body = _prepare_eval_sample(sample)
-    whole = component("whole", _eval_sample_prompt(bar, body), _EVAL_SCHEMA)
+    whole = component("whole", _eval_sample_prompt(bar, body, shared_context), _EVAL_SCHEMA)
     if whole["strict"] > priced["strict"]:
         return [whole], math.nextafter(whole["strict"], math.inf), whole["strict"]
-    limit_prompt = _eval_combining_bound_prompt(judge, _EVAL_CHUNK_SCHEMA, cap)
-    limit = component("chunk", limit_prompt, _EVAL_CHUNK_SCHEMA)["strict"]
-    largest = max(part["strict"] for part in priced["components"] if part["kind"] != "chunk")
-    return priced["components"], priced["strict"], max(largest, min(limit, priced["strict"]))
+    # All maximal items bound any redistributed chunk, regardless of fit. This
+    # synthetic request pays the output budget once and is never submitted.
+    entries = [{"key": key, "item": _eval_render_item(item)} for key, item in enumerate(sample)]
+    chunk = component("chunk", _eval_chunk_prompt(_WORST_JSON_CHARACTER * len(bar), entries, shared_context),
+                      _EVAL_CHUNK_SCHEMA)
+    preflight = max(part["strict"] for part in priced["components"] if part["kind"] == "decidability")
+    largest = min(priced["strict"], max(preflight, chunk["strict"], whole["strict"]))
+    return priced["components"], priced["strict"], largest
 
 
-def estimate_eval_billed_cost(bar, task_inputs, judged_model, *, output_chars=None, output_tokens=None, model=None):
+def estimate_eval_billed_cost(bar, task_inputs, judged_model, *, output_chars=None, output_tokens=None, model=None,
+                              shared_context=""):
     """Estimate a retry-free eval without network or spend.
 
     Each actual item must be exactly {'input': task_text, 'output': output_text},
@@ -375,10 +367,10 @@ def estimate_eval_billed_cost(bar, task_inputs, judged_model, *, output_chars=No
     judge = gate_eval_model(model)
     size = value if output_chars is not None else value * _ASSUMED_OUTPUT_CHARS_PER_TOKEN
     sample = [{"input": item, "output": _WORST_JSON_CHARACTER * size} for item in inputs]
-    priced = plan_actual_eval_billed(bar.strip(), sample, judge)
+    priced = plan_actual_eval_billed(bar.strip(), sample, judge, shared_context=shared_context)
     largest = None
     if priced["reason"] is None and priced["plan"]["method"] == "chunked":
-        parts, total, largest = _eval_estimate_chunk_envelope(priced, judge, bar.strip(), sample)
+        parts, total, largest = _eval_estimate_chunk_envelope(priced, judge, bar.strip(), sample, shared_context)
         priced = {**priced, "components": parts, "strict": total}
     counts, components, expected = _eval_estimate_components(priced, judge)
     return {"strict": priced["strict"], "expected": expected if priced["reason"] is None else None,

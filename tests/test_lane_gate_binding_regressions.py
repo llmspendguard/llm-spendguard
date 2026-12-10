@@ -77,6 +77,8 @@ class LaneGateBindingRegressions(unittest.TestCase):
 
     def test_judge_receives_full_task_and_output(self):
         observed = []
+        contexts = []
+        dispatched = []
         class CaptureLaneGateJob:
             def __enter__(self): return self
             def __exit__(self, *args): return False
@@ -84,18 +86,32 @@ class LaneGateBindingRegressions(unittest.TestCase):
             def test(self, count, run, verify_fn): return run(count)
             def eval(self, bar, sample, **kwargs):
                 observed.extend(sample)
+                contexts.append(kwargs.get("shared_context"))
                 return {"pass": True}
         estimate = {"viable": True, "lane_plan_values": [], "arms": []}
         task = {"question": "whole question", "tail": "whole tail"}
         output = {"text": "whole answer", "extra": "whole output"}
+        def offline_fan(tasks, intent, **kwargs):
+            dispatched.extend(kwargs["prompt_for"](item) for item in tasks)
+            return [output]
         with (patch.object(lane_balance, "_preflight_lane_gate_judge"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_eval_model", return_value="judge"),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gated_batch", return_value=CaptureLaneGateJob()),
               patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
               patch.object(routing_accessors, "resolve_lane_fan_estimate", return_value=estimate),
-              patch.object(routing_accessors, "resolve_bulk_delegate", return_value=[output])):
-            lane_balance.lane_bulk_gate_workflow([task], "intent", refuse_billed=True, quality_bar="correct")
-        self.assertEqual(observed, [{"task": task, "output": output}])
+              patch.object(routing_accessors, "resolve_bulk_delegate", side_effect=offline_fan)):
+            lane_balance.lane_bulk_gate_workflow([task], "intent", system="shared instruction", refuse_billed=True,
+                                                quality_bar="correct", prompt_for=lambda item: str(item) + " transformed",
+                                                template_id="template", template_version="version")
+        self.assertEqual(observed, [{"task": task, "prompt": dispatched[0], "output": output}])
+        self.assertEqual(contexts, ["shared instruction"])
+
+    def test_image_gate_plan_refuses_before_estimation_or_dispatch(self):
+        with (patch.object(routing_accessors, "resolve_lane_fan_estimate", side_effect=AssertionError("estimated")),
+              patch.object(routing_accessors, "resolve_bulk_delegate", side_effect=AssertionError("dispatched"))):
+            with self.assertRaisesRegex(Exception, "image_fan_text_judge_unsupported"):
+                lane_balance.lane_bulk_gate_plan(["task"], "intent", refuse_billed=True, quality_bar="correct",
+                                                images_for=lambda task: ["image"])
 
 
 if __name__ == "__main__":

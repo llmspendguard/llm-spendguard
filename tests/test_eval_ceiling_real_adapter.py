@@ -90,6 +90,7 @@ def test_eval_real_openai_door(mode):
             assert hits and not verdict["pass"] and verdict["failure"], verdict
             if mode in ("rate_limit", "timeout"):
                 assert verdict["failure"] == "billed_ceiling_refused" and verdict["eval_scope_refused"] == 1, verdict
+                assert status["eval_method"] == "whole" and status["eval_calls"] == 1, status
         print(f"PASS real eval adapter {mode}")
     finally:
         client.close()
@@ -175,7 +176,7 @@ def test_eval_chunk_boundary_real_openai(storm=False):
     task = _INPUT * (capacity // (3 * len(_INPUT)))
     sample_item = {"input": task, "output": _OUTPUT}
     boundary = 1
-    while len(_eval_chunk_plan(model, _BAR, [sample_item] * (boundary + 1), bulkgate._eval_prompt_fits)) == 1:
+    while len(_eval_chunk_plan(model, "\x00" * len(_BAR), [sample_item] * (boundary + 1), bulkgate._eval_prompt_fits)) == 1:
         boundary += 1
     key = uuid.uuid4().hex
     hits = []
@@ -197,10 +198,9 @@ def test_eval_chunk_boundary_real_openai(storm=False):
         if "items" in properties:
             prompt = body["messages"][-1]["content"]
             entries = json.loads(prompt.split("ITEMS:\n", 1)[1])
-            result = {"items": [{"key": item["key"], "result": "pass", "finding": "ok"} for item in entries],
-                      "chunk_verdict": "pass"}
+            result = {"items": [{"key": item["key"], "result": "pass", "finding": "ok"} for item in entries]}
         elif "decidable" in properties:
-            result = {"decidable": True, **(_RESULT if "pass" in properties else {})}
+            result = {"decidable": True, "criterion": _BAR, "aggregation": "all", "minimum_fraction": None}
         else:
             result = _RESULT
         # SDK wire controls are not part of the priced model request.
