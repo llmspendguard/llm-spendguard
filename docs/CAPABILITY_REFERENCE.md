@@ -280,7 +280,7 @@ Each absence below carries the registry's reviewed reason.
 | C254 | Set generation controls and inspect whether each applied | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None, sig=None, intent=None, retries=2, files=None, _no_guard=False, no_metered_fallback=False, images=None, no_substitution=False, measurement=False, metered_only=False, base_fallback=None, _probe=False, _route=True, _internal_pin=False, _coalesce_eligible=True, temperature=None, top_p=None, seed=None, soft_deadline_s=None, auth_over_quota=False, decomposition=None, **aliases); spendguard.adapters.generation_support_details(provider, model); governing inputs: temperature,top_p,seed;provider,model | capability_api_contract_3_adapters_call; capability_api_contract_3_adapters_generation_support_details | [spendguard.adapters:call](#core-a03c9815845a6ed20a964a37c103c6b63fe691be8ac9e6050aa38130f17c9db5); [spendguard.adapters:generation_support_details](#core-69050de5faba0211df71f4256c1c82a7bf505ecd01a5bb08cc04773449e66fc5) |
 | C255 | Inspect actual executor provider model and substitution provenance | ABSENT (DELIBERATE): Wrappers return these fields; language-specific result inspection needs no standalone command. | spendguard.adapters.served_by(result); spendguard.adapters.was_substituted(result); spendguard.adapters.panel_providers(results); governing inputs: result;results | ABSENT (DELIBERATE): Wrappers return these fields; language-specific result inspection needs no standalone command. | [spendguard.adapters:served_by](#core-eea380d84c003c970235e014651306a4d1f127792921bcee4f469522ce5e4761); [spendguard.adapters:was_substituted](#core-94c5f0267e76eb0720077029f2a8140fea908e5a4d7cb211a78a40af49b06c7e); [spendguard.adapters:panel_providers](#core-2964e7d7b3db7338eb0f4d4319d4750e3925f3d2d1ffde6e8d18881679ccf1a4) |
 | C256 | Generate gated realtime embeddings with resumable checkpoint | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None); governing inputs: texts,model,dimensions,max_batch,timeout_s,checkpoint | capability_api_contract_6_adapters_embed | [spendguard.adapters:embed](#core-ab52ba0149c314f1b9f89cdee406e2f6b82d561b9ac7aef3f363d9ff09bdda4f) |
-| C257 | Submit capped embedding Batch API work | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_dollars=None, submit=True, preflight=True); governing inputs: texts,model,dimensions,jsonl_path,cap_dollars,submit,preflight | capability_api_contract_7_adapters_embed_batch | [spendguard.adapters:embed_batch](#core-35acdd39e41504e3005a2c4fe685c4f5fe166831bde1aa417403174590f0a648) |
+| C257 | Submit capped embedding Batch API work | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_dollars=None, submit=True, preflight=True, allow_duplicate_submission=False); governing inputs: texts,model,dimensions,jsonl_path,cap_dollars,submit,preflight,allow_duplicate_submission | capability_api_contract_7_adapters_embed_batch | [spendguard.adapters:embed_batch](#core-35acdd39e41504e3005a2c4fe685c4f5fe166831bde1aa417403174590f0a648) |
 | C258 | Compare embedding quality and cost on same texts | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.adapters.embed_compare(texts, models=None, *, sample=None); governing inputs: texts,models,sample | capability_api_contract_8_adapters_embed_compare | [spendguard.adapters:embed_compare](#core-d8f59f72792b19ec7997b313d2a6f886df33af39c9ef29bc876f57debd59a7b6) |
 | C259 | Submit Anthropic native Messages Batch | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.submit.submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None, cap_dollars=None, submit=True, request_cap=_ANTHROPIC_BATCH_REQUEST_CAP, intent=None, preflight=True, shard_size=None, force=False); governing inputs: tasks,model,system,schema,max_out,expected_out_tokens,cap_dollars,submit,request_cap,intent,preflight,shard_size,force | capability_api_contract_12_submit_submit_message_batch | [spendguard.submit:submit_message_batch](#core-0dc752289be6c59fe664eb585217ed3206540c87f8ca147ab2ce9543f1a694d6) |
 | C260 | Collect all OpenAI chat Batch results with explicit pending/error states | ABSENT (DELIBERATE): Programmatic API or MCP contract, not a user-facing CLI command. | spendguard.callio.collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False); governing inputs: batch_ids,intent,model,require_ready,record_io | capability_api_contract_13_callio_collect_chat_tasks | [spendguard.callio:collect_chat_tasks](#core-31e3e87d5d0c535161cf8afad6c64bd151823006b9de9d4203ecfcc005584877) |
@@ -2075,7 +2075,7 @@ Takes no parameters.
 
 ### C275: Use OpenAI Batch schema effort sharding metadata and preflight controls
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. To resolve a dead owner reservation before create, call spendguard.generate.execution.submission_recovery.resolve_abandoned_submission(audit_path, submission_id, client=client); it states its proof and refuses to clear an ambiguous or existing vendor batch.
 
 Takes no parameters.
 
@@ -2194,7 +2194,7 @@ Takes no parameters.
 
 ### C292: Stream completed embedding batch vectors and row errors
 
-The API iterator streams rows; CLI and MCP atomically publish JSONL to a new caller-named file and report partial lifecycle state and counts.
+Each embedding request contains one input; multiple vectors in a row are an anomaly retained whole in info. Missing reconciliation is UNKNOWN with a reason if the input is unavailable or malformed. CLI and MCP publish incomplete collections to state-bearing sibling paths and preserve staging on errors. An interrupted vendor output or error download yields available rows and VENDOR_FILE_INCOMPLETE; the writer publishes those rows as partial.
 
 Takes no parameters.
 
@@ -2447,6 +2447,8 @@ declares it (its async Batch API). A provider that does not (gemini's OpenAI-com
 /batches — its async batch is a separate native API) returns a clear error pointing to embed() (chunked
 realtime) until its native batch path is wired — a LOUD boundary, never a silent metered fallback.
 
+allow_duplicate_submission explicitly permits another purchase of identical request content.
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | texts | Any | yes | required | Source parameter texts at src/spendguard/adapters.py:2125; see complete callable contract. |
@@ -2456,6 +2458,7 @@ realtime) until its native batch path is wired — a LOUD boundary, never a sile
 | cap_dollars | Any | no | None | Source parameter cap_dollars at src/spendguard/adapters.py:2125; see complete callable contract. |
 | submit | Any | no | True | Source parameter submit at src/spendguard/adapters.py:2125; see complete callable contract. |
 | preflight | Any | no | True | Source parameter preflight at src/spendguard/adapters.py:2125; see complete callable contract. |
+| allow_duplicate_submission | Any | no | False | Explicitly permit another purchase of identical content despite an accepted or unresolved submission. |
 
 Returns: `Any`
 
@@ -4844,7 +4847,9 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/generate/execution/embeddings.py`
 
-Yield (custom_id, vector or None, info) per row without materializing the file. Pending or terminal failed batches raise named exceptions.
+Yield every vendor output and error row; multiple vectors for one input remain whole in anomaly info. Unavailable or malformed input reconciliation yields MISSING_UNKNOWN with its reason.
+
+Interrupted vendor file downloads preserve available rows and emit VENDOR_FILE_INCOMPLETE.
 
 CLI DELIBERATE variant restriction: An iterator cannot be returned as a bounded CLI response; use the JSONL writer.
 
@@ -5001,7 +5006,7 @@ Returns: `Any`
 
 Source: `src/spendguard/interface/capability_cli_dispatch_generation.py`
 
-Stream rows into a temporary file and atomically publish a new JSONL destination; return row count and partial lifecycle state and counts when expired or cancelled. CLI exits nonzero for partial output.
+Publish complete JSONL to the destination; partial or unreconciled output goes to a state-bearing sibling, reported on stderr with nonzero CLI exit. Paid staged rows survive errors.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |

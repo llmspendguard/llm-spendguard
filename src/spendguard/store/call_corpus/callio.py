@@ -392,17 +392,26 @@ def fetch_openai(client, batch_id, intent, model, cap, sample_n):
         #                                               post-insert `len(want) >= sample_n` break would otherwise add 1)
     want = {}
     scanned = 0
-    for cid, body, error in _stream_openai_batch_rows(client, b.output_file_id):
-        scanned += 1
-        if scanned > max(sample_n * 4, 400):
-            break
-        msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") if not error else None
-        if msg is not None:
-            want[cid] = {"output": msg if isinstance(msg, str) else json.dumps(msg),
-                         "out_tok": (body.get("usage") or {}).get("completion_tokens"),
-                         "finish_reason": (body.get("choices") or [{}])[0].get("finish_reason")}
-        if len(want) >= sample_n:
-            break
+    with client.files.with_streaming_response.content(b.output_file_id) as resp:
+        for ln in resp.iter_lines():
+            if not ln or not ln.strip():
+                continue
+            scanned += 1
+            if scanned > max(sample_n * 4, 400):         # safety net: non-chat format (e.g. embeddings) → bail
+                break
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            cid = o.get("custom_id")
+            body = (o.get("response") or {}).get("body") or {}
+            msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+            if cid and msg is not None:
+                want[cid] = {"output": msg if isinstance(msg, str) else json.dumps(msg),
+                             "out_tok": (body.get("usage") or {}).get("completion_tokens"),
+                             "finish_reason": (body.get("choices") or [{}])[0].get("finish_reason")}
+            if len(want) >= sample_n:
+                break                                   # ← early stop: don't pull the rest of the file
     # pull the matching prompts from the input file (also streamed, stop once all found)
     if getattr(b, "input_file_id", None) and want:
         need = set(want)
@@ -541,8 +550,7 @@ def batch_status(batch_ids, client=None):
                     "output_ready": bool(getattr(b, "output_file_id", None)),
                     "completed": getattr(rc, "completed", None) if rc else None,
                     "failed": getattr(rc, "failed", None) if rc else None,
-                    "total": getattr(rc, "total", None) if rc else None,
-                    "errors": _batch_vendor_errors(b)}
+                    "total": getattr(rc, "total", None) if rc else None}
     return out
 
 
@@ -558,7 +566,7 @@ BatchTerminalError = _call_corpus_accessors.BatchTerminalError
 _RECONCILE_SCAN_CEILING = 20000
 
 
-def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=None):
+def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=None, *, require_complete=False):
     """Scan recent OpenAI batches (most-recent first) for a LIVE one carrying metadata[key_field]==key_value, and return
     its id — else None. The exactly-once RECONCILIATION read behind batch_tracker.submit_offload: the provider's own
     batch list, tagged at create with a deterministic offload key, IS the durable record of "did this offload already
@@ -586,6 +594,8 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
         page = client.batches.list(limit=100, **({"after": after} if after else {}))
         data = list(getattr(page, "data", None) or [])
         if not data:
+            if require_complete and getattr(page, "has_more", False):
+                raise RuntimeError("batch reconcile cannot continue: vendor page is empty but has more results")
             return None                                        # list exhausted with no match → DEFINITIVELY none
         for b in data:
             if seen >= _RECONCILE_SCAN_CEILING:                # checked PER BATCH so a single huge page is bounded too
@@ -604,14 +614,16 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
                         "conclude 'none' (that would risk a DUPLICATE paid batch)." % (key_field, key_value))
                 return bid
         after = getattr(data[-1], "id", None)
+        if not after and require_complete and getattr(page, "has_more", False):
+            raise RuntimeError("batch reconcile cannot continue: vendor page has more results but no cursor")
         if not after or not getattr(page, "has_more", False):   # end of the list, no match → DEFINITIVELY none
             return None
 
 
-def _stream_openai_batch_rows(client, output_file_id):
+def _stream_openai_batch_rows(client, output_file_id, *, include_vendor_row=False):
     """Return the shared streaming batch-output reader."""
     from .batch_output_rows import stream_openai_batch_output_rows
-    return stream_openai_batch_output_rows(client, output_file_id)
+    return stream_openai_batch_output_rows(client, output_file_id, include_vendor_row=include_vendor_row)
 
 
 def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
@@ -628,36 +640,10 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     A batch whose output is not ready (poll batch_status first) is SKIPPED with a stderr note, never a silent
     empty. A per-request FAILURE yields (custom_id, None, {"error": <message>}) so the caller sees which items
     failed instead of losing them; likewise an unparseable / non-object / custom_id-less output row is surfaced as
-    an anomaly (None, None, {"error": …, "raw": …}) — on a pull-EVERYTHING API a lost row is never a silent drop. Embedding batches require collect_embed_batch for vectors."""
-    import sys
-    client = client or _oai_client()
-    if isinstance(batch_ids, str):
-        batch_ids = [batch_ids]
-    for bid in batch_ids:
-        batch = client.batches.retrieve(bid)
-        if getattr(batch, "endpoint", None) == "/v1/embeddings":
-            raise ValueError("embedding batch: use collect_embed_batch")
-        output_id = getattr(batch, "output_file_id", None)
-        if not output_id:
-            print(f"[callio] batch {bid} has no output yet (status={getattr(batch, 'status', '?')}) — poll "
-                  "batch_status until output_ready before collecting; skipping.", file=sys.stderr)
-            continue
-        for cid, body, error in _stream_openai_batch_rows(client, output_id):
-            if error is not None:
-                yield cid, None, error
-                continue
-            choices = body.get("choices")
-            if (not isinstance(choices, list) or not choices or not isinstance(choices[0], dict)
-                    or not isinstance(choices[0].get("message"), dict)):
-                yield cid, None, {"error": "malformed chat batch response", "body": body}
-                continue
-            usage = body.get("usage") or {}
-            msg = choices[0]["message"].get("content")
-            text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
-            if record_io and text is not None:
-                record_io_sample(intent, "openai", model, bid, cid, "", text,
-                                 in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
-            yield cid, text, usage
+    an anomaly (None, None, {"error": …, "raw": …}) — on a pull-EVERYTHING API a lost row is never a silent drop."""
+    from .chat_batch_output_stream import stream_guarded_chat_batch_rows
+    yield from stream_guarded_chat_batch_rows(batch_ids, intent, model, client=client, record_io=record_io,
+                                              client_factory=_oai_client, record_sample=record_io_sample)
 
 
 def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False):

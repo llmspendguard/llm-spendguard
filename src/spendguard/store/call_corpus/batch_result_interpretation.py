@@ -33,12 +33,18 @@ def interpret_embed_batch_body(body):
 
 
 def stream_missing_embed_ids(client, batch, seen, input_counts):
-    """Read submitted IDs incrementally, surfacing IDs absent from both output files."""
+    """Read submitted IDs incrementally, surfacing IDs absent from both output files.
+
+    Validate the whole input before reporting missing IDs: an invalid later row
+    makes the missing count unknown rather than a misleading partial count.
+    SQLite retains the identifiers without growing an in-memory request list.
+    """
     import json
 
     input_id = getattr(batch, "input_file_id", None)
     if not input_id:
-        return
+        raise ValueError("vendor input file ID unavailable")
+    seen.execute("CREATE TEMP TABLE submitted (cid TEXT)")
     with client.files.with_streaming_response.content(input_id) as response:
         for line in response.iter_lines():
             if not line or not str(line).strip():
@@ -48,8 +54,9 @@ def stream_missing_embed_ids(client, batch, seen, input_counts):
             cid = row.get("custom_id")
             if not cid:
                 raise ValueError("submitted batch row missing custom_id")
-            if not seen.execute("SELECT 1 FROM seen WHERE cid = ?", (cid,)).fetchone():
-                yield cid
+            seen.execute("INSERT INTO submitted VALUES (?)", (cid,))
+    for (cid,) in seen.execute("SELECT cid FROM submitted WHERE cid NOT IN (SELECT cid FROM seen)"):
+        yield cid
 
 
 def interpret_batch_row_response(row):
@@ -65,3 +72,77 @@ def interpret_batch_row_response(row):
     if error:
         return None, {"error": error.get("message") if isinstance(error, dict) else str(error)}
     return body, None
+
+
+def stream_embed_reconciliation(client, batch, seen, reconciliation):
+    # Read and validate all input records before reporting missing identifiers.
+    # A failed or malformed input download cannot establish a missing count;
+    # it therefore emits a named unknown with the actual error for the caller.
+    # Provider totals can reveal additional missing requests if their identifiers
+    # were omitted from the input file. They cannot identify those requests.
+    # These anonymous count discrepancies are separate from input-read failures.
+    input_counts = {"total": 0}
+    try:
+        for cid in stream_missing_embed_ids(client, batch, seen, input_counts):
+            reconciliation["missing"] += 1
+            yield cid, None, {"error": "MISSING"}
+    except Exception as error:
+        reconciliation["missing"] = None
+        yield None, None, {"error": "MISSING_UNKNOWN", "reason": f"{type(error).__name__}: {error}"}
+    else:
+        counts = getattr(batch, "request_counts", None)
+        total = getattr(counts, "total", None) if counts is not None else None
+        if total is not None:
+            unidentified = max(0, total - input_counts["total"])
+            reconciliation["missing"] += unidentified
+            if unidentified:
+                yield None, None, {"error": "MISSING", "count": unidentified, "ids": "unavailable"}
+
+def stream_embed_vendor_safely(client, file_id, corpus):
+    """Preserve reachable rows when a vendor file download fails."""
+    try:
+        yield from corpus.resolve__stream_openai_batch_rows(client, file_id, include_vendor_row=True)
+    except Exception as error:
+        yield None, None, {"error": "VENDOR_FILE_INCOMPLETE", "file_id": file_id,
+                           "reason": f"{type(error).__name__}: {error}"}, None
+
+
+def summarize_collected_embeddings_stream(destination, rows, partial):
+    """Report the published path and disclose an incomplete collection."""
+    result = {'output_path': str(destination), 'rows': rows}
+    if partial:
+        result.update(partial)
+        result['message'] = 'File holds only the completed rows of the batch.'
+        import sys
+        print(f"Partial batch collection ({partial['state']}) saved to {destination}", file=sys.stderr)
+    return result
+
+
+def serialize_collected_embeddings_rows(rows, partial, marker_states, terminal_error):
+    """Serialize collection tuples while recording lifecycle and stream failure markers."""
+    import json
+
+    try:
+        for custom_id, vector, info in rows:
+            if isinstance(info, dict) and info.get('error') in marker_states:
+                partial.update(state=marker_states[info['error']], reason=info.get('reason'), missing=None)
+            yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
+    except terminal_error as error:
+        if not error.output_available:
+            raise
+        partial.update(state=error.state, reason=error.reason, yielded=error.yielded,
+                       failed=error.failed, missing=error.missing)
+
+
+def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, capabilities, resolver, capability_id,
+                                    marker_states, partial_name_pattern):
+    """Atomically publish streamed JSONL and report counts and any partial lifecycle state."""
+    from spendguard.platform import publish_distribution_stream_exclusive
+    from spendguard.store.call_corpus import BatchTerminalError
+    capability = next(item for item in capabilities if item.semantic_id == capability_id)
+    collect = resolver(capability.core_bindings[0].reference)
+    partial = {}
+    lines = serialize_collected_embeddings_rows(collect(batch_id, intent=intent, model=model),
+                                                 partial, marker_states, BatchTerminalError)
+    destination, rows = publish_distribution_stream_exclusive(output_path, lines, partial, partial_name_pattern)
+    return summarize_collected_embeddings_stream(destination, rows, partial)

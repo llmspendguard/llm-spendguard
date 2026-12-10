@@ -3,6 +3,13 @@
 import sys
 
 EMBED_BATCH_COLLECT_CAPABILITY = 'embed_batch_collect'
+EMBED_PARTIAL_NAME_PATTERN = '{name}.partial-{state}'
+EMBED_UNKNOWN_RECONCILIATION_STATE = 'reconciliation-unknown'
+EMBED_UNKNOWN_RECONCILIATION_ERROR = 'MISSING_UNKNOWN'
+EMBED_INCOMPLETE_VENDOR_ERROR = 'VENDOR_FILE_INCOMPLETE'
+EMBED_INCOMPLETE_VENDOR_STATE = 'vendor-file-incomplete'
+EMBED_PARTIAL_MARKERS = {EMBED_UNKNOWN_RECONCILIATION_ERROR: EMBED_UNKNOWN_RECONCILIATION_STATE,
+                         EMBED_INCOMPLETE_VENDOR_ERROR: EMBED_INCOMPLETE_VENDOR_STATE}
 
 
 def invoke_registered_cli_command(command, rest, argv, *, handler_kwargs=None):
@@ -30,40 +37,11 @@ def invoke_registered_cli_command(command, rest, argv, *, handler_kwargs=None):
 
 
 def write_embed_batch_jsonl(batch_id, output_path, *, intent, model=None):
-    """Atomically publish streamed JSONL and report counts and any partial lifecycle state."""
-    import json
-    import os
-    import tempfile
-    from pathlib import Path
-    from spendguard.store.call_corpus import BatchTerminalError
+    """Dispatch collection publication lazily to the CLI implementation."""
+    from spendguard.store.call_corpus import write_collected_embeddings_jsonl
     from .capability_registry import CAPABILITIES, resolve_capability_callable
-
-    capability = next(item for item in CAPABILITIES if item.semantic_id == EMBED_BATCH_COLLECT_CAPABILITY)
-    (binding,) = capability.core_bindings
-    collect = resolve_capability_callable(binding.reference)
-
-    destination = Path(output_path)
-    rows = 0
-    partial = None
-    descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=f".{destination.name}.")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            try:
-                for custom_id, vector, info in collect(batch_id, intent=intent, model=model):
-                    output.write(json.dumps({"custom_id": custom_id, "vector": vector, "info": info}) + "\n")
-                    rows += 1
-            except BatchTerminalError as error:
-                if error.state not in {"expired", "cancelled"} or not error.output_available:
-                    raise
-                partial = {"state": error.state, "reason": error.reason, "yielded": error.yielded,
-                           "failed": error.failed, "missing": error.missing}
-        # Hard-link publication is atomic and fails rather than replacing a destination
-        # created by a competing writer; the staging file is on the same filesystem.
-        os.link(temporary, destination)
-    finally:
-        os.unlink(temporary)
-    result = {"output_path": str(output_path), "rows": rows}
-    if partial is not None:
-        result.update(partial)
-        result["message"] = "File holds only the completed rows of the batch."
-    return result
+    return write_collected_embeddings_jsonl(batch_id, output_path, intent=intent, model=model,
+                                            capabilities=CAPABILITIES, resolver=resolve_capability_callable,
+                                            capability_id=EMBED_BATCH_COLLECT_CAPABILITY,
+                                            marker_states=EMBED_PARTIAL_MARKERS,
+                                            partial_name_pattern=EMBED_PARTIAL_NAME_PATTERN)

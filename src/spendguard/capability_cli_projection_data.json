@@ -3774,6 +3774,24 @@
     "evidence": "src/spendguard/openai_batch_cli.py:43"
   },
   {
+    "declaration_id": "batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--allow-duplicate-submission",
+    "commands": [
+      "batch-submit"
+    ],
+    "names": [
+      "--allow-duplicate-submission"
+    ],
+    "attributes": {
+      "action": {
+        "literal": "store_true"
+      },
+      "help": {
+        "literal": "explicitly permit purchasing identical batch content again"
+      }
+    },
+    "evidence": "src/spendguard/generate/execution/openai_batch_cli.py"
+  },
+  {
     "declaration_id": "batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--intent",
     "commands": [
       "batch-submit"

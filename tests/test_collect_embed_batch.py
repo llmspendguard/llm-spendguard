@@ -77,6 +77,7 @@ class EmbedBatchContractTests(unittest.TestCase):
         with path.open() as source:
             source_rows = [json.loads(line) for line in source if line.strip()]
         self.assertTrue(source_rows, "output must contain at least one row")
+        self.assertEqual(rows.pop()[2]["error"], "MISSING_UNKNOWN")
         self.assertEqual(len(rows), len(source_rows))
         self.assertEqual([row[0] for row in rows], [row["custom_id"] for row in source_rows])
         self.assertEqual(client.counter["downloads"], 1)
@@ -119,7 +120,7 @@ class EmbedBatchContractTests(unittest.TestCase):
             client.batch.output_file_id = None
             client.batch.input_file_id = None
             client.batch.request_counts = None
-            self.assertEqual(self.collect_rows(client), [("bad", None, {"error": "rejected"})])
+            self.assertEqual(self.collect_rows(client)[0], ("bad", None, {"error": "rejected"}))
             client.batch.output_file_id = _OUTPUT
             client.batch.input_file_id = "input"
             client.batch.status = "expired"
@@ -156,6 +157,73 @@ class EmbedBatchContractTests(unittest.TestCase):
             self.assertIsNone(rows[2][1])
             self.assertEqual(rows[2][2]["response"], bodies[2]["response"])
             self.assertEqual(rows[3][2]["row"], bodies[3])
+
+    def test_embed_unavailable_or_malformed_inputs_preserve_paid_rows(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-input-") as directory:
+            root = Path(directory)
+            output, errors, inputs = (root / name for name in ("output", "errors", "inputs"))
+            output.write_text(json.dumps({"custom_id": "ok", "response": {"body": {"data": [{"embedding": [1]}]}}}) + "\n")
+            errors.write_text(json.dumps({"custom_id": "bad", "error": {"message": "rejected"}}) + "\n")
+            client = EmbedBatchClient(output)
+            client.batch.error_file_id, client.batch.input_file_id = "error", "input"
+            paths = {_OUTPUT: output, "error": errors, "input": inputs}
+            client.files.with_streaming_response.content = lambda file_id: EmbedStreamingResponse(paths[file_id], client.counter)
+            for input_text in (None, '{invalid', json.dumps({"custom_id": "absent"}) + "\n{invalid"):
+                with self.subTest(input_text=input_text):
+                    if input_text is None:
+                        inputs.unlink(missing_ok=True)
+                    else:
+                        inputs.write_text(input_text)
+                    rows = self.collect_rows(client)
+                    self.assertEqual([row[0] for row in rows], ["ok", "bad", None])
+                    self.assertEqual(rows[-1][2]["error"], "MISSING_UNKNOWN")
+                    self.assertTrue(rows[-1][2]["reason"])
+
+    def test_embed_cross_file_duplicate_preserves_both_vendor_rows_once(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-duplicate-") as directory:
+            root = Path(directory)
+            output, errors, inputs = (root / name for name in ("output", "errors", "inputs"))
+            output_row = {"custom_id": "same", "response": {"body": {"data": [{"embedding": [1]}]}}}
+            error_row = {"custom_id": "same", "error": {"message": "rejected"}, "vendor_detail": "whole"}
+            output.write_text(json.dumps(output_row) + "\n")
+            errors.write_text(json.dumps(error_row) + "\n")
+            inputs.write_text(json.dumps({"custom_id": "same"}) + "\n")
+            client = EmbedBatchClient(output)
+            client.batch.error_file_id, client.batch.input_file_id = "error", "input"
+            paths = {_OUTPUT: output, "error": errors, "input": inputs}
+            client.files.with_streaming_response.content = lambda file_id: EmbedStreamingResponse(paths[file_id], client.counter)
+            rows = self.collect_rows(client)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0:2], ("same", None))
+            self.assertEqual(rows[0][2]["output"], output_row)
+            self.assertEqual(rows[0][2]["errors"], [error_row])
+
+    def test_embed_vendor_file_failures_preserve_other_paid_rows(self):
+        class EmbedBrokenResponse(EmbedStreamingResponse):
+            def iter_lines(self):
+                yield from super().iter_lines()
+                raise OSError("vendor stream interrupted")
+
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-stream-failure-") as directory:
+            root = Path(directory)
+            output, errors, inputs = (root / name for name in ("output", "errors", "inputs"))
+            output.write_text(json.dumps({"custom_id": "ok", "response": {"body": {"data": [{"embedding": [1]}]}}}) + "\n")
+            errors.write_text(json.dumps({"custom_id": "bad", "error": {"message": "rejected"}}) + "\n")
+            inputs.write_text(''.join(json.dumps({"custom_id": cid}) + "\n" for cid in ("ok", "bad")))
+            client = EmbedBatchClient(output)
+            client.batch.error_file_id, client.batch.input_file_id = "error", "input"
+            paths = {_OUTPUT: output, "error": errors, "input": inputs}
+            for broken_id in (_OUTPUT, "error"):
+                with self.subTest(broken_id=broken_id):
+                    client.files.with_streaming_response.content = lambda file_id, broken=broken_id: (
+                        EmbedBrokenResponse if file_id == broken else EmbedStreamingResponse
+                    )(paths[file_id], client.counter)
+                    rows = self.collect_rows(client)
+                    self.assertEqual([row[0] for row in rows if row[0]], ["ok", "bad"])
+                    markers = [row[2] for row in rows if row[2].get("error") == "VENDOR_FILE_INCOMPLETE"]
+                    self.assertEqual(len(markers), 1)
+                    self.assertEqual(markers[0]["file_id"], broken_id)
+                    self.assertIn("vendor stream interrupted", markers[0]["reason"])
 
     def test_recorded_vendor_embed_output(self):
         path = os.environ.get(_RECORDED_OUTPUT_ENV)
@@ -201,10 +269,10 @@ class EmbedBatchContractTests(unittest.TestCase):
                 first = next(iterator)
                 self.assertEqual(client.counter["read"], 1, "collector consumed output ahead of the first row")
                 self.assertEqual(first[1], [0.1, 0.2])
-                self.assertEqual(sum(1 for _ in iterator), _LARGE_ROWS - 1)
+                self.assertEqual(sum(1 for _ in iterator), _LARGE_ROWS)
                 second = embeddings.collect_embed_batch(_BATCH, intent=_INTENT, model=_MODEL)
                 self.assertEqual(next(second), first)
-                self.assertEqual(sum(1 for _ in second), _LARGE_ROWS - 1)
+                self.assertEqual(sum(1 for _ in second), _LARGE_ROWS)
             self.assertEqual(callio.count_rows(_INTENT, _MODEL), before)
             self.assertEqual(read_spend_events(), spend_before)
             self.assertEqual(client.counter["downloads"], 2)

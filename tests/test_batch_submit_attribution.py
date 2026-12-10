@@ -44,7 +44,7 @@ def _fake_openai_capturing(seen):
             return types.SimpleNamespace(id="file-fake")
 
     class _Batches:
-        def create(self, input_file_id=None, endpoint=None, completion_window=None, metadata=None):
+        def create(self, input_file_id=None, endpoint=None, completion_window=None):
             seen["batch_intent"] = (calls.current() or {}).get("intent")
             return types.SimpleNamespace(id="batch-fake")
 

@@ -3,7 +3,10 @@ from spendguard.domain_context_surface import install_domain_context_surface
 install_domain_context_surface(globals(), {
     "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",
     "BatchTerminalError": "spendguard.store.call_corpus.call_corpus_accessors:BatchTerminalError",
+    "write_collected_embeddings_jsonl": "spendguard.store.call_corpus.batch_result_interpretation:write_collected_embeddings_jsonl",
     "interpret_embed_batch_body": "spendguard.store.call_corpus.batch_result_interpretation:interpret_embed_batch_body",
+    "stream_embed_vendor_safely": "spendguard.store.call_corpus.batch_result_interpretation:stream_embed_vendor_safely",
+    "stream_embed_reconciliation": "spendguard.store.call_corpus.batch_result_interpretation:stream_embed_reconciliation",
     "stream_missing_embed_ids": "spendguard.store.call_corpus.batch_result_interpretation:stream_missing_embed_ids",
     "batch_vendor_errors": "spendguard.store.call_corpus.call_corpus_accessors:_batch_vendor_errors",
     "resolve__oai_client": "spendguard.store.call_corpus.call_corpus_accessors:resolve__oai_client",

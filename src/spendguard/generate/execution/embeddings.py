@@ -331,7 +331,7 @@ def gc_embed_checkpoints(max_age_days=None, max_total_gb=None, apply=False, keep
 
 
 def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_dollars=None, submit=True,
-                preflight=True):
+                preflight=True, allow_duplicate_submission=False):
     """The first-class BATCH embedding surface — the ASYNC Batch API (~50% cheaper) for a LARGE corpus, gated
     estimate-first + capped by the SAME chokepoint every batch submission passes (submit.guarded_submit). Builds a
     /v1/embeddings JSONL (one input per line, custom_id 'emb-<i>' = input index) at a durable path, estimates +
@@ -367,7 +367,8 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
                                       "url": "/v1/embeddings", "body": body}) + "\n")
         from . import submit as _submit
         bid = _submit.guarded_submit(jsonl_path, model=raw, cap_dollars=cap_dollars, batch=True,
-                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight)
+                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight,
+                                     allow_duplicate_submission=allow_duplicate_submission)
         return {**base, "batch_id": bid, "jsonl": jsonl_path}
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g2
@@ -384,7 +385,9 @@ def collect_embed_batch(batch_id, *, intent, model=None):
     BatchTerminalError with state, vendor reason and yielded, failed and missing
     counts; in-progress batches yield nothing and raise BatchNotFinishedError.
     Base64 vectors use native-endian float32, as in the installed OpenAI SDK's
-    ``lib/_parsing/_embeddings.py:35-37``. Multi-item anomalies retain the body.
+    ``lib/_parsing/_embeddings.py:35-37``. Each submitted request has one input;
+    multiple vectors are an anomaly whose complete body remains in info.
+    Unavailable or malformed vendor input produces a MISSING_UNKNOWN row.
     """
     from .embed_batch_collection import stream_embed_batch_collection
     return stream_embed_batch_collection(batch_id, intent=intent, model=model)

@@ -866,7 +866,7 @@ def stage_distribution_restore_payload(source, destination, state, audit):
     return payload, entry
 
 
-def publish_distribution_restore_exclusive(source, destination):
+def publish_distribution_restore_exclusive(source, destination, *, allow_hardlink=True):
     """Atomically publish only when the destination does not exist, including directories."""
     libc = ctypes.CDLL(None, use_errno=True)
     source_bytes, destination_bytes = os.fsencode(source), os.fsencode(destination)
@@ -875,7 +875,7 @@ def publish_distribution_restore_exclusive(source, destination):
     elif hasattr(libc, 'renameat2'):
         result = libc.renameat2(USER_SITE_AT_FDCWD, source_bytes, USER_SITE_AT_FDCWD,
                                 destination_bytes, USER_SITE_RENAME_NOREPLACE)
-    elif not source.is_dir() or source.is_symlink():
+    elif allow_hardlink and (not source.is_dir() or source.is_symlink()):
         try:
             os.link(source, destination, follow_symlinks=False)
         except FileExistsError as exc:
@@ -889,6 +889,27 @@ def publish_distribution_restore_exclusive(source, destination):
         if error == errno.EEXIST:
             raise RuntimeError(f'user-site publication destination conflict gap: {destination}')
         raise OSError(error, os.strerror(error), str(destination))
+
+
+def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern):
+    """Stage complete lines and retain paid data if writing or publication fails."""
+    destination = Path(destination)
+    descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=f'.{destination.name}.')
+    rows = 0
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            for line in lines:
+                output.write(line)
+                rows += 1
+        if partial:
+            destination = destination.with_name(partial_name_pattern.format(name=destination.name, state=partial['state']))
+        publish_distribution_restore_exclusive(Path(temporary), destination, allow_hardlink=False)
+    except Exception as error:
+        if rows:
+            raise RuntimeError(f'Collection failed; paid rows retained in staging file {temporary}: {error}') from error
+        os.unlink(temporary)
+        raise
+    return destination, rows
 
 
 def finish_distribution_restore_temporary(payload, destination, entry, state, audit):

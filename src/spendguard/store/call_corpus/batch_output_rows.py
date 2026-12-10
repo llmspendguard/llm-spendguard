@@ -3,7 +3,7 @@
 import json
 
 
-def stream_openai_batch_output_rows(client, output_file_id):
+def stream_openai_batch_output_rows(client, output_file_id, *, include_vendor_row=False):
     """Stream output JSONL once, preserving the relationship to each request.
 
     Each yielded tuple contains the custom ID, response body, and error. A bad
@@ -29,15 +29,15 @@ def stream_openai_batch_output_rows(client, output_file_id):
             try:
                 row = json.loads(line)
             except (ValueError, TypeError):
-                yield None, None, {"error": "unparseable batch output line", "raw": str(line)}
+                yield (None, None, {"error": "unparseable batch output line", "raw": str(line)}, str(line)) if include_vendor_row else (None, None, {"error": "unparseable batch output line", "raw": str(line)})
                 continue
             if not isinstance(row, dict):
-                yield None, None, {"error": "batch output line is not a JSON object", "raw": str(line)}
+                yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)})
                 continue
             cid = row.get("custom_id")
             if not cid:
-                yield None, None, {"error": "batch output row missing custom_id", "raw": str(line)}
+                yield (None, None, {"error": "batch output row missing custom_id", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output row missing custom_id", "raw": str(line)})
                 continue
             from .batch_result_interpretation import interpret_batch_row_response
             body, error = interpret_batch_row_response(row)
-            yield cid, body, error
+            yield (cid, body, error, row) if include_vendor_row else (cid, body, error)

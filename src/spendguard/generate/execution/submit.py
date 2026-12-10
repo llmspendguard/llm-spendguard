@@ -27,8 +27,10 @@ from ... import bulk_resilience, config
 
 from ...config import HOME as _HOME, api_key as _api_key
 AUDIT_DIR = str(_HOME)
+EMBEDDING_BATCH_ENDPOINT = "/v1/embeddings"
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
+ESTIMATE_AUDIT_PATH_HASH_LENGTH = 8
 _owned_chat_batch_directories = {}
 def lookup_submitted_batch(jsonl_path=None, *, digest=None, client=None):
     """Recover locally recorded IDs, or search vendor metadata for pending submissions."""
@@ -362,6 +364,7 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
         return {"ok": False, "error": str(e)[:300], "hint": hint}
 
 
+
 def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None,
                    expected_cost=None, submit=True, request_cap=25000,
                    overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
@@ -419,86 +422,21 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                            f">{(overrun_tolerance - 1) * 100:.0f}% over your expected "
                            f"${expected_cost:,.2f} — re-check token assumptions before submitting.")
 
-    if not submit:
-        print("[submit_gate] PASS (estimate only, submit=False).")
-        return None
+    from spendguard.store.call_corpus import call_corpus_accessors
+    import spendguard.manage.admission.admission_accessors as admission_accessors
 
-    # MANDATORY PRE-FLIGHT — a gate whose purpose is preventing wasted spend must not submit N requests that cannot
-    # succeed. Send the FIRST built request live and require a 2xx BEFORE client.batches.create AND BEFORE booking the
-    # estimate (record_accepted_batch_estimate below), so a model-wrong param / rejected reasoning_effort / unservable
-    # response_format / auth failure / stale id surfaces as ONE error — not N — and never settles as phantom spend.
-    # preflight=False bypasses deliberately (a caller who already pre-flighted).
-    if preflight:
-        import json as _jpf
-        _first = None
-        try:
-            with open(jsonl_path, errors="replace") as _pfh:
-                for _ln in _pfh:
-                    if _ln.strip():
-                        _first = _jpf.loads(_ln)
-                        break
-        except Exception as exc:
-            if deadline_at is not None:
-                _batch_admission_logger.exception("Batch admission preflight input failed")
-                raise BatchAdmissionDeadlineRefused(
-                    f"REFUSED: preflight input failed: {exc!r}\n{traceback.format_exc()}") from exc
-            _first = None
-        if _first is not None:
-            _batch_admission_options(deadline_at, "preflight")
-            _pf = _preflight_first_request("openai", _first, endpoint, **(
-                {"deadline_at": deadline_at} if deadline_at is not None else {}))
-            if not _pf["ok"]:
-                raise RuntimeError(
-                    f"PRE-FLIGHT FAILED — NOT submitting {est['requests']:,} requests and NOT booking the estimate. "
-                    f"First request rejected by {endpoint}: {_pf['error']}{_pf.get('hint', '')}  "
-                    f"(set preflight=False to bypass deliberately).")
+    if endpoint != EMBEDDING_BATCH_ENDPOINT:
+        from .batch_submission_dispatch import _submit_existing_non_embedding_batch
+        return _submit_existing_non_embedding_batch(
+            jsonl_path, est, cap_dollars, expected_cost, submit, preflight, deadline_at, endpoint, intent, metadata,
+            owner=sys.modules[__name__], corpus_accessors=call_corpus_accessors,
+            admission_accessors=admission_accessors)
 
-    # Reserve before upload, under the digest lock. Even a create timeout can mean the
-    # provider accepted the request, so later attempts must see an unresolved reservation.
-    from .submission_recovery import prepare_submission_audit
-    rec, batch_metadata, audit_path = prepare_submission_audit(
-        jsonl_path, AUDIT_DIR, est, cap_dollars, expected_cost, metadata, intent=intent,
-        allow_duplicate_submission=allow_duplicate_submission)
-
-    # passed the gate — submit via OpenAI, with the intent on the recording context so the gate's provisional batch
-    # row (recorded synchronously inside the gated files.create) attributes to it, not '(none)'. Save + restore the
-    # caller's exact context so the intent set here never leaks into a later call on this thread.
-    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-    _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
-    _call_corpus_accessors.resolve_calls_set_context(intent=intent, defer_batch_booking=True)
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=_api_key("OPENAI_API_KEY"))
-        if deadline_at is not None:
-            client = client.with_options(max_retries=_BATCH_ADMISSION_RETRIES)
-        with open(jsonl_path, "rb") as fh:        # the upload handle was never closed
-            f = client.files.create(file=fh, purpose="batch",
-                                    **_batch_admission_options(deadline_at, "upload"))
-        # metadata carries batch_tracker's deterministic offload key so a crash-retried offload adopts THIS batch
-        # (found by that key in the provider's batch list) instead of creating a duplicate — the exactly-once tag.
-        _extra = {"metadata": batch_metadata}
-        from .submission_recovery import record_submission_completion
-        b = client.batches.create(input_file_id=f.id, endpoint=endpoint, completion_window="24h", **_extra,
-                                  **_batch_admission_options(deadline_at, "create"))
-        try:
-            record_submission_completion(audit_path, rec, b.id)
-        finally:
-            import spendguard.manage.admission.admission_accessors as _gate
-            _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]},
-                                                         batch_id=b.id, intent=intent)
-    except BatchAdmissionDeadlineRefused:
-        raise
-    except Exception as exc:
-        if deadline_at is not None:
-            _batch_admission_logger.exception("Batch admission dispatch failed")
-            raise BatchAdmissionDeadlineRefused(
-                f"REFUSED: batch admission dispatch failed: {exc!r}\n{traceback.format_exc()}") from exc
-        raise
-    finally:
-        _call_corpus_accessors._local.ctx = _prev_ctx             # restore the caller's exact context (never leak the submit intent)
-    print(f"[submit_gate] SUBMITTED batch {b.id} (projected ${est['cost']:,.2f}). "
-          f"Verify after: reconcile_openai_spend.py --estimate {est['cost']:.2f}")
-    return b.id
+    from .batch_submission_dispatch import submit_reserved_embedding_batch
+    return submit_reserved_embedding_batch(
+        jsonl_path, est, cap_dollars, expected_cost, submit, preflight, deadline_at, endpoint, intent, metadata,
+        allow_duplicate_submission, owner=sys.modules[__name__], corpus_accessors=call_corpus_accessors,
+        admission_accessors=admission_accessors)
 
 
 def _assign_batch_ordinals(tasks):
