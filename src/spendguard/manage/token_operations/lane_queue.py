@@ -896,7 +896,7 @@ def collect_batched(limit=2000, model=None):
     custom_id (== the row id). NOTHING is abandoned — every row is either settled or LEFT queued_batch to be retried on
     the NEXT collection round:
       · a result → settle done(text);
-      · a per-request failure → settle (the normal retry/failed ladder); a paid response anomaly fails terminally;
+      · a per-request failure → settle (the normal retry/failed ladder);
       · a batch whose output is NOT ready → its rows stay queued_batch, re-collected next round (never blocks the 24h
         window);
       · a batch whose collect FAILS transiently → its rows stay queued_batch, re-collected next round (a NAMED entry in
@@ -995,12 +995,7 @@ def collect_batched(limit=2000, model=None):
                 else:
                     out["collect_errors"].append({"batch_id": batch_id, "row": rid, "error": "settle failed — stays queued_batch"})
             elif _k in failed:
-                failure = failed[_k]
-                anomaly = isinstance(failure, dict) and failure.get("kind") == "paid_batch_anomaly"
-                result = {"error": failure}
-                if anomaly:
-                    result.update(outcome="paid_batch_anomaly", billed=True)
-                if settle(rid, result):
+                if settle(rid, {"error": failed[_k]}):                    # → the normal retry/failed ladder
                     out["failed"] += 1
                     out["collected"] += 1
                 else:

@@ -21,7 +21,6 @@ stay visible. Nothing hardcoded: tasks/jsonl, system, model, cap, avg-out, max-o
 from ...capability_cli_parsing import add_registered_cli_argument
 import argparse
 import os
-from pathlib import Path
 import sys
 import time
 
@@ -41,13 +40,16 @@ def submit_batch_jsonl(rest):
     add_registered_cli_argument(ap, 'batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--dry-run')
     add_registered_cli_argument(ap, 'batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--intent')
     add_registered_cli_argument(ap, 'batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--chain')
-    add_registered_cli_argument(ap, 'batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--allow-duplicate-submission')
     a = ap.parse_args(rest)
     from ... import submit, calls
     _built = None
     try:
         if a.tasks:
-            system = Path(a.system_file).read_text() if a.system_file else a.system
+            if a.system_file:
+                with open(a.system_file) as _sf:
+                    system = _sf.read()
+            else:
+                system = a.system
             _built, n = submit.build_chat_batch_jsonl(a.tasks, a.model, system=system, max_out=a.max_out)
             print(f"[batch-submit] built {n:,} request(s) from tasks via spendguard/models.py "
                   f"(per-model envelope — no hand-rolled params) → {_built}", file=sys.stderr)
@@ -58,8 +60,7 @@ def submit_batch_jsonl(rest):
         # and the reconciled actuals) attributes to the job — not '(none)'. Exactly like a realtime calls.context.
         with calls.context(intent=a.intent, chain=a.chain):
             bid = submit.guarded_submit(jsonl_path, a.model, a.cap, batch=True, avg_out_tokens=a.avg_out,
-                                        submit=not a.dry_run, endpoint=a.endpoint,
-                                        allow_duplicate_submission=a.allow_duplicate_submission)
+                                        submit=not a.dry_run, endpoint=a.endpoint)
     finally:
         if _built and not a.dry_run:          # keep the built envelope on --dry-run (inspectable); else clean the temp
             submit.release_chat_batch_jsonl(_built)

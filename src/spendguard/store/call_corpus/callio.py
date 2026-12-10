@@ -554,11 +554,6 @@ def batch_status(batch_ids, client=None):
     return out
 
 
-_batch_vendor_errors = _call_corpus_accessors._batch_vendor_errors
-BatchNotFinishedError = _call_corpus_accessors.BatchNotFinishedError
-BatchTerminalError = _call_corpus_accessors.BatchTerminalError
-
-
 # A hard ceiling on the reconcile scan: reaching it means the scan could NOT reach the end of the batch list within this
 # many batches, so the function RAISES rather than concluding 'none' — a None from a truncated scan would be read as 'no
 # existing batch, submit fresh' and duplicate a paid batch. Sized far above any sane account's total batches; a real
@@ -566,7 +561,7 @@ BatchTerminalError = _call_corpus_accessors.BatchTerminalError
 _RECONCILE_SCAN_CEILING = 20000
 
 
-def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=None, *, require_complete=False):
+def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=None):
     """Scan recent OpenAI batches (most-recent first) for a LIVE one carrying metadata[key_field]==key_value, and return
     its id — else None. The exactly-once RECONCILIATION read behind batch_tracker.submit_offload: the provider's own
     batch list, tagged at create with a deterministic offload key, IS the durable record of "did this offload already
@@ -594,8 +589,6 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
         page = client.batches.list(limit=100, **({"after": after} if after else {}))
         data = list(getattr(page, "data", None) or [])
         if not data:
-            if require_complete and getattr(page, "has_more", False):
-                raise RuntimeError("batch reconcile cannot continue: vendor page is empty but has more results")
             return None                                        # list exhausted with no match → DEFINITIVELY none
         for b in data:
             if seen >= _RECONCILE_SCAN_CEILING:                # checked PER BATCH so a single huge page is bounded too
@@ -614,16 +607,8 @@ def find_live_batch_by_metadata(key_field, key_value, dead_statuses=(), client=N
                         "conclude 'none' (that would risk a DUPLICATE paid batch)." % (key_field, key_value))
                 return bid
         after = getattr(data[-1], "id", None)
-        if not after and require_complete and getattr(page, "has_more", False):
-            raise RuntimeError("batch reconcile cannot continue: vendor page has more results but no cursor")
         if not after or not getattr(page, "has_more", False):   # end of the list, no match → DEFINITIVELY none
             return None
-
-
-def _stream_openai_batch_rows(client, output_file_id, *, include_vendor_row=False):
-    """Return the shared streaming batch-output reader."""
-    from .batch_output_rows import stream_openai_batch_output_rows
-    return stream_openai_batch_output_rows(client, output_file_id, include_vendor_row=include_vendor_row)
 
 
 def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
@@ -641,9 +626,48 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
     empty. A per-request FAILURE yields (custom_id, None, {"error": <message>}) so the caller sees which items
     failed instead of losing them; likewise an unparseable / non-object / custom_id-less output row is surfaced as
     an anomaly (None, None, {"error": …, "raw": …}) — on a pull-EVERYTHING API a lost row is never a silent drop."""
-    from .chat_batch_output_stream import stream_guarded_chat_batch_rows
-    yield from stream_guarded_chat_batch_rows(batch_ids, intent, model, client=client, record_io=record_io,
-                                              client_factory=_oai_client, record_sample=record_io_sample)
+    import sys
+    client = client or _oai_client()
+    if isinstance(batch_ids, str):
+        batch_ids = [batch_ids]
+    for bid in batch_ids:
+        b = client.batches.retrieve(bid)
+        ofid = getattr(b, "output_file_id", None)
+        if not ofid:
+            print(f"[callio] batch {bid} has no output yet (status={getattr(b, 'status', '?')}) — poll "
+                  f"batch_status until output_ready before collecting; skipping.", file=sys.stderr)
+            continue
+        with client.files.with_streaming_response.content(ofid) as resp:
+            for ln in resp.iter_lines():
+                if not ln or not str(ln).strip():
+                    continue
+                try:
+                    o = json.loads(ln)
+                except Exception:
+                    # A malformed output line is a LOST result on a "pull everything" API — surface it as an anomaly
+                    # row (custom_id None) so the caller can count/log it, never a silent drop.
+                    yield (None, None, {"error": "unparseable batch output line", "raw": str(ln)[:120]})
+                    continue
+                if not isinstance(o, dict):
+                    yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(ln)[:120]})
+                    continue
+                cid = o.get("custom_id")
+                if not cid:
+                    yield (None, None, {"error": "batch output row missing custom_id", "raw": str(ln)[:120]})
+                    continue
+                rsp = o.get("response") if isinstance(o.get("response"), dict) else {}
+                body = rsp.get("body") if isinstance(rsp.get("body"), dict) else {}
+                err = o.get("error") or rsp.get("error") or body.get("error")
+                if err:
+                    yield (cid, None, {"error": err.get("message") if isinstance(err, dict) else str(err)})
+                    continue
+                usage = body.get("usage") or {}
+                msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+                text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
+                if record_io and text is not None:
+                    record_io_sample(intent, "openai", model, bid, cid, "", text,
+                                 in_tok=usage.get("prompt_tokens"), out_tok=usage.get("completion_tokens"))
+                yield (cid, text, usage)
 
 
 def collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False):
@@ -886,8 +910,6 @@ _call_corpus_accessors.set_good_rates_resolver(good_rates)
 _call_corpus_accessors.set_set_quality_resolver(set_quality)
 _call_corpus_accessors.set_unjudged_resolver(unjudged)
 
+# The embedding collector shares the same client factory without changing chat collection.
+# Resolve it lazily so existing clients and test substitutes remain authoritative.
 _call_corpus_accessors.set__oai_client_resolver(_oai_client)
-_call_corpus_accessors.set__stream_openai_batch_rows_resolver(_stream_openai_batch_rows)
-_call_corpus_accessors.set__batch_vendor_errors_resolver(_batch_vendor_errors)
-_call_corpus_accessors.set_BatchNotFinishedError_resolver(BatchNotFinishedError)
-_call_corpus_accessors.set_BatchTerminalError_resolver(BatchTerminalError)

@@ -143,6 +143,21 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
             self.assertEqual(len(Path(result['output_path']).read_text().splitlines()), 2)
             self.assertNotEqual(cli.embed_collection_cli_exit_code('embed_batch_collect', result), 0)
 
+    def test_known_missing_is_partial_and_cli_fails(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-writer-") as directory:
+            destination = Path(directory) / "result.jsonl"
+
+            def missing(*args, **kwargs):
+                yield "paid", [1.0], {}
+                yield "missing", None, {"error": "MISSING"}
+
+            with patch("spendguard.interface.capability_registry.resolve_capability_callable", return_value=missing):
+                result = writer.write_embed_batch_jsonl("batch", destination, intent="test")
+            self.assertFalse(destination.exists())
+            self.assertEqual(result['state'], 'INCOMPLETE')
+            self.assertEqual(result['missing_ids'], ['missing'])
+            self.assertNotEqual(cli.embed_collection_cli_exit_code('embed_batch_collect', result), 0)
+
     def test_incomplete_vendor_download_is_published_as_partial(self):
         with tempfile.TemporaryDirectory(prefix="spendguard-agent-writer-") as directory:
             destination = Path(directory) / "result.jsonl"

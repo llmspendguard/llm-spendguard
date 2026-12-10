@@ -459,10 +459,6 @@
             "max_cc": 7,
             "mi": 85.68059769720976
           },
-          "src/spendguard/generate/execution/submission_recovery.py": {
-            "max_cc": 19,
-            "mi": 37.80428319128373
-          },
           "src/spendguard/generate/execution/submit.py": {
             "max_cc": 26,
             "mi": 25.117447599167892
@@ -943,10 +939,6 @@
             "max_cc": 6,
             "mi": 29.16802351674683
           },
-          "src/spendguard/store/call_corpus/chat_batch_output_stream.py": {
-            "max_cc": 25,
-            "mi": 56.20363552030582
-          },
           "src/spendguard/store/call_corpus/batch_output_rows.py": {
             "max_cc": 13,
             "mi": 82.83934345491339
@@ -954,10 +946,6 @@
           "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
             "max_cc": 12,
             "mi": 38.519004490968115
-          },
-          "src/spendguard/generate/execution/submission_snapshot.py": {
-            "max_cc": 5,
-            "mi": 50.13767313787916
           },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
@@ -1198,10 +1186,6 @@
           "src/spendguard/analyze/spend_reporting/spend_reporting_resolver_bootstrap.py": {
             "max_cc": 1,
             "mi": 100.0
-          },
-          "src/spendguard/generate/execution/batch_submission_dispatch.py": {
-            "max_cc": 15,
-            "mi": 57.82608968986328
           },
           "src/spendguard/generate/execution/embed_batch_collection.py": {
             "max_cc": 21,

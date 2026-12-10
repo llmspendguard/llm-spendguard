@@ -811,19 +811,11 @@ def _decide_and_account(est):
     record_accepted_batch_estimate(est)
 
 
-def record_accepted_batch_estimate(est, *, batch_id=None, intent=None, record_call_context=True):
+def record_accepted_batch_estimate(est):
     """Book a provisional batch estimate only after the provider accepted the submission."""
-    if batch_id is None:
-        _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",
-                       quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
-    else:
-        from ... import config
-        if config.budget_backend() == "sqlite":
-            from . import budget
-            budget.record_charge(est.get("provider"), est.get("model"), "batch", est["cost"],
-                                 conv_id=(budget.QUARANTINE_CONV if est.get("implausible") else None),
-                                 basis=budget_basis_estimate(), intent=intent, dedup_key="batch:" + batch_id)
-    if record_call_context and _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():  # job-level call-context row
+    _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
+                   quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
+    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():                                                          # job-level call-context row
         _call_corpus_accessors.resolve_calls_record_call(est.get("provider"), est.get("model"), "batch", est["cost"],
                       in_tok=est.get("in_tok", 0), out_tok=est.get("out_tok", 0), executor="api")
 

@@ -3,7 +3,7 @@
 import json
 
 
-def stream_openai_batch_output_rows(client, output_file_id, *, include_vendor_row=False):
+def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, include_vendor_row=False):
     """Stream output JSONL once, preserving the relationship to each request.
 
     Each yielded tuple contains the custom ID, response body, and error. A bad
@@ -38,6 +38,5 @@ def stream_openai_batch_output_rows(client, output_file_id, *, include_vendor_ro
             if not cid:
                 yield (None, None, {"error": "batch output row missing custom_id", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output row missing custom_id", "raw": str(line)})
                 continue
-            from .batch_result_interpretation import interpret_batch_row_response
-            body, error = interpret_batch_row_response(row)
+            body, error = response_parser(row)
             yield (cid, body, error, row) if include_vendor_row else (cid, body, error)

@@ -16,14 +16,8 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
     Each request contains one input; multiple vectors are an anomaly with all
     vectors retained in info. Unavailable input emits MISSING_UNKNOWN and reason.
     """
-    import spendguard.manage.admission as admission
     import spendguard.store.call_corpus as corpus
-    from .execution_accessors import PROVIDERS
 
-    if model is not None:
-        provider = admission.resolve__provider_of(model)
-        if not PROVIDERS.get(provider or "", {}).get("batch"):
-            raise ValueError(f"{provider} does not declare embedding batch support")
     client = corpus.resolve__oai_client()
     batch = client.batches.retrieve(batch_id)
     state = getattr(batch, "status", None)
@@ -31,7 +25,7 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
     if state != "completed" and not terminal:
         raise corpus.BatchNotFinishedError(batch_id, state)
     endpoint = getattr(batch, "endpoint", None)
-    if endpoint and endpoint != "/v1/embeddings":
+    if endpoint != "/v1/embeddings":
         raise ValueError(f"batch {batch_id} has endpoint {endpoint}, not embeddings")
     file_ids = (getattr(batch, "output_file_id", None), getattr(batch, "error_file_id", None))
     if not any(file_ids) and not terminal:
@@ -46,6 +40,7 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
     seen = sqlite3.connect("")
     try:
         seen.execute("CREATE TABLE seen (cid TEXT PRIMARY KEY)")
+        seen.execute("CREATE TABLE conflicts (cid TEXT PRIMARY KEY)")
         yielded = failed = 0
         incomplete = False
         for cid, vector, info in _stream_embed_vendor_files(client, file_ids, seen, corpus):
@@ -69,39 +64,41 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
 
 
 def _stream_embed_vendor_files(client, file_ids, seen, corpus):
-    # Error records must be available before yielding any matching output: once a
-    # vector has been yielded, a later duplicate error cannot retract it.
-    # SQLite stores error records on disk while the output stream remains lazy,
-    # so a large collection does not require materializing all vectors in memory.
-    # Matched errors are deleted and unmatched errors are yielded afterward.
-    # Anonymous malformed rows are never matched, and remain independently visible.
-    # A matched anomaly contains the complete output row and all matching error
-    # rows, not just parsed messages, so the caller can inspect vendor evidence.
-    # The ID appears once in the accounting even if there are several errors.
+    # Index errors on disk before reading output so all cross-file conflicts are
+    # known before any vector is emitted. Each original row is emitted once.
     import json
     output_id, error_id = file_ids
     seen.execute("CREATE TABLE errors (seq INTEGER PRIMARY KEY, cid TEXT, body TEXT, error TEXT, row TEXT)")
+    seen.execute("CREATE INDEX error_cid ON errors (cid)")
+    # Index the complete error stream first; conflict detection must not depend
+    # on output order or consume a match that later output rows also need.
     if error_id and output_id:
         for cid, body, error, row in corpus.stream_embed_vendor_safely(client, error_id, corpus):
             seen.execute("INSERT INTO errors (cid, body, error, row) VALUES (?, ?, ?, ?)",
                          (cid, json.dumps(body), json.dumps(error), json.dumps(row)))
+    # With only an error file, stream it directly instead of duplicating it.
     file_id = output_id or error_id
     if file_id:
         for cid, body, error, row in corpus.stream_embed_vendor_safely(client, file_id, corpus):
-            matches = list(seen.execute("SELECT seq, row FROM errors WHERE cid = ?", (cid,))) if cid else []
-            if matches:
-                seen.executemany("DELETE FROM errors WHERE seq = ?", [(match[0],) for match in matches])
-                vector, info = None, {"error": "custom_id occurs in output and error files",
-                                      "output": row, "errors": [json.loads(match[1]) for match in matches]}
+            conflict = cid and seen.execute("SELECT 1 FROM errors WHERE cid = ? LIMIT 1", (cid,)).fetchone()
+            if conflict:
+                vector, info = None, {"error": "custom_id occurs in output and error files", "row": row}
+                seen.execute("INSERT OR IGNORE INTO conflicts VALUES (?)", (cid,))
             else:
                 vector, info = (None, error) if error is not None else corpus.interpret_embed_batch_body(body)
             seen.execute("INSERT OR IGNORE INTO seen SELECT ? WHERE ? IS NOT NULL", (cid, cid))
             yield cid, vector, info
-    for cid, body_json, error_json in seen.execute("SELECT cid, body, error FROM errors ORDER BY seq"):
-        body, error = json.loads(body_json), json.loads(error_json)
-        vector, info = (None, error) if error is not None else corpus.interpret_embed_batch_body(body)
+    # Emit each stored error independently, including conflicting evidence.
+    for cid, body_json, error_json, row_json in seen.execute("SELECT cid, body, error, row FROM errors ORDER BY seq"):
+        body, error, row = json.loads(body_json), json.loads(error_json), json.loads(row_json)
+        conflict = cid and seen.execute("SELECT 1 FROM conflicts WHERE cid = ?", (cid,)).fetchone()
+        if conflict:
+            vector, info = None, {"error": "custom_id occurs in output and error files", "row": row}
+        else:
+            vector, info = (None, error) if error is not None else corpus.interpret_embed_batch_body(body)
         seen.execute("INSERT OR IGNORE INTO seen SELECT ? WHERE ? IS NOT NULL", (cid, cid))
         yield cid, vector, info
+
 
 def embed_collection_cli_exit_code(semantic_id, result):
     """Signal partial embedding output while retaining its structured report."""

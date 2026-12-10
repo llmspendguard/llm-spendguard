@@ -7,6 +7,7 @@ import tempfile
 import subprocess
 import sys
 import types
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,7 +20,7 @@ if os.environ.get("SPENDGUARD_EMBED_TEST_CHILD") != "1":
         raise SystemExit(subprocess.call([sys.executable, __file__], env=env))
 
 from spendguard.generate.execution import embeddings  # noqa: E402
-from spendguard.store.call_corpus import callio  # noqa: E402
+from spendguard.store.call_corpus import callio, BatchTerminalError, BatchNotFinishedError  # noqa: E402
 from spendguard.manage.admission.budget_ledger_access import _ledger  # noqa: E402
 from spendguard.store.spend_search.ledger_read import read_spend_events  # noqa: E402
 
@@ -30,6 +31,9 @@ _MODEL = "text-embedding-3-small"
 _BATCH = "batch-test"
 _OUTPUT = "output-test"
 _LARGE_ROWS = 20000
+_DUPLICATE_ERROR_ROWS = 5000
+# Measured streaming peak was 568 KB; materializing the same rows used 1.88 MB.
+_MAX_DUPLICATE_ERROR_BUFFER_BYTES = 1024 * 1024
 _VENDOR_ERRORS = {"object": "list", "data": [{"code": "batch_failed", "message": "complete vendor reason"}]}
 
 
@@ -116,7 +120,7 @@ class EmbedBatchContractTests(unittest.TestCase):
             rows = self.collect_rows(client)
             self.assertEqual(rows, [("ok", [1.0], {"usage": {}}),
                                     ("bad", None, {"error": "rejected"}),
-                                    ("absent", None, {"error": "MISSING"})])
+                                    ("absent", None, {"error": "MISSING", "state": "INCOMPLETE"})])
             client.batch.output_file_id = None
             client.batch.input_file_id = None
             client.batch.request_counts = None
@@ -129,7 +133,7 @@ class EmbedBatchContractTests(unittest.TestCase):
             self.assertEqual(next(iterator)[0], "ok")
             self.assertEqual(next(iterator)[0], "bad")
             self.assertEqual(next(iterator)[0], "absent")
-            with self.assertRaises(callio.BatchTerminalError) as caught:
+            with self.assertRaises(BatchTerminalError) as caught:
                 next(iterator)
             self.assertEqual((caught.exception.yielded, caught.exception.failed, caught.exception.missing), (2, 1, 1))
             self.assertEqual(caught.exception.reason, _VENDOR_ERRORS)
@@ -185,7 +189,7 @@ class EmbedBatchContractTests(unittest.TestCase):
             output, errors, inputs = (root / name for name in ("output", "errors", "inputs"))
             output_row = {"custom_id": "same", "response": {"body": {"data": [{"embedding": [1]}]}}}
             error_row = {"custom_id": "same", "error": {"message": "rejected"}, "vendor_detail": "whole"}
-            output.write_text(json.dumps(output_row) + "\n")
+            output.write_text((json.dumps(output_row) + "\n") * 2)
             errors.write_text(json.dumps(error_row) + "\n")
             inputs.write_text(json.dumps({"custom_id": "same"}) + "\n")
             client = EmbedBatchClient(output)
@@ -193,10 +197,32 @@ class EmbedBatchContractTests(unittest.TestCase):
             paths = {_OUTPUT: output, "error": errors, "input": inputs}
             client.files.with_streaming_response.content = lambda file_id: EmbedStreamingResponse(paths[file_id], client.counter)
             rows = self.collect_rows(client)
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0][0:2], ("same", None))
-            self.assertEqual(rows[0][2]["output"], output_row)
-            self.assertEqual(rows[0][2]["errors"], [error_row])
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(row[1] is None for row in rows))
+            self.assertEqual([row[2]["row"] for row in rows], [output_row, output_row, error_row])
+
+    def test_duplicate_error_row_memory_is_bounded(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-memory-") as directory:
+            root = Path(directory)
+            output, errors, inputs = (root / name for name in ("output", "errors", "inputs"))
+            output.write_text(json.dumps({"custom_id": "same", "response": {"body": {"data": [{"embedding": [1]}]}}}) + "\n")
+            error_row = json.dumps({"custom_id": "same", "error": {"message": "rejected"}}) + "\n"
+            with errors.open("w") as stream:
+                for _ in range(_DUPLICATE_ERROR_ROWS):
+                    stream.write(error_row)
+            inputs.write_text(json.dumps({"custom_id": "same"}) + "\n")
+            client = EmbedBatchClient(output)
+            client.batch.error_file_id, client.batch.input_file_id = "error", "input"
+            paths = {_OUTPUT: output, "error": errors, "input": inputs}
+            client.files.with_streaming_response.content = lambda file_id: EmbedStreamingResponse(paths[file_id], client.counter)
+            tracemalloc.start()
+            try:
+                count = sum(1 for _ in self.iterate_rows(client))
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(count, _DUPLICATE_ERROR_ROWS + 1)
+            self.assertLess(peak, _MAX_DUPLICATE_ERROR_BUFFER_BYTES)
 
     def test_embed_vendor_file_failures_preserve_other_paid_rows(self):
         class EmbedBrokenResponse(EmbedStreamingResponse):
@@ -234,23 +260,29 @@ class EmbedBatchContractTests(unittest.TestCase):
     def test_embed_unfinished_and_terminal_reasons(self):
         for state in ("validating", "in_progress", "finalizing"):
             with self.subTest(state=state):
-                with self.assertRaises(callio.BatchNotFinishedError) as caught:
+                with self.assertRaises(BatchNotFinishedError) as caught:
                     self.collect_rows(EmbedBatchClient(_FIXTURE, state))
                 self.assertIn(state, str(caught.exception))
                 self.assertEqual(getattr(caught.exception, "state", None), state)
                 self.assertNotEqual(type(caught.exception), Exception)
         for state in ("failed", "expired", "cancelled"):
             with self.subTest(state=state):
-                with self.assertRaises(callio.BatchTerminalError) as caught:
+                with self.assertRaises(BatchTerminalError) as caught:
                     self.collect_rows(EmbedBatchClient(_FIXTURE, state, _VENDOR_ERRORS))
                 self.assertEqual(getattr(caught.exception, "state", None), state)
                 self.assertIn("complete vendor reason", str(caught.exception))
                 self.assertEqual(getattr(caught.exception, "reason", None), _VENDOR_ERRORS)
 
-    def test_chat_collector_refuses_embedding_batch(self):
+    def test_chat_collector_preserves_main_behavior(self):
         client = EmbedBatchClient(_FIXTURE)
-        with self.assertRaisesRegex(Exception, "collect_embed_batch"):
-            list(callio.guarded_collect(_BATCH, _INTENT, _MODEL, client=client))
+        self.assertEqual(len(list(callio.guarded_collect(_BATCH, _INTENT, _MODEL, client=client))), 5)
+
+    def test_vendor_endpoint_required(self):
+        client = EmbedBatchClient(_FIXTURE)
+        for endpoint in (None, "/v1/chat/completions"):
+            client.batch.endpoint = endpoint
+            with self.assertRaises(ValueError):
+                self.collect_rows(client)
 
     def test_embed_large_output_is_streamed_and_repeat_has_no_spend(self):
         with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-stream-") as directory:

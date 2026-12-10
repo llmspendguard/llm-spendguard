@@ -215,7 +215,6 @@
       "published_names": [
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
-        "locked_spend_deadletter_path",
         "run_ledger_write"
       ]
     },
@@ -335,7 +334,6 @@
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
         "store.call_corpus.batch_output_rows",
-        "store.call_corpus.chat_batch_output_stream",
         "store.call_corpus.routing_audit",
         "store.call_corpus.batch_result_interpretation"
       ],
@@ -349,7 +347,6 @@
         "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call",
-        "resolve_find_live_batch_by_metadata",
         "stream_embed_reconciliation",
         "stream_embed_vendor_safely",
         "stream_missing_embed_ids",
@@ -420,10 +417,7 @@
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
         "generate.execution.lane_work_directories",
-        "generate.execution.embed_batch_collection",
-        "generate.execution.submission_recovery",
-        "generate.execution.submission_snapshot",
-        "generate.execution.batch_submission_dispatch"
+        "generate.execution.embed_batch_collection"
       ],
       "published_names": ["cacheable_system", "embed_collection_cli_exit_code", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },
@@ -525,8 +519,6 @@
         "intent_family_budget_statuses",
         "resolve__ledger_db",
         "resolve__lock",
-        "resolve__provider_of",
-        "resolve_record_accepted_batch_estimate",
         "scoped_sdk_retry_count"
       ]
     },

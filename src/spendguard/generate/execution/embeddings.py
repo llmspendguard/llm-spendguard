@@ -331,12 +331,12 @@ def gc_embed_checkpoints(max_age_days=None, max_total_gb=None, apply=False, keep
 
 
 def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_dollars=None, submit=True,
-                preflight=True, allow_duplicate_submission=False):
+                preflight=True):
     """The first-class BATCH embedding surface — the ASYNC Batch API (~50% cheaper) for a LARGE corpus, gated
     estimate-first + capped by the SAME chokepoint every batch submission passes (submit.guarded_submit). Builds a
     /v1/embeddings JSONL (one input per line, custom_id 'emb-<i>' = input index) at a durable path, estimates +
     cap-checks it ($0, no paid call), then submits. Returns {batch_id, jsonl, requests, error}; submit=False
-    writes + estimates only. Collect results with collect_embed_batch(batch_id, intent=intent, model=model) — vectors map by custom_id.
+    writes + estimates only. Collect results later with callio.guarded_collect(batch_id) — vectors map by custom_id.
 
     Batch availability is a CONFIG CAPABILITY on the provider spec (`batch`), never a hardcoded id check: OpenAI
     declares it (its async Batch API). A provider that does not (gemini's OpenAI-compat endpoint exposes no
@@ -367,8 +367,7 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
                                       "url": "/v1/embeddings", "body": body}) + "\n")
         from . import submit as _submit
         bid = _submit.guarded_submit(jsonl_path, model=raw, cap_dollars=cap_dollars, batch=True,
-                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight,
-                                     allow_duplicate_submission=allow_duplicate_submission)
+                                     submit=submit, endpoint="/v1/embeddings", preflight=preflight)
         return {**base, "batch_id": bid, "jsonl": jsonl_path}
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g2

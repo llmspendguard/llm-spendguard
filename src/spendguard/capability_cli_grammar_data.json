@@ -2023,11 +2023,6 @@
           {
             "operation": "add_argument",
             "owner": "ap",
-            "declaration_id": "batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--allow-duplicate-submission"
-          },
-          {
-            "operation": "add_argument",
-            "owner": "ap",
             "declaration_id": "batch-submit/openai_batch_cli.submit_batch_jsonl/ap/--intent"
           },
           {

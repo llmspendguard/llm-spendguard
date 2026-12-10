@@ -1,5 +1,7 @@
 """Interpret embedding results and preserve provider row errors."""
 
+EMBED_COLLECTION_INCOMPLETE_STATE = "INCOMPLETE"
+
 
 def decode_embed_batch_vector(value):
     """Decode SDK native-endian float32 base64, or validate a numeric vector."""
@@ -85,7 +87,7 @@ def stream_embed_reconciliation(client, batch, seen, reconciliation):
     try:
         for cid in stream_missing_embed_ids(client, batch, seen, input_counts):
             reconciliation["missing"] += 1
-            yield cid, None, {"error": "MISSING"}
+            yield cid, None, {"error": "MISSING", "state": EMBED_COLLECTION_INCOMPLETE_STATE}
     except Exception as error:
         reconciliation["missing"] = None
         yield None, None, {"error": "MISSING_UNKNOWN", "reason": f"{type(error).__name__}: {error}"}
@@ -96,12 +98,15 @@ def stream_embed_reconciliation(client, batch, seen, reconciliation):
             unidentified = max(0, total - input_counts["total"])
             reconciliation["missing"] += unidentified
             if unidentified:
-                yield None, None, {"error": "MISSING", "count": unidentified, "ids": "unavailable"}
+                yield None, None, {"error": "MISSING", "state": EMBED_COLLECTION_INCOMPLETE_STATE,
+                                   "count": unidentified, "ids": "unavailable"}
 
 def stream_embed_vendor_safely(client, file_id, corpus):
     """Preserve reachable rows when a vendor file download fails."""
     try:
-        yield from corpus.resolve__stream_openai_batch_rows(client, file_id, include_vendor_row=True)
+        from .batch_output_rows import stream_openai_batch_output_rows
+        yield from stream_openai_batch_output_rows(client, file_id, response_parser=interpret_batch_row_response,
+                                                   include_vendor_row=True)
     except Exception as error:
         yield None, None, {"error": "VENDOR_FILE_INCOMPLETE", "file_id": file_id,
                            "reason": f"{type(error).__name__}: {error}"}, None
@@ -124,6 +129,9 @@ def serialize_collected_embeddings_rows(rows, partial, marker_states, terminal_e
 
     try:
         for custom_id, vector, info in rows:
+            if isinstance(info, dict) and info.get('error') == 'MISSING':
+                partial.setdefault('missing_ids', []).append(custom_id)
+                partial['state'] = EMBED_COLLECTION_INCOMPLETE_STATE
             if isinstance(info, dict) and info.get('error') in marker_states:
                 partial.update(state=marker_states[info['error']], reason=info.get('reason'), missing=None)
             yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
