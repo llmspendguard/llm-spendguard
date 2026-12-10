@@ -74,7 +74,9 @@ SCRIPTS = sorted(
 # Optional coverage: SPENDGUARD_COVERAGE=1 measures each subprocess-isolated script. After pytest:
 # coverage combine && coverage report. We use coverage's startup hook (below) rather than `coverage run` so
 # code imported DURING interpreter startup is counted too.
-COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == "1"
+COVERAGE_ENABLED = "1"
+COVERAGE = os.environ.get("SPENDGUARD_COVERAGE") == COVERAGE_ENABLED
+COVERAGE_HOOK_ENV = "SPENDGUARD_COVERAGE_HOOK"
 RCFILE = os.path.join(REPO, ".coveragerc")
 
 
@@ -95,7 +97,9 @@ def _enable_startup_coverage():
         return None
 
 
-_COV_PTH = _enable_startup_coverage() if COVERAGE else None
+# The pytest controller owns the hook for the entire session. Workers and
+# scripts importing this module must never rewrite or remove that shared file.
+_COV_PTH = os.environ.get(COVERAGE_HOOK_ENV) or None if COVERAGE else None
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=[os.path.basename(s) for s in SCRIPTS])

@@ -112,6 +112,10 @@ def pytest_configure(config):
         else:
             os.environ[RUNNER_CALIBRATION_COVERAGE_ENV] = prior_coverage
     config._spendguard_runner_budget_scale = calibration_module.measure_runner_budget_scale()
+    if (prior_coverage == calibration_module.COVERAGE_ENABLED
+            and calibration_module.COVERAGE_HOOK_ENV not in os.environ):
+        hook = calibration_module._enable_startup_coverage()
+        os.environ[calibration_module.COVERAGE_HOOK_ENV] = hook or ""
 
 
 @pytest.hookimpl(optionalhook=True)
