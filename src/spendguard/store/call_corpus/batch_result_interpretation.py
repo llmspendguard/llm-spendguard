@@ -160,11 +160,11 @@ def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, ca
     partial = {}
     lines = serialize_collected_embeddings_rows(collect(batch_id, intent=intent, model=model),
                                                  partial)
-    def handle_embed_stage_failure(custom_id, error):
+    def handle_embed_stage_failure(custom_id, error, gap_failed=False):
         partial['_output_stage_failed_id'] = custom_id
         from .embed_collection_output import record_embed_output_resource_failure
         return record_embed_output_resource_failure(partial, custom_id, error, 'EMBED_STAGING_RESOURCE_FAILURE',
-                                                    _serialize_embed_record)
+                                                    _serialize_embed_record, gap_failed=gap_failed)
     destination, rows = publish_distribution_stream_exclusive(
         output_path, lines, partial, partial_name_pattern, on_write_failure=handle_embed_stage_failure)
     return summarize_collected_embeddings_stream(destination, rows, partial)

@@ -181,6 +181,20 @@ def run_collection_publication_durability_checks():
             stream, records, lambda custom_id, error: 'gap\n')
         stream.seek(0)
         assert count == 2 and stream.read() == b'gap\nnext\n'
+        for failure in (MemoryError, RecursionError, OverflowError, OSError):
+            stream.seek(0)
+            stream.truncate()
+            failures = []
+            def note_embed_gap_write_failure(custom_id, error, gap_failed=False, *, failures=failures):
+                failures.append((custom_id, type(error), gap_failed))
+                return None
+            wrapped = FailOneEmbedGroupWrite(stream, failure)
+            count = publication_module._stream_distribution_collection_rows(
+                wrapped, iter([('id', 'gap\n', True), ('next', 'next\n', False)]),
+                note_embed_gap_write_failure)
+            stream.seek(0)
+            assert count == 1 and stream.read() == b'next\n'
+            assert failures == [('id', failure, True)]
     print('collection publication durability: PASS')
 
 

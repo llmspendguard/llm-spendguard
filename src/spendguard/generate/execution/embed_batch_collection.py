@@ -83,7 +83,7 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
         completed_index, index = index, None
         completed_index.close()
         yield corpus.EmbedCollectionVerdict(verdict)
-    except (sqlite3.Error, OSError, ValueError, TypeError) as error:
+    except (sqlite3.Error, OSError, ValueError, TypeError, MemoryError, RecursionError, OverflowError) as error:
         yield corpus.EmbedCollectionVerdict({"state": "INCOMPLETE",
                                      "reasons": [{"code": "INDEX_FAILURE", "reason": f"{type(error).__name__}: {error}"}],
                                      "counts": {"anomalies": None, "missing": None}})

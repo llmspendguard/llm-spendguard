@@ -1,13 +1,26 @@
-"""Contain serialization failures for embedding collection IDs."""
+"""Contain serialization failures for embedding collection IDs.
+
+The JSONL writer can roll back an entire ID group, but even its replacement
+gap record contains the vendor's ID. If that record fails as well, retain
+only a count in the verdict: retrying the same ID cannot guarantee progress.
+The underlying iterator supplies the rest of the verdict after all rows have
+been attempted, so output failure counts are merged only at that point.
+"""
 
 EMBED_OUTPUT_INCOMPLETE_STATE = "INCOMPLETE"
 
 
-def record_embed_output_resource_failure(partial, custom_id, error, code, serializer):
+def record_embed_output_resource_failure(partial, custom_id, error, code, serializer, *, gap_failed=False):
     """Record an output gap without losing the collector's eventual verdict."""
     failures = partial.setdefault('_output_resource_failures', {})
-    failures[code] = failures.get(code, 0) + 1
-    return serializer((custom_id, None, {'error': code, 'reason': type(error).__name__}))
+    reason = 'EMBED_GAP_RECORD_FAILURE' if gap_failed else code
+    failures[reason] = failures.get(reason, 0) + 1
+    if gap_failed:
+        return None
+    try:
+        return serializer((custom_id, None, {'error': code, 'reason': type(error).__name__}))
+    except (MemoryError, RecursionError, OverflowError, OSError):
+        return record_embed_output_resource_failure(partial, custom_id, error, code, serializer, gap_failed=True)
 
 
 def _merge_embed_output_resource_failures(partial):
@@ -46,4 +59,3 @@ def serialize_embed_output_rows(rows, partial, serializer, verdict_type, index_f
         partial.update(state='INCOMPLETE', reasons=[{'code': 'INDEX_FAILURE', 'reason': str(error)}],
                        counts={'anomalies': None, 'missing': None})
         _merge_embed_output_resource_failures(partial)
-

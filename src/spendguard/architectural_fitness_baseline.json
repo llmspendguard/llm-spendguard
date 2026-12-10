@@ -945,11 +945,11 @@
           },
           "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
             "max_cc": 11,
-            "mi": 45.03774014969877
+            "mi": 45.31748905910149
           },
           "src/spendguard/store/call_corpus/embed_collection_output.py": {
             "max_cc": 8,
-            "mi": 50.60319807047178
+            "mi": 70.60132333025805
           },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,

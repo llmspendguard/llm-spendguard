@@ -180,6 +180,31 @@ class EmbedBatchContractTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(len(decoded), 1)
 
+    def test_embed_request_evidence_serialization_resource_failure_is_typed(self):
+        from spendguard.generate.execution import embed_batch_collection, embed_batch_verdict
+
+        prepare = embed_batch_verdict._prepare_embed_collection
+        dumps = json.dumps
+        for code, requests in (
+            ("INVALID_REQUEST_ROW", ["{invalid"]),
+            ("DUPLICATE_REQUEST_ID", [self.request_row("duplicate")] * 2),
+        ):
+            for exception in (MemoryError, RecursionError, OverflowError):
+                def fail_evidence(value, *args, _code=code, _exception=exception, **kwargs):
+                    if isinstance(value, dict) and value.get("error") == _code:
+                        raise _exception("injected")
+                    return dumps(value, *args, **kwargs)
+                def prepare_with_failure(*args, **kwargs):
+                    with patch.object(embed_batch_verdict.json, "dumps", side_effect=fail_evidence):
+                        return prepare(*args, **kwargs)
+                with self.subTest(code=code, exception=exception), patch.object(
+                        embed_batch_collection, "_prepare_embed_collection", side_effect=prepare_with_failure):
+                    verdict, rows = self.collect_case([], requests)
+                    self.assertEqual(rows, [])
+                    self.assertEqual(verdict["state"], "INCOMPLETE")
+                    self.assertEqual(verdict["reasons"][0]["code"], "INDEX_FAILURE")
+                    self.assertIn(exception.__name__, verdict["reasons"][0]["reason"])
+
     def test_mixed_encoding_and_single_element_list_index(self):
         import base64
         row = self.vendor_row("mixed", (0, 1))

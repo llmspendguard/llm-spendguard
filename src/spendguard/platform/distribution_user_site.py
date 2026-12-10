@@ -892,10 +892,12 @@ def publish_distribution_restore_exclusive(source, destination, *, allow_hardlin
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def _write_distribution_collection_group(output, item, on_write_failure, *, group_start=None, failed=None):
+def _write_distribution_collection_group(output, item, on_write_failure, *, group_start=None, failed=None, gap=False):
     """Write one complete group or roll it back to its starting offset."""
     custom_id, line = item if on_write_failure else (None, item)
     start = os.lseek(output.fileno(), 0, os.SEEK_CUR) if group_start is None else group_start
+    if line is None:
+        return 0
     try:
         payload = line.encode('utf-8')
         if output.write(payload) != len(payload):
@@ -903,18 +905,22 @@ def _write_distribution_collection_group(output, item, on_write_failure, *, grou
     except (MemoryError, RecursionError, OverflowError, OSError) as error:
         os.ftruncate(output.fileno(), start)
         os.lseek(output.fileno(), start, os.SEEK_SET)
-        if isinstance(error, OSError) or on_write_failure is None:
+        if on_write_failure is None or (isinstance(error, OSError) and not gap):
             raise
         if failed is not None:
             failed.append(True)
-        line = on_write_failure(custom_id, error)
-        payload = line.encode('utf-8')
+        line = on_write_failure(custom_id, error, True) if gap else on_write_failure(custom_id, error)
+        if line is None:
+            return 0
         try:
+            payload = line.encode('utf-8')
             if output.write(payload) != len(payload):
                 raise OSError('short collection gap staging write')
-        except (MemoryError, RecursionError, OverflowError, OSError):
+        except (MemoryError, RecursionError, OverflowError, OSError) as gap_error:
             os.ftruncate(output.fileno(), start)
-            raise
+            os.lseek(output.fileno(), start, os.SEEK_SET)
+            on_write_failure(custom_id, gap_error, True)
+            return 0
     return line.count('\n')
 
 
@@ -944,7 +950,7 @@ def _stream_distribution_collection_rows(output, lines, on_write_failure):
             group_rows = 0
         failed = []
         count = _write_distribution_collection_group(output, (custom_id, text), on_write_failure,
-                                                       group_start=group_start, failed=failed)
+                                                       group_start=group_start, failed=failed, gap=serialization_failed)
         if failed:
             rows -= group_rows
             group_rows = 0
