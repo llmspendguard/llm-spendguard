@@ -377,7 +377,15 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
 
 
 def collect_embed_batch(batch_id, *, intent, model=None):
-    """Stream collected embedding vectors and row errors without recording spend."""
+    """Stream vectors and row failures without recording spend.
+
+    Output and error files are yielded before missing submitted IDs are reported
+    as MISSING rows. Expired, cancelled or failed batches then raise
+    BatchTerminalError with state, vendor reason and yielded, failed and missing
+    counts; in-progress batches yield nothing and raise BatchNotFinishedError.
+    Base64 vectors use native-endian float32, as in the installed OpenAI SDK's
+    ``lib/_parsing/_embeddings.py:35-37``. Multi-item anomalies retain the body.
+    """
     from .embed_batch_collection import stream_embed_batch_collection
     return stream_embed_batch_collection(batch_id, intent=intent, model=model)
 

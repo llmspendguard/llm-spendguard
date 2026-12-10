@@ -152,7 +152,7 @@ def is_reading_history():
 
 
 def record_charge(provider, model, kind, cost, project=None, conv_id=None, basis=None,
-           intent=None, actor=None, in_tok=None, out_tok=None):
+           intent=None, actor=None, in_tok=None, out_tok=None, dedup_key=None):
     """Write one charge. `basis` says WHAT KIND of number it is (estimate · billed · assumed · reconstructed) —
     known for certain by the writer, unknowable by the reader, and the thing that makes a displayed figure
     honest. Blank on legacy rows, which read as 'unlabelled' rather than being silently called billed.
@@ -190,7 +190,8 @@ def record_charge(provider, model, kind, cost, project=None, conv_id=None, basis
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     _record_spend_event(provider, model, kind, float(cost), conv_id=conv or "", basis=basis or "",
                         intent=(intent or "")[:120], actor=(actor or "")[:120], key_fp=fp, chain=chain,
-                        project=proj or "", occurred_at=now, source="gate", in_tok=in_tok, out_tok=out_tok)
+                        project=proj or "", occurred_at=now, source="gate", in_tok=in_tok, out_tok=out_tok,
+                        dedup_key=dedup_key)
 
 
 def record_rejected_provider_call_event(provider, model, failure_kind, status_code, *, intent=None,

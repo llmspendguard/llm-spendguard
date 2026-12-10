@@ -316,7 +316,7 @@ Each absence below carries the registry's reviewed reason.
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
 | C292 | Stream completed embedding batch vectors and row errors | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
-| C293 | Recover submitted batch identifiers from a request JSONL path or digest | lookup-submitted-batch | spendguard.generate.execution.submit:lookup_submitted_batch | capability_submitted_batch_lookup_generate_execution_submit_lookup_submitted_batch | [spendguard.generate.execution.submit:lookup_submitted_batch](#core-43ec60d290fd84380404592a3906393d863083f89f4f2e0d626cc7f4e61c40e7) |
+| C293 | Recover submitted batch identifiers from a request JSONL path or digest | lookup-submitted-batch | spendguard.generate.execution.submit:lookup_submitted_batch; spendguard.generate.execution.submit:lookup_all_submitted_batches | capability_submitted_batch_lookup_generate_execution_submit_lookup_submitted_batch | [spendguard.generate.execution.submit:lookup_submitted_batch](#core-43ec60d290fd84380404592a3906393d863083f89f4f2e0d626cc7f4e61c40e7); [spendguard.generate.execution.submit:lookup_all_submitted_batches](#core-ec8649a6beebbad38a8adf6f591a22680b4f1f07308e73d718a867295c9c0804) |
 
 Counts: ABSENT 114; DELIBERATE 114; PRESENT 765
 
@@ -2194,13 +2194,13 @@ Takes no parameters.
 
 ### C292: Stream completed embedding batch vectors and row errors
 
-The API iterator streams rows; CLI and MCP stream JSONL into a caller-named new file and return its path and row count.
+The API iterator streams rows; CLI and MCP atomically publish JSONL to a new caller-named file and report partial lifecycle state and counts.
 
 Takes no parameters.
 
 ### C293: Recover submitted batch identifiers from a request JSONL path or digest
 
-The optional SDK client is available only to Python callers.
+The optional SDK client and all-submission lookup are available only to Python callers. Single-result lookup refuses ambiguous matches.
 
 Takes no parameters.
 
@@ -4858,6 +4858,26 @@ MCP DELIBERATE variant restriction: An iterator cannot be returned as a bounded 
 
 Returns: `Any`
 
+<a id="core-ec8649a6beebbad38a8adf6f591a22680b4f1f07308e73d718a867295c9c0804"></a>
+
+### `spendguard.generate.execution.submit:lookup_all_submitted_batches`
+
+Source: `src/spendguard/generate/execution/submit.py`
+
+Return all matching submissions with caller intents and states, newest first.
+
+CLI DELIBERATE variant restriction: All-submission lookup is available to Python callers.
+
+MCP DELIBERATE variant restriction: All-submission lookup is available to Python callers.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| jsonl_path | Any | no | None | Submitted request JSONL path. |
+| digest | Any | no | None | Submission content digest. |
+| client | Any | no | None | Optional vendor client. CLI DELIBERATE parameter restriction: Client injection is a Python-only control. MCP DELIBERATE parameter restriction: Client injection is a Python-only control. |
+
+Returns: `Any`
+
 <a id="core-43ec60d290fd84380404592a3906393d863083f89f4f2e0d626cc7f4e61c40e7"></a>
 
 ### `spendguard.generate.execution.submit:lookup_submitted_batch`
@@ -4981,7 +5001,7 @@ Returns: `Any`
 
 Source: `src/spendguard/interface/capability_cli_dispatch_generation.py`
 
-Write each collected row as JSONL to a new caller-named file and return the path and row count.
+Stream rows into a temporary file and atomically publish a new JSONL destination; return row count and partial lifecycle state and counts when expired or cancelled. CLI exits nonzero for partial output.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -7868,6 +7888,9 @@ its intent from submission, not only when reconcile later matches it by batch_id
 batch_tracker.submit_offload uses it to stamp a DETERMINISTIC offload key on the batch so a crashed-then-retried
 offload is de-duplicated against the provider's own batch list (exactly-once) instead of double-submitting.
 
+`allow_duplicate_submission` explicitly permits another purchase of identical content; without it,
+any accepted or unresolved prior reservation refuses the new submission.
+
 `deadline_at` is an optional finite absolute time.monotonic() timestamp for ADMISSION:
 preflight, upload and create each receive the remaining control-plane timeout with SDK retries
 disabled. None preserves existing behavior. It does not bound server-side batch completion
@@ -7890,6 +7913,7 @@ disabled. None preserves existing behavior. It does not bound server-side batch 
 | preflight | Any | no | True | Source parameter preflight at src/spendguard/submit.py:353; see complete callable contract. |
 | force | Any | no | False | Source parameter force at src/spendguard/submit.py:353; see complete callable contract. |
 | deadline_at | float \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "number"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "float \| None", "type": "any"} | no | None | Source parameter deadline_at at src/spendguard/submit.py:353; see complete callable contract. |
+| allow_duplicate_submission | Any | no | False | Explicitly permit another purchase of identical content when a prior submission is accepted or unresolved. |
 
 Returns: `Any`
 

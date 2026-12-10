@@ -11,7 +11,6 @@ SUBMISSION_DIGEST_METADATA_KEY = "spendguard_jsonl_sha256"
 SUBMISSION_INTENT_METADATA_KEY = "spendguard_submission_intent"
 SUBMISSION_DIGEST_READ_BYTES = 1024 * 1024
 SUBMISSION_AUDIT_SUFFIX = ".gate.json"
-SUBMISSION_PATH_HASH_LENGTH = 8
 
 
 def submission_content_digest(jsonl_path):
@@ -23,71 +22,126 @@ def submission_content_digest(jsonl_path):
     return digest.hexdigest()
 
 
-def submission_audit_path(jsonl_path, audit_dir):
-    path_hash = hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:SUBMISSION_PATH_HASH_LENGTH]
-    return os.path.join(audit_dir, f"{os.path.basename(jsonl_path)}.{path_hash}{SUBMISSION_AUDIT_SUFFIX}")
+def submission_audit_path(digest, audit_dir):
+    return os.path.join(audit_dir, digest + SUBMISSION_AUDIT_SUFFIX)
 
 
-def prepare_submission_audit(jsonl_path, audit_dir, estimate, cap_dollars, expected_cost, metadata):
-    """Write the estimate and content identity before any submission."""
+def prepare_submission_audit(jsonl_path, audit_dir, estimate, cap_dollars, expected_cost, metadata,
+                             *, intent=None, allow_duplicate_submission=False):
+    """Atomically reserve this content before upload; concurrent creates cannot both pass."""
     os.makedirs(audit_dir, exist_ok=True)
-    record = {**estimate, "jsonl": jsonl_path, "cap": cap_dollars, "expected": expected_cost,
-              "content_sha256": submission_content_digest(jsonl_path)}
+    digest = submission_content_digest(jsonl_path)
+    submission_id = uuid.uuid4().hex
+    record = {**estimate, "jsonl": os.path.abspath(jsonl_path), "cap": cap_dollars, "expected": expected_cost,
+              "content_sha256": digest, "submission_id": submission_id, "intent_id": submission_id,
+              "intent": intent, "intent_at": time.time(), "state": "unresolved"}
     batch_metadata = dict(metadata or {})
+    if SUBMISSION_INTENT_METADATA_KEY in batch_metadata:
+        raise ValueError("submission intent metadata is reserved")
     if (SUBMISSION_DIGEST_METADATA_KEY in batch_metadata
-            and batch_metadata[SUBMISSION_DIGEST_METADATA_KEY] != record["content_sha256"]):
+            and batch_metadata[SUBMISSION_DIGEST_METADATA_KEY] != digest):
         raise ValueError("submission digest metadata conflicts with request file")
-    batch_metadata[SUBMISSION_DIGEST_METADATA_KEY] = record["content_sha256"]
-    audit_path = submission_audit_path(jsonl_path, audit_dir)
-    def preserve_prior_submissions(previous):
-        history = list(previous.get("previous_submissions", []))
-        if previous.get("intent_at") or previous.get("batch_id"):
-            history.append({key: value for key, value in previous.items() if key != "previous_submissions"})
-        record["previous_submissions"] = history
-        return record
-    configuration.update_json(audit_path, preserve_prior_submissions, quarantine_unparseable=True)
+    batch_metadata.update({SUBMISSION_DIGEST_METADATA_KEY: digest, SUBMISSION_INTENT_METADATA_KEY: submission_id})
+    audit_path = submission_audit_path(digest, audit_dir)
+
+    def reserve_submission(previous):
+        submissions = previous.setdefault("submissions", {})
+        existing_records = list(submissions.values())
+        for entry in os.scandir(audit_dir):
+            if entry.path == audit_path or not entry.name.endswith(SUBMISSION_AUDIT_SUFFIX):
+                continue
+            with open(entry.path) as handle:
+                legacy = json.load(handle)
+            for candidate in [*legacy.get("previous_submissions", []), legacy]:
+                if candidate.get("content_sha256") == digest and (candidate.get("intent_at") or candidate.get("batch_id")):
+                    existing_records.append(candidate)
+        if existing_records and not allow_duplicate_submission:
+            existing = max(existing_records, key=lambda entry: entry.get("intent_at", 0))
+            existing_id = existing.get("submission_id") or existing.get("intent_id") or existing.get("batch_id")
+            state = existing.get("state") or ("accepted" if existing.get("batch_id") else "unresolved")
+            raise RuntimeError(f"REFUSED duplicate submission {existing_id} state={state}; "
+                               "pass allow_duplicate_submission=True to override")
+        submissions[submission_id] = record
+        return previous
+
+    from spendguard.store.money_ledger import locked_spend_deadletter_path
+    with locked_spend_deadletter_path(audit_path):
+        configuration.update_json(audit_path, reserve_submission, required=True, keep_backups=0)
     return record, batch_metadata, audit_path
 
 
-def record_submission_intent(audit_path, record, batch_metadata):
-    """Persist the time of the pending create before requesting it from the vendor."""
-    if SUBMISSION_INTENT_METADATA_KEY in batch_metadata:
-        raise ValueError("submission intent metadata is reserved")
-    record["intent_id"] = uuid.uuid4().hex
-    batch_metadata[SUBMISSION_INTENT_METADATA_KEY] = record["intent_id"]
-    record["intent_at"] = time.time()
-    configuration.update_json(audit_path, lambda _d: record, quarantine_unparseable=True)
-
-
 def record_submission_completion(audit_path, record, batch_id):
-    record.update(batch_id=batch_id, submitted_at=time.time())
-    configuration.update_json(audit_path, lambda _d: record, quarantine_unparseable=True)
+    """Persist acceptance independently of any other submission of the same content."""
+    def complete_submission(previous):
+        entry = previous["submissions"][record["submission_id"]]
+        entry.update(batch_id=batch_id, submitted_at=time.time(), state="accepted")
+        return previous
+    from spendguard.store.money_ledger import locked_spend_deadletter_path
+    with locked_spend_deadletter_path(audit_path):
+        configuration.update_json(audit_path, complete_submission, required=True, keep_backups=0)
 
 
-def lookup_submission_recovery(jsonl_path=None, *, digest=None, client=None, audit_dir=None):
-    """Prefer a durable local batch ID; consult provider listing for an unresolved intent."""
+def recover_submission_entry(entry, document, path, client):
+    """Resolve acceptance using the unique reservation and book under the provider's batch ID.
+
+    The metadata is attached before create. It therefore closes the window in which
+    the provider accepted the batch but the local process died before saving its ID.
+    The ledger owns deduplication so a crash after booking is safe to retry too.
+    Legacy records have no stable booking key, so their accounting needs reconciliation.
+    """
+    entry = dict(entry)
+    entry.setdefault("submission_id", entry.get("intent_id"))
+    entry.setdefault("state", "accepted" if entry.get("batch_id") else "unresolved")
+    if not entry.get("batch_id") and entry.get("intent_id"):
+        from spendguard.store import call_corpus
+        batch_id = call_corpus.resolve_find_live_batch_by_metadata(
+            SUBMISSION_INTENT_METADATA_KEY, entry["intent_id"], client=client)
+        if batch_id:
+            entry.update(batch_id=batch_id, state="accepted")
+            if "submissions" in document:
+                record_submission_completion(path, entry, batch_id)
+    if entry.get("batch_id") and "submissions" not in document:
+        entry["booking_state"] = "unknown_legacy_reconcile_required"
+    elif entry.get("batch_id"):
+        from spendguard.manage import admission
+        admission.resolve_record_accepted_batch_estimate(
+            {**entry, "provider": "openai"}, batch_id=entry["batch_id"], intent=entry.get("intent"),
+            record_call_context=False)
+    return entry
+
+
+def lookup_all_submission_recovery(jsonl_path=None, *, digest=None, client=None, audit_dir=None):
+    """Return all matching submissions newest first, resolving and booking accepted ones."""
     if (jsonl_path is None) == (digest is None):
         raise ValueError("provide exactly one of jsonl_path or digest")
     digest = digest if digest is not None else submission_content_digest(jsonl_path)
     audit_dir = audit_dir if audit_dir is not None else str(configuration.active_spendguard_home())
-    paths = ([submission_audit_path(jsonl_path, audit_dir)] if jsonl_path is not None else
-             [entry.path for entry in os.scandir(audit_dir) if entry.name.endswith(SUBMISSION_AUDIT_SUFFIX)]
-             if os.path.isdir(audit_dir) else [])
+    paths = [entry.path for entry in os.scandir(audit_dir) if entry.name.endswith(SUBMISSION_AUDIT_SUFFIX)] if os.path.isdir(audit_dir) else []
     records = []
     for path in paths:
         try:
             with open(path) as handle:
-                record = json.load(handle)
+                document = json.load(handle)
         except FileNotFoundError:
             continue
-        for candidate in [*record.get("previous_submissions", []), record]:
-            if candidate.get("content_sha256") == digest and (candidate.get("intent_at") or candidate.get("batch_id")):
-                records.append(candidate)
-    if records:
-        latest = max(records, key=lambda record: record.get("intent_at", record.get("submitted_at", 0)))
-        if latest.get("batch_id"):
-            return latest["batch_id"]
-    from spendguard.store import call_corpus
-    metadata_key = SUBMISSION_INTENT_METADATA_KEY if records and latest.get("intent_id") else SUBMISSION_DIGEST_METADATA_KEY
-    metadata_value = latest["intent_id"] if metadata_key == SUBMISSION_INTENT_METADATA_KEY else digest
-    return call_corpus.resolve_find_live_batch_by_metadata(metadata_key, metadata_value, client=client)
+        candidates = list(document.get("submissions", {}).values())
+        candidates += [*document.get("previous_submissions", []), document]
+        for entry in candidates:
+            if entry.get("content_sha256") != digest or not (entry.get("intent_at") or entry.get("batch_id")):
+                continue
+            if jsonl_path is not None and os.path.abspath(entry.get("jsonl", "")) != os.path.abspath(jsonl_path):
+                continue
+            records.append(recover_submission_entry(entry, document, path, client))
+    return sorted(records, key=lambda entry: entry.get("intent_at", entry.get("submitted_at", 0)), reverse=True)
+
+
+def lookup_submission_recovery(jsonl_path=None, *, digest=None, client=None, audit_dir=None):
+    """Return a unique batch ID; refuse ambiguity instead of hiding paid submissions."""
+    records = lookup_all_submission_recovery(jsonl_path, digest=digest, client=client, audit_dir=audit_dir)
+    if len(records) > 1:
+        raise RuntimeError("ambiguous submission recovery: " + ", ".join(
+            f"{entry.get('submission_id')} state={entry['state']}" for entry in records))
+    if records and records[0].get("booking_state") == "unknown_legacy_reconcile_required":
+        raise RuntimeError("legacy booking is unknown; reconcile before recovery: "
+                           f"{records[0].get('submission_id')} batch={records[0]['batch_id']}")
+    return records[0].get("batch_id") if records else None

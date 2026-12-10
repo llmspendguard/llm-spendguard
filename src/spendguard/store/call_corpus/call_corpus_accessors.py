@@ -23,8 +23,10 @@ class BatchNotFinishedError(RuntimeError):
 class BatchTerminalError(RuntimeError):
     """The provider ended a batch without completing it."""
 
-    def __init__(self, batch_id, state, reason):
+    def __init__(self, batch_id, state, reason, *, yielded=0, failed=0, missing=0, output_available=False):
         self.batch_id, self.state, self.reason = batch_id, state, reason
+        self.yielded, self.failed, self.missing = yielded, failed, missing
+        self.output_available = output_available
         super().__init__(f"batch {batch_id} ended (state={state}, reason={reason})")
 
 

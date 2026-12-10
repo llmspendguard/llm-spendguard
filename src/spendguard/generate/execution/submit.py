@@ -36,6 +36,12 @@ def lookup_submitted_batch(jsonl_path=None, *, digest=None, client=None):
     return lookup_submission_recovery(jsonl_path, digest=digest, client=client, audit_dir=AUDIT_DIR)
 
 
+def lookup_all_submitted_batches(jsonl_path=None, *, digest=None, client=None):
+    """Recover every matching submission with its caller intent and state, newest first."""
+    from .submission_recovery import lookup_all_submission_recovery
+    return lookup_all_submission_recovery(jsonl_path, digest=digest, client=client, audit_dir=AUDIT_DIR)
+
+
 _tiktoken_warned = False
 
 
@@ -359,7 +365,8 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
 def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None,
                    expected_cost=None, submit=True, request_cap=25000,
                    overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint="/v1/chat/completions", intent=None,
-                   metadata=None, preflight=True, force=False, *, deadline_at: float | None = None):
+                   metadata=None, preflight=True, force=False, *, deadline_at: float | None = None,
+                   allow_duplicate_submission=False):
     """Estimate -> enforce cap -> PRE-FLIGHT one live request -> log -> submit. Raises RuntimeError if it won't pass. `endpoint` is the Batch API
     target the .jsonl lines address ('/v1/chat/completions' by default, '/v1/embeddings' for an embeddings batch) —
     it must match the lines' `url`, so it is a parameter, not a hardcoded literal at the batches.create call.
@@ -372,6 +379,9 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     `metadata` (an OpenAI batch metadata dict, keys/values ≤64/512 chars, ≤16 pairs) is attached to the created batch.
     batch_tracker.submit_offload uses it to stamp a DETERMINISTIC offload key on the batch so a crashed-then-retried
     offload is de-duplicated against the provider's own batch list (exactly-once) instead of double-submitting.
+
+    `allow_duplicate_submission` explicitly permits another purchase of identical content; without it,
+    any accepted or unresolved prior reservation refuses the new submission.
 
     `deadline_at` is an optional finite absolute time.monotonic() timestamp for ADMISSION:
     preflight, upload and create each receive the remaining control-plane timeout with SDK retries
@@ -409,12 +419,8 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                            f">{(overrun_tolerance - 1) * 100:.0f}% over your expected "
                            f"${expected_cost:,.2f} — re-check token assumptions before submitting.")
 
-    from .submission_recovery import prepare_submission_audit
-    rec, batch_metadata, audit_path = prepare_submission_audit(
-        jsonl_path, AUDIT_DIR, est, cap_dollars, expected_cost, metadata)
-
     if not submit:
-        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_path}")
+        print("[submit_gate] PASS (estimate only, submit=False).")
         return None
 
     # MANDATORY PRE-FLIGHT — a gate whose purpose is preventing wasted spend must not submit N requests that cannot
@@ -447,6 +453,13 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                     f"First request rejected by {endpoint}: {_pf['error']}{_pf.get('hint', '')}  "
                     f"(set preflight=False to bypass deliberately).")
 
+    # Reserve before upload, under the digest lock. Even a create timeout can mean the
+    # provider accepted the request, so later attempts must see an unresolved reservation.
+    from .submission_recovery import prepare_submission_audit
+    rec, batch_metadata, audit_path = prepare_submission_audit(
+        jsonl_path, AUDIT_DIR, est, cap_dollars, expected_cost, metadata, intent=intent,
+        allow_duplicate_submission=allow_duplicate_submission)
+
     # passed the gate — submit via OpenAI, with the intent on the recording context so the gate's provisional batch
     # row (recorded synchronously inside the gated files.create) attributes to it, not '(none)'. Save + restore the
     # caller's exact context so the intent set here never leaks into a later call on this thread.
@@ -464,15 +477,15 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
         # metadata carries batch_tracker's deterministic offload key so a crash-retried offload adopts THIS batch
         # (found by that key in the provider's batch list) instead of creating a duplicate — the exactly-once tag.
         _extra = {"metadata": batch_metadata}
-        from .submission_recovery import record_submission_intent, record_submission_completion
-        record_submission_intent(audit_path, rec, batch_metadata)
+        from .submission_recovery import record_submission_completion
         b = client.batches.create(input_file_id=f.id, endpoint=endpoint, completion_window="24h", **_extra,
                                   **_batch_admission_options(deadline_at, "create"))
         try:
             record_submission_completion(audit_path, rec, b.id)
         finally:
             import spendguard.manage.admission.admission_accessors as _gate
-            _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]})
+            _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]},
+                                                         batch_id=b.id, intent=intent)
     except BatchAdmissionDeadlineRefused:
         raise
     except Exception as exc:

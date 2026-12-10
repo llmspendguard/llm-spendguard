@@ -215,6 +215,7 @@
       "published_names": [
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "locked_spend_deadletter_path",
         "run_ledger_write"
       ]
     },
@@ -334,18 +335,21 @@
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
         "store.call_corpus.batch_output_rows",
-        "store.call_corpus.routing_audit"
+        "store.call_corpus.routing_audit",
+        "store.call_corpus.batch_result_interpretation"
       ],
       "published_names": [
         "BatchNotFinishedError",
         "BatchTerminalError",
         "batch_vendor_errors",
+        "interpret_embed_batch_body",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
         "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call",
-        "resolve_find_live_batch_by_metadata"
+        "resolve_find_live_batch_by_metadata",
+        "stream_missing_embed_ids"
       ]
     },
     {
@@ -516,6 +520,7 @@
         "resolve__ledger_db",
         "resolve__lock",
         "resolve__provider_of",
+        "resolve_record_accepted_batch_estimate",
         "scoped_sdk_retry_count"
       ]
     },

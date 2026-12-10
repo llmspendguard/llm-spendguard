@@ -38,11 +38,6 @@ def stream_openai_batch_output_rows(client, output_file_id):
             if not cid:
                 yield None, None, {"error": "batch output row missing custom_id", "raw": str(line)}
                 continue
-            response = row.get("response") if isinstance(row.get("response"), dict) else {}
-            body = response.get("body") if isinstance(response.get("body"), dict) else {}
-            error = row.get("error") or response.get("error") or body.get("error")
-            if error:
-                yield cid, None, {"error": error.get("message") if isinstance(error, dict) else str(error)}
-            else:
-                yield cid, body, None
-
+            from .batch_result_interpretation import interpret_batch_row_response
+            body, error = interpret_batch_row_response(row)
+            yield cid, body, error

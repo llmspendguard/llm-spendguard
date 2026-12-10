@@ -1,5 +1,7 @@
 """Offline contract for streaming embedding Batch API results; run this file directly."""
 import json
+import base64
+import array
 import os
 import tempfile
 import subprocess
@@ -76,21 +78,7 @@ class EmbedBatchContractTests(unittest.TestCase):
             source_rows = [json.loads(line) for line in source if line.strip()]
         self.assertTrue(source_rows, "output must contain at least one row")
         self.assertEqual(len(rows), len(source_rows))
-        for source_row, (custom_id, vector, info) in zip(source_rows, rows, strict=True):
-            self.assertEqual(custom_id, source_row["custom_id"])
-            error = source_row.get("error")
-            body = (source_row.get("response") or {}).get("body") or {}
-            data = body.get("data")
-            valid = (not error and isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
-                     and isinstance(data[0].get("embedding"), list)
-                     and all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                             for value in data[0]["embedding"]))
-            if valid:
-                self.assertEqual(vector, data[0]["embedding"])
-                self.assertEqual(info, {"usage": body.get("usage", {})})
-            else:
-                self.assertIsNone(vector)
-                self.assertIn("error", info)
+        self.assertEqual([row[0] for row in rows], [row["custom_id"] for row in source_rows])
         self.assertEqual(client.counter["downloads"], 1)
         return rows
 
@@ -104,6 +92,70 @@ class EmbedBatchContractTests(unittest.TestCase):
         for row in rows[2:]:
             self.assertIsNone(row[1])
             self.assertIn("error", row[2])
+
+    def test_embed_error_files_partial_status_and_reconciliation(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-files-") as directory:
+            root = Path(directory)
+            output = root / "output"
+            errors = root / "errors"
+            inputs = root / "inputs"
+            output.write_text(json.dumps({"custom_id": "ok", "response": {"status_code": 200,
+                              "body": {"data": [{"embedding": [1.0]}]}}, "error": None}) + "\n")
+            errors.write_text(json.dumps({"custom_id": "bad", "response": None,
+                              "error": {"message": "rejected"}}) + "\n")
+            inputs.write_text("".join(json.dumps({"custom_id": cid}) + "\n"
+                                      for cid in ("ok", "bad", "absent")))
+            client = EmbedBatchClient(output)
+            client.batch.error_file_id = "error"
+            client.batch.input_file_id = "input"
+            client.batch.request_counts = types.SimpleNamespace(total=3)
+            paths = {_OUTPUT: output, "error": errors, "input": inputs}
+            client.content = lambda file_id: EmbedStreamingResponse(paths[file_id], client.counter)
+            client.files.with_streaming_response.content = client.content
+            rows = self.collect_rows(client)
+            self.assertEqual(rows, [("ok", [1.0], {"usage": {}}),
+                                    ("bad", None, {"error": "rejected"}),
+                                    ("absent", None, {"error": "MISSING"})])
+            client.batch.output_file_id = None
+            client.batch.input_file_id = None
+            client.batch.request_counts = None
+            self.assertEqual(self.collect_rows(client), [("bad", None, {"error": "rejected"})])
+            client.batch.output_file_id = _OUTPUT
+            client.batch.input_file_id = "input"
+            client.batch.status = "expired"
+            client.batch.errors = _VENDOR_ERRORS
+            iterator = self.iterate_rows(client)
+            self.assertEqual(next(iterator)[0], "ok")
+            self.assertEqual(next(iterator)[0], "bad")
+            self.assertEqual(next(iterator)[0], "absent")
+            with self.assertRaises(callio.BatchTerminalError) as caught:
+                next(iterator)
+            self.assertEqual((caught.exception.yielded, caught.exception.failed, caught.exception.missing), (2, 1, 1))
+            self.assertEqual(caught.exception.reason, _VENDOR_ERRORS)
+
+    def iterate_rows(self, client):
+        with patch.object(callio, "_oai_client", return_value=client):
+            yield from embeddings.collect_embed_batch(_BATCH, intent=_INTENT, model=_MODEL)
+
+    def test_embed_base64_multi_item_and_http_failure(self):
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-embed-enc-") as directory:
+            path = Path(directory) / "rows"
+            encoded = base64.b64encode(array.array("f", [0.5, -1.0]).tobytes()).decode()
+            bodies = [
+                {"custom_id": "base64", "response": {"status_code": 200, "body": {"data": [{"embedding": encoded}]}}},
+                {"custom_id": "multi", "response": {"status_code": 200, "body": {"data": [{"embedding": [1]}, {"embedding": [2]}]}}},
+                {"custom_id": "status", "response": {"status_code": 400, "body": {"data": [{"embedding": [3]}]}}},
+                {"custom_id": "both", "response": {"status_code": 200, "body": {"data": [{"embedding": [4]}]}},
+                 "error": {"message": "also error"}},
+            ]
+            path.write_text("".join(json.dumps(row) + "\n" for row in bodies))
+            rows = self.collect_rows(EmbedBatchClient(path))
+            self.assertEqual(rows[0], ("base64", [0.5, -1.0], {"usage": {}}))
+            self.assertEqual(rows[1][2]["body"], bodies[1]["response"]["body"])
+            self.assertIsNone(rows[1][1])
+            self.assertIsNone(rows[2][1])
+            self.assertEqual(rows[2][2]["response"], bodies[2]["response"])
+            self.assertEqual(rows[3][2]["row"], bodies[3])
 
     def test_recorded_vendor_embed_output(self):
         path = os.environ.get(_RECORDED_OUTPUT_ENV)

@@ -18,8 +18,12 @@ import sys
 import json
 import types
 import tempfile
+import subprocess
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-collect-")
+if os.environ.get("SPENDGUARD_COLLECT_TEST_CHILD") != "1":
+    with tempfile.TemporaryDirectory(prefix="spendguard-agent-collect-") as home:
+        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_COLLECT_TEST_CHILD="1")
+        raise SystemExit(subprocess.call([sys.executable, __file__], env=env))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -87,6 +91,20 @@ BATCHES["batch-anom"] = types.SimpleNamespace(id="batch-anom", output_file_id="o
                                               request_counts=types.SimpleNamespace(total=2, completed=2, failed=0))
 CLIENT = _Client(BATCHES, {"out-A": OUT_LINES, "out-anom": ANOMALY_LINES})
 INTENT, MODEL = "test:collect", "gpt-5-nano"
+
+print("-- chat endpoint keeps malformed rows and continues --")
+chat_batch = types.SimpleNamespace(endpoint="/v1/chat/completions", output_file_id="chat-output")
+chat_client = _Client({"chat": chat_batch}, {"chat-output": [
+    json.dumps({"custom_id": "malformed", "response": {"body": {"data": []}}}),
+    _ok_line("after", "paid result"),
+]})
+try:
+    chat_rows = list(callio.guarded_collect("chat", INTENT, MODEL, client=chat_client))
+    ck("malformed chat row is an anomaly and later rows survive",
+       chat_rows[0][0:2] == ("malformed", None) and "error" in chat_rows[0][2]
+       and chat_rows[1][0:2] == ("after", "paid result"))
+except Exception as exc:
+    ck(f"malformed chat row raised {exc!r}", False)
 
 print("-- (a) UNBOUNDED: every row is yielded as (custom_id, text, usage) --")
 rows = list(callio.guarded_collect("batch-A", INTENT, MODEL, client=CLIENT))

@@ -646,10 +646,13 @@ def guarded_collect(batch_ids, intent, model, client=None, record_io=False):
             if error is not None:
                 yield cid, None, error
                 continue
-            if "data" in body and "choices" not in body:
-                raise ValueError("embedding batch: use collect_embed_batch")
+            choices = body.get("choices")
+            if (not isinstance(choices, list) or not choices or not isinstance(choices[0], dict)
+                    or not isinstance(choices[0].get("message"), dict)):
+                yield cid, None, {"error": "malformed chat batch response", "body": body}
+                continue
             usage = body.get("usage") or {}
-            msg = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+            msg = choices[0]["message"].get("content")
             text = msg if isinstance(msg, str) else (json.dumps(msg) if msg is not None else None)
             if record_io and text is not None:
                 record_io_sample(intent, "openai", model, bid, cid, "", text,

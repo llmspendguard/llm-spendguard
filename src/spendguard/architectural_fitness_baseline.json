@@ -943,6 +943,10 @@
             "max_cc": 13,
             "mi": 82.83934345491339
           },
+          "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
+            "max_cc": 12,
+            "mi": 38.519004490968115
+          },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
             "mi": 6.834202915344901

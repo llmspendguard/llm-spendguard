@@ -12,9 +12,7 @@ def registered_callable_cli_commands():
     commands = {}
     for capability in CAPABILITIES:
         exposure = next(surface for surface in capability.surfaces if surface.surface == 'CLI')
-        if not exposure.present:
-            continue
-        for variant in capability.variants:
+        for variant in capability.variants if exposure.present else ():
             names = variant.cli_names or (capability_variant_export_name(capability, variant).replace('_', '-'),)
             for command in names:
                 if command in exposure.names:
@@ -38,11 +36,11 @@ def populate_callable_cli_parser(parser, capability, variant):
         target: source for source, target in variant.parameter_renames.items()
     }
     parser.description = capability.description
-    exposed_parameters = []
+    parser.epilog = 'Takes no flags.'
     for parameter in variant.parameters:
         if any(surface == 'CLI' for surface, _reason in parameter.surface_restrictions):
             continue
-        exposed_parameters.append(parameter)
+        parser.epilog = None
         converter = {'string': str, 'integer': int, 'number': float}.get(
             parameter.schema.type, decode_callable_cli_json)
         help_text = parameter.help
@@ -61,8 +59,6 @@ def populate_callable_cli_parser(parser, capability, variant):
             parser.add_argument(option, dest=public_name, type=converter,
                                 required=parameter.required and parameter.kind not in {'VAR_POSITIONAL', 'VAR_KEYWORD'},
                                 default=argparse.SUPPRESS, help=help_text)
-    if not exposed_parameters:
-        parser.epilog = 'Takes no flags.'
 
 
 def invoke_callable_cli_command(command, rest):
@@ -95,5 +91,12 @@ def invoke_callable_cli_command(command, rest):
         if not isinstance(result, int) or isinstance(result, bool):
             raise TypeError('Registered CLI exit-code result must be an integer')
         return True, result
-    print(json.dumps(capture_capability_tool_call(variant, arguments), ensure_ascii=False))
-    return True, 0
+    print(json.dumps(result := capture_capability_tool_call(variant, arguments), ensure_ascii=False))
+    return True, embed_collection_cli_exit_code(capability.semantic_id, result)
+
+
+def embed_collection_cli_exit_code(semantic_id, result):
+    """Signal partial embedding output while retaining its structured report."""
+    state = result.get('state') if isinstance(result, dict) else None
+    return int((semantic_id, state) in {
+        ('embed_batch_collect', 'expired'), ('embed_batch_collect', 'cancelled')})
