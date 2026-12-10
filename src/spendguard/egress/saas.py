@@ -30,6 +30,8 @@ from . import saas_accessors as _saas_accessors
 
 from ..capability_cli_parsing import registered_cli_option_token
 import json
+import datetime
+import re
 import math
 import numbers
 import sys
@@ -44,6 +46,31 @@ _INTERVAL_SECONDS = {"off": None, "hourly": 3600, "daily": 86400, "weekly": 6048
 _LEDGER_NONNEGATIVE_NUMBER_FIELDS = (
     "spend_micros", "calls", "in_tokens", "out_tokens", "cached_in_tokens",
 )
+_STATUS_SERVER_CONTRACT = {
+    "source": "src/lib/core.ts:validateStatusPayload",
+    "lane_usage": {"array": "by_lane", "max_rows": 16,
+        "fields": {"asof": ("nonblank", 40)},
+        "row": {"lane": ("nonblank", 64), "provider": ("nonblank", 64), "known": ("bool",),
+                "remaining_pct": ("optional_number", 0, 100), "reset_ts": ("optional_string", 40),
+                "remaining_abs": ("optional_number", 0, None)}},
+    "shed": {"array": "by_route", "max_rows": 12,
+        "fields": {"n_sheds": ("count",), "served_free_n": ("count",), "paid_n": ("count",),
+                   "avoided_overage_usd": ("amount",), "quota_preserved_usd": ("amount",)},
+        "row": {"from_lane": ("nonblank", None), "to_lane": ("nonblank", None),
+                "class": ("enum", ("overage", "quota", "proactive")), "n": ("count",),
+                "served_free_n": ("count",), "counterfactual_usd": ("amount",)}},
+    "decisions": {"array": "by_route", "max_rows": 24, "fields": {"n": ("count",)},
+        "row": {"requested_model": ("nullable_string", 64), "requested_effort": ("nullable_string", 64),
+                "chosen_model": ("nullable_string", 64), "chosen_effort": ("nullable_string", 64),
+                "reason_class": ("enum", ("paid-overage-admission", "proactive-shed", "quota-admission",
+                                           "best-value", "substitution", "pinned", "other")),
+                "n": ("count",), "billed_usd": ("amount",), "counterfactual_usd": ("amount",),
+                "savings_usd": ("number",)}},
+    "overage": {"array": "by_month", "max_rows": 6,
+        "fields": {"on_overage_now": ("bool",), "observed_windows": ("count",)},
+        "row": {"month": ("month",), "billed_overage_usd": ("amount",)}},
+}
+_STATUS_SAFE_INTEGER_MAX = 2 ** 53 - 1
 
 
 def saas_connection():
@@ -119,11 +146,98 @@ def _sanitize_ledger_day_totals_for_server(payload):
     return sanitized
 
 
+def _status_contract_rule_valid(value, rule, present=True):
+    kind = rule[0]
+    if kind.startswith("optional_") and (not present or value is None):
+        return True
+    if kind == "nullable_string" and value is None:
+        return present
+    if not present:
+        return False
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind in ("nonblank", "nullable_string", "optional_string"):
+        return (isinstance(value, str) and (kind != "nonblank" or bool(value.strip()))
+                and (rule[1] is None or len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= rule[1]))
+    if kind == "month":
+        return isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", value) is not None
+    if kind == "enum":
+        return value in rule[1]
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    try:
+        if not math.isfinite(value):
+            return False
+    except OverflowError:
+        return False
+    if kind == "count":
+        return value >= 0 and value <= _STATUS_SAFE_INTEGER_MAX and value == int(value)
+    if kind == "amount":
+        return value >= 0
+    if kind == "optional_number":
+        return value >= rule[1] and (rule[2] is None or value <= rule[2])
+    return kind == "number"
+
+
+def _status_contract_violations(item, fields):
+    if not isinstance(item, dict):
+        return ["object: expected object"]
+    return [f"{field}={item.get(field)!r}: {rule}" for field, rule in fields.items()
+            if not _status_contract_rule_valid(item.get(field), rule, field in item)]
+
+
+def _sanitize_status_snapshots(payload):
+    if not isinstance(payload, dict):
+        return payload, []
+    result, warnings = dict(payload), []
+    for name, contract in _STATUS_SERVER_CONTRACT.items():
+        if name == "source" or result.get(name) is None:
+            continue
+        snapshot = result[name]
+        problems = _status_contract_violations(snapshot, contract["fields"])
+        rows = snapshot.get(contract["array"]) if isinstance(snapshot, dict) else None
+        if not isinstance(rows, list):
+            problems.append(f"{contract['array']}: expected array")
+        if problems:
+            warnings.append(f"EXCLUDED {name} snapshot: {', '.join(problems)}")
+            result.pop(name)
+            continue
+        valid = []
+        for index, row in enumerate(rows):
+            violations = _status_contract_violations(row, contract["row"])
+            if index >= contract["max_rows"]:
+                violations.append(f"{contract['array']}: max_rows={contract['max_rows']}")
+            if violations:
+                warnings.append(f"EXCLUDED {name} row {index} {row!r}: {', '.join(violations)}")
+            else:
+                valid.append(row)
+        result[name] = {**snapshot, contract["array"]: valid}
+    for warning in warnings:
+        print(f"[spendguard] WARNING: {warning}", file=sys.stderr)
+    return result, warnings
+
+
+def _status_reset_timestamp(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("timestamp has no timezone")
+    elif isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value):
+        parsed = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+    else:
+        raise ValueError("expected epoch number or ISO-8601 timestamp")
+    return parsed.astimezone(datetime.timezone.utc).isoformat()
+
+
 def _request(method, path, payload=None, timeout=15):
     """Speak the contract. Raises RuntimeError with a clear message if not ready or the server is unreachable.
     Returns parsed JSON on success."""
     if method == "POST" and path == "/v1/ledger":
         payload = _sanitize_ledger_day_totals_for_server(payload)
+    elif method == "POST" and path == "/v1/status":
+        payload, status_warnings = _sanitize_status_snapshots(payload)
     ok, reason = ready()
     if not ok:
         raise RuntimeError(f"spendguard SaaS not connected: {reason}")
@@ -143,7 +257,10 @@ def _request(method, path, payload=None, timeout=15):
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=config.ssl_context()) as r:
             body = r.read().decode()
-            return json.loads(body) if body else {}
+            result = json.loads(body) if body else {}
+            if method == "POST" and path == "/v1/status" and status_warnings:
+                result["warnings"] = status_warnings
+            return result
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"server {e.code} on {method} {path}: {e.read().decode()[:200]}")
     except urllib.error.URLError as e:
@@ -654,6 +771,28 @@ def push_workdone(since=None, by="month", dry=False):
         raise
 
 
+def _build_status_lane_snapshot():
+    from spendguard.platform import platform_accessors
+    rows, warnings = [], []
+    for row in platform_accessors.resolve_lane_headroom(do_fetch=False):
+        if not isinstance(row, dict):
+            rows.append(row)
+            continue
+        clean = {key: row[key] for key in
+                 ("lane", "provider", "known", "remaining_pct", "reset_ts", "remaining_abs") if key in row}
+        if "reset_ts" in clean:
+            try:
+                clean["reset_ts"] = _status_reset_timestamp(clean["reset_ts"])
+            except (ValueError, OverflowError, OSError) as error:
+                warnings.append(f"EXCLUDED lane_usage row {clean.get('lane')!r}: reset_ts: {error}")
+                continue
+        rows.append(clean)
+    if not rows:
+        return None, warnings
+    return {"asof": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "by_lane": rows}, warnings
+
+
 def push_status(dry=False):
     """Push this contributor's GATE-COVERAGE + PRICING-DRIFT snapshot → the server's /v1/status. Powers the org
     'X of N seats gated' panel (PRD #3) + the price-drift flag (PRD #6). Scrubbed: a `gated` bool (does THIS
@@ -666,6 +805,7 @@ def push_status(dry=False):
     cok, cwhy = contributor_ok()
     if not cok:
         return {"skipped": cwhy}
+    build_warnings = []
     gated, total_g, total = None, 0, 0
     try:
         from spendguard.platform import platform_accessors as _platform_accessors
@@ -673,8 +813,8 @@ def push_status(dry=False):
         _ver, has, enf = _platform_accessors.resolve__probe(_sys.executable)
         if has:
             gated = bool(enf); total = 1; total_g = 1 if enf else 0
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED gate coverage snapshot builder: {error}")
     drift = []
     try:                                                    # free, read-only OpenRouter price drift; tolerate offline
         rows, _m, _t = _execution_accessors.resolve_cross_check_openrouter()
@@ -684,8 +824,8 @@ def push_status(dry=False):
                 if not base:                     # (e.g. embedding out=0) divided by 1e-9 yields a bogus astronomical %
                     continue                     # neither price is meaningful → no drift % to report, skip the row
                 drift.append({"model": model, "pct": round(100 * abs((oi or 0) - (ri or 0)) / base)})
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED pricing drift snapshot builder: {error}")
     shed = decisions = overage_status = lane_usage = None
     try:                                                    # shed-effectiveness snapshot (scrubbed: lane names + counts
         from .. import guard                                 # + $ only, no prompts/paths/$spend). Powers the org "shed
@@ -693,40 +833,31 @@ def push_status(dry=False):
         if _s.get("n_sheds"):
             shed = {"n_sheds": _s["n_sheds"], "served_free_n": _s.get("served_free_n"), "paid_n": _s.get("paid_n"),
                     "avoided_overage_usd": _s.get("avoided_overage_usd"), "quota_preserved_usd": _s.get("quota_preserved_usd"),
-                    "by_route": (_s.get("by_route") or [])[:12]}   # bounded — top routes by counterfactual $
-    except Exception:
-        pass
+                    "by_route": (_s.get("by_route") or [])}   # bounded — top routes by counterfactual $
+    except Exception as error:
+        build_warnings.append(f"FAILED shed snapshot builder: {error}")
     try:
-        import datetime as _dt
-        from spendguard.platform import platform_accessors as _platform_accessors
-        by_lane = []
-        for row in _platform_accessors.resolve_lane_headroom(do_fetch=False)[:16]:
-            clean = {key: row[key] for key in
-                     ("lane", "provider", "known", "remaining_pct", "reset_ts", "remaining_abs")
-                     if key in row}
-            by_lane.append(clean)
-        if by_lane:
-            lane_usage = {"asof": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                          "by_lane": by_lane}
-    except Exception:
-        pass
+        lane_usage, lane_warnings = _build_status_lane_snapshot()
+        build_warnings.extend(lane_warnings)
+    except Exception as error:
+        build_warnings.append(f"FAILED lane_usage snapshot builder: {error}")
     try:
         _d = guard.decision_rollup()
         if _d.get("n"):
             decisions = _d
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED decisions snapshot builder: {error}")
     try:
         from .. import overage
         _o = overage.current_overage_status()
-        by_month = [{"month": str(month), "billed_overage_usd": float(dollars)}
-                    for month, dollars in list((_o.get("real_overage_by_month_usd") or {}).items())[:6]]
+        by_month = [{"month": month, "billed_overage_usd": dollars}
+                    for month, dollars in list((_o.get("real_overage_by_month_usd") or {}).items())]
         if _o.get("on_overage_now") or by_month:
-            overage_status = {"on_overage_now": bool(_o.get("on_overage_now")),
-                              "observed_windows": int(_o.get("observed_overage_windows") or 0),
+            overage_status = {"on_overage_now": _o.get("on_overage_now", False),
+                              "observed_windows": _o.get("observed_overage_windows", 0),
                               "by_month": by_month}
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED overage snapshot builder: {error}")
     payload = {"member_ref": contributor(), "gated": gated,
                "interpreters": {"gated": total_g, "total": total}, "drift": drift[:50], "client": _client_version()}
     if shed:
@@ -737,10 +868,19 @@ def push_status(dry=False):
         payload["overage"] = overage_status
     if lane_usage:
         payload["lane_usage"] = lane_usage
+    payload, contract_warnings = _sanitize_status_snapshots(payload)
+    for warning in build_warnings:
+        print(f"[spendguard] WARNING: {warning}", file=sys.stderr)
+    warnings = build_warnings + contract_warnings
     if dry:
+        if warnings:
+            payload["warnings"] = warnings
         return payload
     try:
-        return _request("POST", "/v1/status", payload)
+        result = _request("POST", "/v1/status", payload)
+        if warnings:
+            result["warnings"] = warnings + result.get("warnings", [])
+        return result
     except RuntimeError as e:
         if " 404" in str(e) or " 405" in str(e):
             return {"skipped": "server has no /v1/status endpoint yet"}

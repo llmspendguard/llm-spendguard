@@ -2,7 +2,11 @@
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from contextlib import redirect_stdout
 from io import StringIO
 
@@ -117,8 +121,29 @@ def assert_registered_cli_version_aliases_preserve_output():
         assert CLI_VERSION_CONTRACT_VALUE in output.getvalue().split(), (spelling, output.getvalue())
 
 
+def assert_registered_cli_reviewed_offline_invocations():
+    """Run reviewed offline handlers; help alone never reaches their implementations."""
+    reviewed_invocations = {'models': (), 'version': ()}
+    assert reviewed_invocations.keys() <= CLI_COMMAND_GRAMMARS.keys()
+    with tempfile.TemporaryDirectory() as home:
+        environment = os.environ.copy()
+        environment['SPENDGUARD_HOME'] = home
+        environment.pop('CODEX_SANDBOX', None)
+        for command, arguments in reviewed_invocations.items():
+            result = subprocess.run(
+                [sys.executable, '-c',
+                 'from spendguard.interface.cli import main; raise SystemExit(main())',
+                 command, *arguments],
+                env=environment, capture_output=True, text=True, check=False,
+            )
+            assert result.returncode == 0, (command, result.returncode, result.stdout, result.stderr)
+    unreviewed = sorted(CLI_COMMAND_GRAMMARS.keys() - reviewed_invocations.keys())
+    print('UNREVIEWED (help exercised; safe offline handler invocation not established): ' + ', '.join(unreviewed))
+
+
 if __name__ == '__main__':
     assert_capability_legacy_cli_contract_is_preserved()
     assert_capability_cli_help_is_complete()
     assert_registered_cli_version_aliases_preserve_output()
+    assert_registered_cli_reviewed_offline_invocations()
     print('CLI help guard: every actual command exposes flags or its no-flags declaration')

@@ -48,18 +48,11 @@ def ledger_valued_lanes() -> set:
 
 
 def _subscription_rows(since: str, valued: set):
-    """(executor, ts, provider, model, in_tok, out_tok, project) for kind='subscription' ledger rows on the valued
-    lanes since `since`. Read-only, its own short-lived connection (closed on every path). [] on any error."""
+    """Stream subscription calls on valued lanes since the requested date."""
     if not valued:
-        return []
-    from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_lane_subscription_calls as read_lane_subscription_calls
-    try:
-        return [row.values for row in read_lane_subscription_calls(since, valued)]
-    except LedgerSettlementIncomplete:
-        raise
-    except Exception:
-        return []
+        return
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_lane_subscription_calls as read_lane_subscription_calls
+    yield from (row.values for row in read_lane_subscription_calls(since, valued))
 
 
 def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
