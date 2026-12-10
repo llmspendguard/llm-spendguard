@@ -3,7 +3,6 @@ import ast
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -16,8 +15,7 @@ from spendguard import config
 from spendguard.store.money_ledger.ledger_deadletter import append_spend_deadletter_event, drain_spend_deadletter_events
 from spendguard.store.money_ledger import ledger_wal_maintenance
 
-LEGACY_TAG = "v0.16.59"
-LEGACY_LEDGER_SOURCE = "src/spendguard/store/money_ledger/ledger.py"
+LEGACY_DDL_FIXTURE = Path(__file__).parent / "fixtures" / "ledger_v0_16_59_ddl.txt"
 LEGACY_DDL_NAMES = frozenset(("_DDL_EVENTS", "_DDL_AUDIT", "_DDL_LOCKS"))
 FIXTURE_SCOPE = "replay-identity-scope"
 FIXTURE_LABEL = "replay-identity-label"
@@ -31,7 +29,7 @@ MALFORMED_VIOLATIONS = ("invalid", [], 17, None, {"scope_id": FIXTURE_SCOPE})
 
 
 def check_billed_replay_identity_and_legacy_upgrade():
-    source = subprocess.check_output(["git", "show", f"{LEGACY_TAG}:{LEGACY_LEDGER_SOURCE}"], text=True)
+    source = LEGACY_DDL_FIXTURE.read_text(encoding="utf-8")
     assignments = (node for node in ast.parse(source).body if isinstance(node, ast.Assign))
     ddl = {node.targets[0].id: ast.literal_eval(node.value) for node in assignments
            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)

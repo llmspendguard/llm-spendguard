@@ -209,7 +209,9 @@ def verify_late_eval_violation_audit():
     assert result["eval_scope_label"] in warning.getvalue()
     status = bulkgate.gate_status(sig)
     assert status["eval_verdict"] and status["eval_scope_late_bound_violation_count"] == 1
-    assert status["eval_scope_late_bound_violations"] == [{**record, "late": True}]
+    from spendguard.store.configuration import BILLED_VIOLATION_REQUIRED_FIELDS
+    assert status["eval_scope_late_bound_violations"] == [{**record, "late": True,
+        "construction_omitted_fields": sorted(BILLED_VIOLATION_REQUIRED_FIELDS - record.keys())}]
     from spendguard.store import configuration
     manager = billed_ceiling_scope.billed_request_ceiling(LATE_DELIVERY_CEILING, label=result["eval_scope_label"])
     reachable_scope = manager.__enter__()

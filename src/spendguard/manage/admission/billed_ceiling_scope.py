@@ -29,6 +29,11 @@ S9. Only in-memory changes occur under registry and scope locks. Violation recor
 carry a per-scope sequence assigned under the lock; delivery occurs after release
 and may arrive out of order across threads. Readers present them by sequence;
 process identity distinguishes records produced by a forked child.
+A1. Violation delivery returns normally for any record content.
+A2. Evidence survives in the event table or spool, or in the in-memory snapshot
+and stderr if both stores fail.
+A3. Violation readers and replay tolerate arbitrary stored content, counting
+unreadable rows and retaining bad spool records while continuing replay.
 The MCP HTTP service schedules replay at startup and during service actions.
 Thread death or a BaseException before delivery can lose the pending write; the
 in-memory snapshot is the last resort while the scope remains reachable.
@@ -141,7 +146,8 @@ class BilledCeilingState:
                 "refused": self._refused,
                 "violation_event_write_failures": {"count": len(self._violation_event_write_failures),
                     "records": sorted(map(dict, self._violation_event_write_failures),
-                                      key=lambda item: item["violation"]["sequence"])},
+                                      key=lambda item: item["violation"].get("sequence", 0)
+                                      if isinstance(item["violation"].get("sequence"), int) else 0)},
                 "bound_violation_count": len(violations),
                 "bound_violations": violations,
                 "requests": [dict(record) for record in self._requests],
@@ -381,7 +387,17 @@ def _report_billed_delivery_error(error):
 
 
 def _retain_billed_delivery_failure(scope, record, late, error):
-    failure = {"error": repr(error), "violation": dict(record), "scope_label": scope.label, "late": late}
+    import json
+    try:
+        from spendguard.store.configuration import billed_violation_fields_complete
+        if not isinstance(record, dict) or not billed_violation_fields_complete(record):
+            raise TypeError("incomplete violation record")
+        json.dumps(record, ensure_ascii=True, sort_keys=True)
+        retained_record = record
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        from spendguard.store.configuration import copy_billed_delivery_fallback
+        retained_record = copy_billed_delivery_fallback(record)
+    failure = {"error": repr(error), "violation": retained_record, "scope_label": scope.label, "late": late}
     with _billed_ceiling_lock:
         scope._violation_event_write_failures.append(failure)
     _billed_admission_accessors.resolve_spool_billed_delivery_failure_via_budget(failure)

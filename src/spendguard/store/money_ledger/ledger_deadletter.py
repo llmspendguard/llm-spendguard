@@ -20,6 +20,15 @@ from .ledger_writer import LEDGER_DEADLETTER_LOCK_SUFFIX as LEDGER_DEADLETTER_LO
 LEDGER_DEADLETTER_RETRY_LIMIT = 3
 
 
+def validate_spooled_billed_violation(violation):
+    """Accept complete and writer-produced fallback records, including legacy ones."""
+    from spendguard.store.configuration import billed_violation_fields_complete
+    if not isinstance(violation, dict):
+        raise ValueError("invalid billed violation payload")
+    if not billed_violation_fields_complete(violation):
+        raise ValueError("invalid billed violation payload")
+
+
 @serialize_ledger_function
 def drain_spend_deadletter_events(paths=None):
     """Commit retries before removing them; retain malformed/exhausted evidence."""
@@ -57,6 +66,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                 write_attempted = False
                 try:
                     require_ledger_writer_request_live()
+                    line.encode("utf-8")  # Reject invalid original bytes inside the per-line guard.
                     payload = json.loads(line)
                     retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
@@ -65,10 +75,8 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         continue
                     failure = payload.get("billed_violation_delivery_failure")
                     if failure is not None:
-                        from spendguard.store.configuration import BILLED_VIOLATION_REQUIRED_FIELDS
                         violation = failure["violation"]
-                        if not isinstance(violation, dict) or not BILLED_VIOLATION_REQUIRED_FIELDS <= violation.keys():
-                            raise ValueError("invalid billed violation payload")
+                        validate_spooled_billed_violation(violation)
                         with isolate_nested_ledger_write(writer_connection):
                             write_attempted = True
                             config.record_billed_scope_violation(
@@ -160,7 +168,7 @@ def build_spend_deadletter_event(payload, retry_path, line_number, line):
 
 def read_spend_deadletter_lines(retry_path):
     """Read complete spool lines; callers hold the spool lock."""
-    with retry_path.open(newline="") as original_spool:
+    with retry_path.open(encoding="utf-8", errors="surrogateescape", newline="") as original_spool:
         return original_spool.read().splitlines(keepends=True)
 
 
@@ -168,7 +176,7 @@ def replace_spend_deadletter_spool(retry_path, retained):
     """Durably publish staged evidence while its caller retains the spool lock."""
     descriptor, replacement = tempfile.mkstemp(dir=retry_path.parent)
     try:
-        with os.fdopen(descriptor, "w", newline="") as spool:
+        with os.fdopen(descriptor, "w", encoding="utf-8", errors="surrogateescape", newline="") as spool:
             spool.writelines(retained)
             spool.flush()
             os.fsync(spool.fileno())

@@ -305,8 +305,16 @@ def consumer_declaration_for(venv, repository=None):
 
 
 BILLED_VIOLATION_REQUIRED_FIELDS = frozenset((
-    "intent", "model", "reserved", "settled", "outcome", "sequence", "scope_id", "late_violation", "process_id",
+    "intent", "model", "reserved", "settled", "outcome", "sequence", "scope_id", "late_violation",
 ))
+
+
+def billed_violation_fields_complete(record):
+    """Recognize both complete records and explicit construction fallbacks."""
+    keys = record.keys()
+    omitted = record["construction_omitted_fields"] if "construction_omitted_fields" in keys else []
+    return (isinstance(omitted, list) and all(isinstance(field, str) for field in omitted)
+            and BILLED_VIOLATION_REQUIRED_FIELDS <= keys | set(omitted))
 
 
 def encode_audit_json(value):
@@ -319,10 +327,23 @@ def encode_audit_json(value):
 
 def copy_billed_delivery_fallback(record):
     """Retain each readable field and identify every field that failed to copy."""
+    import json
     fallback, omitted = {}, []
-    for key in BILLED_VIOLATION_REQUIRED_FIELDS | record.keys():
+    if not isinstance(record, dict):
         try:
-            fallback[key] = record[key]
+            json.dumps(record, ensure_ascii=True, sort_keys=True)
+            fallback["construction_original_content"] = record
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            pass
+    try:
+        keys = {key for key in record.keys() if isinstance(key, str)} | BILLED_VIOLATION_REQUIRED_FIELDS
+    except (AttributeError, TypeError):
+        keys = BILLED_VIOLATION_REQUIRED_FIELDS
+    for key in keys:
+        try:
+            value = record[key]
+            json.dumps({key: value}, ensure_ascii=True, sort_keys=True)
+            fallback[key] = value
         except Exception:
             omitted.append(key)
     fallback["construction_omitted_fields"] = sorted(omitted)
@@ -345,12 +366,22 @@ def _ensure_billed_violation_events(connection):
 def record_billed_scope_violation(label, record, *, late):
     """Record every violation durably and announce it even without a scope listener."""
     import hashlib
+    import json
     import sys
 
-    print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
+    try:
+        print(f"[spend_gate] BILLED BOUND VIOLATION scope={label} late={late}: {record}", file=sys.stderr)
+    except Exception:
+        pass
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        detail = encode_audit_json(record)
-        event_key = hashlib.sha256(detail.encode("utf-8")).hexdigest()
+        try:
+            if not isinstance(record, dict) or not billed_violation_fields_complete(record):
+                record = copy_billed_delivery_fallback(record)
+            detail = json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            detail = json.dumps(copy_billed_delivery_fallback(record), ensure_ascii=True,
+                                separators=(",", ":"), sort_keys=True)
+        event_key = hashlib.sha256(detail.encode("ascii")).hexdigest()
         connection.execute("INSERT OR IGNORE INTO billed_violation_events (scope_label,detail,late,event_key) "
                            "VALUES (?,?,?,?)", (label, detail, int(late), event_key))
 
@@ -360,12 +391,13 @@ def read_billed_scope_violations(scope_id, *, stats=None):
     import json
 
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        rows = connection.execute("SELECT detail,late FROM billed_violation_events").fetchall()
+        rows = connection.execute("SELECT CAST(detail AS BLOB), CASE WHEN late THEN 1 ELSE 0 END "
+                                  "FROM billed_violation_events").fetchall()
     events, unreadable = [], 0
     for detail, late in rows:
         try:
-            record = json.loads(detail)
-        except (ValueError, TypeError, UnicodeDecodeError, RecursionError, MemoryError):
+            record = json.loads(detail.decode("utf-8"))
+        except (ValueError, TypeError, AttributeError, UnicodeDecodeError, RecursionError, MemoryError):
             record = None
         if not isinstance(record, dict):
             unreadable += 1
