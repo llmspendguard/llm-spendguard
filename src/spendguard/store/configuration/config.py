@@ -320,13 +320,19 @@ def record_billed_scope_violation(label, record, *, late):
                            (label, json.dumps(record), int(late)))
 
 
-def read_billed_scope_violations(label):
-    """Read durable violation evidence for one uniquely labelled scope."""
+def read_billed_scope_violations(scope_id):
+    """Read persisted and pending delivery evidence for a unique scope."""
     import json
 
-    if label is None:
+    if scope_id is None:
         return []
     with ledger_op("billed_violation_events", _ensure_billed_violation_events) as connection:
-        rows = connection.execute("SELECT detail,late FROM billed_violation_events WHERE scope_label=?",
-                                  (label,)).fetchall()
-    return [{**json.loads(detail), "late": bool(late)} for detail, late in rows]
+        rows = connection.execute("SELECT detail,late FROM billed_violation_events").fetchall()
+    events = [{**record, "late": bool(late)} for detail, late in rows
+              if (record := json.loads(detail)).get("scope_id") == scope_id]
+    events.extend(billed_spool_reader(scope_id))
+    return sorted(events, key=lambda event: event.get("sequence", 0))
+
+
+def billed_spool_reader(scope_id):
+    raise RuntimeError("billed spool violation reader is not wired")

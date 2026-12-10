@@ -43,11 +43,11 @@ PROBE_CEILING = 4
 PROBE_OVER_BOUND = 2
 MODEL_REACH = set()
 MODEL_GENERATED_REACH = set()
-MODEL_REQUIRED_GENERATED_PROBES = {"sdk", "async", "blocked-sink", "sink-failure", "in-flight-close"}
+MODEL_REQUIRED_GENERATED_PROBES = {"sdk", "async", "blocked-sink", "sink-failure", "in-flight-close", "same-label", "spool-recovery", "sequence"}
 MODEL_REQUIRED_REACH = {"open", "close", "copy", "admit", "settle", "sdk", "async", "blocked-sink",
                         "first-refuses", "second-refuses", "violated-scope-refuses", "ambiguity-refusal",
                         "late-violation", "in-flight-at-close", "sink-failure", "sdk-success",
-                        "sdk-provider_exception", "sdk-timeout"}
+                        "sdk-provider_exception", "sdk-timeout", "same-label", "spool-recovery", "sequence"}
 
 
 class InvalidBilledModelReplay(Exception):
@@ -113,7 +113,8 @@ def check_scope_model_states(oracle, actual_scopes):
         assert snapshot["outstanding"] == expected["outstanding"], name
         assert snapshot["bound_violation_count"] == expected["violations"], name
         assert snapshot["late_bound_violation_count"] == expected["late"], name
-        events = read_billed_scope_violations(snapshot["label"])
+        events = read_billed_scope_violations(snapshot["scope_id"])
+        assert [event["sequence"] for event in events] == sorted(event["sequence"] for event in events), name
         assert len(events) == expected["violations"], name
         assert sum(event["late"] for event in events) == expected["late"], name
         if not expected["violations"]:
@@ -280,7 +281,8 @@ def run_billed_scope_model_program(seed, replay=None):
         pending = []
         for step in range(RANDOM_PROGRAM_STEPS):
             operation = rng.choice(("open", "close", "copy", "admit", "settle", "sdk", "async",
-                                    "blocked-sink", "sink-failure", "in-flight-close"))
+                                    "blocked-sink", "sink-failure", "in-flight-close", "same-label",
+                                    "spool-recovery", "sequence"))
             context = rng.choice(tuple(contexts))
             if operation == "open" and context in ("main", "other"):
                 open_model_scope(f"generated-scope-{step}", context)
@@ -300,7 +302,7 @@ def run_billed_scope_model_program(seed, replay=None):
                 request = pending.pop(rng.randrange(len(pending)))
                 settle_model_request(request, rng.choice((*MODEL_ACTUALS, None)))
             elif not current_billed_ceiling_active():
-                if operation in ("sdk", "async", "blocked-sink", "sink-failure", "in-flight-close"):
+                if operation in MODEL_REQUIRED_GENERATED_PROBES:
                     value = (rng.choice(INTERLEAVING_SEEDS) if operation == "sdk"
                              else rng.choice((*MODEL_ACTUALS, None)))
                     history.append(("probe", operation, value))
@@ -327,7 +329,10 @@ def run_generated_billed_probe(kind, value):
               "async": verify_billed_async_contexts,
               "blocked-sink": verify_billed_blocked_event_sink,
               "sink-failure": verify_billed_failed_event_sink,
-              "in-flight-close": lambda: verify_billed_close_with_inflight_request(value)}
+              "in-flight-close": lambda: verify_billed_close_with_inflight_request(value),
+              "same-label": verify_billed_same_label_identity,
+              "spool-recovery": verify_billed_spool_recovery,
+              "sequence": verify_billed_sequence_order}
     probes[kind]()
 
 
@@ -541,6 +546,93 @@ def verify_billed_failed_event_sink():
             pass
 
 
+
+def verify_billed_same_label_identity():
+    """A later scope with the same display label cannot replace the first scope."""
+    from spendguard.store import configuration
+
+    label = "shared-model-label"
+    manager = billed_request_ceiling(PROBE_CEILING, label=label)
+    first = manager.__enter__()
+    try:
+        token = reserve_billed_request("first-scope", "model", PROBE_BOUND)
+        with patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("first failure")):
+            settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
+    with billed_request_ceiling(PROBE_CEILING, label=label) as second:
+        assert first.scope_id != second.scope_id
+        failures = scope_module.reachable_billed_scope_failures(first.scope_id)
+        assert failures and failures["count"] == 1
+        assert not scope_module.reachable_billed_scope_failures(second.scope_id)["count"]
+        assert len(read_billed_scope_violations(first.scope_id)) == 1
+        assert not read_billed_scope_violations(second.scope_id)
+    MODEL_REACH.add("same-label")
+
+
+def verify_billed_spool_recovery():
+    """A late violation survives a sink failure and is readable after restart."""
+    from spendguard.store import configuration
+
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    token = reserve_billed_request("spooled", "model", PROBE_BOUND)
+    manager.__exit__(None, None, None)
+    with patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("model sink failure")):
+        settle_billed_request(token, PROBE_OVER_BOUND, outcome="usage")
+    events = read_billed_scope_violations(scope.scope_id)
+    assert len(events) == 1 and events[0]["late"]
+    assert events[0]["recovered_from_spool"] and events[0]["pending_replay"]
+    assert "model sink failure" in events[0]["delivery_failure"]
+    child = subprocess.run(
+        [sys.executable, "-c", "import json,sys; from spendguard.config import read_billed_scope_violations; "
+         "print(json.dumps(read_billed_scope_violations(sys.argv[1])))", scope.scope_id],
+        capture_output=True, text=True, check=True, timeout=MODEL_REPLAY_TIMEOUT_SECONDS)
+    assert json.loads(child.stdout.splitlines()[-1]) == events
+    MODEL_REACH.add("spool-recovery")
+
+
+def verify_billed_sequence_order():
+    """Concurrent delivery may reverse arrival but readers order settlement sequence."""
+    from spendguard.store import configuration
+
+    entered, release = Event(), Event()
+    sink = configuration.record_billed_scope_violation
+    def reverse_delivery(*args, **kwargs):
+        if args[1]["intent"] == "sequence-first":
+            entered.set()
+            assert release.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+        return sink(*args, **kwargs)
+
+    manager = billed_request_ceiling(PROBE_CEILING)
+    scope = manager.__enter__()
+    try:
+        first = reserve_billed_request("sequence-first", "model", PROBE_BOUND)
+        second = reserve_billed_request("sequence-second", "model", PROBE_BOUND)
+        with patch.object(configuration, "record_billed_scope_violation", reverse_delivery):
+            with ThreadPoolExecutor(max_workers=INTERLEAVING_SINK_WORKERS) as executor:
+                pending = executor.submit(settle_billed_request, first, PROBE_OVER_BOUND, outcome="usage")
+                try:
+                    assert entered.wait(INTERLEAVING_EVENT_TIMEOUT_SECONDS)
+                    settle_billed_request(second, PROBE_OVER_BOUND, outcome="usage")
+                finally:
+                    release.set()
+                pending.result()
+        records = read_billed_scope_violations(scope.scope_id)
+        assert [record["intent"] for record in records] == ["sequence-first", "sequence-second"]
+        assert [record["sequence"] for record in records] == [PROBE_BOUND, PROBE_OVER_BOUND]
+        assert [record["sequence"] for record in scope.billed_ceiling_snapshot()["bound_violations"]] == [PROBE_BOUND, PROBE_OVER_BOUND]
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except BilledBoundViolation:
+            pass
+    MODEL_REACH.add("sequence")
+
+
 def install_billed_model_mutation(mutation):
     """Reintroduce one historical defect for an isolated mutation-probe process."""
     original = scope_module._effective_billed_scopes
@@ -578,9 +670,28 @@ def install_billed_model_mutation(mutation):
                 return original_delivery(entries)
         scope_module._record_all_billed_violations = delivery_under_registry_lock
     elif mutation == "sink-response":
-        def raise_delivery_failure(scope, record, late, error):
-            raise RuntimeError("violation delivery failed") from error
-        scope_module._retain_billed_delivery_failure = raise_delivery_failure
+        def propagate_sink_failure(entries):
+            from spendguard.store.configuration import record_billed_scope_violation
+            for scope, record, late in entries:
+                record_billed_scope_violation(scope.label, record, late=late)
+        scope_module._record_all_billed_violations = propagate_sink_failure
+        scope_module._deliver_billed_records_safely = lambda pending, error: propagate_sink_failure(pending)
+    elif mutation == "spool-invisible":
+        original_reader = read_billed_scope_violations
+        globals()["read_billed_scope_violations"] = lambda scope_id: [
+            event for event in original_reader(scope_id) if not event.get("recovered_from_spool")]
+    elif mutation == "label-lookup":
+        original_lookup = scope_module.reachable_billed_scope_failures
+        scope_module.reachable_billed_scope_failures = lambda scope_id: original_lookup("shared-model-label")
+    elif mutation == "response-identity":
+        original_wrapper = billed_ceiling_door.scoped_sdk_call_wrapper
+        def wrapper_discarding_provider_response(*args, **kwargs):
+            wrapped = original_wrapper(*args, **kwargs)
+            def discard_provider_response(*call_args, **call_kwargs):
+                wrapped(*call_args, **call_kwargs)
+                return None
+            return discard_provider_response
+        billed_ceiling_door.scoped_sdk_call_wrapper = wrapper_discarding_provider_response
     elif mutation == "attachment":
         original_exit = scope_module._SingleUseBilledCeiling.__exit__
         def exit_without_violation_attachment(manager, *args):
@@ -660,6 +771,9 @@ if __name__ == "__main__":
     verify_billed_async_contexts()
     verify_billed_blocked_event_sink()
     verify_billed_failed_event_sink()
+    verify_billed_same_label_identity()
+    verify_billed_spool_recovery()
+    verify_billed_sequence_order()
     missing_reach = MODEL_REQUIRED_REACH - MODEL_REACH
     assert not missing_reach, f"model seeds did not reach: {sorted(missing_reach)}"
     missing_generated = MODEL_REQUIRED_GENERATED_PROBES - MODEL_GENERATED_REACH

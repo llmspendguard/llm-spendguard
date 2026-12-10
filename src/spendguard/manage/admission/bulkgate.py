@@ -134,7 +134,7 @@ def _initialize_gate_schema(c):
                       ("test_sample_hash", "TEXT"), ("eval_sample_hash", "TEXT"), ("eval_shared_context_hash", "TEXT"),
                       ("eval_binding", "TEXT"), ("eval_exempt_count", "INTEGER"),
                       ("eval_scope_bound_violation_count", "INTEGER"), ("eval_scope_bound_violations", "TEXT"),
-                      ("eval_scope_label", "TEXT"),
+                      ("eval_scope_label", "TEXT"), ("eval_scope_id", "TEXT"),
                       ("eval_approved_billed_usd", "REAL"), ("eval_planned_strict_usd", "REAL"),
                       ("eval_scope_settled_usd", "REAL"), ("eval_scope_outstanding_usd", "REAL"),
                       ("eval_scope_admitted", "INTEGER"), ("eval_scope_refused", "INTEGER"),
@@ -316,7 +316,7 @@ def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, 
             "eval_exempt_count=excluded.eval_exempt_count, eval_approved_billed_usd=NULL, "
             "eval_planned_strict_usd=NULL, eval_scope_settled_usd=NULL, eval_scope_outstanding_usd=NULL, "
             "eval_scope_admitted=NULL, eval_scope_refused=NULL, eval_scope_bound_violation_count=NULL, "
-            "eval_scope_bound_violations=NULL, eval_scope_label=NULL",
+            "eval_scope_bound_violations=NULL, eval_scope_label=NULL, eval_scope_id=NULL",
             (sig, now, bar, int(bool(verdict)), (float(score) if score is not None else None),
              (str(note)[:500] if note else ""), (model or ""), now, method, calls, failure, test_identity, sample_hash,
              shared_context_hash, binding, exempt_count))
@@ -324,7 +324,7 @@ def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, 
             _gate_db().execute(
                 "UPDATE gate_ledger SET eval_approved_billed_usd=?,eval_planned_strict_usd=?,"
                 "eval_scope_settled_usd=?,eval_scope_outstanding_usd=?,eval_scope_admitted=?,eval_scope_refused=?,"
-                "eval_scope_bound_violation_count=?,eval_scope_bound_violations=?,eval_scope_label=? "
+                "eval_scope_bound_violation_count=?,eval_scope_bound_violations=?,eval_scope_label=?,eval_scope_id=? "
                 "WHERE sig=?", (*ceiling_metadata, sig))
         _gate_db().commit()
     return now

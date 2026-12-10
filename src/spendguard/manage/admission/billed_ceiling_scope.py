@@ -23,8 +23,11 @@ S8. Lock order: registry lock, then per-scope lock. Scope state
 currently uses the registry lock itself; there is no separate per-scope lock.
 A context manager is single-use: re-entry raises ``billed_scope_already_entered``
 and a second close raises ``billed_scope_not_open``.
-S9. Only in-memory changes occur under registry and scope locks; pending warnings
-and durable writes are emitted in order after every scope lock is released.
+S9. Only in-memory changes occur under registry and scope locks. Violation records
+carry a per-scope sequence assigned under the lock; delivery occurs after release
+and may arrive out of order across threads. Readers present them by sequence.
+Thread death or a BaseException before delivery can lose the pending write; the
+in-memory snapshot is the last resort while the scope remains reachable.
 """
 
 import contextlib
@@ -88,6 +91,7 @@ class BilledCeilingState:
     """One ceiling and its in-memory reservations, safe to share across workers."""
 
     def __init__(self, ceiling_usd, label=None):
+        self.scope_id = uuid.uuid4().hex
         self.label = label or uuid.uuid4().hex
         self._closed = False
         self._outstanding_at_close = None
@@ -97,9 +101,10 @@ class BilledCeilingState:
         self._admitted = 0
         self._refused = 0
         self._requests = []
+        self._violation_sequence = 0
         self._violation_event_write_failures = []
         with _billed_ceiling_lock:
-            _reachable_billed_scopes[self.label] = self
+            _reachable_billed_scopes[self.scope_id] = self
 
     @property
     def containment(self):
@@ -116,10 +121,12 @@ class BilledCeilingState:
     def billed_ceiling_snapshot(self):
         """Return a consistent snapshot of billed-dollar state and request records."""
         with _billed_ceiling_lock:
-            violations = [dict(record) for record in self._requests
-                          if record["outcome"] == "usage_exceeded_reservation"]
+            violations = sorted((dict(record) for record in self._requests
+                                 if record["outcome"] == "usage_exceeded_reservation"),
+                                key=lambda record: record["sequence"])
             return {
                 "label": self.label,
+                "scope_id": self.scope_id,
                 "ceiling": float(self._ceiling),
                 "closed": self._closed,
                 "late_bound_violation_count": sum(record.get("late_violation", False) for record in self._requests),
@@ -289,6 +296,9 @@ def _settle_billed_scope_entry(scope, record, amount, actual, outcome):
     record["settled"] = float(actual)
     record["outcome"] = "usage_exceeded_reservation" if actual > amount else outcome
     if actual > amount:
+        scope._violation_sequence += 1
+        record["sequence"] = scope._violation_sequence
+        record["scope_id"] = scope.scope_id
         record["late_violation"] = scope._closed
 
 
@@ -314,50 +324,60 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
         for scope, record in entries:
             _settle_billed_scope_entry(scope, record, amount, actual, outcome)
         token[2] = True
-        pending = _pending_billed_violations(entries, actual > amount)
-    _record_all_billed_violations(pending)
+        pending, pending_error = _capture_billed_delivery(entries, actual > amount)
+    _deliver_billed_records_safely(pending, pending_error)
+
+
+def _deliver_billed_records_safely(pending, pending_error):
+    if pending_error is not None:
+        _report_billed_delivery_error(pending_error)
+    try:
+        _record_all_billed_violations(pending)
+    except Exception as error:
+        _report_billed_delivery_error(error)
 
 
 def _pending_billed_violations(entries, violated):
     return [(scope, dict(record), record["late_violation"]) for scope, record in entries] if violated else []
 
 
+def _capture_billed_delivery(entries, violated):
+    try:
+        return _pending_billed_violations(entries, violated), None
+    except Exception as error:
+        return [], error
+
+
 def _record_all_billed_violations(entries):
-    from spendguard.store.configuration import record_billed_scope_violation
     for scope, record, late in entries:
         try:
+            from spendguard.store.configuration import record_billed_scope_violation
             record_billed_scope_violation(scope.label, record, late=late)
         except Exception as error:
-            _retain_billed_delivery_failure(scope, record, late, error)
+            try:
+                _retain_billed_delivery_failure(scope, record, late, error)
+            except Exception as retention_error:
+                _report_billed_delivery_error(retention_error)
+
+
+def _report_billed_delivery_error(error):
+    try:
+        print(f"[spend_gate] violation delivery failed: {error!r}", file=sys.stderr)
+    except Exception:
+        pass
 
 
 def _retain_billed_delivery_failure(scope, record, late, error):
     failure = {"error": repr(error), "violation": dict(record), "scope_label": scope.label, "late": late}
     with _billed_ceiling_lock:
         scope._violation_event_write_failures.append(failure)
-    spool_error = None
-    try:
-        from .budget_ledger_access import spend_event_retry_paths
-        from .budget_ledger_access import append_admission_deadletter
-        for path in spend_event_retry_paths():
-            try:
-                append_admission_deadletter(path, {"billed_violation_delivery_failure": failure})
-                spool_error = None
-                break
-            except Exception as exc:
-                spool_error = exc
-    except Exception as exc:
-        spool_error = exc
-    try:
-        print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}", file=sys.stderr)
-    except Exception:
-        pass
+    _billed_admission_accessors.resolve_spool_billed_delivery_failure_via_budget(failure)
 
 
-def reachable_billed_scope_failures(label):
-    """Return delivery failures while the labelled scope remains reachable."""
+def reachable_billed_scope_failures(scope_id):
+    """Return delivery failures while the identified scope remains reachable."""
     with _billed_ceiling_lock:
-        scope = _reachable_billed_scopes.get(label)
+        scope = _reachable_billed_scopes.get(scope_id)
         return scope.billed_ceiling_snapshot()["violation_event_write_failures"] if scope else None
 
 

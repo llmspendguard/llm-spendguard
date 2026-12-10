@@ -236,5 +236,7 @@ verdict; the closed snapshot and gate status report it when reachable or durably
 re-entry raises `billed_scope_already_entered` and repeated close raises `billed_scope_not_open`.
 
 **S9. Locking.** Opening, closing, and admission share one registry lock. Only in-memory state changes occur under
-registry or scope locks; warnings and durable event writes are collected in order and emitted after all scope locks
-are released. Scope state currently uses the registry lock without a separate per-scope lock.
+registry or scope locks. Each violation receives a per-scope monotonic `sequence` under that lock; delivery occurs
+after release and can arrive out of order across threads. Readers present records in sequence order. A thread death
+or propagating `BaseException` before delivery can lose the pending write; the in-memory snapshot is the last resort
+while its scope remains reachable. Scope state currently uses the registry lock without a separate per-scope lock.

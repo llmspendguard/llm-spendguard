@@ -4,10 +4,13 @@ from contextlib import redirect_stderr
 from io import StringIO
 from threading import Event
 from unittest.mock import patch
+import builtins
+from types import SimpleNamespace
 
 from spendguard.manage.admission import billed_ceiling_scope as ceiling
+from spendguard.manage.admission import billed_ceiling_door as door
 from spendguard.manage.admission import budget_ledger_access
-from spendguard.store import configuration
+from spendguard.store import configuration, reference_data
 
 DELIVERY_WAIT_SECONDS = 5
 DELIVERY_WORKERS = 2
@@ -16,13 +19,71 @@ DELIVERY_BOUND = 1
 DELIVERY_ACTUAL = 2
 
 
+def check_billed_delivery_import_and_retention_failures():
+    response = SimpleNamespace(usage=object())
+    resource = SimpleNamespace(_client=SimpleNamespace(max_retries=0))
+    wrapper = door.scoped_sdk_call_wrapper(lambda resource, **request: response, lambda result: (1, 1), False)
+    original_import = builtins.__import__
+
+    def fail_violation_import(name, *args, **kwargs):
+        if name == "spendguard.store.configuration" and "record_billed_scope_violation" in args[2]:
+            raise OSError("delivery import failed")
+        return original_import(name, *args, **kwargs)
+
+    for failure_point in ("import", "retention", "pending", "delivery"):
+        manager = ceiling.billed_request_ceiling(DELIVERY_CEILING)
+        scope = manager.__enter__()
+        try:
+            with (patch.object(door, "_scoped_sdk_provider", return_value="openai"),
+                  patch.object(reference_data, "strict_request_billed_bound", return_value=DELIVERY_BOUND),
+                  patch.object(reference_data, "realtime_cost", return_value=DELIVERY_ACTUAL),
+                  patch.object(builtins, "__import__", side_effect=fail_violation_import if failure_point == "import" else original_import),
+                  patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("sink failed")),
+                  patch.object(ceiling, "_pending_billed_violations", side_effect=OSError("pending failed") if failure_point == "pending" else ceiling._pending_billed_violations),
+                  patch.object(ceiling, "_record_all_billed_violations", side_effect=OSError("delivery failed") if failure_point == "delivery" else ceiling._record_all_billed_violations),
+                  patch.object(ceiling, "_retain_billed_delivery_failure", side_effect=OSError("retention failed") if failure_point == "retention" else ceiling._retain_billed_delivery_failure)):
+                assert wrapper(resource, model="model") is response
+            assert scope.billed_ceiling_snapshot()["bound_violation_count"] == 1
+        finally:
+            try:
+                manager.__exit__(None, None, None)
+            except ceiling.BilledBoundViolation:
+                pass
+
+
+def check_billed_pending_snapshot_survives_interruption():
+    manager = ceiling.billed_request_ceiling(DELIVERY_CEILING)
+    scope = manager.__enter__()
+    token = ceiling.reserve_billed_request("interrupted", "model", DELIVERY_BOUND)
+    try:
+        with patch.object(ceiling, "_record_all_billed_violations", side_effect=KeyboardInterrupt):
+            try:
+                ceiling.settle_billed_request(token, DELIVERY_ACTUAL, outcome="usage")
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("interrupt did not propagate")
+        violation = scope.billed_ceiling_snapshot()["bound_violations"][0]
+        assert violation["sequence"] == 1 and violation["scope_id"] == scope.scope_id
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except ceiling.BilledBoundViolation:
+            pass
+
+
 def check_billed_delivery_failure():
     manager = ceiling.billed_request_ceiling(DELIVERY_CEILING)
     scope = manager.__enter__()
-    token = ceiling.reserve_billed_request("delivery", "model", DELIVERY_BOUND)
-    with (patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("ledger failed")),
+    response = SimpleNamespace(usage=object())
+    resource = SimpleNamespace(_client=SimpleNamespace(max_retries=0))
+    wrapper = door.scoped_sdk_call_wrapper(lambda resource, **request: response, lambda result: (1, 1), False)
+    with (patch.object(door, "_scoped_sdk_provider", return_value="openai"),
+          patch.object(reference_data, "strict_request_billed_bound", return_value=DELIVERY_BOUND),
+          patch.object(reference_data, "realtime_cost", return_value=DELIVERY_ACTUAL),
+          patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("ledger failed")),
           patch.object(budget_ledger_access, "append_admission_deadletter") as spool):
-        ceiling.settle_billed_request(token, DELIVERY_ACTUAL, outcome="usage")
+        assert wrapper(resource, model="model") is response
     failures = scope.billed_ceiling_snapshot()["violation_event_write_failures"]
     assert failures["count"] == 1 and "ledger failed" in failures["records"][0]["error"]
     assert spool.call_args.args[1]["billed_violation_delivery_failure"] == failures["records"][0]
@@ -86,6 +147,8 @@ def check_billed_delivery_spool_failure_is_visible():
 
 
 if __name__ == "__main__":
+    check_billed_delivery_import_and_retention_failures()
+    check_billed_pending_snapshot_survives_interruption()
     check_billed_delivery_failure()
     check_billed_delivery_does_not_hold_registry()
     check_billed_delivery_spool_failure_is_visible()

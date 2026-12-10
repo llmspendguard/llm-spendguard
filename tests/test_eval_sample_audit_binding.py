@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import subprocess
+import sys
 from unittest import mock
 
 assert os.environ.get("SPENDGUARD_HOME")
@@ -184,8 +186,9 @@ def verify_late_eval_violation_audit():
     from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
     from spendguard.config import record_billed_scope_violation
     sig = "late-eval-bound-violation-audit"
-    record = {"outcome": "usage_exceeded_reservation"}
+    record = {"outcome": "usage_exceeded_reservation", "scope_id": "late-eval-scope"}
     class Scope:
+        scope_id = record["scope_id"]
         def billed_ceiling_snapshot(self):
             return {"settled": 0, "outstanding": 0, "admitted": 0, "refused": 0}
     @contextlib.contextmanager
@@ -215,11 +218,40 @@ def verify_late_eval_violation_audit():
     with mock.patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("ledger failed")):
         billed_ceiling_scope.settle_billed_request(token, LATE_DELIVERY_ACTUAL, outcome="usage")
     failures = bulkgate.gate_status(sig)["eval_scope_violation_event_write_failures"]
-    assert failures == reachable_scope.billed_ceiling_snapshot()["violation_event_write_failures"]
-    assert failures["count"] == 1 and "ledger failed" in failures["records"][0]["error"]
+    assert failures is None  # Equal labels do not identify the same scope.
 
 
 verify_late_eval_violation_audit()
+
+
+def verify_spooled_late_eval_after_restart():
+    from spendguard.manage.admission import billed_ceiling_door, billed_ceiling_scope
+    from spendguard.store import configuration
+    sig = "spooled-late-eval"
+    reservations = []
+    def judge(*args, **kwargs):
+        reservations.append(billed_ceiling_scope.reserve_billed_request("offline", MODEL, LATE_DELIVERY_BOUND))
+        args[-3](sig, BAR, True, method="whole", calls=1)
+        return {"pass": True}
+    with mock.patch.object(billed_ceiling_door, "plan_actual_eval_billed", return_value={"strict": 0, "reason": None}), \
+         mock.patch.object(sample_judging, "_run_whole_sample_eval", side_effect=judge), \
+         mock.patch.object(bulkgate._execution_accessors, "resolve_output_budget", return_value=1):
+        bulkgate.eval_job(sig, BAR, SAMPLE, model=MODEL, approved_eval_billed_usd=LATE_DELIVERY_CEILING)
+    with mock.patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("event write failed")):
+        billed_ceiling_scope.settle_billed_request(reservations[0], LATE_DELIVERY_ACTUAL, outcome="usage")
+    program = ("import json,sys; from spendguard.manage.admission.bulkgate import gate_status; "
+               "print(json.dumps(gate_status(sys.argv[1])))")
+    import json
+    status = json.loads(subprocess.run([sys.executable, "-c", program, sig], check=True,
+                                       capture_output=True, text=True).stdout)
+    assert status["eval_scope_late_bound_violation_count"] == 1
+    event = status["eval_scope_late_bound_violations"][0]
+    assert event["recovered_from_spool"] and event["pending_replay"]
+    assert "event write failed" in event["delivery_failure"]
+    assert "event write failed" in status["eval_scope_violation_event_write_failures"]["records"][0]["error"]
+
+
+verify_spooled_late_eval_after_restart()
 
 
 def verify_eval_uses_closed_scope_snapshot():

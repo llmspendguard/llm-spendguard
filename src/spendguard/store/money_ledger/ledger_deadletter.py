@@ -50,8 +50,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
             retained = []
             recovered_events = []
             retention_reasons = []
-            with retry_path.open(newline="") as original_spool:
-                spool_lines = original_spool.read().splitlines(keepends=True)
+            spool_lines = read_spend_deadletter_lines(retry_path)
             rollback_lines = list(spool_lines)
             for line_number, line in enumerate(spool_lines):
                 payload = None
@@ -139,6 +138,12 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     return report
 
 
+def read_spend_deadletter_lines(retry_path):
+    """Read complete spool lines; callers hold the spool lock."""
+    with retry_path.open(newline="") as original_spool:
+        return original_spool.read().splitlines(keepends=True)
+
+
 def replace_spend_deadletter_spool(retry_path, retained):
     """Durably publish staged evidence while its caller retains the spool lock."""
     descriptor, replacement = tempfile.mkstemp(dir=retry_path.parent)
@@ -156,3 +161,43 @@ def replace_spend_deadletter_spool(retry_path, retained):
     finally:
         if os.path.exists(replacement):
             os.unlink(replacement)
+
+def read_pending_billed_spool_violations(scope_id):
+    """Read retained violation failures through the dead-letter spool reader."""
+    import json
+    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
+    events = []
+    for path in spend_event_retry_paths():
+        if not path.exists():
+            continue
+        with locked_spend_deadletter_path(path) as retry_path:
+            lines = read_spend_deadletter_lines(retry_path) if retry_path.exists() else []
+        for line in lines:
+            payload = json.loads(line)
+            failure = payload.get("billed_violation_delivery_failure")
+            if failure and failure["violation"].get("scope_id") == scope_id:
+                events.append({**failure["violation"], "late": bool(failure["late"]),
+                               "recovered_from_spool": True, "pending_replay": True,
+                               "delivery_failure": failure["error"]})
+    return events
+
+
+def spool_billed_delivery_failure(failure):
+    """Attempt the existing dead-letter destinations and report their outcome."""
+    import sys
+    spool_error = None
+    try:
+        from spendguard.manage.admission.admission_accessors import resolve_append_admission_deadletter as append_admission_deadletter, resolve_spend_event_retry_paths as spend_event_retry_paths
+        for path in spend_event_retry_paths():
+            try:
+                append_admission_deadletter(path, {"billed_violation_delivery_failure": failure})
+                spool_error = None
+                break
+            except Exception as exc:
+                spool_error = exc
+    except Exception as exc:
+        spool_error = exc
+    try:
+        print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}", file=sys.stderr)
+    except Exception:
+        pass

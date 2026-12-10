@@ -1005,7 +1005,7 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                           "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
                           "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
                           "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
-                          "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label "
+                          "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label,eval_scope_id "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
@@ -1021,11 +1021,19 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
                 "reason": "never estimated or tested"}
     from spendguard.config import read_billed_scope_violations
     status = _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
-    late = [event for event in read_billed_scope_violations(r[38]) if event["late"]]
+    events = read_billed_scope_violations(r[39])
+    late = [event for event in events if event["late"]]
     status["eval_scope_late_bound_violation_count"] = len(late)
     status["eval_scope_late_bound_violations"] = late
     from .billed_ceiling_scope import reachable_billed_scope_failures
-    status["eval_scope_violation_event_write_failures"] = reachable_billed_scope_failures(r[38])
+    failures = reachable_billed_scope_failures(r[39])
+    if failures is None:
+        recovered = [event for event in events if event.get("recovered_from_spool")]
+        failures = {"count": len(recovered), "records": [
+            {"error": event["delivery_failure"], "violation": {key: value for key, value in event.items()
+             if key not in ("late", "delivery_failure", "pending_replay", "recovered_from_spool")},
+             "scope_label": r[38], "late": event["late"]} for event in recovered]} if recovered else None
+    status["eval_scope_violation_event_write_failures"] = failures
     return status
 
 
@@ -1134,8 +1142,8 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
     verdict = None
     violation = None
     scope_label = uuid.uuid4().hex
+    scope = None
     if not failure:
-        scope = None
         try:
             with billed_request_ceiling(approved, label=scope_label) as scope:
                 verdict = _run_whole_sample_eval(
@@ -1162,11 +1170,11 @@ def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_met
                                         "method": method, "calls": calls, "failure": failure})]
     metadata = (approved, strict, snapshot["settled"], snapshot["outstanding"],
                 snapshot["admitted"], snapshot["refused"], snapshot.get("bound_violation_count", 0),
-                json.dumps(snapshot.get("bound_violations", [])), scope_label)
+                json.dumps(snapshot.get("bound_violations", [])), scope_label, getattr(scope, "scope_id", None))
     record(*captured[-1][0], **captured[-1][1], ceiling_metadata=metadata)
     verdict.update(dict(zip(("eval_approved_billed_usd", "eval_planned_strict_usd", "eval_scope_settled_usd",
                              "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused",
-                             "eval_scope_bound_violation_count", "eval_scope_bound_violations", "eval_scope_label"), metadata)))
+                             "eval_scope_bound_violation_count", "eval_scope_bound_violations", "eval_scope_label", "eval_scope_id"), metadata)))
     verdict["eval_scope_bound_violations"] = json.loads(verdict["eval_scope_bound_violations"])
     if violation is not None:
         raise violation
@@ -1179,3 +1187,19 @@ def assign_legacy_gate_test_identities(connection):
     for (signature,) in rows.fetchall():
         connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
                            (uuid.uuid4().hex, signature))
+
+
+def read_billed_spool_via_ledger(scope_id):
+    from ... import ledger_deadletter
+    return ledger_deadletter.read_pending_billed_spool_violations(scope_id)
+
+
+config.billed_spool_reader = read_billed_spool_via_ledger
+
+
+def spool_billed_delivery_failure_via_budget(failure):
+    from ... import ledger_deadletter
+    ledger_deadletter.spool_billed_delivery_failure(failure)
+
+
+_admission_accessors.set_spool_billed_delivery_failure_via_budget_resolver(spool_billed_delivery_failure_via_budget)
