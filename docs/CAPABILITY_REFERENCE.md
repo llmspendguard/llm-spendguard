@@ -314,8 +314,9 @@ Each absence below carries the registry's reviewed reason.
 | C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
 | C289 | Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
+| C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
 
-Counts: ABSENT 112; DELIBERATE 112; PRESENT 758
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 759
 
 ## Capability parameter contracts
 
@@ -2180,6 +2181,12 @@ Takes no parameters.
 ### C290: Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded.
 
 The callable is process-local and does not perform a provider request.
+
+Takes no parameters.
+
+### C291: Estimate worst-case metered eval judging cost without network calls or spend.
+
+The strict estimate bounds retry-free metered judging; expected cost is an estimate, not an enforcement limit. eval_job and gated_batch(...).eval accept approved_eval_billed_usd to fail closed against a billed-dollar ceiling.
 
 Takes no parameters.
 
@@ -5999,6 +6006,25 @@ Compare provider batch truth with accounted and live-captured local ledger spend
 
 Returns: `Any`
 
+<a id="core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46"></a>
+
+### `spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost`
+
+Source: `src/spendguard/manage/admission/billed_ceiling_door.py`
+
+Estimate worst-case metered eval judging cost without network calls or spend. Returns strict and expected billed cost, request breakdown, largest request, resolved model, components, output size basis and any named refusal.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| bar | string | yes | required | Complete quality bar text. |
+| task_inputs | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | yes | required | Complete input text of each sampled task. |
+| judged_model | string | yes | required | Model producing the task outputs. |
+| output_chars | integer | no | None | Per-item output bound in characters. |
+| output_tokens | integer | no | None | Per-item judged-model output token cap, converted on the documented assumed basis. |
+| model | string | no | None | Optional eval judge model; resolved as in eval_job. |
+
+Returns: `dict`
+
 <a id="core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d"></a>
 
 ### `spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling`
@@ -6012,6 +6038,25 @@ Limit visible metered requests with reservations or pre-send refusals; subscript
 | ceiling_usd | number | yes | required | Ceiling in billed US dollars. |
 
 Returns: `ContextManager[BilledCeilingState]`
+
+<a id="core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d"></a>
+
+### `spendguard.manage.admission.bulkgate:eval_job`
+
+Source: `src/spendguard/manage/admission/bulkgate.py`
+
+Judge the sample and record its verdict. An approved_eval_billed_usd ceiling preflights strict cost and contains metered judging; gated_batch(...).eval accepts the same ceiling.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| sig | any | yes | required | Job signature. |
+| bar | any | yes | required | Quality bar text. |
+| sample | any | yes | required | Actual items to judge. |
+| model | any | no | None | Optional eval judge model. |
+| no_metered_fallback | any | no | False | Refuse metered fallback when requested. |
+| approved_eval_billed_usd | any | no | None | Optional approved ceiling in billed US dollars. |
+
+Returns: `dict`
 
 <a id="core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745"></a>
 

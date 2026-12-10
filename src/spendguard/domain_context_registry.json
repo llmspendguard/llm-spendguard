@@ -30,7 +30,10 @@
       "published_names": [
         "UnboundedRequestCost",
         "all_lanes",
+        "apply_model_call_params",
+        "canonical_model_id",
         "lane_spec",
+        "model_record",
         "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
@@ -397,7 +400,7 @@
         "generate.execution.zcode_exec",
         "generate.execution.lane_work_directories"
       ],
-      "published_names": ["provider_default_api_roots"]
+      "published_names": ["cacheable_system", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },
     {
       "id": "work_integrity",
@@ -491,6 +494,7 @@
       ],
       "published_names": [
         "LaneUnavailableRefusal",
+        "estimate_eval_billed_cost",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
         "resolve__ledger_db",
@@ -578,7 +582,7 @@
         "analyze.cost_estimation.expected_output",
         "analyze.cost_estimation.provider_tokens"
       ],
-      "published_names": []
+      "published_names": ["expected_output_tokens", "provider_char_ratio"]
     },
     {
       "id": "treasury",

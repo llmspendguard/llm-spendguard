@@ -231,3 +231,57 @@ def install_scoped_bedrock_containment(operations, is_invocation, refuse):
     return True
 
 _billed_admission_accessors.set_install_scoped_bedrock_containment_resolver(install_scoped_bedrock_containment)
+
+
+_EVAL_SYS = ("You are a strict, honest evaluator. You are given a STATED BAR (the quality criterion a task's output "
+             "must meet) and a SAMPLE of that task's actual outputs from a small test run. Decide whether the SAMPLE "
+             "AS A WHOLE meets the bar. Be specific and unforgiving: a sample that only partly meets the bar, or that "
+             "matches the shape but not the intent, FAILS. Do not invent leniency the bar does not state.")
+
+
+_EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
+                "properties": {"pass": {"type": "boolean"},
+                               "score": {"type": "number"},            # 0..1 — how well the sample meets the bar
+                               "rationale": {"type": "string"}},
+                "required": ["pass", "score", "rationale"], "nonempty": ["rationale"]}
+
+
+def _gate_setting(name, default, cast):
+    import os
+    from spendguard.store.configuration import reclaim_config_value
+    v = os.getenv("SPENDGUARD_" + name.upper())
+    if v is None:
+        try:
+            v = reclaim_config_value("gate", name, None)
+        except Exception:
+            v = None
+    try:
+        return cast(v) if v is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def gate_eval_model(model=None):
+    """Resolve the judge once using the gate's configured precedence."""
+    from spendguard.store.configuration import advisor_judge_model
+    return model or _gate_setting("eval_model", None, str) or advisor_judge_model()
+
+
+def _eval_prompt_fits(judge, prompt, schema):
+    import json
+    from spendguard.generate.execution import resolve_output_budget, resolve_safe_input_chars
+    reply = resolve_output_budget(judge)
+    limit = resolve_safe_input_chars(judge, reply_tokens=reply, prompt_tokens=0)
+    # Include system and schema in the same character budget as the prompt.
+    return limit is not None and len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit
+
+def _canonical_eval_request_model(judge):
+    """Mirror adapter model normalization while preserving lane spellings."""
+    from spendguard.store.reference_data import canonical_model_id, model_record
+
+    canonical = canonical_model_id(judge)
+    bare = judge.split(":", 1)[-1]
+    spellings = (model_record(judge) or {}).get("lane_spellings") or {}
+    if canonical != judge and not any(bare in values for values in spellings.values()):
+        return (judge.split(":", 1)[0] + ":" + canonical) if ":" in judge else canonical
+    return judge

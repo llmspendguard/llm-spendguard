@@ -131,6 +131,9 @@ def _initialize_gate_schema(c):
                       ("eval_score", "REAL"), ("eval_note", "TEXT"), ("eval_model", "TEXT"),
                       ("eval_method", "TEXT"), ("eval_calls", "INTEGER"), ("eval_failure", "TEXT"),
                       ("test_identity", "TEXT"), ("eval_test_identity", "TEXT"),
+                      ("eval_approved_billed_usd", "REAL"), ("eval_planned_strict_usd", "REAL"),
+                      ("eval_scope_settled_usd", "REAL"), ("eval_scope_outstanding_usd", "REAL"),
+                      ("eval_scope_admitted", "INTEGER"), ("eval_scope_refused", "INTEGER"),
                       *((column, "INTEGER") for column in GATE_ESTIMATE_NANO_COLUMNS.values())):
         if col in gate_existing_columns:
             continue
@@ -154,28 +157,20 @@ def _gate_db():
 
 
 # ── config (env > config.json gate.<name> > default) ──
-def _gate_setting(name, default, cast):
-    v = os.getenv("SPENDGUARD_" + name.upper())
-    if v is None:
-        try:
-            v = config._cfg_get("gate", name, None)
-        except Exception:
-            v = None
-    try:
-        return cast(v) if v is not None else default
-    except (TypeError, ValueError):
-        return default
 
 
 def preview_max():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("preview_max", PREVIEW_MAX_DEFAULT, int)
 
 
 def bulk_min_usd():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("bulk_min_usd", BULK_MIN_USD_DEFAULT, float)
 
 
 def freshness_hours():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("freshness_hours", FRESHNESS_HOURS_DEFAULT, float)
 
 
@@ -291,7 +286,7 @@ def record_eval(sig, bar, verdict, score=None, note=None, model=None, method=Non
 
 @serialize_ledger_function
 def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, method=None, calls=None, failure=None,
-                          *, test_identity):
+                          *, test_identity, ceiling_metadata=None):
     bar = (bar or "").strip()
     if not bar:
         raise ValueError("eval needs a STATED bar (what a passing output looks like) — an eval without a bar is an "
@@ -307,9 +302,16 @@ def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, 
             "eval_bar=excluded.eval_bar, eval_verdict=excluded.eval_verdict, eval_score=excluded.eval_score, "
             "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at, "
             "eval_method=excluded.eval_method, eval_calls=excluded.eval_calls, eval_failure=excluded.eval_failure, "
-            "eval_test_identity=excluded.eval_test_identity",
+            "eval_test_identity=excluded.eval_test_identity, eval_approved_billed_usd=NULL, "
+            "eval_planned_strict_usd=NULL, eval_scope_settled_usd=NULL, eval_scope_outstanding_usd=NULL, "
+            "eval_scope_admitted=NULL, eval_scope_refused=NULL",
             (sig, now, bar, int(bool(verdict)), (float(score) if score is not None else None),
              (str(note)[:500] if note else ""), (model or ""), now, method, calls, failure, test_identity))
+        if ceiling_metadata is not None:
+            _gate_db().execute(
+                "UPDATE gate_ledger SET eval_approved_billed_usd=?,eval_planned_strict_usd=?,"
+                "eval_scope_settled_usd=?,eval_scope_outstanding_usd=?,eval_scope_admitted=?,eval_scope_refused=? "
+                "WHERE sig=?", (*ceiling_metadata, sig))
         _gate_db().commit()
     return now
 
@@ -1033,15 +1035,6 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
 #    eval_job asks "is the sample GOOD ENOUGH against a STATED bar". The verdict is a JUDGEMENT, so an LLM decides it
 #    (agentic — never a keyword/threshold rubber-stamp, per CLAUDE.md); the gate's later check ("does a passing eval
 #    exist?") is the only mechanical part. Mirrors advisor.reconstruct_advisor_history (config.advisor_judge_model, caged as meta). ──
-_EVAL_SYS = ("You are a strict, honest evaluator. You are given a STATED BAR (the quality criterion a task's output "
-             "must meet) and a SAMPLE of that task's actual outputs from a small test run. Decide whether the SAMPLE "
-             "AS A WHOLE meets the bar. Be specific and unforgiving: a sample that only partly meets the bar, or that "
-             "matches the shape but not the intent, FAILS. Do not invent leniency the bar does not state.")
-_EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
-                "properties": {"pass": {"type": "boolean"},
-                               "score": {"type": "number"},            # 0..1 — how well the sample meets the bar
-                               "rationale": {"type": "string"}},
-                "required": ["pass", "score", "rationale"], "nonempty": ["rationale"]}
 _EVAL_OUT_CEILING = 1500         # OUTPUT budget for the verdict — a structured {pass,score,rationale} needs room, and
                                  # a reasoning judge model must not have it eaten by hidden thinking (mirrors advisor._MINE_OUT)
 
@@ -1056,9 +1049,6 @@ def _eval_verdict_from_result(r):
             "rationale": str(obj.get("rationale") or "")[:500]}
 
 
-def gate_eval_model(model=None):
-    """Resolve the judge once using the gate's configured precedence."""
-    return model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
 
 
 def __getattr__(name):
@@ -1066,6 +1056,9 @@ def __getattr__(name):
     if name in {"_EVAL_CHUNK_SCHEMA", "_EVAL_COMBINE_SCHEMA"}:
         from . import sample_judging
         return getattr(sample_judging, name)
+    if name in {"_gate_setting", "gate_eval_model", "_eval_prompt_fits", "_EVAL_SCHEMA", "_EVAL_SYS"}:
+        from . import billed_ceiling_scope
+        return getattr(billed_ceiling_scope, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -1076,15 +1069,59 @@ def _eval_parse_object(result):
 
 
 
-def _eval_prompt_fits(judge, prompt, schema):
-    reply = _execution_accessors.resolve_output_budget(judge)
-    limit = _execution_accessors.resolve_safe_input_chars(judge, reply_tokens=reply, prompt_tokens=0)
-    # Include system and schema in the same character budget as the prompt.
-    return limit is not None and len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit
 
 
 
-def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
+def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_metered_fallback, meta,
+                                       calls_context, record, output_cap):
+    from .billed_ceiling_scope import (BilledCeilingRefused, BilledCeilingState, UnboundedBilledRequestRefused,
+                                        billed_request_ceiling, _eval_prompt_fits as default_prompt_fits,
+                                        _EVAL_SCHEMA, _EVAL_SYS)
+    from .billed_ceiling_door import plan_actual_eval_billed
+    from .sample_judging import _prepare_eval_sample, _run_whole_sample_eval
+
+    _eval_prompt_fits = globals().get("_eval_prompt_fits", default_prompt_fits)
+
+    approved = BilledCeilingState(approved).billed_ceiling_snapshot()["ceiling"]
+    sample, _ = _prepare_eval_sample(sample)
+    plan = plan_actual_eval_billed(bar, sample, judge)
+    strict, failure = plan.get("strict"), plan.get("reason")
+    if not failure and Decimal(str(strict)) > Decimal(str(approved)):
+        failure = "eval_plan_exceeds_ceiling"
+    captured = []
+    snapshot = {"settled": 0.0, "outstanding": 0.0, "admitted": 0, "refused": 0}
+    verdict = None
+    if not failure:
+        try:
+            with billed_request_ceiling(approved) as scope:
+                try:
+                    verdict = _run_whole_sample_eval(
+                        sig, bar, sample, judge, no_metered_fallback, meta, _eval_prompt_fits,
+                        _EVAL_SCHEMA, _EVAL_SYS, _eval_verdict_from_result, _eval_parse_object,
+                        _execution_accessors.resolve_call, calls_context,
+                        lambda *args, **kwargs: captured.append((args, kwargs)), SpendGateRefused, output_cap,
+                        approved_ceiling_mode=True)
+                finally:
+                    snapshot = scope.billed_ceiling_snapshot()
+        except BilledCeilingRefused:
+            failure = "billed_ceiling_refused"
+        except UnboundedBilledRequestRefused as exc:
+            failure = exc.reason
+    if failure:
+        calls = captured[-1][1].get("calls", 0) if captured else 0
+        verdict = {"pass": False, "score": 0.0, "rationale": failure, "method": "failed",
+                   "calls": calls, "model": judge, "failure": failure}
+        captured = [((sig, bar, False), {"score": 0.0, "note": failure, "model": judge,
+                                        "method": "failed", "calls": calls, "failure": failure})]
+    metadata = (approved, strict, snapshot["settled"], snapshot["outstanding"],
+                snapshot["admitted"], snapshot["refused"])
+    record(*captured[-1][0], **captured[-1][1], ceiling_metadata=metadata)
+    verdict.update(dict(zip(("eval_approved_billed_usd", "eval_planned_strict_usd", "eval_scope_settled_usd",
+                             "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused"), metadata)))
+    return verdict
+
+
+def eval_job(sig, bar, sample, model=None, no_metered_fallback=False, approved_eval_billed_usd=None):
     """Step 2.5 of estimate → test → EVAL → run: an AGENTIC judge scores the TEST SAMPLE against a STATED bar and
     records pass/fail, so a later scale run is authorized only when a fresh PASSING eval exists.
 
@@ -1106,8 +1143,14 @@ def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
         from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
         from ...advisor import META                                    # ONE source of the meta-intent prefix
         from .sample_judging import _run_whole_sample_eval
+        from .billed_ceiling_scope import gate_eval_model, _eval_prompt_fits as default_prompt_fits, _EVAL_SCHEMA, _EVAL_SYS
+        _eval_prompt_fits = globals().get("_eval_prompt_fits", default_prompt_fits)
         judge = gate_eval_model(model)
         output_cap = _execution_accessors.resolve_output_budget(judge)
+        if approved_eval_billed_usd is not None:
+            return _eval_with_approved_billed_ceiling(
+                sig, bar, sample, judge, approved_eval_billed_usd, no_metered_fallback, META,
+                _call_corpus_accessors.resolve_calls_context, bound_record, output_cap)
         return _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, _eval_prompt_fits,
                                       _EVAL_SCHEMA, _EVAL_SYS, _eval_verdict_from_result, _eval_parse_object,
                                       _execution_accessors.resolve_call, _call_corpus_accessors.resolve_calls_context,
@@ -1127,6 +1170,7 @@ _rt_warned = {}    # sig -> last warn ts — warn-mode log dedup (a big un-adopt
 
 
 def rt_window_sec():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("rt_window_sec", 600.0, float)   # rolling window (default 10 min) for "a burst of same-sig calls"
 
 
@@ -1193,10 +1237,12 @@ def gated_batch(sig, model):
             self._sample = test_job(sig, run_fn, n=n, verify_fn=verify_fn, contract=contract, items=items)
             return self._sample                                   # remembered so .eval() can judge it without re-running
 
-        def eval(self, bar, sample=None, model=None, no_metered_fallback=False):
+        def eval(self, bar, sample=None, model=None, no_metered_fallback=False, approved_eval_billed_usd=None):
             """AGENTIC eval of the test sample against a STATED bar. Defaults to the sample .test() just produced."""
-            return eval_job(sig, bar, sample if sample is not None else self._sample, model=model,
-                            no_metered_fallback=no_metered_fallback)
+            kwargs = {"model": model, "no_metered_fallback": no_metered_fallback}
+            if approved_eval_billed_usd is not None:
+                kwargs["approved_eval_billed_usd"] = approved_eval_billed_usd
+            return eval_job(sig, bar, sample if sample is not None else self._sample, **kwargs)
 
         def gated_submit(self, count, est_usd, submit_fn, force=False):
             from ... import output_contract
@@ -1247,4 +1293,9 @@ _admission_accessors.set_sig_resolver(lambda *a, **k: sig(*a, **k))
 _admission_accessors.set_test_job_resolver(lambda *a, **k: test_job(*a, **k))
 _admission_accessors.set_unhonored_efforts_resolver(lambda *a, **k: unhonored_efforts(*a, **k))
 
-_admission_accessors.set_gate_eval_model_resolver(gate_eval_model)
+def _lazy_gate_eval_model(*args, **kwargs):
+    from .billed_ceiling_scope import gate_eval_model
+    return gate_eval_model(*args, **kwargs)
+
+
+_admission_accessors.set_gate_eval_model_resolver(_lazy_gate_eval_model)

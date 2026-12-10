@@ -105,23 +105,49 @@ def _eval_combine_results(judge, bar, results, verdicts, prompt_fits, judge_eval
     return {"pass": obj["pass"], "score": obj["score"], "rationale": obj["rationale"]}, None
 
 
-def _judge_eval_chunks(judge, bar, sample, prompt_fits, judge_eval_part, parse_eval_object):
-    chunks = _eval_chunk_plan(judge, bar, sample, prompt_fits)
-    if chunks is None:
-        return None, "single item exceeds one judge call"
-    preflight = ("STATED BAR:\n" + bar + "\nCan this bar be decided by judging each item independently "
+def _eval_decidability_prompt(bar):
+    return ("STATED BAR:\n" + bar + "\nCan this bar be decided by judging each item independently "
                  "and aggregating per-item pass/fail and short findings? Bars requiring relationships, ordering, "
                  "duplicates, consistency across items, or information those results cannot carry are not decidable. "
                  "Return decidable.")
+
+
+def _plan_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema):
+    """Plan retry-free judging; the combining prompt depends on earlier replies.
+
+    Returns method, requests (kind, prompt, schema, and chunk where applicable),
+    and failure. A combining descriptor has prompt=None until results exist.
+    """
+    sample, body = _prepare_eval_sample(sample)
+    whole_prompt = _eval_sample_prompt(bar, body)
+    if prompt_fits(judge, whole_prompt, eval_schema):
+        return {"method": "whole", "requests": [{"kind": "whole", "prompt": whole_prompt,
+                                                    "schema": eval_schema}], "failure": None}
+    plan = {"method": "chunked", "requests": [], "failure": None}
+    if isinstance(sample, str):
+        return {**plan, "failure": "pre-joined sample exceeds one judge call"}
+    chunks = _eval_chunk_plan(judge, bar, sample, prompt_fits)
+    if chunks is None:
+        return {**plan, "failure": "single item exceeds one judge call"}
+    preflight = _eval_decidability_prompt(bar)
     if not prompt_fits(judge, preflight, _EVAL_DECIDABLE_SCHEMA):
-        return None, "bar not decidable from per-item results; sample exceeds one judge call"
-    eligibility = parse_eval_object(judge_eval_part(preflight, _EVAL_DECIDABLE_SCHEMA))
+        return {**plan, "failure": "bar not decidable from per-item results; sample exceeds one judge call"}
+    plan["requests"].append({"kind": "decidability", "prompt": preflight, "schema": _EVAL_DECIDABLE_SCHEMA})
+    plan["requests"].extend({"kind": "chunk", "prompt": _eval_chunk_prompt(bar, chunk),
+                             "schema": _EVAL_CHUNK_SCHEMA, "chunk": chunk} for chunk in chunks)
+    plan["requests"].append({"kind": "combining", "prompt": None, "schema": _EVAL_COMBINE_SCHEMA})
+    return plan
+
+
+def _judge_eval_chunks(judge, bar, plan, prompt_fits, judge_eval_part, parse_eval_object):
+    preflight = plan["requests"][0]
+    eligibility = parse_eval_object(judge_eval_part(preflight["prompt"], preflight["schema"]))
     if not eligibility or eligibility.get("decidable") is not True:
         return None, "bar not decidable from per-item results; sample exceeds one judge call"
     results, verdicts = [], []
-    for chunk in chunks:
-        obj = parse_eval_object(judge_eval_part(_eval_chunk_prompt(bar, chunk), _EVAL_CHUNK_SCHEMA))
-        rows = _eval_chunk_rows(obj, chunk)
+    for request in plan["requests"][1:-1]:
+        obj = parse_eval_object(judge_eval_part(request["prompt"], request["schema"]))
+        rows = _eval_chunk_rows(obj, request["chunk"])
         if rows is None:
             return None, "unparseable chunk reply"
         results.extend(rows)
@@ -165,34 +191,36 @@ def _prepare_eval_sample(sample):
 
 
 def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, prompt_fits, eval_schema, eval_system,
-                           verdict_from_result, parse_object, call, calls_context, record, refusal_type, output_cap):
+                           verdict_from_result, parse_object, call, calls_context, record, refusal_type, output_cap,
+                           approved_ceiling_mode=False):
     calls = 0
     method = None
     failure = None
     refusal = None
     v = None
     try:
-        sample, body = _prepare_eval_sample(sample)
-        prompt = _eval_sample_prompt(bar, body)
-        method = "whole" if prompt_fits(judge, prompt, eval_schema) else "chunked"
+        plan = _plan_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema)
+        method = plan["method"]
         with calls_context(intent=f"{META}:eval"):
             def judge_eval_part(part_prompt, schema):
                 nonlocal calls
                 calls += 1
+                metered_options = {"metered_only": True} if approved_ceiling_mode else {}
                 result = call(judge, part_prompt, system=eval_system, schema=schema,
                     max_tokens=output_cap, no_metered_fallback=no_metered_fallback,
-                    no_substitution=no_metered_fallback)
+                    no_substitution=no_metered_fallback or approved_ceiling_mode, **metered_options)
                 if isinstance(result, dict) and result.get("error"):
                     raise RuntimeError(result["error"])
                 return result
 
-            if method == "whole":
-                result = judge_eval_part(prompt, eval_schema)
+            if plan["failure"]:
+                failure = plan["failure"]
+            elif method == "whole":
+                request = plan["requests"][0]
+                result = judge_eval_part(request["prompt"], request["schema"])
                 v, failure = _eval_whole_reply(result, parse_object, verdict_from_result)
-            elif isinstance(sample, str):
-                failure = "pre-joined sample exceeds one judge call"
             else:
-                v, failure = _judge_eval_chunks(judge, bar, sample, prompt_fits, judge_eval_part, parse_object)
+                v, failure = _judge_eval_chunks(judge, bar, plan, prompt_fits, judge_eval_part, parse_object)
     except Exception as exc:
         failure = f"judge call error: {exc}"
         if isinstance(exc, refusal_type):
@@ -227,12 +255,16 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
         r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
                           "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
                           "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
-                          "test_identity,eval_test_identity "
+                          "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
+                          "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused "
                           "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
     if not r:
         return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
                 "eval_required": require_eval(), "fresh": False,
                 "contract": "", "contract_match": False, "data_match": False,
+                "eval_approved_billed_usd": None, "eval_planned_strict_usd": None,
+                "eval_scope_settled_usd": None, "eval_scope_outstanding_usd": None,
+                "eval_scope_admitted": None, "eval_scope_refused": None,
                 "reason": "never estimated or tested"}
     return _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
 
@@ -257,7 +289,9 @@ def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match,
             "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
             "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
             "eval_method": r[20], "eval_calls": r[21], "eval_failure": r[22] or "",
-            "reason": reason}
+            "eval_approved_billed_usd": r[25], "eval_planned_strict_usd": r[26],
+            "eval_scope_settled_usd": r[27], "eval_scope_outstanding_usd": r[28],
+            "eval_scope_admitted": r[29], "eval_scope_refused": r[30], "reason": reason}
 
 
 def _match_gate_test_contract(r, contract, data_sig, contract_hash):
