@@ -19,6 +19,8 @@ _EXAMPLES = {
     "request_token_arrays": {"custom_id": "id", "body": {"input": [[1]]}},
     "success_base64": {"custom_id": "id", "response": {"status_code": 200,
         "body": {"data": [{"index": 0, "embedding": "eA=="}]}}},
+    "success_mixed_encoding": {"custom_id": "id", "response": {"status_code": 200,
+        "body": {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": "eA=="}]}}},
     "unsupported_encoding": "base64",
 }
 

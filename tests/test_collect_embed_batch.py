@@ -131,6 +131,71 @@ class EmbedBatchContractTests(unittest.TestCase):
                                 ("many", [1.0], {"usage": {}, "index": 0}),
                                 ("many", [2.0], {"usage": {}, "index": 1})])
 
+    def test_embed_row_resource_failures_are_atomic(self):
+        from spendguard.generate.execution import embed_batch_collection, embed_batch_verdict
+
+        identifiers = ("first", "middle", "last")
+        requests = [self.request_row(cid, ["a", "b"]) for cid in identifiers]
+        outputs = [self.vendor_row(cid, (0, 1)) for cid in identifiers]
+        for module, name, code in (
+            (embed_batch_verdict, "_prepare_one_embed_row", "EMBED_ROW_RESOURCE_FAILURE"),
+            (embed_batch_collection, "_decode_embed_emission_group", "EMBED_EMISSION_RESOURCE_FAILURE"),
+        ):
+            original = getattr(module, name)
+            for target in identifiers:
+                for exception in (MemoryError, RecursionError, OverflowError):
+                    def fail_selected(*args, _module=module, _target=target, _exception=exception,
+                                      _original=original, **kwargs):
+                        cid = args[3] if _module is embed_batch_verdict else args[2]
+                        if cid == _target:
+                            raise _exception("injected")
+                        return _original(*args, **kwargs)
+                    with self.subTest(name=name, target=target, exception=exception), patch.object(
+                            module, name, side_effect=fail_selected):
+                        verdict, rows = self.collect_case(outputs, requests)
+                        self.assertEqual(verdict["state"], "INCOMPLETE")
+                        self.assertIn({"code": code, "count": 1}, verdict["reasons"])
+                        selected = [row for row in rows if row[0] == target]
+                        self.assertEqual(selected, [(target, None, {"error": code, "reason": exception.__name__})])
+                        self.assertEqual(len(rows), 2 * (len(identifiers) - 1) + 1)
+
+    def test_embed_readback_decodes_each_vendor_row_once(self):
+        from spendguard.generate.execution import embed_batch_verdict
+        original = json.loads
+        row = self.vendor_row("many", (0, 1))
+        body = row["response"]["body"]
+        decoded = []
+        def track_row_decode(value, *args, **kwargs):
+            result = original(value, *args, **kwargs)
+            if result == row or result == body:
+                decoded.append(result)
+            return result
+        prepare = embed_batch_verdict._prepare_one_embed_row
+        def track_prepare(*args, **kwargs):
+            with patch.object(embed_batch_verdict.json, "loads", side_effect=track_row_decode):
+                return prepare(*args, **kwargs)
+        with patch.object(embed_batch_verdict, "_prepare_one_embed_row", side_effect=track_prepare):
+            verdict, rows = self.collect_case([row], [self.request_row("many", ["a", "b"])])
+        self.assertEqual(verdict["state"], "COMPLETE")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(decoded), 1)
+
+    def test_mixed_encoding_and_single_element_list_index(self):
+        import base64
+        row = self.vendor_row("mixed", (0, 1))
+        row["response"]["body"]["data"][1]["embedding"] = base64.b64encode(b"vector").decode()
+        single = self.vendor_row("single")
+        verdict, rows = self.collect_case([row, single], [self.request_row("mixed", ["a", "b"]),
+                                                            self.request_row("single", ["a"])])
+        self.assertEqual(verdict["counts"]["unsupported_vector_encoding"], 1)
+        self.assertEqual(rows, [("single", [1.0], {"usage": {}})])
+        rule = ("Info includes index when a response contains more than one vector; "
+                "a single-vector response omits index, including for a one-element input list.")
+        help_result = subprocess.run([str(Path(sys.executable).parent / "spendguard"),
+                                      "collect-embed-batch", "--help"], capture_output=True, text=True, check=True)
+        self.assertIn(rule, " ".join(help_result.stdout.split()))
+        self.assertIn(rule, (Path(__file__).parents[1] / "docs" / "CAPABILITY_REFERENCE.md").read_text())
+
     def test_global_anomalies_retain_whole_rows(self):
         duplicate = self.vendor_row("dup")
         conflict = self.vendor_row("both")
@@ -142,7 +207,7 @@ class EmbedBatchContractTests(unittest.TestCase):
         self.assertEqual(verdict["state"], "INCOMPLETE")
         self.assertEqual(verdict["counts"]["anomalies"], 6)
         self.assertTrue(all(vector is None for _, vector, _ in rows))
-        self.assertEqual([info["row"] for _, _, info in rows], [duplicate, duplicate, conflict, unknown, malformed, error])
+        self.assertEqual([info["row"] for _, _, info in rows], [duplicate, duplicate, conflict, error, unknown, malformed])
 
     def test_invalid_status_and_index_shapes(self):
         for indexes, status, request in [((0,), None, "x"), ((0,), 400, "x"),
@@ -230,7 +295,7 @@ class EmbedBatchContractTests(unittest.TestCase):
 
             def execute(self, statement, *args):
                 cursor = self.connection.execute(statement, *args)
-                if statement == "SELECT cid, vector, info FROM emissions ORDER BY seq, rowid":
+                if statement.startswith("SELECT DISTINCT seq, cid FROM emissions ORDER BY "):
                     def interrupted_rows():
                         yield next(iter(cursor))
                         raise sqlite3.OperationalError("late index read failure")

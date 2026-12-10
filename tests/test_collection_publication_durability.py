@@ -77,6 +77,9 @@ def run_collection_publication_durability_checks():
             def __exit__(self, *args):
                 return self.output.__exit__(*args)
 
+            def fileno(self):
+                return self.output.fileno()
+
             def write(self, line):
                 self.output.write(line)
                 self.output.flush()
@@ -89,7 +92,7 @@ def run_collection_publication_durability_checks():
                 raise AssertionError('partial write succeeded')
             except RuntimeError as error:
                 retained = next(destination.parent.iterdir())
-                assert str(retained) in str(error) and retained.read_text() == 'paid\n'
+                assert str(retained) in str(error) and retained.read_text() == ''
         retained.unlink()
 
         fsync_calls = []
@@ -133,6 +136,51 @@ def run_collection_publication_durability_checks():
             release.set()
             thread.join()
         assert failures and destination.read_text() == 'other\n'
+    with tempfile.TemporaryFile(buffering=0) as stream:
+        class FailOneEmbedGroupWrite:
+            def __init__(self, target, failure):
+                self.target, self.failure = target, failure
+
+            def fileno(self):
+                return self.target.fileno()
+
+            def write(self, payload):
+                if self.failure:
+                    failure, self.failure = self.failure, None
+                    self.target.write(payload[:1])
+                    raise failure('injected group failure')
+                return self.target.write(payload)
+
+        for failure in (MemoryError, RecursionError, OverflowError):
+            stream.seek(0)
+            stream.truncate()
+            stream.write(b'prior\n')
+            stream.flush()
+            wrapped = FailOneEmbedGroupWrite(stream, failure)
+            count = publication_module._write_distribution_collection_group(
+                wrapped, ('id', 'first\nsecond\n'), lambda custom_id, error: 'gap\n')
+            stream.seek(0)
+            assert count == 1 and stream.read() == b'prior\ngap\n'
+        stream.seek(0)
+        stream.truncate()
+        stream.write(b'prior\n')
+        stream.flush()
+        try:
+            publication_module._write_distribution_collection_group(
+                FailOneEmbedGroupWrite(stream, OSError), ('id', 'first\nsecond\n'),
+                lambda custom_id, error: 'gap\n')
+            raise AssertionError('staging OSError was hidden')
+        except OSError:
+            stream.seek(0)
+            assert stream.read() == b'prior\n'
+        stream.seek(0)
+        stream.truncate()
+        records = iter([('same', 'first\n', False), ('same', 'gap\n', True),
+                        ('next', 'next\n', False)])
+        count = publication_module._stream_distribution_collection_rows(
+            stream, records, lambda custom_id, error: 'gap\n')
+        stream.seek(0)
+        assert count == 2 and stream.read() == b'gap\nnext\n'
     print('collection publication durability: PASS')
 
 

@@ -335,7 +335,8 @@
         "store.call_corpus.content_retention",
         "store.call_corpus.batch_output_rows",
         "store.call_corpus.routing_audit",
-        "store.call_corpus.batch_result_interpretation"
+        "store.call_corpus.batch_result_interpretation",
+        "store.call_corpus.embed_collection_output"
       ],
       "published_names": [
         "BatchNotFinishedError",
@@ -422,6 +423,7 @@
         "generate.execution.lane_work_directories",
         "generate.execution.embed_batch_collection",
         "generate.execution.embed_batch_indexing",
+        "generate.execution.embed_batch_row_judgment",
         "generate.execution.embed_batch_row_validation",
         "generate.execution.embed_batch_verdict"
       ],

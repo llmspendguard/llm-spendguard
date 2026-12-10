@@ -33,12 +33,13 @@ def interpret_embed_vendor_schema(row, kind):
     except ValueError:
         if kind != "output":
             raise
-        validate_embed_batch_row_shape("success_base64", row)
+        validate_embed_batch_row_shape("success_mixed_encoding", row)
         import base64
         import binascii
         try:
             for item in row["response"]["body"]["data"]:
-                base64.b64decode(item["embedding"], validate=True)
+                if isinstance(item["embedding"], str):
+                    base64.b64decode(item["embedding"], validate=True)
         except (ValueError, binascii.Error) as error:
             raise ValueError("invalid base64 embedding") from error
     return interpret_batch_row_response(row)

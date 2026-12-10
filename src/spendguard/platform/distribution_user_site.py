@@ -892,7 +892,69 @@ def publish_distribution_restore_exclusive(source, destination, *, allow_hardlin
         raise OSError(error, os.strerror(error), str(destination))
 
 
-def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern):
+def _write_distribution_collection_group(output, item, on_write_failure, *, group_start=None, failed=None):
+    """Write one complete group or roll it back to its starting offset."""
+    custom_id, line = item if on_write_failure else (None, item)
+    start = os.lseek(output.fileno(), 0, os.SEEK_CUR) if group_start is None else group_start
+    try:
+        payload = line.encode('utf-8')
+        if output.write(payload) != len(payload):
+            raise OSError('short collection staging write')
+    except (MemoryError, RecursionError, OverflowError, OSError) as error:
+        os.ftruncate(output.fileno(), start)
+        os.lseek(output.fileno(), start, os.SEEK_SET)
+        if isinstance(error, OSError) or on_write_failure is None:
+            raise
+        if failed is not None:
+            failed.append(True)
+        line = on_write_failure(custom_id, error)
+        payload = line.encode('utf-8')
+        try:
+            if output.write(payload) != len(payload):
+                raise OSError('short collection gap staging write')
+        except (MemoryError, RecursionError, OverflowError, OSError):
+            os.ftruncate(output.fileno(), start)
+            raise
+    return line.count('\n')
+
+
+def _stream_distribution_collection_rows(output, lines, on_write_failure):
+    """Stream records and roll back the current ID when its output fails."""
+    rows = 0
+    previous_id = object()
+    group_start = 0
+    group_rows = 0
+    group_failed = False
+    for line in lines:
+        if on_write_failure is None:
+            rows += _write_distribution_collection_group(output, line, None)
+            continue
+        custom_id, text, serialization_failed = line
+        if custom_id != previous_id:
+            previous_id = custom_id
+            group_start = os.lseek(output.fileno(), 0, os.SEEK_CUR)
+            group_rows = 0
+            group_failed = False
+        if group_failed:
+            continue
+        if serialization_failed:
+            os.ftruncate(output.fileno(), group_start)
+            os.lseek(output.fileno(), group_start, os.SEEK_SET)
+            rows -= group_rows
+            group_rows = 0
+        failed = []
+        count = _write_distribution_collection_group(output, (custom_id, text), on_write_failure,
+                                                       group_start=group_start, failed=failed)
+        if failed:
+            rows -= group_rows
+            group_rows = 0
+        rows += count
+        group_rows += count
+        group_failed = serialization_failed or bool(failed)
+    return rows
+
+
+def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern, *, on_write_failure=None):
     """Stage complete lines and retain paid data if writing or publication fails."""
     destination = Path(destination)
     prefix = COLLECTION_STAGE_PREFIX + hashlib.sha256(os.fsencode(destination.name)).hexdigest() + '-'
@@ -911,10 +973,8 @@ def publish_distribution_stream_exclusive(destination, lines, partial, partial_n
     rows = 0
     published = False
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
-            for line in lines:
-                output.write(line)
-                rows += 1
+        with os.fdopen(descriptor, 'wb', buffering=0) as output:
+            rows = _stream_distribution_collection_rows(output, lines, on_write_failure)
             output.flush()
             os.fsync(output.fileno())
         os.fsync(directory_fd)

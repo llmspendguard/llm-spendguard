@@ -137,19 +137,18 @@ class EmbedCollectionIndexFailure(RuntimeError):
     """The temporary collection index failed after the verdict was streamed."""
 
 
-def serialize_collected_embeddings_rows(rows, partial):
-    """Serialize vectors and anomalies, exposing the precomputed verdict."""
+def _serialize_embed_record(record):
+    """Encode one complete embedding record as a JSONL line."""
     import json
-    try:
-        for record in rows:
-            if isinstance(record, EmbedCollectionVerdict):
-                partial.update(record.details)
-                continue
-            custom_id, vector, info = record
-            yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
-    except EmbedCollectionIndexFailure as error:
-        partial.update(state='INCOMPLETE', reasons=[{'code': 'INDEX_FAILURE', 'reason': str(error)}],
-                       counts={'anomalies': None, 'missing': None})
+    custom_id, vector, info = record
+    return json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
+
+
+def serialize_collected_embeddings_rows(rows, partial):
+    """Serialize embedding IDs and retain output failures in the verdict."""
+    from .embed_collection_output import serialize_embed_output_rows
+    return serialize_embed_output_rows(rows, partial, _serialize_embed_record,
+                                       EmbedCollectionVerdict, EmbedCollectionIndexFailure)
 
 
 def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, capabilities, resolver, capability_id,
@@ -161,5 +160,11 @@ def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, ca
     partial = {}
     lines = serialize_collected_embeddings_rows(collect(batch_id, intent=intent, model=model),
                                                  partial)
-    destination, rows = publish_distribution_stream_exclusive(output_path, lines, partial, partial_name_pattern)
+    def handle_embed_stage_failure(custom_id, error):
+        partial['_output_stage_failed_id'] = custom_id
+        from .embed_collection_output import record_embed_output_resource_failure
+        return record_embed_output_resource_failure(partial, custom_id, error, 'EMBED_STAGING_RESOURCE_FAILURE',
+                                                    _serialize_embed_record)
+    destination, rows = publish_distribution_stream_exclusive(
+        output_path, lines, partial, partial_name_pattern, on_write_failure=handle_embed_stage_failure)
     return summarize_collected_embeddings_stream(destination, rows, partial)

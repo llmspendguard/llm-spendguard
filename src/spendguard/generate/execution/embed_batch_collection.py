@@ -7,6 +7,12 @@ from .embed_batch_indexing import _index_embed_requests, _index_embed_vendor_fil
 from .embed_batch_verdict import _prepare_embed_collection
 
 
+def _decode_embed_emission_group(index, seq, cid):
+    """Stage all decoded records for one indexed row before publishing any."""
+    rows = index.execute("SELECT vector, info FROM emissions WHERE seq = ? AND cid IS ? ORDER BY rowid", (seq, cid))
+    return [(cid, json.loads(vector) if vector is not None else None, json.loads(info)) for vector, info in rows]
+
+
 def _validate_embed_batch_lifecycle(batch, batch_id, corpus):
     """Check lifecycle and endpoint before creating the collection index."""
     state = getattr(batch, "status", None)
@@ -45,6 +51,8 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
         index.execute("CREATE TABLE vendor (seq INTEGER PRIMARY KEY, kind TEXT, cid TEXT COLLATE BINARY, body TEXT, error TEXT, row TEXT)")
         index.execute("CREATE INDEX vendor_cid ON vendor (cid)")
         index.execute("CREATE TABLE emissions (seq INTEGER, cid TEXT, vector TEXT, info TEXT)")
+        index.execute("CREATE INDEX emissions_seq_cid ON emissions (seq, cid)")
+        index.execute("CREATE INDEX emissions_cid_seq ON emissions (cid, seq)")
         reasons = []
         request_failure = _index_embed_requests(client, batch, index)
         if request_failure:
@@ -56,8 +64,19 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
         if terminal:
             reasons.append({"code": "BATCH_TERMINAL", "batch_state": state, "reason": corpus.batch_vendor_errors(batch)})
         verdict = _prepare_embed_collection(index, request_failure is None, reasons, batch)
-        for cid, vector_json, info_json in index.execute("SELECT cid, vector, info FROM emissions ORDER BY seq, rowid"):
-            yield cid, json.loads(vector_json) if vector_json is not None else None, json.loads(info_json)
+        for seq, cid in index.execute("SELECT DISTINCT seq, cid FROM emissions ORDER BY (SELECT MIN(e.seq) FROM emissions e WHERE e.cid IS emissions.cid), seq"):
+            try:
+                records = _decode_embed_emission_group(index, seq, cid)
+            except (MemoryError, RecursionError, OverflowError) as exc:
+                code = "EMBED_EMISSION_RESOURCE_FAILURE"
+                count = verdict["counts"].get("embed_emission_resource_failure", 0) + 1
+                verdict["counts"]["embed_emission_resource_failure"] = count
+                verdict["state"] = "INCOMPLETE"
+                verdict["reasons"] = [reason for reason in verdict["reasons"] if reason["code"] != code]
+                verdict["reasons"].append({"code": code, "count": count})
+                records = [(cid, None, {"error": code, "reason": type(exc).__name__})]
+            yield from records
+            del records
         if verdict["counts"]["missing"]:
             for (cid,) in index.execute("SELECT cid FROM submitted WHERE cid NOT IN (SELECT cid FROM vendor WHERE cid IS NOT NULL)"):
                 yield cid, None, {"error": "MISSING"}

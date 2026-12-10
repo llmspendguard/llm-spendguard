@@ -176,7 +176,7 @@ class EmbedCliVerdictTests(unittest.TestCase):
             output['response']['body']['data'][0]['embedding'] = [1.0]
             for exception in (ValueError, TypeError, OverflowError, RecursionError, MemoryError):
                 with self.subTest(interpreter_exception=exception.__name__), \
-                        patch('spendguard.generate.execution.embed_batch_verdict._validate_embed_vectors',
+                        patch('spendguard.generate.execution.embed_batch_row_judgment._validate_embed_vectors',
                               side_effect=exception('vendor row fixture')):
                     failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
                     self.assertEqual(failure[-1].details['state'], 'INCOMPLETE')
