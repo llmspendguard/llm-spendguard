@@ -3,6 +3,13 @@
 EMBED_COLLECTION_INCOMPLETE_STATE = "INCOMPLETE"
 
 
+class EmbedCollectionVerdict:
+    """Out-of-band final state of a collection stream."""
+
+    def __init__(self, details):
+        self.details = details
+
+
 def decode_embed_batch_vector(value):
     """Decode SDK native-endian float32 base64, or validate a numeric vector."""
     import array
@@ -82,7 +89,7 @@ def interpret_batch_row_response(row):
 def stream_embed_reconciliation(client, batch, seen, reconciliation):
     # Read and validate all input records before reporting missing identifiers.
     # A failed or malformed input download cannot establish a missing count;
-    # it therefore emits a named unknown with the actual error for the caller.
+    # it therefore propagates the actual error to the caller.
     # Provider totals can reveal additional missing requests if their identifiers
     # were omitted from the input file. They cannot identify those requests.
     # These anonymous count discrepancies are separate from input-read failures.
@@ -91,9 +98,9 @@ def stream_embed_reconciliation(client, batch, seen, reconciliation):
         for cid in stream_missing_embed_ids(client, batch, seen, input_counts):
             reconciliation["missing"] += 1
             yield cid, None, {"error": "MISSING", "state": EMBED_COLLECTION_INCOMPLETE_STATE}
-    except Exception as error:
+    except Exception:
         reconciliation["missing"] = None
-        yield None, None, {"error": "MISSING_UNKNOWN", "reason": f"{type(error).__name__}: {error}"}
+        raise
     else:
         counts = getattr(batch, "request_counts", None)
         total = getattr(counts, "total", None) if counts is not None else None
@@ -104,17 +111,13 @@ def stream_embed_reconciliation(client, batch, seen, reconciliation):
                 yield None, None, {"error": "MISSING", "state": EMBED_COLLECTION_INCOMPLETE_STATE,
                                    "count": unidentified, "ids": "unavailable"}
 
-def stream_embed_vendor_safely(client, file_id, corpus, *, raw_line_observer=None, propagate_failure=False):
-    """Preserve reachable rows when a vendor file download fails."""
-    try:
-        from .batch_output_rows import stream_openai_batch_output_rows
-        yield from stream_openai_batch_output_rows(client, file_id, response_parser=interpret_batch_row_response,
-                                                   include_vendor_row=True, raw_line_observer=raw_line_observer)
-    except Exception as error:
-        if propagate_failure:
-            raise
-        yield None, None, {"error": "VENDOR_FILE_INCOMPLETE", "file_id": file_id,
-                           "reason": f"{type(error).__name__}: {error}"}, None
+def stream_embed_vendor_safely(client, file_id, corpus, *, raw_line_observer=None,
+                               response_parser=interpret_batch_row_response, row_decoder=None):
+    """Stream vendor rows and propagate download failures out of band."""
+    from .batch_output_rows import stream_openai_batch_output_rows
+    options = {"row_decoder": row_decoder} if row_decoder is not None else {}
+    yield from stream_openai_batch_output_rows(client, file_id, response_parser=response_parser,
+                                               include_vendor_row=True, raw_line_observer=raw_line_observer, **options)
 
 
 def summarize_collected_embeddings_stream(destination, rows, partial):
@@ -138,10 +141,11 @@ def serialize_collected_embeddings_rows(rows, partial):
     """Serialize vectors and anomalies, exposing the precomputed verdict."""
     import json
     try:
-        for custom_id, vector, info in rows:
-            if isinstance(info, dict) and info.get('error') == 'COLLECTION_VERDICT':
-                partial.update({key: value for key, value in info.items() if key != 'error'})
+        for record in rows:
+            if isinstance(record, EmbedCollectionVerdict):
+                partial.update(record.details)
                 continue
+            custom_id, vector, info = record
             yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
     except EmbedCollectionIndexFailure as error:
         partial.update(state='INCOMPLETE', reasons=[{'code': 'INDEX_FAILURE', 'reason': str(error)}],

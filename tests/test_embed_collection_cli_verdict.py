@@ -89,8 +89,8 @@ class EmbedCliVerdictTests(unittest.TestCase):
         with patch.object(call_corpus, 'resolve__oai_client', return_value=client), \
                 patch.object(embed_batch_collection, 'sqlite3', broken_sqlite):
             verdict = list(embed_batch_collection.stream_embed_batch_collection(_BATCH, intent=_INTENT))
-            self.assertEqual(verdict[0][2]['reasons'][0]['code'], 'INDEX_FAILURE')
-            self.assertEqual(verdict[0][2]['state'], 'INCOMPLETE')
+            self.assertEqual(verdict[-1].details['reasons'][0]['code'], 'INDEX_FAILURE')
+            self.assertEqual(verdict[-1].details['state'], 'INCOMPLETE')
             _, variant = registered_callable_cli_commands()['collect-embed-batch']
             with tempfile.TemporaryDirectory(prefix='spendguard-agent-index-surface-') as directory:
                 destination = Path(directory) / 'result.jsonl'
@@ -156,31 +156,32 @@ class EmbedCliVerdictTests(unittest.TestCase):
                         files[_ERROR] = [error]
                     rows = list(stream_embed_batch_collection('fixture', intent=_INTENT))
                     if not isinstance(identity, str):
-                        self.assertEqual(rows[0][2]['state'], 'INCOMPLETE', (side, identity))
-                        self.assertTrue(any(info.get('row') == target for _, _, info in rows[1:]), (side, identity, rows))
+                        self.assertEqual(rows[-1].details['state'], 'INCOMPLETE', (side, identity))
+                        self.assertTrue(any(info.get('row') == target for _, _, info in rows[:-1]), (side, identity, rows))
                     if side == _INPUT and identity == '1':
                         files[_INPUT].append(dict(request))
                         duplicate = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-                        self.assertEqual(duplicate[0][2]['state'], 'INCOMPLETE')
-                        self.assertFalse(any(vector is not None for _, vector, _ in duplicate))
+                        self.assertEqual(duplicate[-1].details['state'], 'INCOMPLETE')
+                        self.assertFalse(any(vector is not None for _, vector, _ in duplicate[:-1]))
             files = {_INPUT: [request], _OUTPUT: [output], _ERROR: [dict(error, custom_id=output['custom_id'])]}
             conflict = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(conflict[0][2]['state'], 'INCOMPLETE')
-            self.assertTrue(any(info.get('row') == files[_ERROR][0] for _, _, info in conflict))
+            self.assertEqual(conflict[-1].details['state'], 'INCOMPLETE')
+            self.assertTrue(any(info.get('row') == files[_ERROR][0] for _, _, info in conflict[:-1]))
             huge = 10 ** 400
             output['response']['body']['data'][0]['embedding'] = [huge]
             files = {_INPUT: [dict(request, custom_id=output['custom_id'])], _OUTPUT: [output], _ERROR: []}
             overflow = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(overflow[0][2]['state'], 'INCOMPLETE')
-            self.assertTrue(any(info.get('row') == output for _, _, info in overflow))
+            self.assertEqual(overflow[-1].details['state'], 'INCOMPLETE')
+            self.assertTrue(any(info.get('row') == output for _, _, info in overflow[:-1]))
+            output['response']['body']['data'][0]['embedding'] = [1.0]
             for exception in (ValueError, TypeError, OverflowError, RecursionError, MemoryError):
                 with self.subTest(interpreter_exception=exception.__name__), \
                         patch('spendguard.generate.execution.embed_batch_verdict._validate_embed_vectors',
                               side_effect=exception('vendor row fixture')):
                     failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-                    self.assertEqual(failure[0][2]['state'], 'INCOMPLETE')
+                    self.assertEqual(failure[-1].details['state'], 'INCOMPLETE')
                     self.assertTrue(any(info.get('error') == 'ROW_INTERPRETATION_FAILURE' and
-                                        info.get('row') == output for _, _, info in failure[1:]))
+                                        info.get('row') == output for _, _, info in failure[:-1]))
             output['serialization_fixture'] = True
             def fail_vendor_serialization(value, *args, **kwargs):
                 if isinstance(value, dict) and value.get('serialization_fixture'):
@@ -190,21 +191,21 @@ class EmbedCliVerdictTests(unittest.TestCase):
             with patch('spendguard.generate.execution.embed_batch_indexing.json.dumps',
                        side_effect=fail_vendor_serialization):
                 failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(failure[0][2]['state'], 'INCOMPLETE')
+            self.assertEqual(failure[-1].details['state'], 'INCOMPLETE')
             self.assertTrue(any(info.get('error') == 'ROW_SERIALIZATION_FAILURE' and
-                                json.loads(info['row']) == output for _, _, info in failure[1:]))
+                                json.loads(info['row']) == output for _, _, info in failure[:-1]))
             output.pop('serialization_fixture')
             files[_INPUT][0]['serialization_fixture'] = True
             with patch('spendguard.generate.execution.embed_batch_indexing.json.dumps',
                        side_effect=fail_vendor_serialization):
                 failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(failure[0][2]['state'], 'INCOMPLETE')
+            self.assertEqual(failure[-1].details['state'], 'INCOMPLETE')
             self.assertTrue(any(info.get('error') == 'INVALID_REQUEST_ROW' and
-                                json.loads(info['row']) == files[_INPUT][0] for _, _, info in failure[1:]))
+                                json.loads(info['row']) == files[_INPUT][0] for _, _, info in failure[:-1]))
             with patch('spendguard.generate.execution.embed_batch_collection.sqlite3.connect',
                        side_effect=sqlite3.OperationalError('index fixture')):
                 failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(failure[0][2]['reasons'][0]['code'], 'INDEX_FAILURE')
+            self.assertEqual(failure[-1].details['reasons'][0]['code'], 'INDEX_FAILURE')
             self.assertEqual(len(failure), 1)
             real_connect = sqlite3.connect
 
@@ -223,7 +224,7 @@ class EmbedCliVerdictTests(unittest.TestCase):
             with patch('spendguard.generate.execution.embed_batch_collection.sqlite3.connect',
                        side_effect=lambda _: FailingIndex()):
                 failure = list(stream_embed_batch_collection('fixture', intent=_INTENT))
-            self.assertEqual(failure[0][2]['reasons'][0]['code'], 'INDEX_FAILURE')
+            self.assertEqual(failure[-1].details['reasons'][0]['code'], 'INDEX_FAILURE')
             self.assertEqual(len(failure), 1)
 
     def test_real_entrypoint_reports_collection_verdict(self):

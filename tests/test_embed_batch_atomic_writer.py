@@ -21,11 +21,12 @@ if os.environ.get("SPENDGUARD_WRITER_TEST_CHILD") != "1":
 
 from spendguard.interface import capability_cli_dispatch_generation as writer  # noqa: E402
 from spendguard.store.call_corpus import BatchNotFinishedError  # noqa: E402
+from spendguard.store.call_corpus.batch_result_interpretation import EmbedCollectionVerdict  # noqa: E402
 
 
 def atomic_writer_verdict(state, reasons=None):
-    return None, None, {"error": "COLLECTION_VERDICT", "state": state,
-                        "reasons": reasons or [], "counts": {"anomalies": 0, "missing": 0}}
+    return EmbedCollectionVerdict({"state": state, "reasons": reasons or [],
+                                   "counts": {"anomalies": 0, "missing": 0}})
 
 
 class EmbedBatchAtomicWriterTests(unittest.TestCase):
@@ -43,15 +44,16 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
                     raise BatchNotFinishedError("batch", "in_progress")
 
                 def complete(*args, **kwargs):
-                    yield atomic_writer_verdict("COMPLETE")
                     yield "paid", [1.0], {}
+                    yield atomic_writer_verdict("COMPLETE")
 
                 with patch("spendguard.interface.capability_registry.resolve_capability_callable",
                            return_value=incomplete):
-                    with self.assertRaises((BatchNotFinishedError, RuntimeError)):
+                    with self.assertRaises((BatchNotFinishedError, RuntimeError)) as caught:
                         writer.write_embed_batch_jsonl("batch", destination, intent="test")
                 staged = list(Path(directory).iterdir())
-                self.assertEqual(len(staged), int(interrupted))
+                self.assertEqual(len(staged), 1)
+                self.assertIn(str(staged[0]), str(caught.exception))
                 if interrupted:
                     self.assertEqual(json.loads(staged[0].read_text())["custom_id"], "paid")
                 with patch("spendguard.interface.capability_registry.resolve_capability_callable",
@@ -71,8 +73,8 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
                 destination = Path(directory) / "result.jsonl"
 
                 def collection(*args, _state=state, _reasons=reasons, **kwargs):
-                    yield atomic_writer_verdict(_state, _reasons)
                     yield "paid", [1.0], {}
+                    yield atomic_writer_verdict(_state, _reasons)
 
                 with patch("spendguard.interface.capability_registry.resolve_capability_callable",
                            return_value=collection):
@@ -88,8 +90,8 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
             destination = Path(directory) / "result.jsonl"
 
             def complete(*args, **kwargs):
-                yield atomic_writer_verdict("COMPLETE")
                 yield "paid", [1.0], {}
+                yield atomic_writer_verdict("COMPLETE")
 
             with patch("spendguard.interface.capability_registry.resolve_capability_callable", return_value=complete):
                 with patch("os.link", side_effect=AssertionError("hard links unavailable")):
@@ -106,8 +108,8 @@ class EmbedBatchAtomicWriterTests(unittest.TestCase):
             destination = Path(directory) / "result.jsonl"
 
             def complete(*args, **kwargs):
-                yield atomic_writer_verdict("COMPLETE")
                 yield "paid", [1.0], {}
+                yield atomic_writer_verdict("COMPLETE")
 
             with patch("spendguard.interface.capability_registry.resolve_capability_callable", return_value=complete), \
                     patch("ctypes.CDLL", return_value=object()), patch("os.link") as hardlink:

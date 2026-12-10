@@ -23,6 +23,7 @@ if os.environ.get("SPENDGUARD_EMBED_TEST_CHILD") != "1":
 
 from spendguard.generate.execution import embeddings  # noqa: E402
 from spendguard.store.call_corpus import callio, BatchNotFinishedError  # noqa: E402
+from spendguard.store.call_corpus.batch_result_interpretation import EmbedCollectionVerdict  # noqa: E402
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_embed_batch_output.jsonl"
 _RECORDED_OUTPUT_ENV = "SPENDGUARD_RECORDED_EMBED_BATCH_OUTPUT"
@@ -96,10 +97,22 @@ class EmbedBatchContractTests(unittest.TestCase):
             client.files.with_streaming_response.content = open_test_stream
             with patch.object(callio, "_oai_client", return_value=client):
                 iterator = embeddings.collect_embed_batch(_BATCH, intent=_INTENT, model=_MODEL)
-                verdict = next(iterator)
+                rows = []
+                count = 0
+                verdict = None
+                for item in iterator:
+                    if isinstance(item, EmbedCollectionVerdict):
+                        self.assertIsNone(verdict)
+                        verdict = item.details
+                    else:
+                        self.assertIsNone(verdict, "verdict must follow the final row")
+                        count += 1
+                        if not stream_only:
+                            rows.append(item)
                 self.assertEqual(client.counter["downloads"], len(payloads))
                 self.assertEqual(client.counter["read"], sum(map(len, payloads.values())))
-                return verdict[2], sum(1 for _ in iterator) if stream_only else list(iterator)
+                self.assertIsNotNone(verdict)
+                return verdict, count if stream_only else rows
 
     @staticmethod
     def vendor_row(cid, indexes=(0,), status=200):
@@ -167,8 +180,9 @@ class EmbedBatchContractTests(unittest.TestCase):
         row = self.vendor_row("encoded")
         row["response"]["body"]["data"][0]["embedding"] = encoded
         verdict, rows = self.collect_case([row], [self.request_row("encoded")])
-        self.assertEqual(verdict["state"], "COMPLETE")
-        self.assertEqual(rows[0][1], [0.5, -1.0])
+        self.assertEqual(verdict["state"], "INCOMPLETE")
+        self.assertIsNone(rows[0][1])
+        self.assertEqual(rows[0][2]["row"], row)
         client = EmbedBatchClient(_FIXTURE)
         with patch.object(callio, "_oai_client", return_value=client):
             client.batch.endpoint = "/v1/chat/completions"
@@ -180,7 +194,7 @@ class EmbedBatchContractTests(unittest.TestCase):
                 list(embeddings.collect_embed_batch(_BATCH, intent=_INTENT))
             client.batch.status = "expired"
             client.batch.errors = _VENDOR_ERRORS
-            verdict = next(embeddings.collect_embed_batch(_BATCH, intent=_INTENT))[2]
+            verdict = list(embeddings.collect_embed_batch(_BATCH, intent=_INTENT))[-1].details
             self.assertEqual(verdict["state"], "INCOMPLETE")
             self.assertIn("BATCH_TERMINAL", [reason["code"] for reason in verdict["reasons"]])
 
@@ -197,6 +211,87 @@ class EmbedBatchContractTests(unittest.TestCase):
         self.assertEqual(verdict["counts"]["anomalies"], _DUPLICATE_ERROR_ROWS)
         self.assertEqual(rows, _DUPLICATE_ERROR_ROWS)
         self.assertLess(peak, _MAX_DUPLICATE_ERROR_BUFFER_BYTES)
+
+    def test_late_index_read_failure_reaches_every_surface(self):
+        import contextlib
+        import io
+        import sqlite3
+        from spendguard.interface.capability_cli_callable_generation import (
+            invoke_callable_cli_command, registered_callable_cli_commands,
+        )
+        from spendguard.interface.capability_surface_generation import capture_capability_tool_call
+
+        real_connect = sqlite3.connect
+
+        class EmbedFailingReadIndex:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, statement, *args):
+                cursor = self.connection.execute(statement, *args)
+                if statement == "SELECT cid, vector, info FROM emissions ORDER BY seq, rowid":
+                    def interrupted_rows():
+                        yield next(iter(cursor))
+                        raise sqlite3.OperationalError("late index read failure")
+                    return interrupted_rows()
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        with tempfile.TemporaryDirectory(prefix="spendguard-agent-index-read-") as directory:
+            root = Path(directory)
+            output = root / "output"
+            request = root / "request"
+            output.write_text("".join(json.dumps(self.vendor_row(cid)) + "\n" for cid in ("one", "two")))
+            request.write_text("".join(json.dumps(self.request_row(cid)) + "\n" for cid in ("one", "two")))
+            client = EmbedBatchClient(output)
+            client.batch.input_file_id = "request"
+            client.batch.error_file_id = None
+            client.files.with_streaming_response.content = lambda name: EmbedStreamingResponse(
+                request if name == "request" else output, client.counter)
+            with patch.object(callio, "_oai_client", return_value=client), patch(
+                    "spendguard.generate.execution.embed_batch_collection.sqlite3.connect",
+                    side_effect=lambda *args, **kwargs: EmbedFailingReadIndex(real_connect(*args, **kwargs))):
+                api = list(embeddings.collect_embed_batch(_BATCH, intent=_INTENT))
+                self.assertEqual(api[0][0], "one")
+                self.assertIsInstance(api[-1], EmbedCollectionVerdict)
+                expected = api[-1].details
+                self.assertEqual(expected["state"], "INCOMPLETE")
+                self.assertEqual(expected["reasons"][-1]["code"], "INDEX_FAILURE")
+                _, variant = registered_callable_cli_commands()["collect-embed-batch"]
+                mcp = capture_capability_tool_call(variant, {"batch_id": _BATCH, "intent": _INTENT,
+                                                             "output_path": str(root / "mcp")})
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    found, exit_code = invoke_callable_cli_command("collect-embed-batch", [
+                        "--batch-id", _BATCH, "--intent", _INTENT, "--output-path", str(root / "cli")])
+                cli = json.loads(stdout.getvalue())
+            self.assertTrue(found)
+            self.assertEqual(exit_code, 1)
+            for surface in (mcp, cli):
+                self.assertEqual(surface["state"], expected["state"])
+                self.assertEqual(surface["reasons"], expected["reasons"])
+                self.assertEqual(surface["counts"], expected["counts"])
+
+    def test_reconciliation_propagates_unreadable_input(self):
+        from spendguard.store.call_corpus import batch_result_interpretation as interpretation
+
+        failure = OSError("request input read failed")
+        reconciliation = {"missing": 0}
+        with patch.object(interpretation, "stream_missing_embed_ids", side_effect=failure):
+            with self.assertRaises(OSError) as caught:
+                list(interpretation.stream_embed_reconciliation(None, None, None, reconciliation))
+        self.assertIs(caught.exception, failure)
+        self.assertIsNone(reconciliation["missing"])
+
+    def test_vendor_error_equal_to_former_control_marker_is_data(self):
+        for marker in ("COLLECTION_VERDICT", "MISSING_UNKNOWN", "VENDOR_FILE_INCOMPLETE"):
+            with self.subTest(marker=marker):
+                row = {"custom_id": "one", "error": marker}
+                verdict, rows = self.collect_case([], [self.request_row("one")], [row])
+                self.assertEqual(verdict["state"], "INCOMPLETE")
+                self.assertEqual(rows, [("one", None, {"error": marker, "response": {}, "row": row})])
 
     def test_chat_collector_preserves_main_behavior(self):
         # The same success, error and anomaly fixtures as origin/main's test_guarded_collect.

@@ -1,5 +1,12 @@
 # Embedding batch output contract
 
+The authoritative consumed-field schemas are `src/spendguard/generate/execution/embed_batch_row_schemas.json`; the collector and
+its schema-generated boundary tests read those declarations. OpenAI's [Batch
+guide](https://developers.openai.com/api/docs/guides/batch) shows `error: null`
+on successful rows. This collector also accepts an absent `error` for backwards
+compatibility. A final `EmbedCollectionVerdict` follows all API rows; CLI and MCP
+return that same verdict after streaming the rows to staging.
+
 The checked-in `tests/fixtures/synthetic_embed_batch_output.jsonl` is synthetic; it is not a vendor recording. The offline test also accepts a real, previously recorded OpenAI Batch output at `SPENDGUARD_RECORDED_EMBED_BATCH_OUTPUT`. Both files go through the same row-by-row collector assertions; the synthetic fixture additionally exercises errors and malformed rows that a successful vendor batch may not contain. The test makes no live calls.
 
 To record a vendor output, first prepare a JSONL request file containing one `/v1/embeddings` request per line with unique `custom_id` values. Set `REQUEST_JSONL`, `EMBED_MODEL`, `BATCH_CAP` (the approved dollar cap), `BATCH_INTENT`, and `RECORDED_OUTPUT` in the environment. Configure OpenAI credentials and the spendguard gate for this worktree, then verify `./.venv.nosync/bin/spendguard doctor` reports `ENFORCING HERE: YES`. Run these as separate commands and review the estimate before submitting:

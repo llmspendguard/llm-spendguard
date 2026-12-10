@@ -3,6 +3,8 @@
 import json
 import sqlite3
 
+from .embed_batch_row_validation import interpret_embed_vendor_schema, parse_embed_batch_json, validate_embed_batch_row_shape
+
 
 def _write_embed_collection_index(index, statement, values):
     """Keep filesystem errors from index writes distinct from download failures."""
@@ -35,12 +37,11 @@ def _index_embed_requests(client, batch, index):
                     continue
                 row = str(line)
                 try:
-                    row = json.loads(line)
+                    row = parse_embed_batch_json(line)
+                    validate_embed_batch_row_shape("request", row)
                     cid = row["custom_id"]
                     value = row["body"]["input"]
-                    if not isinstance(cid, str):
-                        raise ValueError("submitted batch row custom_id must be a string")
-                    count = len(value) if isinstance(value, list) and (not value or not isinstance(value[0], int)) else 1
+                    count = len(value) if isinstance(value, list) else 1
                     _write_embed_collection_index(index, "INSERT INTO submitted VALUES (?, ?, ?)",
                                                   (cid, count, json.dumps(row)))
                 except (ValueError, TypeError, KeyError, OverflowError, RecursionError, MemoryError) as error:
@@ -61,7 +62,7 @@ def _index_embed_vendor_file(client, file_id, kind, index, corpus):
     try:
         for cid, body, error, row in corpus.stream_embed_vendor_safely(
                 client, file_id, corpus, raw_line_observer=lambda line: raw_line.__setitem__(0, line),
-                propagate_failure=True):
+                row_decoder=parse_embed_batch_json, response_parser=lambda row: interpret_embed_vendor_schema(row, kind)):
             try:
                 encoded = json.dumps(body), json.dumps(error), json.dumps(row)
             except (ValueError, TypeError, OverflowError, RecursionError, MemoryError) as exc:
@@ -76,3 +77,4 @@ def _index_embed_vendor_file(client, file_id, kind, index, corpus):
     except Exception as error:
         return f"{type(error).__name__}: {error}"
     return None
+

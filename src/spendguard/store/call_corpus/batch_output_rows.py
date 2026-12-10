@@ -3,8 +3,16 @@
 import json
 
 
+def _batch_decode_failure_tuple(exc, line, include_vendor_row):
+    """Keep any recovered row alongside the original malformed line."""
+    evidence = getattr(exc, "decoded_row", str(line))
+    cid = evidence.get("custom_id") if isinstance(evidence, dict) else None
+    error = {"error": "unparseable batch output line", "raw": str(line)}
+    return (cid, None, error, evidence) if include_vendor_row else (cid, None, error)
+
+
 def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, include_vendor_row=False,
-                                    raw_line_observer=None):
+                                    raw_line_observer=None, row_decoder=json.loads):
     """Stream output JSONL once, preserving the relationship to each request.
 
     Each yielded tuple contains the custom ID, response body, and error. A bad
@@ -30,9 +38,9 @@ def stream_openai_batch_output_rows(client, output_file_id, *, response_parser, 
             if raw_line_observer is not None:
                 raw_line_observer(line)
             try:
-                row = json.loads(line)
-            except (ValueError, TypeError, RecursionError, MemoryError):
-                yield (None, None, {"error": "unparseable batch output line", "raw": str(line)}, str(line)) if include_vendor_row else (None, None, {"error": "unparseable batch output line", "raw": str(line)})
+                row = row_decoder(line)
+            except (ValueError, TypeError, RecursionError, MemoryError) as exc:
+                yield _batch_decode_failure_tuple(exc, line, include_vendor_row)
                 continue
             if not isinstance(row, dict):
                 yield (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)}, row) if include_vendor_row else (None, None, {"error": "batch output line is not a JSON object", "raw": str(line)})

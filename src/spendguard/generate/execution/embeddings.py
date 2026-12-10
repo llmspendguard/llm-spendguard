@@ -377,7 +377,7 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
 
 
 def collect_embed_batch(batch_id, *, intent, model=None):
-    """Index all vendor files, then yield the completeness verdict and row results.
+    """Index vendor files, then yield row results and a typed final verdict.
 
     Single-input results retain (custom_id, vector, {usage}); multi-input
     results add index to info. Unknown missing IDs make the verdict incomplete.

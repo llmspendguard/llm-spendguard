@@ -940,12 +940,12 @@
             "mi": 29.16802351674683
           },
           "src/spendguard/store/call_corpus/batch_output_rows.py": {
-            "max_cc": 14,
-            "mi": 81.92027503631071
+            "max_cc": 13,
+            "mi": 80.00341503986746
           },
           "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
             "max_cc": 11,
-            "mi": 44.34394786767024
+            "mi": 45.03774014969877
           },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
@@ -1188,16 +1188,20 @@
             "mi": 100.0
           },
           "src/spendguard/generate/execution/embed_batch_collection.py": {
-            "max_cc": 12,
-            "mi": 59.10863539674285
+            "max_cc": 11,
+            "mi": 59.91747897163021
           },
           "src/spendguard/generate/execution/embed_batch_indexing.py": {
-            "max_cc": 13,
-            "mi": 43.75302519895087
+            "max_cc": 10,
+            "mi": 46.66337832761989
+          },
+          "src/spendguard/generate/execution/embed_batch_row_validation.py": {
+            "max_cc": 2,
+            "mi": 54.715949079266025
           },
           "src/spendguard/generate/execution/embed_batch_verdict.py": {
             "max_cc": 14,
-            "mi": 30.25052318803499
+            "mi": 30.92326891779714
           },
           "src/spendguard/generate/execution/embeddings.py": {
             "max_cc": 38,

@@ -4,14 +4,6 @@ import sys
 
 EMBED_BATCH_COLLECT_CAPABILITY = 'embed_batch_collect'
 EMBED_PARTIAL_NAME_PATTERN = '{name}.partial-{state}'
-EMBED_UNKNOWN_RECONCILIATION_STATE = 'reconciliation-unknown'
-EMBED_UNKNOWN_RECONCILIATION_ERROR = 'MISSING_UNKNOWN'
-EMBED_INCOMPLETE_VENDOR_ERROR = 'VENDOR_FILE_INCOMPLETE'
-EMBED_INCOMPLETE_VENDOR_STATE = 'vendor-file-incomplete'
-EMBED_PARTIAL_MARKERS = {EMBED_UNKNOWN_RECONCILIATION_ERROR: EMBED_UNKNOWN_RECONCILIATION_STATE,
-                         EMBED_INCOMPLETE_VENDOR_ERROR: EMBED_INCOMPLETE_VENDOR_STATE}
-
-
 def invoke_registered_cli_command(command, rest, argv, *, handler_kwargs=None):
     """Preserve each registered handler's legacy argument and exit contract."""
     from .capability_registry import CLI_COMMAND_BINDINGS, resolve_capability_callable

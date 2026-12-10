@@ -341,7 +341,9 @@
         "BatchNotFinishedError",
         "BatchTerminalError",
         "EmbedCollectionIndexFailure",
+        "EmbedCollectionVerdict",
         "batch_vendor_errors",
+        "interpret_batch_row_response",
         "interpret_embed_batch_body",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
@@ -420,6 +422,7 @@
         "generate.execution.lane_work_directories",
         "generate.execution.embed_batch_collection",
         "generate.execution.embed_batch_indexing",
+        "generate.execution.embed_batch_row_validation",
         "generate.execution.embed_batch_verdict"
       ],
       "published_names": ["cacheable_system", "embed_collection_cli_exit_code", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
@@ -464,6 +467,7 @@
         "check_envelope",
         "check_item",
         "check_items_against_contract",
+        "check_output_contract_schema",
         "compare_fingerprints",
         "compute_job_fingerprint",
         "contract_hash",

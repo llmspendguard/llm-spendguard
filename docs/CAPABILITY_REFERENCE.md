@@ -4837,7 +4837,7 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/generate/execution/embeddings.py`
 
-Yield a COLLECTION_VERDICT marker first, then indexed vector and anomaly tuples. Multi-input info contains index; missing counts unknown means INCOMPLETE.
+Yield indexed vector and anomaly tuples, then an EmbedCollectionVerdict containing the final state. Multi-input info contains index; missing counts unknown means INCOMPLETE.
 
 CLI DELIBERATE variant restriction: An iterator cannot be returned as a bounded CLI response; use the JSONL writer.
 

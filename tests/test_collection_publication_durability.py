@@ -64,6 +64,34 @@ def run_collection_publication_durability_checks():
         destination.unlink()
         retained.unlink()
 
+        original_fdopen = publication_module.os.fdopen
+
+        class PartialCollectionWrite:
+            def __init__(self, output):
+                self.output = output
+
+            def __enter__(self):
+                self.output.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.output.__exit__(*args)
+
+            def write(self, line):
+                self.output.write(line)
+                self.output.flush()
+                raise OSError('partial write')
+
+        with patch.object(publication_module.os, 'fdopen',
+                          side_effect=lambda *args, **kwargs: PartialCollectionWrite(original_fdopen(*args, **kwargs))):
+            try:
+                publication_module.publish_distribution_stream_exclusive(destination, ['paid\n'], COMPLETE_COLLECTION, '{name}.{state}')
+                raise AssertionError('partial write succeeded')
+            except RuntimeError as error:
+                retained = next(destination.parent.iterdir())
+                assert str(retained) in str(error) and retained.read_text() == 'paid\n'
+        retained.unlink()
+
         fsync_calls = []
         def fail_after_rename(fd):
             fsync_calls.append(fd)

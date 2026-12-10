@@ -21,6 +21,7 @@ if os.environ.get("SPENDGUARD_SURFACE_TEST_CHILD") != "1":
 from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands  # noqa: E402
 from spendguard.interface.capability_surface_generation import capture_capability_tool_call  # noqa: E402
 from spendguard.store.call_corpus import EmbedCollectionIndexFailure  # noqa: E402
+from spendguard.store.call_corpus.batch_result_interpretation import EmbedCollectionVerdict  # noqa: E402
 
 
 def verify_embed_batch_file_surface_streaming():
@@ -38,23 +39,25 @@ def verify_embed_batch_file_surface_streaming():
             observed.append(wrapper)
             return wrapper
         def rows():
-            yield None, None, {'error': 'COLLECTION_VERDICT', 'state': 'COMPLETE',
-                               'reasons': [], 'counts': {'anomalies': 0, 'missing': 0}}
             yield 'one', [0.25], {'usage': {'input_tokens': 1}}
             assert observed[0].write.call_count == 1
             assert not destination.exists()
-            yield 'two', None, {'error': 'failed'}
+            for marker in ('COLLECTION_VERDICT', 'MISSING_UNKNOWN', 'VENDOR_FILE_INCOMPLETE'):
+                yield marker, None, {'error': marker}
+            yield EmbedCollectionVerdict({'state': 'COMPLETE', 'reasons': [],
+                                          'counts': {'anomalies': 0, 'missing': 0}})
         with patch('os.fdopen', side_effect=observe_staging_file), \
                 patch('spendguard.generate.execution.embeddings.collect_embed_batch', return_value=rows()):
             result = capture_capability_tool_call(variant, {
                 'batch_id': 'batch', 'output_path': str(destination), 'intent': 'test',
             })
-        assert result == {'output_path': str(destination), 'rows': 2, 'state': 'COMPLETE',
+        assert result == {'output_path': str(destination), 'rows': 4, 'state': 'COMPLETE',
                           'reasons': [], 'counts': {'anomalies': 0, 'missing': 0}}
         content = [json.loads(line) for line in destination.read_text().splitlines()]
         assert content == [
             {'custom_id': 'one', 'vector': [0.25], 'info': {'usage': {'input_tokens': 1}}},
-            {'custom_id': 'two', 'vector': None, 'info': {'error': 'failed'}},
+            *[{'custom_id': marker, 'vector': None, 'info': {'error': marker}}
+              for marker in ('COLLECTION_VERDICT', 'MISSING_UNKNOWN', 'VENDOR_FILE_INCOMPLETE')],
         ]
 
 
@@ -82,7 +85,6 @@ def verify_embed_batch_late_index_failure_cleans_staging():
         destination = Path(directory) / 'vectors.jsonl'
 
         def failing_rows():
-            yield None, None, {'error': 'COLLECTION_VERDICT', 'state': 'COMPLETE', 'reasons': []}
             yield 'one', [0.25], {}
             raise EmbedCollectionIndexFailure('index read failed')
 

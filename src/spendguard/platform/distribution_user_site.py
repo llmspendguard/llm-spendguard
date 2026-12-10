@@ -932,10 +932,8 @@ def publish_distribution_stream_exclusive(destination, lines, partial, partial_n
     except Exception as error:
         if published:
             raise RuntimeError(f'Collection published at {destination}; durability unconfirmed: {error}') from error
-        if rows and Path(temporary).exists():
-            raise RuntimeError(f'Collection failed; paid rows retained in staging file {temporary}: {error}') from error
         if Path(temporary).exists():
-            os.unlink(temporary)
+            raise RuntimeError(f'Collection failed; staging file retained at {temporary}: {error}') from error
         raise
     finally:
         os.close(stage_lock)

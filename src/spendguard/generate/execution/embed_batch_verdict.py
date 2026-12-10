@@ -5,7 +5,6 @@ import json
 
 def _validate_embed_vectors(body, expected):
     """Check every index and vector, preserving the original body on failure."""
-    from spendguard.store.call_corpus import interpret_embed_batch_body
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, list) or not data:
         return None
@@ -13,10 +12,7 @@ def _validate_embed_vectors(body, expected):
     for item in data:
         if not isinstance(item, dict) or type(item.get("index")) is not int:
             return None
-        vector, _ = interpret_embed_batch_body({"data": [item]})
-        if vector is None:
-            return None
-        vectors.append((item["index"], vector))
+        vectors.append((item["index"], item["embedding"]))
     vectors.sort(key=lambda item: item[0])
     if [item[0] for item in vectors] != list(range(len(vectors))) or (expected is not None and len(vectors) != expected):
         return None

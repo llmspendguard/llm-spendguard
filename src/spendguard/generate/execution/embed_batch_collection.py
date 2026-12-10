@@ -23,10 +23,10 @@ def _validate_embed_batch_lifecycle(batch, batch_id, corpus):
 
 
 def stream_embed_batch_collection(batch_id, *, intent, model=None):
-    """Emit a verdict followed by vectors and anomalies after indexing every file.
+    """Emit vectors and anomalies, followed by a typed final verdict.
 
-    The verdict marker has error COLLECTION_VERDICT and states whether missing
-    requests are known; unknown missing counts make the verdict incomplete.
+    The verdict states whether missing requests are known; unknown missing
+    counts make the verdict incomplete.
     Single-input vectors retain their existing info shape; multi-input vectors
     include the response index in info.
     """
@@ -36,7 +36,6 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
     batch = client.batches.retrieve(batch_id)
     state, terminal, file_ids = _validate_embed_batch_lifecycle(batch, batch_id, corpus)
     index = None
-    verdict_emitted = False
     try:
         index = sqlite3.connect("")
         index.execute("CREATE TABLE submitted (cid TEXT COLLATE BINARY, count INTEGER, row TEXT)")
@@ -56,19 +55,18 @@ def stream_embed_batch_collection(batch_id, *, intent, model=None):
         if terminal:
             reasons.append({"code": "BATCH_TERMINAL", "batch_state": state, "reason": corpus.batch_vendor_errors(batch)})
         verdict = _prepare_embed_collection(index, request_failure is None, reasons, batch)
-        verdict_emitted = True
-        yield None, None, {"error": "COLLECTION_VERDICT", **verdict}
         for cid, vector_json, info_json in index.execute("SELECT cid, vector, info FROM emissions ORDER BY seq, rowid"):
             yield cid, json.loads(vector_json) if vector_json is not None else None, json.loads(info_json)
         if verdict["counts"]["missing"]:
             for (cid,) in index.execute("SELECT cid FROM submitted WHERE cid NOT IN (SELECT cid FROM vendor WHERE cid IS NOT NULL)"):
                 yield cid, None, {"error": "MISSING"}
-    except (sqlite3.Error, OSError) as error:
-        if verdict_emitted:
-            raise corpus.EmbedCollectionIndexFailure(f"INDEX_FAILURE: {type(error).__name__}: {error}") from error
-        yield None, None, {"error": "COLLECTION_VERDICT", "state": "INCOMPLETE",
-                           "reasons": [{"code": "INDEX_FAILURE", "reason": f"{type(error).__name__}: {error}"}],
-                           "counts": {"anomalies": None, "missing": None}}
+        completed_index, index = index, None
+        completed_index.close()
+        yield corpus.EmbedCollectionVerdict(verdict)
+    except (sqlite3.Error, OSError, ValueError, TypeError) as error:
+        yield corpus.EmbedCollectionVerdict({"state": "INCOMPLETE",
+                                     "reasons": [{"code": "INDEX_FAILURE", "reason": f"{type(error).__name__}: {error}"}],
+                                     "counts": {"anomalies": None, "missing": None}})
     finally:
         if index is not None:
             index.close()

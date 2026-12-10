@@ -5,6 +5,8 @@ install_domain_context_surface(globals(), {
     "BatchTerminalError": "spendguard.store.call_corpus.call_corpus_accessors:BatchTerminalError",
     "EmbedCollectionIndexFailure": "spendguard.store.call_corpus.batch_result_interpretation:EmbedCollectionIndexFailure",
     "write_collected_embeddings_jsonl": "spendguard.store.call_corpus.batch_result_interpretation:write_collected_embeddings_jsonl",
+    "interpret_batch_row_response": "spendguard.store.call_corpus.batch_result_interpretation:interpret_batch_row_response",
+    "EmbedCollectionVerdict": "spendguard.store.call_corpus.batch_result_interpretation:EmbedCollectionVerdict",
     "interpret_embed_batch_body": "spendguard.store.call_corpus.batch_result_interpretation:interpret_embed_batch_body",
     "stream_embed_vendor_safely": "spendguard.store.call_corpus.batch_result_interpretation:stream_embed_vendor_safely",
     "stream_embed_reconciliation": "spendguard.store.call_corpus.batch_result_interpretation:stream_embed_reconciliation",
