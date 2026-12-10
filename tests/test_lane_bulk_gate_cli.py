@@ -4,12 +4,16 @@ import io
 import json
 import os
 import tempfile
+import types
 from pathlib import Path
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="sg-lane-gate-cli-"))
 os.environ["SPENDGUARD_ENFORCE"] = "block"
+os.environ["SPENDGUARD_LANE_ATTEMPTS"] = "1"
+os.environ["SPENDGUARD_LANE_LANE_JSON_REASK"] = "0"
+os.environ["SPENDGUARD_LANE_QUEUE_DEADLINE_S"] = "0"
 
 from spendguard import adapters, dispatch, lane_bandit, lane_catalog, lane_economics  # noqa: E402
 from spendguard.manage.admission import bulkgate  # noqa: E402
@@ -26,10 +30,24 @@ adapters._lane_cooling = lambda lane: False
 dispatch.acquire = lambda *args, **kwargs: 0.0
 dispatch.release = lambda *args, **kwargs: None
 calls = []
+SCHEMA_TEST_OUTPUT_TOKENS = 512
+schema_lane_reply = "ok"
+schema_lane_calls = []
+
+def fake_schema_lane_transport(prompt, **kwargs):
+    schema_lane_calls.append(prompt)
+    return {"text": schema_lane_reply, "error": None, "in_tok": 0, "out_tok": 0}
+
+schema_lane = types.SimpleNamespace(run_prompt=fake_schema_lane_transport)
+adapters._lane_for = lambda provider, *args: (lane_catalog.arms()[0][0], schema_lane)
+adapters._authoritative_lane_auth_status = lambda lane: None
+
 def fake_lane_call(model, prompt, **kwargs):
     calls.append(prompt)
     if expected_schema:
         assert kwargs.get("schema") == expected_schema
+        return adapters._call_once(model, prompt, schema=expected_schema, no_metered_fallback=True,
+                                   max_tokens=SCHEMA_TEST_OUTPUT_TOKENS, _no_sub=True)
     return {"text": "ok", "cost": 0}
 adapters.call = fake_lane_call
 expected_schema = None
@@ -82,6 +100,11 @@ expected_schema = {"type": "object", "properties": {"answer": {"type": "string"}
 schema_file = base / "schema.json"
 schema_file.write_text(json.dumps(expected_schema))
 schema_args = common + ["--schema-file", str(schema_file)]
+code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task",
+                                                     "--eval-model", judge_identity])
+assert code not in (None, 0), (code, output, error)
+assert schema_lane_calls, (code, output, error)
+schema_lane_reply = json.dumps({"answer": "ok"})
 code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", "The outputs answer the task",
                                                      "--eval-model", judge_identity])
 assert code == 0, (code, output, error)

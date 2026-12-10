@@ -1950,7 +1950,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_chatter(f"[spendguard] {lane_name} lane unavailable — cooling {int(_pool_cooldown_s())}s; the API "
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
-    if not _skip_lane and (no_metered_fallback or (_configured_lane and _eff_executor in ("pool", _configured_lane))):
+    if no_metered_fallback or (not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane)):
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,

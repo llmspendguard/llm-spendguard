@@ -1694,13 +1694,13 @@ Takes no parameters.
 
 ### C216: Execute generic resilient concurrent task fan
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force].
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT [--file PATH --jsonl --system TEXT --system-file PATH --tier GROUP --lanes CSV --hedge-ms N --estimate --refuse-billed --checkpoint PATH --out PATH --force]. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature.
 
 Takes no parameters.
 
 ### C217: Estimate a confined bulk fan and fallback ceiling
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT --estimate; governing flags: see command inventory `lanes`. CLI lane bulk gating: --bulk INTENT --gate --quality-bar TEXT runs estimate, lane test, and agentic evaluation and returns a signature, status, and sampled_task_indexes (zero-based task indexes). Gate JSON reports billed_usd_by_refuse_billed_policy, estimated_lane_plan_value_usd, estimated_lane_plan_value_by_lane, metered_worst_case_ceiling_usd, and metered_ceiling_unpriced_models; unknown values are null. --gate-sig SIG supplies the signature for a fan. Its freshness is controlled by bulkgate.freshness_hours; it binds intent, shared instruction, schema/contract, tier or effective lanes, and billed-refusal policy, and is reusable across chunks and checkpoint resumes of that work class. API and MCP use the underlying admission and lane fan cores; the CLI orchestration is deliberately CLI-only. --schema-file PATH supplies a JSON output schema to both the gate preview and the bulk fan. --eval-model MODEL selects the gate judge, taking precedence over SPENDGUARD_EVAL_MODEL, gate.eval_model, and the default; it must be admissible on a ready subscription lane.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --bulk INTENT --estimate; governing flags: see command inventory `lanes`. CLI lane bulk gating: --bulk INTENT --gate --quality-bar TEXT runs estimate, lane test, and agentic evaluation and returns a signature, status, and sampled_task_indexes (zero-based task indexes). Gate JSON reports billed_usd_by_refuse_billed_policy, estimated_lane_plan_value_usd, estimated_lane_plan_value_by_lane, metered_worst_case_ceiling_usd, and metered_ceiling_unpriced_models; unknown values are null. --gate-sig SIG supplies the signature for a fan. Its freshness is controlled by bulkgate.freshness_hours; it binds intent, shared instruction, schema/contract, tier or effective lanes, and billed-refusal policy, and is reusable across chunks and checkpoint resumes of that work class. API and MCP use the underlying admission and lane fan cores; the CLI orchestration is deliberately CLI-only. --schema-file PATH supplies a JSON output schema to both the gate preview and the bulk fan. --eval-model MODEL selects the gate judge, taking precedence over SPENDGUARD_EVAL_MODEL, gate.eval_model, and the default; it must be admissible on a ready subscription lane. --gate --estimate performs no calls and reports sample_size, sampled_task_indexes, lanes, eval_model and cost fields. Gate signatures also bind reasoning, metered_only, image presence and effective lane models. Callable prompt_for or model_for requires caller-declared template_id and template_version. estimate_fan reports effective lane names in lanes. bulk_delegate rejects refuse_billed with metered_only or paid miss policies.
 
 Takes no parameters.
 
@@ -2064,7 +2064,7 @@ Takes no parameters.
 
 ### C274: Use full governed bulk routing input controls
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Gated callable prompt_for or model_for requires template_id and template_version; dispatch binds the declared template to its signature.
 
 Takes no parameters.
 
@@ -5098,6 +5098,12 @@ Returns a task-ordered LIST [{text, lane, use_name, model, billed, error}], or {
 | record_route | Any | no | True | Source parameter record_route at src/spendguard/lane_balance.py:441; see complete callable contract. |
 | budget_usd | Any | no | None | Source parameter budget_usd at src/spendguard/lane_balance.py:441; see complete callable contract. |
 | auth_over_quota | Any | no | False | Source parameter auth_over_quota at src/spendguard/lane_balance.py:441; see complete callable contract. |
+| executor | Any | no | None | Source parameter executor; see complete callable contract. |
+| lanes_or_default | Any | no | False | Source parameter lanes_or_default; see complete callable contract. |
+| pinned_model | Any | no | None | Source parameter pinned_model; see complete callable contract. |
+| settled_result_callback | Any | no | None | Source parameter settled_result_callback; see complete callable contract. |
+| template_id | Any | no | None | Source parameter template_id; see complete callable contract. |
+| template_version | Any | no | None | Source parameter template_version; see complete callable contract. |
 
 Returns: `Any`
 

@@ -492,16 +492,17 @@ def _print_lane_reprobe_results():
         print("  no lane-model recoveries this pass.")
 
 
-def _run_lane_bulk_gate_cli(tasks, intent, system, lanes, tier, refuse, quality_bar, schema, eval_model):
+def _run_lane_bulk_gate_cli(tasks, intent, system, lanes, tier, refuse, quality_bar, schema, eval_model, estimate=False):
     import json as _json
     from contextlib import redirect_stdout
     from ..manage.admission import admission_accessors as _admission
 
-    from ..manage.routing.lane_balance import lane_bulk_gate_workflow
+    from ..manage.routing import lane_balance
     try:
         with redirect_stdout(sys.stderr):
-            result = lane_bulk_gate_workflow(tasks, intent, system=system, lanes=lanes, tier=tier,
-                                             refuse_billed=refuse, quality_bar=quality_bar, schema=schema, eval_model=eval_model)
+            runner = lane_balance.lane_bulk_gate_plan if estimate else lane_balance.lane_bulk_gate_workflow
+            result = runner(tasks, intent, system=system, lanes=lanes, tier=tier,
+                            refuse_billed=refuse, quality_bar=quality_bar, schema=schema, eval_model=eval_model)
     except Exception as error:
         record, code = _lane_refusal_accessors.resolve_lane_refusal_record(error, intent=intent, count=len(tasks),
                                            threshold=_admission.resolve_preview_max(),
@@ -625,7 +626,8 @@ def _run_lane_bulk_cli_inner(argv):
 
             from ..manage.admission import admission_accessors as _admission
             if registered_cli_option_token('lanes/--gate') in rest:
-                return _run_lane_bulk_gate_cli(tasks, intent, system, _lanes, tier_p, refuse, quality_bar_p, schema, eval_model_p)
+                return _run_lane_bulk_gate_cli(tasks, intent, system, _lanes, tier_p, refuse, quality_bar_p, schema, eval_model_p,
+                                               estimate=registered_cli_option_token('lanes/--estimate') in rest)
             if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the worst-case ceiling
                 e = lane_balance.estimate_fan(tasks, intent, system=system, lanes=_lanes, tier=tier_p)
                 if not e.get("viable"):
@@ -648,7 +650,11 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(str(error), file=sys.stderr)
                 return code
-            failed = next((row for row in res if row.get('fan_refused')), None)
+            if out_p:
+                with open(out_p, "w") as f:
+                    for i, r in enumerate(res):
+                        f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
+            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class')), None)
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
                                                         threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
@@ -656,10 +662,6 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(record['message'], file=sys.stderr)
                 return code
-            if out_p:
-                with open(out_p, "w") as f:
-                    for i, r in enumerate(res):
-                        f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
             if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                 for i, row in enumerate(res):
                     print(_json.dumps({"type": "task_result", "i": i, **row}))
@@ -797,7 +799,8 @@ def main(argv=None):
                 print("  answer: " + (r["text"][:300].replace("\n", " ")))
             else:
                 print("bake-off produced no winner (need ≥2 live lanes with configured models, and a judge model).")
-    if registered_cli_option_token('lanes/--estimate') in argv:                              # ZERO-SPEND: what would the bandit's judge cost?
+    if (registered_cli_option_token('lanes/--estimate') in argv
+            and registered_cli_option_token('lanes/--bulk') not in argv):                   # ZERO-SPEND: what would the bandit's judge cost?
         from .. import lane_bandit
         e = lane_bandit.estimate_judge_cost()
         per = e["per_bakeoff_usd"]
