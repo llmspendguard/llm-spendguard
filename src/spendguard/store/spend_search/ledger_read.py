@@ -784,6 +784,16 @@ def _ledger_sql_evidence_snapshot(connection):
 
 def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
     """Execute one complete bounded projected report, or raise without returning rows."""
+    return tuple(_iterate_ledger_sql(request, path, streaming=False))
+
+
+def stream_ledger_sql(request: LedgerSQLReadRequest, path=None):
+    """Stream all projected rows from one protected snapshot, in bounded pages."""
+    yield from _iterate_ledger_sql(request, path, streaming=True)
+
+
+def _iterate_ledger_sql(request, path, *, streaming):
+    """Share the SQL reader's validation and evidence protections across read modes."""
     from ...ledger_writer import reserved_ledger_bulk_read_connection
     resolved_path = path or config.db_path()
     if request.row_cap <= 0:
@@ -862,16 +872,27 @@ def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerRea
         finally:
             connection.set_authorizer(None)
         columns = tuple(item[0] for item in cursor.description)
-        rows = cursor.fetchmany(request.row_cap + LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT)
-        if request.discard_overflow_probe and len(rows) > request.row_cap:
-            rows = rows[:-LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT]
-        if len(rows) > request.row_cap:
-            raise LedgerReadTooLarge(request.row_cap, len(rows))
-        result = tuple(LedgerReadRow(columns, tuple(row)) for row in rows)
-        cursor.close()
+        yield from _consume_ledger_sql_cursor(cursor, columns, request, streaming)
+
     if maintenance_live is not None:
         maintenance_live()
-    return result
+
+
+def _consume_ledger_sql_cursor(cursor, columns, request, streaming):
+    """Consume all streaming pages or enforce the bounded reader's overflow probe."""
+    try:
+        if streaming:
+            while page := cursor.fetchmany(request.row_cap):
+                yield from (LedgerReadRow(columns, tuple(row)) for row in page)
+        else:
+            rows = cursor.fetchmany(request.row_cap + LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT)
+            if request.discard_overflow_probe and len(rows) > request.row_cap:
+                rows = rows[:-LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT]
+            if len(rows) > request.row_cap:
+                raise LedgerReadTooLarge(request.row_cap, len(rows))
+            yield from (LedgerReadRow(columns, tuple(row)) for row in rows)
+    finally:
+        cursor.close()
 
 
 def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S,
@@ -1061,6 +1082,30 @@ def read_ledger_rows(request: LedgerReadRequest, path=None) -> tuple[LedgerReadR
                                              request.row_cap, request.time_budget), path)
 
 
+def stream_ledger_rows(request: LedgerReadRequest, path=None):
+    """Stream a structured ledger request without materializing its complete result."""
+    yield from stream_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                                       request.row_cap, request.time_budget), path)
+
+
+def stream_decision_aggregate_records(columns, since=None):
+    """Read the complete decision evidence, or no rows for an absent ledger/table."""
+    if not Path(config.db_path()).exists() or not ledger_read_table_exists("decisions"):
+        return
+    where = "WHERE day >= ?" if since else ""
+    parameters = (since,) if since else ()
+    request = LedgerSQLReadRequest(
+        sql=f"SELECT {','.join(columns)} FROM decisions {where} ORDER BY ts DESC",
+        parameters=parameters, required_tables=("decisions",))
+    yield from stream_ledger_sql(request)
+
+
+def stream_decision_aggregate_dicts(since=None, *, columns):
+    """Expose decision evidence as dictionaries to aggregate consumers."""
+    for row in stream_decision_aggregate_records(columns, since):
+        yield dict(zip(columns, row.values))
+
+
 def read_ledger_count(request: LedgerReadRequest | None = None, path=None) -> int:
     request = request if request is not None else LedgerReadRequest()
     sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
@@ -1144,7 +1189,7 @@ def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, 
         for value in row.values[money_start:money_start + len(USD_COLS)]) + row.values[-1:]) for row in rows)
 
 
-def read_advisor_evidence(as_of=None, intent=None, path=None):
+def read_advisor_evidence(as_of=None, intent=None, path=None, *, _stream=False):
     predicates = ["(intent IS NULL OR intent NOT LIKE ?)"]
     parameters = [ADVISOR_INTERNAL_INTENT_PATTERN]
     if as_of is not None:
@@ -1153,8 +1198,12 @@ def read_advisor_evidence(as_of=None, intent=None, path=None):
     if intent is not None:
         predicates.append("intent=?")
         parameters.append(intent)
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
         " AND ".join(predicates), tuple(parameters)), path)
+
+
+def stream_advisor_evidence(as_of=None, intent=None, path=None):
+    return read_advisor_evidence(as_of=as_of, intent=intent, path=path, _stream=True)
 
 
 def read_invoice_overage_months(path=None):
@@ -1305,12 +1354,16 @@ def read_known_call_intents(include_internal=False, path=None, include_empty=Fal
         where, parameters), path)
 
 
-def read_lane_subscription_calls(since, valued, path=None):
+def read_lane_subscription_calls(since, valued, path=None, *, _stream=False):
     if not valued:
         return ()
     where = "kind='subscription' AND executor IN (" + ",".join("?" for _ in valued) + ") AND ts >= ?"
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_SUBSCRIPTION_READ_COLUMNS,
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_SUBSCRIPTION_READ_COLUMNS,
         where, (*sorted(valued), since)), path)
+
+
+def stream_lane_subscription_calls(since, valued, path=None):
+    return read_lane_subscription_calls(since=since, valued=valued, path=path, _stream=True)
 
 
 def read_lane_recent_counts(hours, path=None):
@@ -1324,9 +1377,13 @@ def read_intent_model_usage(intent, path=None):
         "intent=? AND model IS NOT NULL", (intent,), order_by=("n DESC",), group_by=("model",)), path)
 
 
-def read_bakeoff_measurements(intent, path=None):
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_BAKEOFF_MEASUREMENTS_COLUMNS,
+def read_bakeoff_measurements(intent, path=None, *, _stream=False):
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_BAKEOFF_MEASUREMENTS_COLUMNS,
         "caller='bakeoff' AND intent IS ? AND quality IS NOT NULL", (intent,)), path)
+
+
+def stream_bakeoff_measurements(intent, path=None):
+    return read_bakeoff_measurements(intent=intent, path=path, _stream=True)
 
 
 def read_lane_fallback_costs(since=None, path=None):
@@ -1352,14 +1409,18 @@ def count_lane_prompts(lane, window_days, path=None):
         "executor=? AND ts>=datetime('now',?)", (lane, f"-{float(window_days)} days")), path)
 
 
-def read_prompt_lint_evidence(intent=None, since=None, path=None):
+def read_prompt_lint_evidence(intent=None, since=None, path=None, *, _stream=False):
     predicates, parameters = ["intent IS NOT NULL"], []
     for column, operator, value in (("intent", "=", intent), ("ts", ">=", since)):
         if value:
             predicates.append(f"{column}{operator}?")
             parameters.append(value)
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, PROMPT_LINT_READ_COLUMNS,
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, PROMPT_LINT_READ_COLUMNS,
         " AND ".join(predicates), tuple(parameters)), path)
+
+
+def stream_prompt_lint_evidence(intent=None, since=None, path=None):
+    return read_prompt_lint_evidence(intent=intent, since=since, path=path, _stream=True)
 
 
 def read_delegate_overage_evidence(path=None):
@@ -1552,7 +1613,7 @@ def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
 
 
 
-def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None):
+def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None, *, _stream=False):
     where = CALIBRATION_CORPUS_PREDICATE
     where += " AND intent IS NOT NULL AND intent NOT LIKE ?" if backtest or distinct_cells else " AND (intent IS NULL OR intent NOT LIKE ?)"
     parameters = (meta_pattern,)
@@ -1562,15 +1623,23 @@ def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_ce
         where += " AND ts<=?"
         parameters += (as_of,)
     columns = ("DISTINCT intent", "model", "kind") if distinct_cells else CALIBRATION_CALL_COLUMNS
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters), path)
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters), path)
 
 
-def read_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None):
+def stream_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None):
+    return read_calibration_calls(meta_pattern=meta_pattern, as_of=as_of, backtest=backtest, distinct_cells=distinct_cells, path=path, _stream=True)
+
+
+def read_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None, *, _stream=False):
     if chain is not None:
         where, parameters = "chain=?", (chain,)
     else:
         where, parameters = "intent=? AND ts>=? AND ts<=?", (intent, since, until)
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters), path)
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters), path)
+
+
+def stream_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None):
+    return read_calibration_actuals(chain=chain, intent=intent, since=since, until=until, path=path, _stream=True)
 
 
 def read_calibration_summary(meta_pattern, label=None, path=None):
@@ -1817,6 +1886,9 @@ _ledger_read_accessors.set_read_ledger_count_resolver(lambda *a, **k: read_ledge
 _ledger_read_accessors.set_read_ledger_event_resolver(lambda *a, **k: read_ledger_event(*a, **k))
 _ledger_read_accessors.set_read_ledger_rows_resolver(lambda *a, **k: read_ledger_rows(*a, **k))
 _ledger_read_accessors.set_read_ledger_sql_resolver(lambda *a, **k: read_ledger_sql(*a, **k))
+_ledger_read_accessors.set_stream_ledger_sql_resolver(lambda *a, **k: stream_ledger_sql(*a, **k))
+_ledger_read_accessors.set_stream_decision_aggregate_records_resolver(lambda *a, **k: stream_decision_aggregate_records(*a, **k))
+_ledger_read_accessors.set_stream_decision_aggregate_dicts_resolver(lambda *a, **k: stream_decision_aggregate_dicts(*a, **k))
 _ledger_read_accessors.set_read_prompt_lint_evidence_resolver(lambda *a, **k: read_prompt_lint_evidence(*a, **k))
 _ledger_read_accessors.set_read_realized_adoptions_resolver(lambda *a, **k: read_realized_adoptions(*a, **k))
 _ledger_read_accessors.set_read_realized_call_rates_resolver(lambda *a, **k: read_realized_call_rates(*a, **k))
@@ -1899,3 +1971,15 @@ def print_lane_failure_visibility(indent=""):
     """Print lane failure diagnostics on operator surfaces."""
     for line in lane_failure_visibility_lines():
         print(indent + line)
+
+_ledger_read_accessors.set_stream_advisor_evidence_resolver(lambda *a, **k: stream_advisor_evidence(*a, **k))
+
+_ledger_read_accessors.set_stream_bakeoff_measurements_resolver(lambda *a, **k: stream_bakeoff_measurements(*a, **k))
+
+_ledger_read_accessors.set_stream_lane_subscription_calls_resolver(lambda *a, **k: stream_lane_subscription_calls(*a, **k))
+
+_ledger_read_accessors.set_stream_calibration_calls_resolver(lambda *a, **k: stream_calibration_calls(*a, **k))
+
+_ledger_read_accessors.set_stream_calibration_actuals_resolver(lambda *a, **k: stream_calibration_actuals(*a, **k))
+
+_ledger_read_accessors.set_stream_prompt_lint_evidence_resolver(lambda *a, **k: stream_prompt_lint_evidence(*a, **k))
