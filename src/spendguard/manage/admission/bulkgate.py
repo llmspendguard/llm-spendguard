@@ -321,6 +321,7 @@ def gate_status(sig, contract=None, data_sig=None):
     eval_ok = eval_fresh and eval_verdict and bool(eval_bar)
     need_eval = require_eval()
     fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
+    from .sample_judging import _gate_status_failure_reason
     reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
                                          eval_fresh, eval_verdict, eval_bar)
     return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
@@ -1066,8 +1067,12 @@ def gate_eval_model(model=None):
     return model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
 
 
-from .sample_judging import (_EVAL_CHUNK_SCHEMA as _EVAL_CHUNK_SCHEMA, _EVAL_COMBINE_SCHEMA as _EVAL_COMBINE_SCHEMA,
-                     _run_whole_sample_eval, _gate_status_failure_reason)
+def __getattr__(name):
+    """Expose the judge schemas without loading the judging module at package import."""
+    if name in {"_EVAL_CHUNK_SCHEMA", "_EVAL_COMBINE_SCHEMA"}:
+        from . import sample_judging
+        return getattr(sample_judging, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _eval_parse_object(result):
@@ -1102,6 +1107,7 @@ def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
         raise ValueError("eval_job needs a STATED bar (what a passing output looks like) — pass bar='...'.")
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     from ...advisor import META                                    # ONE source of the meta-intent prefix
+    from .sample_judging import _run_whole_sample_eval
     judge = gate_eval_model(model)
     return _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, _eval_prompt_fits,
                                   _EVAL_SCHEMA, _EVAL_SYS, _eval_verdict_from_result, _eval_parse_object,

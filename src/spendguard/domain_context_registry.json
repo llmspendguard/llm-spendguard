@@ -458,6 +458,7 @@
         "manage.admission.admission_accessors",
         "manage.admission.admission_resolver_bootstrap",
         "manage.admission.bulkgate",
+        "manage.admission.sample_judging",
         "manage.admission.escalation_ladder",
         "manage.admission.plan_admission",
         "manage.admission.model_preflight",
