@@ -1,5 +1,7 @@
 """Compare test-created home files against the gated interpreter startup baseline."""
+import ast
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,11 +17,26 @@ ISOLATED_TEST_MARKERS = {
     "SPENDGUARD_PUBLICATION_TEST_CHILD": "1",
 }
 ROOT = Path(__file__).resolve().parents[1]
-base = subprocess.check_output(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, text=True).strip()
-tracked = subprocess.check_output(["git", "diff", "--name-only", base, "--", "tests"], cwd=ROOT, text=True).splitlines()
-untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "tests"], cwd=ROOT, text=True).splitlines()
-scripts = sorted(path for path in set(tracked + untracked + sys.argv[1:])
-                 if Path(path).name.startswith("test_") and path.endswith(".py") and (ROOT / path).resolve() != Path(__file__).resolve())
+REGISTRY = ROOT / "src/spendguard/interface/capability_registry_data.jsonl"
+CAPABILITY_ID = "embed_batch_collect"
+capability = next(item for line in REGISTRY.read_text().splitlines()
+                  if (item := json.loads(line))["semantic_id"] == CAPABILITY_ID)
+modules = {binding["reference"].split(":")[0] for binding in capability["core_bindings"]}
+modules.update(variant["reference"].split(":")[0] for variant in capability["variants"])
+scripts = []
+for path in sorted((ROOT / "tests").glob("test_*.py")):
+    tree = ast.parse(path.read_text())
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.add(node.module)
+            imports.update(f"{node.module}.{alias.name}" for alias in node.names)
+    if imports & modules and path != Path(__file__).resolve():
+        scripts.append(str(path.relative_to(ROOT)))
+scripts = sorted(set(scripts) | set(sys.argv[1:]))
+assert scripts, "No collection tests discovered from capability imports"
 def collect_home_file_fingerprints(home):
     return {
         str(path.relative_to(home)): (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
