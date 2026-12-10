@@ -66,6 +66,8 @@ def test_eval_estimate_prices_shared_context():
 
 
 if __name__ == "__main__":
+    assert "The strict figure bounds retry-free judging when each actual item is exactly" in estimate_eval_billed_cost.__doc__
+    assert "most output_chars Unicode characters" in estimate_eval_billed_cost.__doc__
     test_eval_cost_packing_bound()
     test_eval_estimate_no_combining_or_unknown_context()
     test_eval_estimate_prices_shared_context()

@@ -353,8 +353,9 @@ def estimate_eval_billed_cost(bar, task_inputs, judged_model, *, output_chars=No
                               shared_context=""):
     """Estimate a retry-free eval without network or spend.
 
-    Each actual item must be exactly {'input': task_text, 'output': output_text},
-    with output_text a string of at most output_chars Unicode characters. Mapping
+    The strict figure bounds retry-free judging when each actual item is exactly
+    {'input': task_text, 'output': output_text}, with output_text a string of at
+    most output_chars Unicode characters. Mapping
     items are rendered with json.dumps(ensure_ascii=False, sort_keys=True), then
     chunk entries are JSON-rendered again. Extra mapping fields invalidate the
     bound. output_tokens uses an assumed characters-per-token conversion, not a

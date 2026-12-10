@@ -31,7 +31,7 @@ SCHEMA = {"type": "object", "required": ["results"], "properties": {"results": {
 sig = bulkgate.sig("lane-fan", template_id=intent)
 
 with bulkgate.gated_batch(sig, "lane-fan") as job:
-    job.note_estimate(worst_case_usd, len(tasks))
+    job.note_estimate(estimated_fallback_usd, len(tasks))
     # TEST runs a SMALL REAL fan on the SAME lanes+schema path, so the shape is proven where it will actually run.
     # force=True skips bulk_delegate's OWN bulk gate on the sample itself (the sample IS the test).
     job.test(n=8,
@@ -79,7 +79,7 @@ Omit `batch_submit` and the misses come back `reason="batch_eligible"` instead �
 into your own batch path (the split, done for you). A **deliberate** stop from `batch_submit` (a spend refusal)
 HALTS the fan; any other submit failure leaves the misses `batch_eligible` with a loud notice, never a false
 "queued". Before fanning, `estimate_fan(tasks, intent, tier="cheap")` previews the whole thing for **$0** —
-distinct-call count, the lanes it would use, and the worst-case metered $ ceiling if every task fell to the API —
+distinct-call count, the lanes it would use, and the estimated metered cost pricing each distinct task at its most expensive arm if every task fell to the API, using estimated output size —
 so the batch-vs-lane decision is made against a number, not discovered on an invoice.
 
 ## 3. Dispatch tuning — dynamic least-loaded (default) + optional tail-hedging

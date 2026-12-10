@@ -644,7 +644,7 @@ def _run_lane_bulk_cli_inner(argv):
             if registered_cli_option_token('lanes/--gate') in rest:
                 return _run_lane_bulk_gate_cli(tasks, intent, system, _lanes, tier_p, refuse, quality_bar_p, schema, eval_model_p,
                                                estimate=registered_cli_option_token('lanes/--estimate') in rest)
-            if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the worst-case ceiling
+            if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the most-expensive-arm estimate
                 e = lane_balance.estimate_fan(tasks, intent, system=system, lanes=_lanes, tier=tier_p)
                 if not e.get("viable"):
                     print(f"[bulk {intent}] estimate: NOT runnable as asked — {e.get('reason')} · {e.get('note')}")

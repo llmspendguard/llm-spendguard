@@ -1423,10 +1423,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     return _finalize(results)
 
 
-def _bulk_metered_ceiling(distinct_tasks, arms, system, out_tok):
-    """Price each task against every arm; an unknown arm invalidates the ceiling."""
+def _bulk_most_expensive_arm_estimate(distinct_tasks, arms, system, out_tok):
+    """Price each task at its most expensive arm; unknown prices invalidate the estimate."""
     from ... import pricing, provider_tokens
-    unpriced, total = set(), 0.0
+    unpriced, total, selected_models = set(), 0.0, set()
     for task in distinct_tasks or [None]:
         costs = []
         for lane, use_name in arms:
@@ -1438,12 +1438,14 @@ def _bulk_metered_ceiling(distinct_tasks, arms, system, out_tok):
                 cost = pricing.realtime_cost(model, in_tok, out_tok, provider=provider)
                 if cost is None:
                     raise ValueError("missing realtime price")
-                costs.append(float(cost))
+                costs.append((float(cost), model))
             except (KeyError, TypeError, ValueError):
                 unpriced.add(model)
         if task is not None and costs:
-            total += max(costs)
-    return (None if unpriced else total), sorted(unpriced)
+            maximum = max(cost for cost, _ in costs)
+            total += maximum
+            selected_models.update(model for cost, model in costs if cost == maximum)
+    return (None if unpriced else total), sorted(unpriced), sorted(selected_models)
 
 
 def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None):
@@ -1455,11 +1457,10 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
       · arms — the (lane, model) set the fan WOULD spread across, resolved the SAME way bulk_delegate resolves it
         (tier= → each lane's right-sized model; else the bandit's GOOD lanes for this intent), reserved lanes
         filtered out identically; or `viable=False` + a reason when none is available (no spend either way);
-      · est_metered_usd_worst — the CEILING: every DISTINCT task falls off its lane to that model's METERED API
-        (the refuse_billed=False worst case). On plan-served lanes the real spend is $0; this is the number to
-        approve a fan against, never the expected cost. Priced from `pricing` (never a literal); INPUT tokens are
-        exact from the task+system text, OUTPUT from the intent's MEASURED p99 (bulkgate.resolve_maxtokens) when known,
-        else `out_est`, else a config nominal — `out_basis` says which so the estimate is auditable.
+      · est_metered_usd_worst — an estimate pricing each distinct task at its most expensive arm's metered API.
+        Input tokens are counted from task and system text; output tokens are estimated from measured p99,
+        caller input, or a configured nominal. The result is not a spend ceiling or generation limit.
+        `metered_most_expensive_arm_estimate_basis` identifies the selected models and output estimate basis.
     Mirrors crossllm's "budget_usd is None → estimate only, never spends" pattern for the lane fan."""
     import hashlib as _hl
     from ... import lane_economics, provider_tokens
@@ -1501,10 +1502,10 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
                 "note": f"every viable lane is reserved ({', '.join(_reserved)}) — nothing to estimate."}
 
     # OUTPUT tokens — the intent's MEASURED p99 (never a literal nobody picked); fall back to a caller value, then a
-    # config nominal, recording which basis was used so the ceiling is auditable.
+    # config nominal, recording which basis was used so the estimate is auditable.
     out_tok, out_basis = resolve_bulk_output_token_estimate(intent, out_est=out_est)
 
-    # Plan values follow the round-robin allocation; the ceiling considers every arm for every task.
+    # Plan values follow the round-robin allocation; the estimate considers every arm for every task.
     distinct_tasks, seen2 = [], set()
     for t in tasks:
         k = _hl.sha256((str(system) + "\x00" + str(t) + "\x00" + str(intent)).encode("utf-8", "replace")).hexdigest()[:24]
@@ -1524,7 +1525,9 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
             row["basis"], row["estimated_plan_value_usd"] = "unknown", None
         elif row["estimated_plan_value_usd"] is not None:
             row["estimated_plan_value_usd"] += lane_value
-    est, unpriced_models = _bulk_metered_ceiling(distinct_tasks, ceiling_arms, _sys, out_tok)
+    est, unpriced_models, priced_models = _bulk_most_expensive_arm_estimate(distinct_tasks, ceiling_arms, _sys, out_tok)
+    estimate_basis = (f"Each distinct task uses its most expensive priced arm: {', '.join(priced_models) or 'none'}. "
+                      f"Output size is estimated at {out_tok} tokens ({out_basis}); it is not a generation limit.")
     from ... import lane_quota_cost
     quota = lane_quota_cost.quota_preflight(
         lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms]),
@@ -1533,8 +1536,8 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
             "lanes": [ln for ln, _ in arms],
             "arms": [f"{_reference_data_accessors.resolve_lane_provider(ln)}:{m}" for ln, m in arms],
             "quota": quota, "lane_plan_values": list(lane_values.values()),
-            "est_metered_usd_worst": est, "n_unpriced": len(unpriced_models), "unpriced_models": unpriced_models, "out_tok": out_tok, "out_basis": out_basis,
-            "note": f"Plan value is estimated separately for {len(arms)} lane(s); metered ceiling {est} if all {n_distinct} distinct "
+            "est_metered_usd_worst": est, "metered_most_expensive_arm_estimate_basis": estimate_basis, "n_unpriced": len(unpriced_models), "unpriced_models": unpriced_models, "out_tok": out_tok, "out_basis": out_basis,
+            "note": f"Plan value is estimated separately for {len(arms)} lane(s); most-expensive-arm metered estimate {est} if all {n_distinct} distinct "
                     f"tasks fell to the metered API (out={out_tok} tok, {out_basis})"
                     + (f"; unpriced models: {', '.join(unpriced_models)}" if unpriced_models else "")}
 
@@ -2033,9 +2036,11 @@ def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refus
             "lanes": estimate.get("lanes", []), "eval_model": judge,
             "billed_usd_by_refuse_billed_policy": 0.0, "estimated_lane_plan_value_usd": lane_cost,
             "estimated_lane_plan_value_by_lane": lane_values,
-            "metered_worst_case_ceiling_usd": (None if images_for is not None or callable(model_for)
+            "metered_most_expensive_arm_estimate_usd": (None if images_for is not None or callable(model_for)
                                                or callable(prompt_for) else estimate.get("est_metered_usd_worst")),
-            "metered_ceiling_unpriced_models": estimate.get("unpriced_models", [])}
+            "metered_estimate_unpriced_models": estimate.get("unpriced_models", []),
+            "metered_most_expensive_arm_estimate_basis": (None if images_for is not None or callable(model_for)
+                                                          or callable(prompt_for) else estimate.get("metered_most_expensive_arm_estimate_basis"))}
 
 
 def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, refuse_billed=False,
