@@ -66,13 +66,13 @@ try:
     setup._probe = lambda executable: ("3", True, True)
     price_identity_judge.cross_check_openrouter = lambda: ([], None, None)
     guard.shed_summary = lambda: {"n_sheds": 0}
-    guard.decision_rollup = lambda: {"n": 1, "by_route": [{"reason_class": "other"}]}
+    guard.decision_rollup = lambda: {"n": 1, "by_route": [{"requested_model": None, "requested_effort": None, "chosen_model": None, "chosen_effort": None, "reason_class": "other", "n": 1, "billed_usd": 0, "counterfactual_usd": 0, "savings_usd": 0}]}
     overage.current_overage_status = lambda: {
         "on_overage_now": False, "observed_overage_windows": 3,
         "real_overage_by_month_usd": {f"2026-{month:02d}": month + 0.5 for month in range(10, 3, -1)}}
     payload = saas.push_status(dry=True)
     ck("decisions included only as aggregate", payload["decisions"] == {
-        "n": 1, "by_route": [{"reason_class": "other"}]})
+        "n": 1, "by_route": [{"requested_model": None, "requested_effort": None, "chosen_model": None, "chosen_effort": None, "reason_class": "other", "n": 1, "billed_usd": 0, "counterfactual_usd": 0, "savings_usd": 0}]})
     ck("overage reshaped and capped at six months", payload["overage"] == {
         "on_overage_now": False, "observed_windows": 3,
         "by_month": [{"month": f"2026-{month:02d}", "billed_overage_usd": month + 0.5}

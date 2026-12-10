@@ -1128,7 +1128,7 @@ Takes no parameters.
 
 ### C124: Push spend, insights and completed-work rollups to the organization
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas sync; governing flags: see command inventory `saas`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas sync; governing flags: see command inventory `saas`. Invalid status rows are excluded with named warnings in the status result; valid rows are sent and exclusions do not change the exit status.
 
 Takes no parameters.
 
@@ -7350,14 +7350,14 @@ Returns: `Any`
 Source: `src/spendguard/saas.py:892`
 
 Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
-elapsed. Always safe: not-connected / private / not-due all return a note instead of raising.
+elapsed. Always safe: not-connected / private / not-due all return a note instead of raising. Invalid status rows are excluded with named warnings in the status result; valid rows are sent and exclusions do not change the exit status.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | if_due | Any | no | False | Source parameter if_due at src/spendguard/saas.py:892; see complete callable contract. |
 | since | Any | no | None | Source parameter since at src/spendguard/saas.py:892; see complete callable contract. |
 
-Returns: `Any`
+Returns: `Sync result; status warnings name excluded rows and snapshot builder failures.`
 
 <a id="core-3dd568a724d46665511eefb11f79f5b9a484b8c8ee44c07f77796b85d4c450c4"></a>
 
