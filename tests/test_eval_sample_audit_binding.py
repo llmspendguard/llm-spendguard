@@ -174,3 +174,18 @@ def verify_eval_bound_violation_audit():
 
 
 verify_eval_bound_violation_audit()
+
+
+def verify_eval_binding_config_read_failure():
+    sig = "binding-config-read-error"
+    bulkgate.record_estimate(sig, MODEL, None, 1)
+    bulkgate.record_tested(sig, 1)
+    bulkgate.record_eval(sig, BAR, True)
+    with mock.patch.dict(os.environ, {}, clear=False), \
+         mock.patch("spendguard.store.configuration.reclaim_config_value", side_effect=OSError("unreadable")):
+        os.environ.pop("SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING", None)
+        status = bulkgate.gate_status(sig)
+    assert not status["fresh"] and status["reason"] == "eval_binding_config_error"
+
+
+verify_eval_binding_config_read_failure()

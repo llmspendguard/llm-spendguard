@@ -40,12 +40,16 @@ def _write_lane_fan_results_atomically(out_path, tasks, results, *, completed_on
     target = Path(out_path)
     temporary_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as output:
+        with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False,
+                                         prefix=target.name + _PARTIAL_RESULTS_SUFFIX + "." if completed_only else None) as output:
             temporary_path = output.name
             for index, result in enumerate(results):
-                if completed_only and (result.get('fan_refused') or result.get('refusal_class') or result.get('error')):
+                if completed_only and (not result.get('text') or result.get('fan_refused') or result.get('refusal_class') or result.get('error')):
                     continue
                 output.write(json.dumps({"i": index, "task": tasks[index], **result}) + "\n")
+        if completed_only:
+            partial_path, temporary_path = temporary_path, None
+            return partial_path
         os.replace(temporary_path, target)
     finally:
         if temporary_path is not None and os.path.exists(temporary_path):
@@ -670,15 +674,19 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(str(error), file=sys.stderr)
                 return code
-            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class') or row.get('error')), None)
+            failed = next((row for row in res if not row.get('text') or row.get('fan_refused') or row.get('refusal_class') or row.get('error')), None)
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
                                                         threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
                 if out_p:
-                    partial_path = str(Path(out_p).with_name(Path(out_p).name + _PARTIAL_RESULTS_SUFFIX))
-                    _write_lane_fan_results_atomically(partial_path, tasks, res, completed_only=True)
-                    record['partial_results_path'] = partial_path
-                    print(f"  partial results → {partial_path}", file=sys.stderr)
+                    try:
+                        partial_path = _write_lane_fan_results_atomically(out_p, tasks, res, completed_only=True)
+                    except Exception as error:
+                        record['partial_results_write_error'] = f"{type(error).__name__}: {error}"
+                        print(f"  partial results write failed: {record['partial_results_write_error']}", file=sys.stderr)
+                    else:
+                        record['partial_results_path'] = partial_path
+                        print(f"  partial results → {partial_path}", file=sys.stderr)
                 if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                     print(_json.dumps(record))
                 print(record['message'], file=sys.stderr)

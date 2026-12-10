@@ -14,6 +14,7 @@ from spendguard.generate.execution import providers
 from spendguard import model_catalog
 from spendguard.manage.admission import bulkgate
 from spendguard.manage.admission.billed_ceiling_door import plan_actual_eval_billed
+from spendguard.manage.admission.billed_ceiling_scope import BilledBoundViolation
 from spendguard.manage.admission import estimate_eval_billed_cost
 from spendguard.store.configuration import config_store
 from spendguard.store.reference_data import models, pricing
@@ -55,6 +56,8 @@ def test_eval_real_openai_door(mode):
         if mode == "rate_limit":
             return httpx.Response(429, json={"error": {"message": "limited", "type": "rate_limit_error"}})
         cap = body["max_completion_tokens"] - (mode in ("clean", "overflow"))
+        if mode == "violation":
+            cap += body["max_completion_tokens"]
         content = "" if mode == "empty" else json.dumps(_RESULT)
         return httpx.Response(200, json={
             "id": uuid.uuid4().hex, "object": "chat.completion", "created": 0, "model": model,
@@ -70,7 +73,17 @@ def test_eval_real_openai_door(mode):
     try:
         with patch.dict(os.environ, {"OPENAI_API_KEY": key}), patch.object(openai, "OpenAI", return_value=client):
             ceiling = 0.0 if mode == "preflight" else estimate["strict"]
-            verdict = bulkgate.eval_job(signature, _BAR, sample, model=model, approved_eval_billed_usd=ceiling)
+            try:
+                verdict = bulkgate.eval_job(signature, _BAR, sample, model=model, approved_eval_billed_usd=ceiling)
+            except BilledBoundViolation:
+                assert mode == "violation"
+                status = bulkgate.gate_status(signature)
+                assert status["eval_verdict"] is False and status["eval_failure"] == "billed_bound_violation", status
+                assert status["eval_scope_bound_violation_count"] == 1, status
+                assert status["eval_scope_bound_violations"] and hits, status
+                print("PASS real eval adapter violation")
+                return
+        assert mode != "violation", "scope exit failed to raise the bound violation"
         status = bulkgate.gate_status(signature)
         assert status["eval_verdict"] == verdict["pass"], (status, verdict)
         assert verdict["eval_scope_settled_usd"] + verdict["eval_scope_outstanding_usd"] <= ceiling, verdict
@@ -245,7 +258,7 @@ def test_eval_chunk_boundary_real_openai(storm=False):
 
 
 if __name__ == "__main__":
-    for test_mode in ("clean", "preflight", "rate_limit", "truncated", "empty", "timeout", "overflow"):
+    for test_mode in ("clean", "preflight", "rate_limit", "truncated", "empty", "timeout", "overflow", "violation"):
         test_eval_real_openai_door(test_mode)
 
     test_eval_real_anthropic_door()

@@ -101,6 +101,8 @@ def sdk_door_uninstrumented_thread_test():
 
 def sdk_door_reported_usage_bound_violation_test():
     from spendguard.manage.admission.billed_ceiling_scope import BilledBoundViolation
+    from spendguard.store.spend_search.ledger_read import LedgerReadRequest, read_ledger_rows
+    from spendguard import config
 
     def respond(request):
         return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
@@ -110,20 +112,32 @@ def sdk_door_reported_usage_bound_violation_test():
     client = openai.OpenAI(api_key=_API_KEY, max_retries=0,
                            http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     try:
-        with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=True):
+        with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=False), \
+                patch.object(gate, "_rt_precheck_guard"), patch.object(config, "budget_backend", return_value="sqlite"), \
+                patch.object(gate, "_rt_account", wraps=gate._rt_account) as account:
             bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
-            with patch("spendguard.store.reference_data.realtime_cost", return_value=bound * 2):
-                with billed_request_ceiling(bound) as scope:
-                    try:
-                        client.chat.completions.create(**_REQUEST)
-                    except BilledBoundViolation:
-                        pass
-                    else:
-                        raise AssertionError("underestimated SDK usage was not reported")
-                    state = scope.billed_ceiling_snapshot()
-                    assert state["settled"] == bound * 2 and state["outstanding"] == 0
-                    assert state["bound_violation_count"] == 1
-                    assert state["bound_violations"][0]["settled"] == bound * 2
+            with patch("spendguard.store.reference_data.realtime_cost", return_value=bound * 2), \
+                    patch.object(pricing, "realtime_cost", return_value=bound * 2):
+                try:
+                    with billed_request_ceiling(bound) as scope:
+                        result = client.chat.completions.create(**_REQUEST)
+                        assert result.usage.total_tokens == 2
+                        assert account.call_count == 1
+                        rows = read_ledger_rows(LedgerReadRequest(columns=("model", "realtime_usd")))
+                        assert any(row["model"] == _MODEL and float(row["realtime_usd"]) == bound * 2 for row in rows), (rows, bound)
+                        state = scope.billed_ceiling_snapshot()
+                        assert state["settled"] == bound * 2 and state["outstanding"] == 0
+                        assert state["bound_violation_count"] == 1
+                        try:
+                            client.chat.completions.create(**_REQUEST)
+                        except UnboundedBilledRequestRefused as exc:
+                            assert exc.reason == "bound_violation"
+                        else:
+                            raise AssertionError("violated scope admitted another request")
+                except BilledBoundViolation as exc:
+                    assert exc.snapshot["bound_violation_count"] == 1
+                else:
+                    raise AssertionError("scope exit did not report bound violation")
     finally:
         client.close()
 

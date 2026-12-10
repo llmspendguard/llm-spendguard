@@ -4,6 +4,7 @@ import contextlib
 import contextvars
 import decimal
 import os
+import sys
 import threading
 
 from .spend_refusal_error import SpendGateRefused
@@ -117,19 +118,33 @@ def billed_request_ceiling(ceiling_usd):
     finally:
         with _billed_ceiling_lock:
             _active_billed_scopes.remove(scope)
-        _billed_ceiling_context.reset(token)
+        try:
+            _billed_ceiling_context.reset(token)
+        except ValueError:
+            # A context token can only be reset in its originating context.
+            # Registry membership makes any remaining reference harmless.
+            pass
+        snapshot = scope.billed_ceiling_snapshot()
+        if snapshot["bound_violation_count"]:
+            violation = BilledBoundViolation("reported billed cost exceeded its reservation; ceiling guarantee was violated")
+            violation.snapshot = snapshot
+            error = sys.exception()
+            if error is None:
+                raise violation
+            violation.__context__ = error.__context__
+            error.__context__ = violation
 
 
 def current_billed_ceiling_active():
     """Whether this context or the process has an active billed ceiling."""
     with _billed_ceiling_lock:
-        return bool(_billed_ceiling_context.get() or _active_billed_scopes)
+        return bool(_active_billed_scopes)
 
 
 def _effective_billed_scopes():
     scopes = _billed_ceiling_context.get()
-    if scopes:
-        return scopes
+    if scopes and scopes[-1] in _active_billed_scopes:
+        return (scopes[-1],)
     if len(_active_billed_scopes) > 1:
         raise UnboundedBilledRequestRefused("ambiguous_active_scopes", "request has no scope context")
     return tuple(_active_billed_scopes)
@@ -151,19 +166,30 @@ def copy_billed_ceiling_context():
     return contextvars.copy_context()
 
 
+def _refuse_billed_scope_reservation(scopes, error):
+    for scope in scopes:
+        scope._refused += 1
+    raise error
+
+
+def _check_billed_scope_reservation(scopes, amount):
+    if any(any(record["outcome"] == "usage_exceeded_reservation" for record in scope._requests)
+           for scope in scopes):
+        _refuse_billed_scope_reservation(
+            scopes, UnboundedBilledRequestRefused("bound_violation", "a previous request exceeded its bound"))
+    if any(scope._settled + scope._outstanding + amount > scope._ceiling for scope in scopes):
+        _refuse_billed_scope_reservation(
+            scopes, BilledCeilingRefused("request exceeds the scoped billed-dollar ceiling"))
+
+
 def reserve_billed_request(intent, model, reserved_usd):
-    """Atomically reserve a request in every active scope, or refuse before send."""
+    """Atomically reserve a request in the governing scope, or refuse before send."""
     amount = _billed_decimal(reserved_usd)
     with _billed_ceiling_lock:
         scopes = _effective_billed_scopes()
         if not scopes:
             return None
-        denied = [scope for scope in scopes
-                  if scope._settled + scope._outstanding + amount > scope._ceiling]
-        if denied:
-            for scope in scopes:
-                scope._refused += 1
-            raise BilledCeilingRefused("request exceeds the scoped billed-dollar ceiling")
+        _check_billed_scope_reservation(scopes, amount)
         entries = []
         for scope in scopes:
             record = {"intent": intent, "model": model, "reserved": float(amount),
@@ -191,8 +217,6 @@ def settle_billed_request(token, actual_usd=None, *, outcome):
             record["settled"] = float(actual)
             record["outcome"] = "usage_exceeded_reservation" if violated else outcome
         token[2] = True
-        if violated:
-            raise BilledBoundViolation("reported billed cost exceeded its reservation; ceiling guarantee was violated")
 
 
 def refuse_unbounded_billed_request(reason, detail):
@@ -203,33 +227,10 @@ def refuse_unbounded_billed_request(reason, detail):
     raise UnboundedBilledRequestRefused(reason, detail)
 
 
-def _scoped_transport_wrapper(original, target, refuse, *, asynchronous=False):
-    """Add only pre-send containment, leaving capture configuration unchanged."""
-    import functools
-    if asynchronous:
-        @functools.wraps(original)
-        async def scoped_async_transport(self, request, **kwargs):
-            refuse(target(request))
-            return await original(self, request, **kwargs)
-        wrapped = scoped_async_transport
-    else:
-        @functools.wraps(original)
-        def scoped_sync_transport(self, *args, **kwargs):
-            refuse(target(*args, **kwargs))
-            return original(self, *args, **kwargs)
-        wrapped = scoped_sync_transport
-    wrapped._billed_ceiling_contained = True
-    return wrapped
-
-
-def install_scoped_transport(owner, attribute, target, refuse, *, asynchronous=False):
-    original = getattr(owner, attribute)
-    if not (getattr(original, "_spend_gated", False)
-            or getattr(original, "_billed_ceiling_contained", False)):
-        setattr(owner, attribute, _scoped_transport_wrapper(original, target, refuse, asynchronous=asynchronous))
-
-_billed_admission_accessors.set_install_scoped_transport_resolver(install_scoped_transport)
-
+from .admission_accessors import (  # noqa: E402
+    _scoped_transport_wrapper as _scoped_transport_wrapper,
+    install_scoped_transport,
+)
 
 def wrap_scoped_bedrock_dispatch(original, is_invocation, refuse):
     """Refuse intercepted Bedrock model invocations before dispatch."""
@@ -255,6 +256,8 @@ def install_scoped_bedrock_containment(operations, is_invocation, refuse):
         bc.BaseClient._make_api_call = wrap_scoped_bedrock_dispatch(original, predicate, refuse)
     return True
 
+
+_billed_admission_accessors.set_install_scoped_transport_resolver(install_scoped_transport)
 _billed_admission_accessors.set_install_scoped_bedrock_containment_resolver(install_scoped_bedrock_containment)
 
 
@@ -271,7 +274,7 @@ _EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
                 "required": ["pass", "score", "rationale"], "nonempty": ["rationale"]}
 
 
-def _gate_setting(name, default, cast):
+def _gate_setting(name, default, cast, *, raise_on_error=False):
     import os
     from spendguard.store.configuration import reclaim_config_value
     v = os.getenv("SPENDGUARD_" + name.upper())
@@ -279,10 +282,14 @@ def _gate_setting(name, default, cast):
         try:
             v = reclaim_config_value("gate", name, None)
         except Exception:
+            if raise_on_error:
+                raise
             v = None
     try:
         return cast(v) if v is not None else default
     except (TypeError, ValueError):
+        if raise_on_error:
+            raise
         return default
 
 

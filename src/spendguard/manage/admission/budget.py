@@ -1066,8 +1066,13 @@ def _match_gate_test_contract(r, contract, data_sig, contract_hash):
 def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval):
     eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok = _gate_eval_record_validity(r, fresh_timestamp)
     from .billed_ceiling_scope import _gate_setting
-    strict_binding = _gate_setting("require_verified_eval_binding", False,
-                                   lambda value: str(value).lower() not in ("0", "false", "off", "no"))
+    config_error = False
+    try:
+        strict_binding = _gate_setting("require_verified_eval_binding", False,
+                                       lambda value: str(value).lower() not in ("0", "false", "off", "no"),
+                                       raise_on_error=True)
+    except Exception:
+        strict_binding, config_error = True, True
     need_eval = require_eval() or strict_binding
     binding_reason = ("eval_binding_not_explicit" if r[34] != "explicit_identity" else
                       "eval_sample_not_verified" if _gate_eval_sample_verification(r) != "verified" else "")
@@ -1078,6 +1083,8 @@ def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timest
                                        eval_fresh, eval_verdict, eval_bar, eval_bound)
     if strict_binding and binding_reason and eval_fresh and eval_verdict and eval_bound:
         reason = binding_reason
+    if config_error:
+        fresh, reason = False, "eval_binding_config_error"
     return eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval
 
 

@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -75,18 +76,20 @@ def check_refused_fan_preserves_existing_output():
         task_path.write_text('"first"\n"second"\n')
         original = b"existing output\n"
         out_path.write_bytes(original)
+        sibling = out_path.with_name(out_path.name + lanes._PARTIAL_RESULTS_SUFFIX)
+        sibling.write_bytes(original)
         args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
         refused = {"text": None, "fan_refused": True, "refusal_class": LANE_UNAVAILABLE}
         with patch.object(lane_balance, "bulk_delegate", return_value=[refused, refused]):
             code, _, _ = invoke_refusal_estimate_cli(args)
         assert code == LANE_REFUSAL_EXIT_CODES[LANE_UNAVAILABLE]
-        assert out_path.read_bytes() == original
+        assert out_path.read_bytes() == original and sibling.read_bytes() == original
 
         completed = {"text": "completed", "lane": "lane", "error": None}
         with patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]):
             code, output, errors = invoke_refusal_estimate_cli(args)
         record = json.loads(output)
-        assert code != 0 and out_path.read_bytes() == original
+        assert code != 0 and out_path.read_bytes() == original and sibling.read_bytes() == original
         partial = Path(record["partial_results_path"])
         assert partial.parent == out_path.parent and str(partial) in errors
         assert [json.loads(line)["text"] for line in partial.read_text().splitlines()] == ["completed"]
@@ -94,13 +97,48 @@ def check_refused_fan_preserves_existing_output():
         with patch.object(lane_balance, "bulk_delegate", return_value=[completed, {"error": "failed"}]):
             code, output, _ = invoke_refusal_estimate_cli(args)
         assert code != 0 and out_path.read_bytes() == original
-        assert json.loads(output)["partial_results_path"] == str(partial)
+        assert json.loads(output)["partial_results_path"] != str(partial)
+        assert sibling.read_bytes() == original
 
-        with (patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]),
+        with patch.object(lane_balance, "bulk_delegate", return_value=[completed, completed]):
+            code, _, _ = invoke_refusal_estimate_cli(args)
+        assert code == 0 and len(out_path.read_text().splitlines()) == 2
+        assert sibling.read_bytes() == original and partial.exists()
+        out_path.write_bytes(original)
+
+        with (patch.object(lane_balance, "bulk_delegate", return_value=[completed, completed]),
               patch.object(lanes.os, "replace", side_effect=OSError("rename failed"))):
             code, _, errors = invoke_refusal_estimate_cli(args)
         assert code != 0 and "rename failed" in errors
         assert out_path.read_bytes() == original
+
+
+def check_fan_partial_write_failure_preserves_refusal():
+    with tempfile.TemporaryDirectory() as directory:
+        task_path = Path(directory) / "tasks"
+        task_path.write_text('"first"\n"second"\n')
+        unwritable = Path(directory) / "unwritable"
+        unwritable.mkdir()
+        writable_mode = unwritable.stat().st_mode
+        unwritable.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        out_path = unwritable / "out"
+        args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
+        completed = {"text": "completed", "lane": "lane", "error": None}
+        refused = {"text": None, "fan_refused": True, "refusal_class": LANE_UNAVAILABLE}
+        with patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]):
+            baseline_code, baseline_output, _ = invoke_refusal_estimate_cli(args[:-2])
+        try:
+            with patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]):
+                code, output, errors = invoke_refusal_estimate_cli(args)
+        finally:
+            unwritable.chmod(writable_mode)
+        record = json.loads(output)
+        assert code == LANE_REFUSAL_EXIT_CODES[LANE_UNAVAILABLE], (code, record, errors)
+        assert record["reason_class"] == LANE_UNAVAILABLE
+        assert baseline_code == code
+        assert {key: value for key, value in record.items() if key != "partial_results_write_error"} == json.loads(baseline_output)
+        assert record["partial_results_write_error"] and record["partial_results_write_error"] in errors
+        assert "partial_results_path" not in record
 
 
 def check_cli_gate_estimate_no_calls():
@@ -128,7 +166,8 @@ def check_cli_gate_estimate_no_calls():
 
 if __name__ == "__main__":
     cases = {"refusal": check_cli_refusal_rows, "estimate": check_cli_gate_estimate_no_calls,
-             "preserve": check_refused_fan_preserves_existing_output}
+             "preserve": check_refused_fan_preserves_existing_output,
+             "write_failure": check_fan_partial_write_failure_preserves_refusal}
     for case in ([cases[sys.argv[1]]] if len(sys.argv) > 1 else cases.values()):
         case()
     print("lane CLI regression: PASS")

@@ -3235,7 +3235,7 @@ def lane_failed_result_record(row, *, intent, count, threshold, signature):
     reason_class = row.get("refusal_class")
     if reason_class not in LANE_REFUSAL_EXIT_CODES:
         reason_class = UNCLASSIFIED
-    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error"),
+    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error") or row.get("reason"),
               "intent": intent, "count": count, "threshold": threshold, "signature": signature,
               "gate_status_reason": None, "lane": row.get("lane")}
     return record, LANE_REFUSAL_EXIT_CODES[reason_class]

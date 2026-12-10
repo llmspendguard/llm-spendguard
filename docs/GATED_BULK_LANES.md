@@ -59,11 +59,15 @@ Answers to the four seam questions:
 `eval_sample_verification` as `verified` or `recorded`. A `record_eval` call without an identity binds the current
 test implicitly; a test recorded without a sample hash cannot verify the judged sample. Set
 `gate.require_verified_eval_binding` (or `SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING=1`) to require explicit identity
-and a verified sample hash before the gate passes. The setting defaults off.
+and a verified sample hash before the gate passes. With implicit binding, a test replaced between judging and
+recording can receive the old verdict; an unverified sample may differ from the tested sample. The setting closes
+both gaps and defaults off. A configuration-read error fails the gate with `eval_binding_config_error`.
 
 For `spendguard lanes --bulk --out PATH`, a fully successful fan atomically replaces `PATH`. If any row fails or is
-refused, the existing output is left untouched and completed rows are written atomically to the sibling
-`PATH.partial-results`; the refusal JSON and stderr identify that file. A checkpoint retains completed work for resume.
+refused, the existing output is left untouched and completed rows are written to a newly created unique sibling
+`PATH.partial-results.*`; the refusal JSON and stderr identify that file. If writing it fails, the original refusal
+is preserved and `partial_results_write_error` reports the failure in the refusal JSON and stderr. A checkpoint retains
+completed work for resume.
 
 ## 2. Degrade a lane miss to BATCH, not per-task realtime
 

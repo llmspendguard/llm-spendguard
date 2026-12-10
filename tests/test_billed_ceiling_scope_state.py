@@ -5,6 +5,7 @@ from threading import Barrier, Thread
 
 from spendguard.manage.admission.billed_ceiling_scope import (
     BilledCeilingRefused,
+    BilledBoundViolation,
     billed_request_ceiling,
     copy_billed_ceiling_context,
     reserve_billed_request,
@@ -79,18 +80,34 @@ def verify_uninstrumented_billed_workers():
 
 
 def verify_billed_bound_violation_settlement():
-    with billed_request_ceiling(CEILING) as scope:
-        token = reserve_billed_request("bound", "model", CEILING / 2)
-        try:
+    try:
+        with billed_request_ceiling(CEILING) as scope:
+            token = reserve_billed_request("bound", "model", CEILING / 2)
             settle_billed_request(token, CEILING, outcome="reported_usage")
-        except RuntimeError as exc:
-            assert type(exc).__name__ == "BilledBoundViolation"
-        else:
-            raise AssertionError("underestimated bound was not reported")
-        state = scope.billed_ceiling_snapshot()
-        assert state["settled"] == CEILING and state["outstanding"] == 0
-        assert state["bound_violation_count"] == 1
-        assert state["requests"][0]["settled"] == CEILING
+            state = scope.billed_ceiling_snapshot()
+            assert state["settled"] == CEILING and state["outstanding"] == 0
+            assert state["bound_violation_count"] == 1
+            assert state["requests"][0]["settled"] == CEILING
+    except RuntimeError as exc:
+        assert type(exc).__name__ == "BilledBoundViolation"
+        assert exc.snapshot == state
+    else:
+        raise AssertionError("scope exit did not report underestimated bound")
+
+
+def verify_billed_violation_preserves_propagating_exception():
+    try:
+        with billed_request_ceiling(CEILING) as scope:
+            token = reserve_billed_request("bound", "model", CEILING / 2)
+            settle_billed_request(token, CEILING, outcome="reported_usage")
+            raise LookupError("body failed")
+    except LookupError as exc:
+        assert isinstance(exc.__context__, BilledBoundViolation)
+        assert exc.__context__.snapshot == scope.billed_ceiling_snapshot()
+        assert exc.__context__.snapshot["bound_violation_count"] == 1
+    else:
+        raise AssertionError("scope swallowed the body exception")
+
 
 
 if __name__ == "__main__":
@@ -98,4 +115,5 @@ if __name__ == "__main__":
     verify_billed_scope_worker_race()
     verify_uninstrumented_billed_workers()
     verify_billed_bound_violation_settlement()
+    verify_billed_violation_preserves_propagating_exception()
     print("billed ceiling scope state: PASS")
