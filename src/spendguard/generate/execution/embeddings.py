@@ -377,16 +377,10 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
 
 
 def collect_embed_batch(batch_id, *, intent, model=None):
-    """Stream vectors and row failures without recording spend.
+    """Index all vendor files, then yield the completeness verdict and row results.
 
-    Output and error files are yielded before missing submitted IDs are reported
-    as MISSING rows. Expired, cancelled or failed batches then raise
-    BatchTerminalError with state, vendor reason and yielded, failed and missing
-    counts; in-progress batches yield nothing and raise BatchNotFinishedError.
-    Base64 vectors use native-endian float32, as in the installed OpenAI SDK's
-    ``lib/_parsing/_embeddings.py:35-37``. Each submitted request has one input;
-    multiple vectors are an anomaly whose complete body remains in info.
-    Unavailable or malformed vendor input produces a MISSING_UNKNOWN row.
+    Single-input results retain (custom_id, vector, {usage}); multi-input
+    results add index to info. Unknown missing IDs make the verdict incomplete.
     """
     from .embed_batch_collection import stream_embed_batch_collection
     return stream_embed_batch_collection(batch_id, intent=intent, model=model)

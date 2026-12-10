@@ -69,7 +69,7 @@ def interpret_batch_row_response(row):
     status = response.get("status_code")
     if row.get("response") is not None and row.get("error") is not None:
         return None, {"error": "batch row contains both response and error", "row": row}
-    if status is not None and status != 200:
+    if status != 200:
         return None, {"error": error or f"batch response status {status}", "response": response}
     if error:
         return None, {"error": error.get("message") if isinstance(error, dict) else str(error)}
@@ -113,44 +113,34 @@ def stream_embed_vendor_safely(client, file_id, corpus):
 
 
 def summarize_collected_embeddings_stream(destination, rows, partial):
-    """Report the published path and disclose an incomplete collection."""
-    result = {'output_path': str(destination), 'rows': rows}
-    if partial:
-        result.update(partial)
-        result['message'] = 'File holds only the completed rows of the batch.'
+    """Report the published path and the collection verdict."""
+    result = {'output_path': str(destination), 'rows': rows, **partial}
+    if partial.get('state') == EMBED_COLLECTION_INCOMPLETE_STATE:
+        result['message'] = 'File holds an incomplete collection.'
         import sys
         print(f"Partial batch collection ({partial['state']}) saved to {destination}", file=sys.stderr)
     return result
 
 
-def serialize_collected_embeddings_rows(rows, partial, marker_states, terminal_error):
-    """Serialize collection tuples while recording lifecycle and stream failure markers."""
+def serialize_collected_embeddings_rows(rows, partial):
+    """Serialize vectors and anomalies, exposing the precomputed verdict."""
     import json
 
-    try:
-        for custom_id, vector, info in rows:
-            if isinstance(info, dict) and info.get('error') == 'MISSING':
-                partial.setdefault('missing_ids', []).append(custom_id)
-                partial['state'] = EMBED_COLLECTION_INCOMPLETE_STATE
-            if isinstance(info, dict) and info.get('error') in marker_states:
-                partial.update(state=marker_states[info['error']], reason=info.get('reason'), missing=None)
-            yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
-    except terminal_error as error:
-        if not error.output_available:
-            raise
-        partial.update(state=error.state, reason=error.reason, yielded=error.yielded,
-                       failed=error.failed, missing=error.missing)
+    for custom_id, vector, info in rows:
+        if isinstance(info, dict) and info.get('error') == 'COLLECTION_VERDICT':
+            partial.update({key: value for key, value in info.items() if key != 'error'})
+            continue
+        yield json.dumps({'custom_id': custom_id, 'vector': vector, 'info': info}) + '\n'
 
 
 def write_collected_embeddings_jsonl(batch_id, output_path, *, intent, model, capabilities, resolver, capability_id,
-                                    marker_states, partial_name_pattern):
+                                    partial_name_pattern):
     """Atomically publish streamed JSONL and report counts and any partial lifecycle state."""
     from spendguard.platform import publish_distribution_stream_exclusive
-    from spendguard.store.call_corpus import BatchTerminalError
     capability = next(item for item in capabilities if item.semantic_id == capability_id)
     collect = resolver(capability.core_bindings[0].reference)
     partial = {}
     lines = serialize_collected_embeddings_rows(collect(batch_id, intent=intent, model=model),
-                                                 partial, marker_states, BatchTerminalError)
+                                                 partial)
     destination, rows = publish_distribution_stream_exclusive(output_path, lines, partial, partial_name_pattern)
     return summarize_collected_embeddings_stream(destination, rows, partial)

@@ -417,7 +417,9 @@
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
         "generate.execution.lane_work_directories",
-        "generate.execution.embed_batch_collection"
+        "generate.execution.embed_batch_collection",
+        "generate.execution.embed_batch_indexing",
+        "generate.execution.embed_batch_verdict"
       ],
       "published_names": ["cacheable_system", "embed_collection_cli_exit_code", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },

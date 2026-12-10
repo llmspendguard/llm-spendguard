@@ -43,5 +43,4 @@ def write_embed_batch_jsonl(batch_id, output_path, *, intent, model=None):
     return write_collected_embeddings_jsonl(batch_id, output_path, intent=intent, model=model,
                                             capabilities=CAPABILITIES, resolver=resolve_capability_callable,
                                             capability_id=EMBED_BATCH_COLLECT_CAPABILITY,
-                                            marker_states=EMBED_PARTIAL_MARKERS,
                                             partial_name_pattern=EMBED_PARTIAL_NAME_PATTERN)

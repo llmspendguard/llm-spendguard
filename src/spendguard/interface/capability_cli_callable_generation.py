@@ -91,7 +91,8 @@ def invoke_callable_cli_command(command, rest):
         return True, result
     print(json.dumps(result := capture_capability_tool_call(variant, arguments), ensure_ascii=False))
     from spendguard.generate.execution import embed_collection_cli_exit_code
-    return True, embed_collection_cli_exit_code(capability.semantic_id, result)
+    payload = result['result'] if isinstance(result, dict) and {'result', 'stdout', 'stderr'} <= result.keys() else result
+    return True, embed_collection_cli_exit_code(capability.semantic_id, payload)
 
 
 def invoke_generated_cli_context(rest, command, argv):

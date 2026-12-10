@@ -44,6 +44,7 @@ USER_SITE_CONFLICT_DIFF_BYTES = 1024 * 1024
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
+COLLECTION_STAGE_PREFIX = '.spendguard-collection-'
 USER_SITE_RESTORE_PAYLOAD_NAME = 'payload'
 USER_SITE_OWNERSHIP_MARKER = '.spendguard-ownership.json'
 USER_SITE_ROOT_MARKER = '.spendguard-quarantine-root.json'
@@ -891,24 +892,79 @@ def publish_distribution_restore_exclusive(source, destination, *, allow_hardlin
         raise OSError(error, os.strerror(error), str(destination))
 
 
+def clean_abandoned_collection_stages(directory, prefix):
+    """Remove only our unlocked, owner-controlled regular staging files.
+
+    The caller holds the directory lock, closing the create-before-lock race.
+    Active collectors retain an exclusive lock on their own staging inode.
+    """
+    for candidate in directory.iterdir():
+        if not candidate.name.startswith(prefix):
+            continue
+        try:
+            descriptor = os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ELOOP):
+                continue
+            raise
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & USER_SITE_UNSAFE_MODE:
+                continue
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            try:
+                current = candidate.lstat()
+                if (current.st_dev, current.st_ino) == (info.st_dev, info.st_ino):
+                    candidate.unlink()
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(descriptor)
+
+
 def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern):
     """Stage complete lines and retain paid data if writing or publication fails."""
     destination = Path(destination)
-    descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=f'.{destination.name}.')
+    prefix = COLLECTION_STAGE_PREFIX + hashlib.sha256(os.fsencode(destination.name)).hexdigest() + '-'
+    directory_fd = os.open(destination.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        try:
+            clean_abandoned_collection_stages(destination.parent, prefix)
+            descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=prefix)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stage_lock = os.dup(descriptor)
+        finally:
+            fcntl.flock(directory_fd, fcntl.LOCK_UN)
+    except BaseException:
+        os.close(directory_fd)
+        raise
     rows = 0
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
             for line in lines:
                 output.write(line)
                 rows += 1
-        if partial:
+            output.flush()
+            os.fsync(output.fileno())
+        os.fsync(directory_fd)
+        if partial.get('state') == 'INCOMPLETE':
             destination = destination.with_name(partial_name_pattern.format(name=destination.name, state=partial['state']))
         publish_distribution_restore_exclusive(Path(temporary), destination, allow_hardlink=False)
+        os.fsync(stage_lock)
+        os.fsync(directory_fd)
     except Exception as error:
-        if rows:
+        if rows and Path(temporary).exists():
             raise RuntimeError(f'Collection failed; paid rows retained in staging file {temporary}: {error}') from error
-        os.unlink(temporary)
+        if Path(temporary).exists():
+            os.unlink(temporary)
         raise
+    finally:
+        os.close(stage_lock)
+        os.close(directory_fd)
     return destination, rows
 
 

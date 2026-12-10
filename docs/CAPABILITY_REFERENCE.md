@@ -315,7 +315,7 @@ Each absence below carries the registry's reviewed reason.
 | C289 | Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
-| C292 | Stream completed embedding batch vectors and row errors | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
+| C292 | Index embedding batch files, then emit vectors, anomalies and one completeness verdict | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
 
 Counts: ABSENT 114; DELIBERATE 114; PRESENT 762
 
@@ -2191,9 +2191,9 @@ The strict figure bounds retry-free metered judging only for admitted text-only 
 
 Takes no parameters.
 
-### C292: Stream completed embedding batch vectors and row errors
+### C292: Index embedding batch files, then emit vectors, anomalies and one completeness verdict
 
-Each embedding request contains one input; multiple vectors in a row are an anomaly retained whole in info. Missing reconciliation is UNKNOWN with a reason if the input is unavailable or malformed. CLI and MCP publish incomplete collections to state-bearing sibling paths and preserve staging on errors. An interrupted vendor output or error download yields available rows and VENDOR_FILE_INCOMPLETE; the writer publishes those rows as partial.
+All vendor files are indexed before emission. COMPLETE requires no anomalies or missing IDs and whole readable vendor files; an unknown missing count is INCOMPLETE. Single-input vectors retain their original shape; multi-input info includes index. CLI and MCP publish incomplete collections to a partial sibling and return the verdict.
 
 Takes no parameters.
 
@@ -4837,9 +4837,7 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/generate/execution/embeddings.py`
 
-Yield every vendor output and error row; multiple vectors for one input remain whole in anomaly info. Unavailable or malformed input reconciliation yields MISSING_UNKNOWN with its reason.
-
-Interrupted vendor file downloads preserve available rows and emit VENDOR_FILE_INCOMPLETE.
+Yield a COLLECTION_VERDICT marker first, then indexed vector and anomaly tuples. Multi-input info contains index; missing counts unknown means INCOMPLETE.
 
 CLI DELIBERATE variant restriction: An iterator cannot be returned as a bounded CLI response; use the JSONL writer.
 
@@ -4960,7 +4958,7 @@ Returns: `Any`
 
 Source: `src/spendguard/interface/capability_cli_dispatch_generation.py`
 
-Publish complete JSONL to the destination; partial or unreconciled output goes to a state-bearing sibling, reported on stderr with nonzero CLI exit. Paid staged rows survive errors.
+Publish JSONL and return the completeness verdict, reasons and counts. Incomplete collections use a partial sibling and a nonzero CLI exit.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
