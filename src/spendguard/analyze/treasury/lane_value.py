@@ -55,11 +55,22 @@ def _subscription_rows(since: str, valued: set):
     yield from (row.values for row in read_lane_subscription_calls(since, valued))
 
 
+def _stamp_month_value(record, month_start):
+    """Return this month's lane value, or None when any activity is unpriced."""
+    if any(day >= month_start and n for day, n in record["unpriced_by_day"].items()):
+        return None
+    return sum(usd for day, usd in record["by_day"].items() if day >= month_start)
+
+
 def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
     """Price active lanes' subscription calls at API rates and replace the routed-value cache.
 
     Returns {executor: month_value_usd}, with None when a lane has current-month activity containing an unpriceable
     call. This store is deliberately separate from the miners' transcript-value cache. Best-effort; never raises.
+
+    Within one stamp, each (use-name, lane) pair uses the card that first priced a row successfully.
+    Later price, alias, or date changes do not change that card during the stamp. An unsuccessful resolution
+    or cost is retried on the next row. Replaced dispatch links take effect on the next row.
     """
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     out = {}
@@ -71,13 +82,11 @@ def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
         since = (spend_reporting_accessors.resolve__utc_today() - _dt.timedelta(days=window_days)).strftime("%Y-%m-%d")
         by_lane = {}
         from ...store.reference_data import reference_data_accessors
+        cards = {}
         for ex, ts, prov, model, in_tok, out_tok, project in _subscription_rows(since, valued):
             day = (ts or "")[:10]
             try:
-                # price through the CATALOG (base + the lane's provider, reasoning-suffix aware) — not a raw
-                # realtime_cost that leans on the global suffix-strip and can hit the gemini/vertex ambiguity.
-                val = (None if in_tok is None or out_tok is None else
-                       reference_data_accessors.resolve_use_name_cost(model, int(in_tok), int(out_tok), lane=ex))
+                val = reference_data_accessors.resolve_price_lane_stamp_row(cards, model, ex, in_tok, out_tok)
             except Exception:
                 val = None
             rec = by_lane.setdefault(ex, {"by_day": {}, "activity_by_day": {}, "unpriced_by_day": {}})
@@ -91,9 +100,7 @@ def stamp_from_ledger(window_days: int = _WINDOW_DAYS) -> dict:
             rec["asof"] = spend_reporting_accessors.resolve__windows()[0]
             if not any(day >= month_start and n for day, n in rec["activity_by_day"].items()):
                 continue
-            has_unpriced = any(day >= month_start and n for day, n in rec["unpriced_by_day"].items())
-            out[ex] = None if has_unpriced else sum(
-                usd for day, usd in rec["by_day"].items() if day >= month_start)
+            out[ex] = _stamp_month_value(rec, month_start)
         p = spend_reporting_accessors.resolve__receipt_aggregate_cache_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         config.update_json(p, lambda d: d.update({"routed_lane_value": by_lane}), reason="lane-value")
