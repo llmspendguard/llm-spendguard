@@ -5,20 +5,19 @@ from threading import Barrier
 
 from spendguard.manage.admission.billed_ceiling_scope import (
     BilledCeilingRefused,
-    UnboundedBilledRequestRefused,
-    _unverified_billed_request_ceiling,
+    billed_request_ceiling,
     copy_billed_ceiling_context,
     reserve_billed_request,
     settle_billed_request,
 )
-from spendguard.manage.admission.billed_ceiling_scope import billed_request_ceiling
 
 
 CEILING = 2
 
 
 def verify_billed_scope_state():
-    with _unverified_billed_request_ceiling(CEILING) as scope:
+    with billed_request_ceiling(CEILING) as scope:
+        assert set(scope.containment) == {"reserved", "refused", "cannot_see", "unmetered"}
         token = reserve_billed_request("work", "model", CEILING)
         try:
             reserve_billed_request("probe", "model", CEILING)
@@ -36,7 +35,7 @@ def verify_billed_scope_state():
 
 def verify_billed_scope_worker_race():
     barrier = Barrier(2)
-    with _unverified_billed_request_ceiling(CEILING) as scope:
+    with billed_request_ceiling(CEILING) as scope:
         contexts = [copy_billed_ceiling_context() for _ in range(2)]
 
         def attempt():
@@ -56,11 +55,6 @@ def verify_billed_scope_worker_race():
 
 
 if __name__ == "__main__":
-    try:
-        with billed_request_ceiling(CEILING):
-            raise AssertionError("uncontained scope must not open")
-    except UnboundedBilledRequestRefused as exc:
-        assert exc.reason == "transport_containment_unavailable"
     verify_billed_scope_state()
     verify_billed_scope_worker_race()
     print("billed ceiling scope state: PASS")

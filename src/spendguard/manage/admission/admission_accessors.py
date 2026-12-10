@@ -70,7 +70,7 @@ WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT = "block"
 WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT = ["Task", "Agent"]
 
 _admission_accessor_lock = threading.Lock()
-_admission_resolvers = {}
+_admission_resolvers = {"refuse_unreserved_scoped_transport": lambda *args, **kwargs: None}
 
 # A recovery scope belongs to a logical sync invocation, not a wall-clock
 # interval or a process-wide reason. Context-local storage keeps concurrent

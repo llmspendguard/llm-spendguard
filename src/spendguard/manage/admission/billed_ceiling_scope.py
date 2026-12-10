@@ -59,6 +59,18 @@ class BilledCeilingState:
         self._refused = 0
         self._requests = []
 
+    @property
+    def containment(self):
+        """Describe the request paths covered and outside this scope."""
+        return {
+            "reserved": ("SDK-door OpenAI and Anthropic requests with bounded costs",),
+            "refused": ("other SDK-door provider families and unbounded requests",
+                        "intercepted metered raw HTTP requests", "Bedrock boto3 requests"),
+            "cannot_see": ("arbitrary raw sockets and foreign subprocesses",
+                           "lane CLIs configured by the operator to bill a metered key"),
+            "unmetered": ("subscription-lane CLI subprocesses billed to a plan",),
+        }
+
     def billed_ceiling_snapshot(self):
         """Return a consistent snapshot of billed-dollar state and request records."""
         with _billed_ceiling_lock:
@@ -74,17 +86,17 @@ class BilledCeilingState:
 
 @contextlib.contextmanager
 def billed_request_ceiling(ceiling_usd):
-    """Refuse until all metered transports can be contained by the scope."""
-    _billed_decimal(ceiling_usd)
-    refuse_unbounded_billed_request("transport_containment_unavailable",
-                                   "raw transports and subprocesses can escape SDK admission")
-    yield
+    """Limit visible metered requests; inspect ``containment`` for covered paths.
 
-
-@contextlib.contextmanager
-def _unverified_billed_request_ceiling(ceiling_usd):
-    """Exercise reservation internals without claiming process-wide containment."""
+    Subscription-lane CLI subprocesses billed to a plan reserve nothing. A lane
+    CLI configured to bill a metered key, arbitrary raw sockets, and foreign
+    subprocesses are outside what spendguard can see. The gate must already be
+    installed before entering the scope.
+    """
     scope = BilledCeilingState(ceiling_usd)
+    if "arm_billed_ceiling_transports" not in _billed_admission_accessors._admission_resolvers:
+        raise UnboundedBilledRequestRefused("gate_unarmed", "the spendguard gate must be installed before entering")
+    _billed_admission_accessors.resolve_arm_billed_ceiling_transports()
     token = _billed_ceiling_context.set((*_billed_ceiling_context.get(), scope))
     try:
         yield scope
@@ -95,6 +107,17 @@ def _unverified_billed_request_ceiling(ceiling_usd):
 def current_billed_ceiling_active():
     """Whether the current execution context has at least one billed ceiling."""
     return bool(_billed_ceiling_context.get())
+
+
+def refuse_unreserved_scoped_transport(reason, detail):
+    """Reject an intercepted transport that cannot reserve its request."""
+    if current_billed_ceiling_active():
+        refuse_unbounded_billed_request(reason, detail)
+
+
+from . import admission_accessors as _billed_admission_accessors
+
+_billed_admission_accessors.set_refuse_unreserved_scoped_transport_resolver(refuse_unreserved_scoped_transport)
 
 
 def copy_billed_ceiling_context():
@@ -153,3 +176,58 @@ def refuse_unbounded_billed_request(reason, detail):
         for scope in _billed_ceiling_context.get():
             scope._refused += 1
     raise UnboundedBilledRequestRefused(reason, detail)
+
+
+def _scoped_transport_wrapper(original, target, refuse, *, asynchronous=False):
+    """Add only pre-send containment, leaving capture configuration unchanged."""
+    import functools
+    if asynchronous:
+        @functools.wraps(original)
+        async def scoped_async_transport(self, request, **kwargs):
+            refuse(target(request))
+            return await original(self, request, **kwargs)
+        wrapped = scoped_async_transport
+    else:
+        @functools.wraps(original)
+        def scoped_sync_transport(self, *args, **kwargs):
+            refuse(target(*args, **kwargs))
+            return original(self, *args, **kwargs)
+        wrapped = scoped_sync_transport
+    wrapped._billed_ceiling_contained = True
+    return wrapped
+
+
+def install_scoped_transport(owner, attribute, target, refuse, *, asynchronous=False):
+    original = getattr(owner, attribute)
+    if not (getattr(original, "_spend_gated", False)
+            or getattr(original, "_billed_ceiling_contained", False)):
+        setattr(owner, attribute, _scoped_transport_wrapper(original, target, refuse, asynchronous=asynchronous))
+
+_billed_admission_accessors.set_install_scoped_transport_resolver(install_scoped_transport)
+
+
+def wrap_scoped_bedrock_dispatch(original, is_invocation, refuse):
+    """Refuse intercepted Bedrock model invocations before dispatch."""
+    import functools
+
+    @functools.wraps(original)
+    def scoped_bedrock_dispatch(self, operation_name, api_params):
+        if is_invocation(self, operation_name):
+            refuse("bedrock_unreserved", "captured Bedrock invocation cannot be reserved")
+        return original(self, operation_name, api_params)
+
+    scoped_bedrock_dispatch._billed_ceiling_contained = True
+    return scoped_bedrock_dispatch
+
+
+def install_scoped_bedrock_containment(operations, is_invocation, refuse):
+    """Intercept Bedrock dispatch without enabling capture."""
+    import botocore.client as bc
+    original = bc.BaseClient._make_api_call
+    if not (getattr(original, "_spend_gated", False)
+            or getattr(original, "_billed_ceiling_contained", False)):
+        predicate = lambda client, operation: is_invocation(client, operation, operations)
+        bc.BaseClient._make_api_call = wrap_scoped_bedrock_dispatch(original, predicate, refuse)
+    return True
+
+_billed_admission_accessors.set_install_scoped_bedrock_containment_resolver(install_scoped_bedrock_containment)

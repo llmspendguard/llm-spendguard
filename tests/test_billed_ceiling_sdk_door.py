@@ -4,11 +4,14 @@ import uuid
 from unittest.mock import patch
 
 import httpx
+import httpx2
+import anthropic
 import openai
 
 from spendguard.manage.admission import gate
 from spendguard.generate.execution import providers
-from spendguard.manage.admission.billed_ceiling_scope import BilledCeilingRefused, _unverified_billed_request_ceiling
+from spendguard.manage.admission.billed_ceiling_scope import (BilledCeilingRefused, UnboundedBilledRequestRefused,
+                                                            billed_request_ceiling)
 from spendguard.store.reference_data import pricing
 from spendguard.store.reference_data.request_billed_bound import strict_request_billed_bound
 
@@ -36,11 +39,11 @@ def sdk_door_reservation_test():
     with patch.object(pricing, "price", return_value=_RATES), patch.object(pricing, "realtime_cost", return_value=0.0), \
             patch.object(gate, "_disabled", return_value=True):
         bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
-        with _unverified_billed_request_ceiling(bound) as scope:
+        with billed_request_ceiling(bound) as scope:
             client.chat.completions.create(**_REQUEST)
             assert len(hits) == 1
             assert scope.billed_ceiling_snapshot()["admitted"] == 1
-        with _unverified_billed_request_ceiling(0) as scope:
+        with billed_request_ceiling(0) as scope:
             try:
                 client.chat.completions.create(**_REQUEST)
             except BilledCeilingRefused:
@@ -50,7 +53,7 @@ def sdk_door_reservation_test():
             assert len(hits) == 1
             assert scope.billed_ceiling_snapshot()["refused"] == 1
         client.max_retries = 1
-        with _unverified_billed_request_ceiling(bound):
+        with billed_request_ceiling(bound):
             try:
                 client.chat.completions.create(**_REQUEST)
             except Exception as exc:
@@ -73,7 +76,7 @@ def sdk_door_unknown_charge_test():
     client = openai.OpenAI(api_key=_API_KEY, max_retries=0, http_client=httpx.Client(transport=transport))
     with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=True):
         bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
-        with _unverified_billed_request_ceiling(bound) as scope:
+        with billed_request_ceiling(bound) as scope:
             try:
                 client.chat.completions.create(**_REQUEST)
             except openai.APITimeoutError:
@@ -99,15 +102,168 @@ def sdk_door_retry_configuration_test():
             patch.object(providers.config, "api_key", return_value=_API_KEY):
         outside = providers._oai_compat_client("openai")
         assert outside.max_retries == _RETRIES
-        with _unverified_billed_request_ceiling(_CAP):
+        with billed_request_ceiling(_CAP):
             inside = providers._oai_compat_client("openai")
             assert inside.max_retries == 0
             inside.close()
         outside.close()
 
 
+def sdk_door_unbounded_request_reasons_test():
+    hits = []
+
+    def respond(request):
+        hits.append(request)
+        raise AssertionError("unbounded request reached the SDK transport")
+
+    client = openai.OpenAI(api_key=_API_KEY, max_retries=0,
+                           http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    no_cap = {key: value for key, value in _REQUEST.items() if key != "max_completion_tokens"}
+    legacy_cap = {**no_cap, "max_tokens": _CAP}
+    try:
+        with patch.object(gate, "_disabled", return_value=True):
+            for request, reason, price in ((no_cap, "missing_output_cap", _RATES),
+                                           (legacy_cap, "reasoning_outside_cap", _RATES),
+                                           (_REQUEST, "unknown_price", None)):
+                price_error = pricing.PriceUnknownError("fixture")
+                with patch.object(pricing, "price", side_effect=price_error if price is None else None,
+                                  return_value=price):
+                    with billed_request_ceiling(_CAP) as scope:
+                        try:
+                            client.chat.completions.create(**request)
+                        except UnboundedBilledRequestRefused as exc:
+                            assert exc.reason == reason, (exc.reason, reason)
+                        else:
+                            raise AssertionError(f"unbounded request sent: {reason}")
+                        assert not hits and scope.billed_ceiling_snapshot()["refused"] == 1
+    finally:
+        client.close()
+
+
+def sdk_door_status_settlement_test():
+    from http import HTTPStatus
+
+    for status, expected in ((HTTPStatus.BAD_REQUEST, "unknown_charge"),
+                             (HTTPStatus.TOO_MANY_REQUESTS, "unknown_charge"),
+                             (HTTPStatus.REQUEST_TIMEOUT, "unknown_charge"),
+                             (HTTPStatus.CONFLICT, "unknown_charge"),
+                             (HTTPStatus.INTERNAL_SERVER_ERROR, "unknown_charge")):
+        def respond(request, status=status):
+            return httpx.Response(status, json={"error": {"message": "fixture"}})
+
+        transport = httpx.MockTransport(respond)
+        client = openai.OpenAI(api_key=_API_KEY, max_retries=0, http_client=httpx.Client(transport=transport))
+        with patch.object(pricing, "price", return_value=_RATES), patch.object(gate, "_disabled", return_value=True):
+            bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
+            with billed_request_ceiling(bound) as scope:
+                try:
+                    client.chat.completions.create(**_REQUEST)
+                except openai.APIStatusError:
+                    pass
+                else:
+                    raise AssertionError("provider status must propagate")
+                state = scope.billed_ceiling_snapshot()
+                assert state["requests"][0]["outcome"] == expected, (status, state)
+                assert state["settled"] == bound
+        client.close()
+
+
+def anthropic_stream_rejection_settlement_test():
+    from http import HTTPStatus
+
+    def respond(request):
+        return httpx2.Response(HTTPStatus.BAD_REQUEST, json={"type": "error", "error": {"type": "invalid_request_error",
+                                                                                         "message": "fixture"}})
+
+    transport = httpx2.MockTransport(respond)
+    client = anthropic.Anthropic(api_key=_API_KEY, max_retries=0, http_client=httpx2.Client(transport=transport))
+    request = {"model": _MODEL, "messages": [{"role": "user", "content": "hello"}], "max_tokens": _CAP}
+    rates = {**_RATES, "provider": "anthropic"}
+    with patch.object(pricing, "price", return_value=rates), patch.object(gate, "_disabled", return_value=True):
+        bound = strict_request_billed_bound(_MODEL, "anthropic", request)
+        with billed_request_ceiling(bound) as scope:
+            try:
+                with client.messages.stream(**request):
+                    raise AssertionError("rejected stream cannot enter")
+            except anthropic.BadRequestError:
+                pass
+            state = scope.billed_ceiling_snapshot()
+            assert state["settled"] == 0, state
+            assert state["requests"][0]["outcome"] == "unbilled_provider_error", state
+    client.close()
+
+
+def anthropic_status_and_timeout_settlement_test():
+    from http import HTTPStatus
+
+    for timeout in (False, True):
+        def respond(request, timeout=timeout):
+            if timeout:
+                raise httpx2.ReadTimeout("fixture", request=request)
+            return httpx2.Response(HTTPStatus.BAD_REQUEST, json={"type": "error", "error": {
+                "type": "invalid_request_error", "message": "fixture"}})
+
+        client = anthropic.Anthropic(api_key=_API_KEY, max_retries=0,
+                                     http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
+        request = {"model": _MODEL, "messages": [{"role": "user", "content": "hello"}], "max_tokens": _CAP}
+        rates = {**_RATES, "provider": "anthropic"}
+        try:
+            with patch.object(pricing, "price", return_value=rates), patch.object(gate, "_disabled", return_value=True):
+                bound = strict_request_billed_bound(_MODEL, "anthropic", request)
+                with billed_request_ceiling(bound) as scope:
+                    try:
+                        client.messages.create(**request)
+                    except (anthropic.APIStatusError, anthropic.APITimeoutError):
+                        pass
+                    else:
+                        raise AssertionError("provider failure must propagate")
+                    state = scope.billed_ceiling_snapshot()
+                    assert state["settled"] == (bound if timeout else 0), state
+                    assert state["requests"][0]["outcome"] == (
+                        "unknown_charge" if timeout else "unbilled_provider_error"), state
+        finally:
+            client.close()
+
+
+def sdk_raw_response_control_header_test():
+    hits = []
+
+    def respond(request):
+        hits.append(request)
+        return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
+                                        "model": _MODEL, "choices": [],
+                                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+    transport = httpx.MockTransport(respond)
+    client = openai.OpenAI(api_key=_API_KEY, max_retries=0, http_client=httpx.Client(transport=transport))
+    with patch.object(pricing, "price", return_value=_RATES), patch.object(pricing, "realtime_cost", return_value=0.0), \
+            patch.object(gate, "_disabled", return_value=True):
+        bound = strict_request_billed_bound(_MODEL, "openai", _REQUEST)
+        with billed_request_ceiling(bound) as scope:
+            client.chat.completions.with_raw_response.create(**_REQUEST)
+            assert len(hits) == 1
+            state = scope.billed_ceiling_snapshot()
+            assert state["admitted"] == 1
+            assert state["settled"] == 0
+            assert state["requests"][0]["outcome"] == "reported_usage"
+        with billed_request_ceiling(bound):
+            try:
+                client.chat.completions.create(**_REQUEST, extra_headers={"arbitrary": "header"})
+            except UnboundedBilledRequestRefused as exc:
+                assert exc.reason == "unsupported_content"
+            else:
+                raise AssertionError("arbitrary extra headers must be refused")
+            assert len(hits) == 1
+    client.close()
+
+
 if __name__ == "__main__":
     sdk_door_reservation_test()
     sdk_door_unknown_charge_test()
     sdk_door_retry_configuration_test()
+    sdk_door_unbounded_request_reasons_test()
+    sdk_door_status_settlement_test()
+    anthropic_stream_rejection_settlement_test()
+    anthropic_status_and_timeout_settlement_test()
+    sdk_raw_response_control_header_test()
     print("PASS billed ceiling SDK door")

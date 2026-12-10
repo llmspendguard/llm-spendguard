@@ -2442,6 +2442,9 @@ def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
     try:                                         # raw-HTTP visibility net (capture-first, never blocks) — SDK-originated
         from ... import http_capture               # traffic is suppressed via the _call_orig ContextVar (no double count)
         http_capture.install()
+        global arm_billed_ceiling_transports
+        arm_billed_ceiling_transports = http_capture.arm_billed_ceiling_transports
+        _admission_accessors.set_arm_billed_ceiling_transports_resolver(arm_billed_ceiling_transports)
     except Exception as e:
         print(f"[spend_gate] WARN raw-HTTP capture skipped: {e}", file=sys.stderr)
     if register_interpreter:
