@@ -1008,7 +1008,9 @@
     "names": [
       "--since"
     ],
-    "attributes": {},
+    "attributes": {
+      "help": "ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them."
+    },
     "evidence": "src/spendguard/interface/cli.py:193"
   },
   {
@@ -1019,7 +1021,9 @@
     "names": [
       "--until"
     ],
-    "attributes": {},
+    "attributes": {
+      "help": "ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them."
+    },
     "evidence": "src/spendguard/interface/cli.py:194"
   },
   {

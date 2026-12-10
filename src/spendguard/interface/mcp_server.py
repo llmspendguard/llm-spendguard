@@ -117,12 +117,12 @@ def capability_ledger_read_operation(args: dict):
         if not args.get("intent_prefix"):
             raise ValueError(f"{operation} requires intent_prefix")
         if operation == "intent-day-token-costs":
-            if not args.get("since_day"):
+            if args.get("since_day") is None:
                 raise ValueError("intent-day-token-costs requires since_day")
             rows = read_intent_day_token_costs(
                 args["intent_prefix"], args["since_day"], path=path)
         else:
-            if not args.get("since"):
+            if args.get("since") is None:
                 raise ValueError(f"{operation} requires since")
             reader = (read_intent_routing_calls
                       if operation == "intent-routing-calls"
@@ -132,7 +132,7 @@ def capability_ledger_read_operation(args: dict):
     if operation == "conversation-spend-since":
         if path is not None:
             raise ValueError("conversation-spend-since uses configured ledger; set SPENDGUARD_HOME instead of path")
-        if not args.get("conv") or not args.get("since"):
+        if not args.get("conv") or args.get("since") is None:
             raise ValueError("conversation-spend-since requires conv and since")
         deadline_arguments = {} if args.get("deadline_s") is None else {"deadline_s": args["deadline_s"]}
         return {"conversation_spend_since": read_conversation_spend_since(

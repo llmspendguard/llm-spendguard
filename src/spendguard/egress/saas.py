@@ -221,15 +221,10 @@ def _sanitize_status_snapshots(payload):
 def _status_reset_timestamp(value):
     if value is None:
         return None
-    if isinstance(value, str):
-        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("timestamp has no timezone")
-    elif isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value):
-        parsed = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
-    else:
+    if not isinstance(value, (str, numbers.Real)) or isinstance(value, bool):
         raise ValueError("expected epoch number or ISO-8601 timestamp")
-    return parsed.astimezone(datetime.timezone.utc).isoformat()
+    from ..store import ledger_utc_instant
+    return ledger_utc_instant(value).isoformat()
 
 
 def _request(method, path, payload=None, timeout=15):

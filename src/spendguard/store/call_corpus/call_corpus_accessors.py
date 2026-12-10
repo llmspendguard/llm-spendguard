@@ -366,6 +366,9 @@ def resolve_calls_tested_recently(*args, **kwargs):
 
 def check_family_intent_settlements(connection, since, intent, family, read_totals, settlement_error):
     """Reject a partial settlement for every intent included in the requested window."""
+    bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
+    normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since"))
     labels = [intent]
     if family:
         labels = [row[0] for row in connection.execute(
@@ -379,6 +382,9 @@ def check_family_intent_settlements(connection, since, intent, family, read_tota
 
 
 def query_intent_spend_total(connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column, nano_columns, nano_per_usd):
+    bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
+    normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
+    cut = bind_ledger_time_bound(normalize_ledger_time_bound(cut, "cut"))
     legacy_cost_column, nano_cost_column = next(iter(nano_columns.items()))
     selected_cost_column = _prefer_nano_else_legacy_column(
         available_columns, nano_cost_column, legacy_cost_column)

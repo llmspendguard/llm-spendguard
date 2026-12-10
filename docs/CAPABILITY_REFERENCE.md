@@ -5797,8 +5797,8 @@ Count every matching record without materializing it or applying a row cap.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | table | Any | no | LEDGER_EVENTS_TABLE | Count every matching record without materializing it or applying a row cap. |
-| since | Any | no | None | Count every matching record without materializing it or applying a row cap. |
-| until | Any | no | None | Count every matching record without materializing it or applying a row cap. |
+| since | Any | no | None | Count every matching record without materializing it or applying a row cap. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| until | Any | no | None | Count every matching record without materializing it or applying a row cap. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | where | Any | no | None | Count every matching record without materializing it or applying a row cap. |
 | path | Any | no | None | Count every matching record without materializing it or applying a row cap. |
 
@@ -5815,7 +5815,7 @@ Read billed and zero-cost call tokens by intent, day and model.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. |
-| since | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. |
+| since | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read billed and zero-cost call tokens by intent, day and model. |
 
 Returns: `Any`
@@ -5831,7 +5831,7 @@ Read daily call token and cost aggregates for an intent LIKE pattern.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read daily call token and cost aggregates for an intent LIKE pattern. |
-| since_day | Any | yes | required | Read daily call token and cost aggregates for an intent LIKE pattern. |
+| since_day | Any | yes | required | Calendar-date string (YYYY-MM-DD) or legacy empty string. |
 | path | Any | no | None | Read daily call token and cost aggregates for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5847,7 +5847,7 @@ Read per-call routing evidence for an intent LIKE pattern.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. |
-| since | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. |
+| since | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read per-call routing evidence for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5893,8 +5893,8 @@ Read recent recorded calls ordered newest first with bounded rows.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| since | Any | no | None | Inclusive earliest call timestamp. |
-| until | Any | no | None | Inclusive latest call timestamp. |
+| since | Any | no | None | Inclusive earliest call timestamp. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| until | Any | no | None | Inclusive latest call timestamp. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | where | Any | no | None | Equality filters keyed by validated recent-call columns. |
 | limit | Any | no | None | Maximum rows; omission uses the ledger read row cap. |
 | path | Any | no | None | Ledger database path; omission uses the configured ledger. |
@@ -5931,8 +5931,8 @@ Aggregate spend with exact decimal sums and validated grouping dimensions.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | group_by | Any | no | ('provider', 'day') | Sequence of validated ledger aggregate dimensions. |
-| since | Any | no | None | Inclusive earliest event day. |
-| until | Any | no | None | Inclusive latest event day. |
+| since | Any | no | None | Inclusive earliest event day. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| until | Any | no | None | Inclusive latest event day. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Ledger database path; omission uses the configured ledger. |
 
 Returns: `Any`
