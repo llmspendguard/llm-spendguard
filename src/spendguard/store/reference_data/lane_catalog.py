@@ -66,9 +66,7 @@ def configured_base(lane):
     m = (config._cfg_get("advisor", "lane_models", {}) or {}).get(lane)
     if isinstance(m, dict):
         m = m.get("strong") or m.get("default") or next(iter(m.values()), None)
-    if not m:
-        return None
-    base, _lv = parse_use_name(m, lane)
+    base, _lv = parse_use_name(m, lane) if m else (None, None)
     return base
 
 
@@ -98,9 +96,25 @@ def use_names(lane):
     if not base:
         return []
     q = quirk(lane)
-    if q["style"] == "suffix" and q["levels"]:
-        return [f"{base}-{lv}" for lv in q["levels"]]
-    return [base]
+    return [f"{base}-{lv}" for lv in q["levels"]] if q["style"] == "suffix" and q["levels"] else [base]
+
+
+def use_name_price_card(use_name, lane):
+    """Resolve the current catalog price card for a lane use-name."""
+    from .lane_stamp_pricing import resolve_lane_stamp_card
+    return resolve_lane_stamp_card(use_name, lane, parse_use_name, lane_provider)
+
+
+def use_name_card_cost(card, in_tok, out_tok):
+    """Price ordinary realtime lane usage from a resolved card."""
+    from .lane_stamp_pricing import lane_snapshot_card_cost
+    return lane_snapshot_card_cost(card, in_tok, out_tok)
+
+
+def price_lane_stamp_row(cards, model, lane, in_tok, out_tok):
+    """Resolve and price a row within its stamp-owned card snapshot."""
+    from .lane_stamp_pricing import stamp_cached_row_value
+    return stamp_cached_row_value(_reference_data_accessors, globals(), cards, model, lane, in_tok, out_tok)
 
 
 def use_name_cost(use_name, in_tok, out_tok, lane):
@@ -109,13 +123,11 @@ def use_name_cost(use_name, in_tok, out_tok, lane):
     unpriced/ambiguous; neither missing telemetry nor an unpriced model implies zero value."""
     if in_tok is None or out_tok is None:
         return None
-    from . import pricing
-    base, _lv = parse_use_name(use_name, lane)
-    prov = lane_provider(lane)
-    try:
-        return pricing.realtime_cost(base, int(in_tok), int(out_tok), provider=prov)
-    except Exception:
-        return None
+    from .lane_stamp_pricing import resolve_lane_realtime_cost
+    return resolve_lane_realtime_cost(use_name, in_tok, out_tok, lane, parse_use_name, lane_provider)
+
+
+_GENUINE_LANE_USE_NAME_COST = use_name_cost
 
 
 def catalog():
@@ -137,13 +149,7 @@ def arms(lanes_filter=None):
     (e.g. advisor.delegate_lanes). Reasoning is a marked axis, so `-low`/`-high` are DISTINCT arms — the bandit can
     learn which effort wins. Skips lanes with no configured/priceable model."""
     keep = set(lanes_filter) if lanes_filter else None
-    out = []
-    for lane in lanes():
-        if keep is not None and lane not in keep:
-            continue
-        for un in use_names(lane):
-            out.append((lane, un))
-    return out
+    return [(lane, un) for lane in lanes() if keep is None or lane in keep for un in use_names(lane)]
 
 
 def audit_lane_fallback():
@@ -241,7 +247,15 @@ _reference_data_accessors.set_lanes_resolver(lambda *args, **kwargs: lanes(*args
 _reference_data_accessors.set_main_resolver(lambda *args, **kwargs: main(*args, **kwargs))
 _reference_data_accessors.set_parse_use_name_resolver(lambda *args, **kwargs: parse_use_name(*args, **kwargs))
 _reference_data_accessors.set_quirk_resolver(lambda *args, **kwargs: quirk(*args, **kwargs))
-_reference_data_accessors.set_use_name_cost_resolver(lambda *args, **kwargs: use_name_cost(*args, **kwargs))
+# Preserve the original late lookup: even a non-callable replacement must be
+# observed by the ordinary path. Record the wired objects for the stamp guard.
+_lane_cost_resolver = lambda *args, **kwargs: use_name_cost(*args, **kwargs)  # noqa: E731
+_GENUINE_LANE_COST_RESOLVER = _lane_cost_resolver
+_reference_data_accessors.set_use_name_cost_resolver(_lane_cost_resolver)
+_reference_data_accessors.set_price_lane_stamp_row_resolver(price_lane_stamp_row)
+_reference_data_accessors.set_use_name_price_card_resolver(lambda *args, **kwargs: use_name_price_card(*args, **kwargs))
+_reference_data_accessors.set_use_name_card_cost_resolver(lambda *args, **kwargs: use_name_card_cost(*args, **kwargs))
+
 
 
 if __name__ == "__main__":      # python -m spendguard.lane_catalog

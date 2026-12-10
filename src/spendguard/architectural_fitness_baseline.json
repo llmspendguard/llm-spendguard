@@ -1067,6 +1067,10 @@
             "max_cc": 2,
             "mi": 88.58
           },
+          "src/spendguard/store/reference_data/lane_stamp_pricing.py": {
+            "max_cc": 9,
+            "mi": 54.51009262563455
+          },
           "src/spendguard/store/reference_data/model_catalog.py": {
             "max_cc": 50,
             "mi": 0.0
