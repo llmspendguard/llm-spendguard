@@ -1032,17 +1032,33 @@ def due():
     return False, f"next sync in ~{int((secs - elapsed)//3600)}h (interval {interval})"
 
 
+SAAS_SYNC_RECONCILIATION_PHASES = ("batch_reconciliation", "realtime_reconciliation")
+
+
+def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
+    """Measure an attempted reconciliation, including a failed attempt."""
+    started = time.monotonic()
+    try:
+        return operation(**kwargs)
+    finally:
+        if durations is not None:
+            durations[phase] = time.monotonic() - started
+
+
 def sync(if_due=False, since=None):
     """Run the sync with one fresh recovery point for its destructive steps."""
     from spendguard.manage.admission import admission_accessors
     token = admission_accessors._recovery_run.set({})
     try:
-        return _sync_with_recovery_scope(if_due=if_due, since=since)
+        durations = {}
+        result = _sync_with_recovery_scope(if_due=if_due, since=since, phase_durations=durations)
+        result["phase_wall_seconds"] = durations
+        return result
     finally:
         admission_accessors._recovery_run.reset(token)
 
 
-def _sync_with_recovery_scope(if_due=False, since=None):
+def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
     ok, reason = ready()
@@ -1087,8 +1103,10 @@ def _sync_with_recovery_scope(if_due=False, since=None):
         return {"skipped": cwhy}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        ledger_sync.reconcile_into_ledger(since=since)   # batch provider-truth gap → ledger
-        ledger_sync.reconcile_realtime(since=since)      # gate's realtime history (realtime_log) → ledger
+        measure_saas_reconciliation_phase(phase_durations, SAAS_SYNC_RECONCILIATION_PHASES[0],
+                                          ledger_sync.reconcile_into_ledger, since=since)
+        measure_saas_reconciliation_phase(phase_durations, SAAS_SYNC_RECONCILIATION_PHASES[1],
+                                          ledger_sync.reconcile_realtime, since=since)
     except Exception:
         pass
     # work-done needs no gap-fill reconcile: it's re-derived from git + the call corpus (complete, idempotent push).
