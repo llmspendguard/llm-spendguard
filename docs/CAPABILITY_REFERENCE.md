@@ -315,8 +315,10 @@ Each absence below carries the registry's reviewed reason.
 | C289 | Limit visible metered requests with reservations or pre-send refusals; subscription-lane CLI subprocesses billed to a plan reserve nothing. Operator-configured metered lane CLIs, arbitrary raw sockets and foreign subprocesses are outside what spendguard can see. Inspect containment for paths. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.manage.admission.billed_ceiling_scope.billed_request_ceiling | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.manage.admission.billed_ceiling_scope:billed_request_ceiling](#core-3dcbb7458577570b76936136508b754db0142ab646c70277a5485c8286e80a0d) |
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
+| C292 | Stream completed embedding batch vectors and row errors | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
+| C293 | Recover submitted batch identifiers from a request JSONL path or digest | lookup-submitted-batch | spendguard.generate.execution.submit:lookup_submitted_batch | capability_submitted_batch_lookup_generate_execution_submit_lookup_submitted_batch | [spendguard.generate.execution.submit:lookup_submitted_batch](#core-43ec60d290fd84380404592a3906393d863083f89f4f2e0d626cc7f4e61c40e7) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 759
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 765
 
 ## Capability parameter contracts
 
@@ -2190,6 +2192,18 @@ The strict figure bounds retry-free metered judging only for admitted text-only 
 
 Takes no parameters.
 
+### C292: Stream completed embedding batch vectors and row errors
+
+The API iterator streams rows; CLI and MCP stream JSONL into a caller-named new file and return its path and row count.
+
+Takes no parameters.
+
+### C293: Recover submitted batch identifiers from a request JSONL path or digest
+
+The optional SDK client is available only to Python callers.
+
+Takes no parameters.
+
 ## Programmatic core contracts
 
 <a id="core-a03c9815845a6ed20a964a37c103c6b63fe691be8ac9e6050aa38130f17c9db5"></a>
@@ -2426,7 +2440,7 @@ The first-class BATCH embedding surface — the ASYNC Batch API (~50% cheaper) f
 estimate-first + capped by the SAME chokepoint every batch submission passes (submit.guarded_submit). Builds a
 /v1/embeddings JSONL (one input per line, custom_id 'emb-<i>' = input index) at a durable path, estimates +
 cap-checks it ($0, no paid call), then submits. Returns {batch_id, jsonl, requests, error}; submit=False
-writes + estimates only. Collect results later with callio.guarded_collect(batch_id) — vectors map by custom_id.
+writes + estimates only. Collect results later with collect_embed_batch(batch_id, intent=intent, model=model) — vectors map by custom_id.
 
 Batch availability is a CONFIG CAPABILITY on the provider spec (`batch`), never a hardcoded id check: OpenAI
 declares it (its async Batch API). A provider that does not (gemini's OpenAI-compat endpoint exposes no
@@ -4824,6 +4838,42 @@ Read enforcement status and current budget usage Bind cmd=status; retain install
 
 Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
+<a id="core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861"></a>
+
+### `spendguard.generate.execution.embeddings:collect_embed_batch`
+
+Source: `src/spendguard/generate/execution/embeddings.py`
+
+Yield (custom_id, vector or None, info) per row without materializing the file. Pending or terminal failed batches raise named exceptions.
+
+CLI DELIBERATE variant restriction: An iterator cannot be returned as a bounded CLI response; use the JSONL writer.
+
+MCP DELIBERATE variant restriction: An iterator cannot be returned as a bounded MCP response; use the JSONL writer.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| batch_id | Any | yes | required | Vendor batch identifier. |
+| intent | Any | yes | required | Submission intent. |
+| model | Any | no | None | Embedding model; resolved from configuration when omitted. |
+
+Returns: `Any`
+
+<a id="core-43ec60d290fd84380404592a3906393d863083f89f4f2e0d626cc7f4e61c40e7"></a>
+
+### `spendguard.generate.execution.submit:lookup_submitted_batch`
+
+Source: `src/spendguard/generate/execution/submit.py`
+
+Find recorded submissions by request path or content digest.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| jsonl_path | Any | no | None | Submitted request JSONL path. |
+| digest | Any | no | None | Submission content digest. |
+| client | Any | no | None | Optional vendor client. CLI DELIBERATE parameter restriction: Client injection is a Python-only control. MCP DELIBERATE parameter restriction: Client injection is a Python-only control. |
+
+Returns: `Any`
+
 <a id="core-09f864bb727cece42a26a81cb08f84b4728f6b416b25b9b10011fe39cadc8a20"></a>
 
 ### `spendguard.guard:decisions_summary`
@@ -4922,6 +4972,23 @@ Match the mined intent map against our run nodes; report coverage; optionally wr
 | --- | --- | --- | --- | --- |
 | repo | Any | yes | required | Source parameter repo at src/spendguard/history.py:125; see complete callable contract. |
 | apply | Any | no | False | Source parameter apply at src/spendguard/history.py:125; see complete callable contract. |
+
+Returns: `Any`
+
+<a id="core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b"></a>
+
+### `spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl`
+
+Source: `src/spendguard/interface/capability_cli_dispatch_generation.py`
+
+Write each collected row as JSONL to a new caller-named file and return the path and row count.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| batch_id | Any | yes | required | Vendor batch identifier. |
+| output_path | Any | yes | required | New destination JSONL file; fails if it already exists. |
+| intent | Any | yes | required | Submission intent. |
+| model | Any | no | None | Embedding model; resolved from configuration when omitted. |
 
 Returns: `Any`
 

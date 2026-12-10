@@ -1,6 +1,12 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",
+    "BatchTerminalError": "spendguard.store.call_corpus.call_corpus_accessors:BatchTerminalError",
+    "batch_vendor_errors": "spendguard.store.call_corpus.call_corpus_accessors:_batch_vendor_errors",
+    "resolve__oai_client": "spendguard.store.call_corpus.call_corpus_accessors:resolve__oai_client",
+    "resolve__stream_openai_batch_rows": "spendguard.store.call_corpus.call_corpus_accessors:resolve__stream_openai_batch_rows",
+    "resolve_find_live_batch_by_metadata": "spendguard.store.call_corpus.call_corpus_accessors:resolve_find_live_batch_by_metadata",
     "resolve_calls_current": "spendguard.store.call_corpus.call_corpus_accessors:resolve_calls_current",
     "resolve_calls_intent_spend": "spendguard.store.call_corpus.call_corpus_accessors:resolve_calls_intent_spend",
     "resolve_calls_record_call": "spendguard.store.call_corpus.call_corpus_accessors:resolve_calls_record_call",

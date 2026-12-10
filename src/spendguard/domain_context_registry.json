@@ -333,12 +333,19 @@
         "store.call_corpus.content_compression",
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
+        "store.call_corpus.batch_output_rows",
         "store.call_corpus.routing_audit"
       ],
       "published_names": [
+        "BatchNotFinishedError",
+        "BatchTerminalError",
+        "batch_vendor_errors",
+        "resolve__oai_client",
+        "resolve__stream_openai_batch_rows",
         "resolve_calls_current",
         "resolve_calls_intent_spend",
-        "resolve_calls_record_call"
+        "resolve_calls_record_call",
+        "resolve_find_live_batch_by_metadata"
       ]
     },
     {
@@ -404,7 +411,9 @@
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
-        "generate.execution.lane_work_directories"
+        "generate.execution.lane_work_directories",
+        "generate.execution.embed_batch_collection",
+        "generate.execution.submission_recovery"
       ],
       "published_names": ["cacheable_system", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
     },
@@ -506,6 +515,7 @@
         "intent_family_budget_statuses",
         "resolve__ledger_db",
         "resolve__lock",
+        "resolve__provider_of",
         "scoped_sdk_retry_count"
       ]
     },

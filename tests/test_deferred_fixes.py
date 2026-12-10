@@ -208,10 +208,20 @@ for advertised_command in cli._all_commands():
             missing.append(advertised_command)
             continue
         advertised_variant = advertised_declaration[1]
+        required_arguments = {}
+        required_flags = []
+        for parameter in advertised_variant.parameters:
+            if not parameter.required or any(surface == 'CLI' for surface, _ in parameter.surface_restrictions):
+                continue
+            public_name = next((public for public, core in advertised_variant.parameter_renames.items()
+                                if core == parameter.name), parameter.name)
+            value = 'test' if parameter.schema.type == 'string' else None
+            required_arguments[public_name] = value
+            required_flags.extend(['--' + public_name.replace('_', '-'), 'test' if value else 'null'])
         with patch("spendguard.capability_surface_generation.invoke_capability_tool_variant",
                    return_value=0) as callable_owner_mock:
-            advertised_result = cli._dispatch([advertised_command])
-            callable_owner_mock.assert_called_once_with(advertised_variant, {})
+            advertised_result = cli._dispatch([advertised_command, *required_flags])
+            callable_owner_mock.assert_called_once_with(advertised_variant, required_arguments)
             if advertised_result != 0:
                 missing.append(advertised_command)
     elif not cli_dispatch_preserves_owner_call(

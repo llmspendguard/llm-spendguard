@@ -16,7 +16,7 @@ measured value from your tiny test (see notes/COST_RUNBOOK.md).
 CLI (estimate only, never submits):
     python scripts/submit_gate.py --jsonl requests.jsonl --model gpt-5.5 --cap 50
 """
-import os, sys, json, argparse
+import sys, json, argparse
 import logging
 import math
 import time
@@ -30,6 +30,10 @@ AUDIT_DIR = str(_HOME)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
 _owned_chat_batch_directories = {}
+def lookup_submitted_batch(jsonl_path=None, *, digest=None, client=None):
+    """Recover locally recorded IDs, or search vendor metadata for pending submissions."""
+    from .submission_recovery import lookup_submission_recovery
+    return lookup_submission_recovery(jsonl_path, digest=digest, client=client, audit_dir=AUDIT_DIR)
 
 
 _tiktoken_warned = False
@@ -405,17 +409,9 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                            f">{(overrun_tolerance - 1) * 100:.0f}% over your expected "
                            f"${expected_cost:,.2f} — re-check token assumptions before submitting.")
 
-    os.makedirs(AUDIT_DIR, exist_ok=True)
-    rec = dict(est); rec["jsonl"] = jsonl_path; rec["cap"] = cap_dollars; rec["expected"] = expected_cost
-    # DISAMBIGUATE by full path: keyed on basename alone, two jobs using same-named .jsonl files in DIFFERENT
-    # directories mapped to one audit file and silently overwrote each other's trail. Append a short hash of the
-    # absolute path (parsing, not a decision) so each source file keeps its own gate record.
-    import hashlib as _hashlib
-    _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
-    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.gate.json")
-    config.update_json(audit_path, lambda _d: rec,      # a gate AUDIT record; losing it loses the trail
-                       quarantine_unparseable=True)     # so a corrupt prior audit is moved aside (kept .corrupt) and the
-    #                                                     current record STILL persists before submission — never a silent decline
+    from .submission_recovery import prepare_submission_audit
+    rec, batch_metadata, audit_path = prepare_submission_audit(
+        jsonl_path, AUDIT_DIR, est, cap_dollars, expected_cost, metadata)
 
     if not submit:
         print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_path}")
@@ -467,11 +463,16 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
                                     **_batch_admission_options(deadline_at, "upload"))
         # metadata carries batch_tracker's deterministic offload key so a crash-retried offload adopts THIS batch
         # (found by that key in the provider's batch list) instead of creating a duplicate — the exactly-once tag.
-        _extra = {"metadata": metadata} if metadata else {}
+        _extra = {"metadata": batch_metadata}
+        from .submission_recovery import record_submission_intent, record_submission_completion
+        record_submission_intent(audit_path, rec, batch_metadata)
         b = client.batches.create(input_file_id=f.id, endpoint=endpoint, completion_window="24h", **_extra,
                                   **_batch_admission_options(deadline_at, "create"))
-        import spendguard.manage.admission.admission_accessors as _gate
-        _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]})
+        try:
+            record_submission_completion(audit_path, rec, b.id)
+        finally:
+            import spendguard.manage.admission.admission_accessors as _gate
+            _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]})
     except BatchAdmissionDeadlineRefused:
         raise
     except Exception as exc:

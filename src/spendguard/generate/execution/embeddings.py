@@ -336,7 +336,7 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
     estimate-first + capped by the SAME chokepoint every batch submission passes (submit.guarded_submit). Builds a
     /v1/embeddings JSONL (one input per line, custom_id 'emb-<i>' = input index) at a durable path, estimates +
     cap-checks it ($0, no paid call), then submits. Returns {batch_id, jsonl, requests, error}; submit=False
-    writes + estimates only. Collect results later with callio.guarded_collect(batch_id) — vectors map by custom_id.
+    writes + estimates only. Collect results with collect_embed_batch(batch_id, intent=intent, model=model) — vectors map by custom_id.
 
     Batch availability is a CONFIG CAPABILITY on the provider spec (`batch`), never a hardcoded id check: OpenAI
     declares it (its async Batch API). A provider that does not (gemini's OpenAI-compat endpoint exposes no
@@ -374,6 +374,12 @@ def embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_doll
         if isinstance(e, _g2.resolve_deliberate_stop_types()):
             raise                                                     # a cap refusal HALTS — never a silent partial
         return {**base, "jsonl": jsonl_path, "error": str(e)[:200]}
+
+
+def collect_embed_batch(batch_id, *, intent, model=None):
+    """Stream collected embedding vectors and row errors without recording spend."""
+    from .embed_batch_collection import stream_embed_batch_collection
+    return stream_embed_batch_collection(batch_id, intent=intent, model=model)
 
 
 _EMBED_COMPARE_SAMPLE = 200       # texts embedded per model for an A/B — a sample is enough for a STRUCTURE compare

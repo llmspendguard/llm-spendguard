@@ -1,0 +1,48 @@
+"""Stream OpenAI batch output records for endpoint-specific collectors."""
+
+import json
+
+
+def stream_openai_batch_output_rows(client, output_file_id):
+    """Stream output JSONL once, preserving the relationship to each request.
+
+    Each yielded tuple contains the custom ID, response body, and error. A bad
+    JSON line or missing ID becomes an anomaly with its raw evidence, so callers
+    can report it even when no request can be paired. Provider request errors
+    retain the ID and message. Successful bodies remain untouched for their
+    endpoint-specific consumer (chat text or embedding vector), including usage.
+    This reader does not record spend or interpret endpoint-specific values.
+
+    The streaming response stays open only while the iterator is consumed;
+    no output file or list of rows is materialized in memory. This matters for
+    embedding batches where each row can contain thousands of numeric values.
+    Blank lines do not represent requests and are skipped. Errors can occur on
+    the row, response, or body; each is reported before endpoint parsing.
+    Stream and HTTP failures propagate to the caller; they must not look like
+    an exhausted file. The download incurs no inference charge and can be
+    repeated safely.
+    """
+    with client.files.with_streaming_response.content(output_file_id) as resp:
+        for line in resp.iter_lines():
+            if not line or not str(line).strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, TypeError):
+                yield None, None, {"error": "unparseable batch output line", "raw": str(line)}
+                continue
+            if not isinstance(row, dict):
+                yield None, None, {"error": "batch output line is not a JSON object", "raw": str(line)}
+                continue
+            cid = row.get("custom_id")
+            if not cid:
+                yield None, None, {"error": "batch output row missing custom_id", "raw": str(line)}
+                continue
+            response = row.get("response") if isinstance(row.get("response"), dict) else {}
+            body = response.get("body") if isinstance(response.get("body"), dict) else {}
+            error = row.get("error") or response.get("error") or body.get("error")
+            if error:
+                yield cid, None, {"error": error.get("message") if isinstance(error, dict) else str(error)}
+            else:
+                yield cid, body, None
+
