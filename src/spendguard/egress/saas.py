@@ -221,15 +221,10 @@ def _sanitize_status_snapshots(payload):
 def _status_reset_timestamp(value):
     if value is None:
         return None
-    if isinstance(value, str):
-        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("timestamp has no timezone")
-    elif isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value):
-        parsed = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
-    else:
+    if not isinstance(value, (str, numbers.Real)) or isinstance(value, bool):
         raise ValueError("expected epoch number or ISO-8601 timestamp")
-    return parsed.astimezone(datetime.timezone.utc).isoformat()
+    from ..store import ledger_utc_instant
+    return ledger_utc_instant(value).isoformat()
 
 
 def _request(method, path, payload=None, timeout=15):
@@ -1223,7 +1218,10 @@ def crosscheck(since=None):
     pushed) · server-only (stale, should be pruned). Scoped to the ACTUAL-$ axis (batch · realtime · GPU); est-VALUE
     rows (claude-code/claude-ai, billed=false) are excluded — they're reconciled by the chat loop, not here, so they'd
     otherwise read as false server_only. The trust layer over the sync. Free (no spend)."""
-    since = since or config.month_start_utc()
+    if since is None or since == "":
+        since = config.month_start_utc()
+    from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since"))
     ok, reason = ready()
     if not ok:
         return {"error": f"not connected: {reason}"}
@@ -1241,7 +1239,7 @@ def crosscheck(since=None):
     except Exception:
         gpu_ok = False
     try:
-        resp = _request("GET", "/v1/ledger?since=" + since)
+        resp = _request("GET", "/v1/ledger?" + urllib.parse.urlencode({"since": since}))
     except Exception as e:
         return {"error": str(e)}
     srv = {row["uid"]: row for row in (resp.get("rows") or []) if _is_actual_row(row)}   # ACTUAL-$ axis only
