@@ -207,6 +207,15 @@ def _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, p
     return v
 
 
+def assign_legacy_gate_test_identities(connection):
+    """Identify existing tests without retroactively binding their older eval verdicts."""
+    import uuid
+    rows = connection.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL")
+    for (signature,) in rows.fetchall():
+        connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
+                           (uuid.uuid4().hex, signature))
+
+
 def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, lock, fresh_timestamp, require_eval,
                                contract_hash):
     """{estimated, tested, verified, fresh, contract, …} for this sig — freshness-aware.

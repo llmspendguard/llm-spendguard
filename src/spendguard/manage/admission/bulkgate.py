@@ -139,6 +139,9 @@ def _initialize_gate_schema(c):
         except sqlite3.OperationalError:
             pass                                  # already present
     _ensure_gate_response_schema(c)
+    if c.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL").fetchone():
+        from .sample_judging import assign_legacy_gate_test_identities
+        assign_legacy_gate_test_identities(c)
     if missing_nano_columns:
         _backfill_gate_estimate_nano_columns(c, missing_nano_columns)
 
@@ -279,8 +282,9 @@ def record_eval(sig, bar, verdict, score=None, note=None, model=None, method=Non
     REQUIRED — an eval with no criterion is an empty rubber-stamp, so an empty bar is REFUSED rather than recorded as
     a meaningless pass. `verdict` is the pass/fail an LLM judge returned (see eval_job — the verdict is a JUDGEMENT,
     made agentically, never by keyword here); score/note carry its graded reasoning; `model` records WHO judged
-    (honesty). Same sig as estimate+test — one intent, one row."""
-    return _record_eval_for_test(sig, bar, verdict, score, note, model, method, calls, failure,
+    (honesty). Same sig as estimate+test — one intent, one row. Direct caller verdicts default to the
+    `caller_supplied` method and bind to the current test, if one exists, when recorded."""
+    return _record_eval_for_test(sig, bar, verdict, score, note, model, method or "caller_supplied", calls, failure,
                                  test_identity=_CURRENT_TEST_BINDING)
 
 

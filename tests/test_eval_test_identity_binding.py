@@ -15,10 +15,11 @@ from spendguard.manage.admission import sample_judging  # noqa: E402
 LEGACY_SIGNATURE = "legacy-eval-binding"
 REPLACED_SIGNATURE = "replacement-eval-binding"
 LATE_SIGNATURE = "late-eval-binding"
+NO_TEST_SIGNATURE = "no-test-eval-binding"
 BAR = "Each output satisfies its input."
 MODEL = "offline-judge"
 
-# DDL from the previous release, after its additive migrations and before eval_method existed.
+# DDL from the previous release, after its additive migrations and before test identities existed.
 with sqlite3.connect(config.db_path()) as db:
     db.execute("""CREATE TABLE gate_ledger (
         sig TEXT PRIMARY KEY, model TEXT, estimated_at REAL, est_usd REAL, est_count INTEGER,
@@ -26,7 +27,7 @@ with sqlite3.connect(config.db_path()) as db:
         contract TEXT, contract_hash TEXT, data_sig TEXT, test_parsed INTEGER,
         test_salvaged INTEGER, test_failed INTEGER, test_failure TEXT, eval_at REAL,
         eval_bar TEXT, eval_verdict INTEGER, eval_score REAL, eval_note TEXT,
-        eval_model TEXT, est_usd_nano INTEGER)""")
+        eval_model TEXT, eval_method TEXT, eval_calls INTEGER, eval_failure TEXT, est_usd_nano INTEGER)""")
     now = time.time()
     db.execute("INSERT INTO gate_ledger (sig,model,estimated_at,tested_at,verified,eval_at,eval_bar,eval_verdict) "
                "VALUES (?,?,?,?,?,?,?,?)", (LEGACY_SIGNATURE, MODEL, now, now, 1, now, BAR, 1))
@@ -39,21 +40,33 @@ def check_binding(label, condition):
         failures.append(label)
 
 legacy = bulkgate.gate_status(LEGACY_SIGNATURE)
-check_binding("legacy verdict is rejected with rerun reason", not legacy["fresh"] and "re-run" in legacy["reason"])
+check_binding("legacy verdict is rejected with binding reason", not legacy["fresh"] and
+              "eval method or test binding missing/mismatched" in legacy["reason"])
 with bulkgate._lock:
     bulkgate._gate_db().execute("UPDATE gate_ledger SET eval_method=? WHERE sig=?", ("whole", LEGACY_SIGNATURE))
     bulkgate._gate_db().commit()
 check_binding("unbound legacy verdict is rejected", not bulkgate.gate_status(LEGACY_SIGNATURE)["fresh"])
+bulkgate.record_eval(LEGACY_SIGNATURE, BAR, True)
+check_binding("new direct verdict binds migrated current test", bulkgate.gate_status(LEGACY_SIGNATURE)["fresh"])
 
 bulkgate.record_estimate(REPLACED_SIGNATURE, MODEL, None, 1)
 bulkgate.record_tested(REPLACED_SIGNATURE, 1, data_sig="first")
-bulkgate.record_eval(REPLACED_SIGNATURE, BAR, True, method="whole")
-check_binding("current test and eval pass", bulkgate.gate_status(REPLACED_SIGNATURE)["fresh"])
 bulkgate.record_eval(REPLACED_SIGNATURE, BAR, True)
-check_binding("verdict without judging method is rejected", not bulkgate.gate_status(REPLACED_SIGNATURE)["fresh"])
-bulkgate.record_eval(REPLACED_SIGNATURE, BAR, True, method="whole")
+with bulkgate._lock:
+    direct_method, direct_binding, current_test = bulkgate._gate_db().execute(
+        "SELECT eval_method, eval_test_identity, test_identity FROM gate_ledger WHERE sig=?",
+        (REPLACED_SIGNATURE,)).fetchone()
+check_binding("direct public verdict records caller method and current test identity",
+              direct_method == "caller_supplied" and bool(current_test) and direct_binding == current_test)
+check_binding("direct public verdict satisfies current test", bulkgate.gate_status(REPLACED_SIGNATURE)["fresh"])
 bulkgate.record_tested(REPLACED_SIGNATURE, 1, data_sig="second")
 check_binding("replacement test invalidates prior eval", not bulkgate.gate_status(REPLACED_SIGNATURE)["fresh"])
+
+bulkgate.record_estimate(NO_TEST_SIGNATURE, MODEL, None, 1)
+bulkgate.record_eval(NO_TEST_SIGNATURE, BAR, True)
+check_binding("direct verdict without a test cannot authorize a run", not bulkgate.gate_status(NO_TEST_SIGNATURE)["fresh"])
+bulkgate.record_tested(NO_TEST_SIGNATURE, 1)
+check_binding("test recorded after unbound verdict cannot authorize a run", not bulkgate.gate_status(NO_TEST_SIGNATURE)["fresh"])
 
 bulkgate.record_estimate(LATE_SIGNATURE, MODEL, None, 1)
 bulkgate.record_tested(LATE_SIGNATURE, 1, data_sig="first")
