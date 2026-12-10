@@ -67,6 +67,27 @@ def check_cli_refusal_rows():
             assert code == LANE_REFUSAL_EXIT_CODES[BILLED_CALL_REFUSED] and "first" not in calls
 
 
+def check_refused_fan_preserves_existing_output():
+    with tempfile.TemporaryDirectory() as directory:
+        task_path, out_path = Path(directory) / "tasks", Path(directory) / "out"
+        task_path.write_text('"first"\n"second"\n')
+        original = b"existing output\n"
+        out_path.write_bytes(original)
+        args = ["--bulk", "intent", "--jsonl", "--file", str(task_path), "--out", str(out_path)]
+        refused = {"text": None, "fan_refused": True, "refusal_class": LANE_UNAVAILABLE}
+        with patch.object(lane_balance, "bulk_delegate", return_value=[refused, refused]):
+            code, _, _ = invoke_refusal_estimate_cli(args)
+        assert code == LANE_REFUSAL_EXIT_CODES[LANE_UNAVAILABLE]
+        assert out_path.read_bytes() == original
+
+        completed = {"text": "completed", "lane": "lane", "error": None}
+        with (patch.object(lane_balance, "bulk_delegate", return_value=[completed, refused]),
+              patch.object(lanes.os, "replace", side_effect=OSError("rename failed"))):
+            code, _, errors = invoke_refusal_estimate_cli(args)
+        assert code != 0 and "rename failed" in errors
+        assert out_path.read_bytes() == original
+
+
 def check_cli_gate_estimate_no_calls():
     with tempfile.TemporaryDirectory() as directory:
         task_path = Path(directory) / "tasks"
@@ -89,7 +110,8 @@ def check_cli_gate_estimate_no_calls():
 
 
 if __name__ == "__main__":
-    cases = {"refusal": check_cli_refusal_rows, "estimate": check_cli_gate_estimate_no_calls}
+    cases = {"refusal": check_cli_refusal_rows, "estimate": check_cli_gate_estimate_no_calls,
+             "preserve": check_refused_fan_preserves_existing_output}
     for case in ([cases[sys.argv[1]]] if len(sys.argv) > 1 else cases.values()):
         case()
     print("lane CLI regression: PASS")

@@ -16,6 +16,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +32,21 @@ _PROBE_PROMPT = "Reply with exactly: OK"
 _PROBE_TIER = lane_registry.probe_tiers()   # {lane: probe tier} — derived from the ONE registry (None = lane default)
 _QUOTA_WARN_PCT = 25          # DISPLAY-ONLY: the headroom bar flags yellow below this. NOT a routing threshold (that is
 #                               config-driven + evidence-based, Phase 2) — this only colours a human-facing gauge.
+
+
+def _write_lane_fan_results_atomically(out_path, tasks, results):
+    import json
+    target = Path(out_path)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as output:
+            temporary_path = output.name
+            for index, result in enumerate(results):
+                output.write(json.dumps({"i": index, "task": tasks[index], **result}) + "\n")
+        os.replace(temporary_path, target)
+    finally:
+        if temporary_path is not None and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def _probe_cache_path():
@@ -650,10 +666,8 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(str(error), file=sys.stderr)
                 return code
-            if out_p:
-                with open(out_p, "w") as f:
-                    for i, r in enumerate(res):
-                        f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
+            if out_p and any(not (row.get('fan_refused') or row.get('refusal_class')) for row in res):
+                _write_lane_fan_results_atomically(out_p, tasks, res)
             failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class')), None)
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),

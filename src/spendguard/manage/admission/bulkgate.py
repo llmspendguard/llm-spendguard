@@ -225,6 +225,7 @@ def _fresh(ts):
 def record_estimate(sig, model, est_usd, est_count):
     """Record a ZERO-SPEND worst-case estimate for this call-class (sets estimated_at). WORST-CASE incl. any
     escalation path — not the cheap path (the nano-only estimate that hid the $5.61 opus run is the cautionary tale)."""
+    est_usd = None if est_usd is None else float(est_usd)
     now = time.time()
     with _lock:
         _gate_db().execute(
