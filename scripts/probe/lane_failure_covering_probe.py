@@ -5,6 +5,7 @@ import itertools
 import json
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 TEST_DIRECTORY = Path(__file__).resolve().parents[2] / "tests"
@@ -153,6 +154,7 @@ def generate_lane_covering_probe(output, strength, workers):
         if cell not in cells:
             cells.append(cell)
     required, covered = verify_lane_covering_array(LANE_FAILURE_DIMENSIONS, strength, cells)
+    assert any(cell["base_fallback"] is None for cell in cells)
     header = lane_failure_table_header()
     if header["unreachable"]:
         raise ValueError("Covering construction requires explicit constraint support before generating this probe")
@@ -164,6 +166,16 @@ def generate_lane_covering_probe(output, strength, workers):
         stream.write(json.dumps({"header": header}, sort_keys=True) + "\n")
         for cell, observed in observe_lane_failure_product(cells, header["defaults"], workers):
             stream.write(json.dumps({"cell": cell, **observed}, sort_keys=True) + "\n")
+    from build_lane_failure_suite import LANE_SUITE_PATH, build_lane_failure_suite
+    from lane_failure_reference_text import read_lane_failure_reference
+
+    with tempfile.TemporaryDirectory(prefix="spendguard-lane-reproduction-") as directory:
+        generated = Path(directory) / LANE_SUITE_PATH.name
+        build_lane_failure_suite(output, generated)
+        assert read_lane_failure_reference(generated) == read_lane_failure_reference(LANE_SUITE_PATH), (
+            "Suite does not reproduce from probe observations"
+        )
+    print("PASS: suite reproduction and tuple coverage audit")
     print(f"cells={len(cells)} tuples={covered}/{required} seconds={time.monotonic() - started:.2f} bytes={output.stat().st_size}")
 
 

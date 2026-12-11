@@ -1,8 +1,6 @@
 """Refuse accesses to cached ambient homes across every pinned lane cell."""
 import contextlib
-import gzip
 import io
-import json
 import os
 from pathlib import Path
 import sys
@@ -10,6 +8,7 @@ import tempfile
 from unittest.mock import patch
 
 from lane_failure_categorical_model import cache_lane_failure_fixture_model_facts
+from lane_failure_reference_text import read_lane_failure_reference
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix
 from test_lane_failure_categorical_table import LANE_SUITE_FIXTURE
 from test_lane_failure_decision_grid import observe_lane_failure_cell
@@ -20,8 +19,7 @@ def verify_lane_failure_cached_home_never_accessed():
     from spendguard.store.configuration import config_store, ledger_connection, provider_keys
     from spendguard.store.reference_data import catalog, model_catalog
 
-    with gzip.open(LANE_SUITE_FIXTURE, "rt", encoding="utf-8") as stream:
-        suite = json.load(stream)
+    suite = read_lane_failure_reference(LANE_SUITE_FIXTURE)
     with tempfile.TemporaryDirectory(prefix="spendguard-agent-home-audit-") as directory:
         forbidden = Path(directory) / "ambient-home"
         forbidden.mkdir()

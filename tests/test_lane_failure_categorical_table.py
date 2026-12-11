@@ -13,7 +13,7 @@ deadline and retry backoff are declared dimensions. Before step 2 changes a
 function, every arc of that function must be taken by a cell or decided. This
 is a local rule, not a gate for this pin.
 """
-import gzip
+import difflib
 import itertools
 import json
 import random
@@ -26,26 +26,13 @@ from lane_failure_branch_trace import observe_lane_failure_traced, report_lane_s
 from lane_failure_categorical_model import (
     LANE_FAILURE_DIMENSIONS, cache_lane_failure_fixture_model_facts, lane_failure_configured_defaults,
 )
+from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference, write_lane_failure_reference
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix
 from test_lane_failure_decision_grid import LANE_GRID_MODEL, observe_lane_failure_cell
 
-LANE_SUITE_FIXTURE = Path(__file__).parent / "fixtures" / "lane_failure_suite_observations.json.gz"
-LANE_PROBE_FIXTURE = Path(__file__).parent / "fixtures" / "lane_failure_covering_probe_observations.jsonl.gz"
+LANE_SUITE_FIXTURE = Path(__file__).parent / "fixtures" / LANE_REFERENCE_FILE
 LANE_FULL_COVERAGE_FUNCTION = "lane_failure_shape"
 LANE_KNOWN_GAP_FUNCTION = "_lane_for"
-
-
-def verify_lane_covering_array_preserves_none_value():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "probe"))
-    try:
-        from lane_failure_covering_probe import lane_covering_array, verify_lane_covering_array
-
-        cells = lane_covering_array(LANE_FAILURE_DIMENSIONS, 4)
-        required, covered = verify_lane_covering_array(LANE_FAILURE_DIMENSIONS, 4, cells)
-        assert required == covered
-        assert any(cell["base_fallback"] is None for cell in cells)
-    finally:
-        sys.path.pop(0)
 
 
 LANE_AUDIT_MAX_COMBINATION_SCANS = 1
@@ -109,36 +96,33 @@ def verify_lane_suite_function_arc_report():
     gap = report[LANE_KNOWN_GAP_FUNCTION]
     assert full["taken"] and not full["untaken"]
     assert gap["taken"] and gap["untaken"]
-    with gzip.open(LANE_SUITE_FIXTURE, "rt", encoding="utf-8") as source:
-        recorded = json.load(source)
+    recorded = read_lane_failure_reference(LANE_SUITE_FIXTURE)
     recorded_arcs = {tuple(arc) for row in recorded["rows"] for arc in row["branches"]}
     for item in (full, gap):
         assert set(item["taken"]) <= recorded_arcs
         assert not set(item["untaken"]) & recorded_arcs
 
 
-def verify_lane_failure_suite_reproduction():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "probe"))
-    try:
-        from build_lane_failure_suite import build_lane_failure_suite
+def verify_lane_reference_roundtrip_and_diff():
+    recorded = read_lane_failure_reference(LANE_SUITE_FIXTURE)
+    with tempfile.TemporaryDirectory(prefix="spendguard-lane-reference-") as directory:
+        generated = Path(directory) / LANE_REFERENCE_FILE
+        write_lane_failure_reference(generated, recorded)
+        assert generated.read_bytes() == LANE_SUITE_FIXTURE.read_bytes(), "Reference is not deterministic"
+        assert read_lane_failure_reference(generated) == recorded, "Reference roundtrip lost data"
+        recorded["rows"][0]["observed"]["type"] = "deliberate reference mutation"
+        write_lane_failure_reference(generated, recorded)
+        before = LANE_SUITE_FIXTURE.read_text(encoding="utf-8").splitlines()
+        after = generated.read_text(encoding="utf-8").splitlines()
+        changed = [line for line in difflib.ndiff(before, after) if line.startswith(("+ ", "- "))]
+        assert len(changed) <= LANE_REFERENCE_MAX_CHANGED_LINES, "One value rewrote unrelated rows"
 
-        with tempfile.TemporaryDirectory(prefix="spendguard-lane-suite-") as directory:
-            generated_path = Path(directory) / LANE_SUITE_FIXTURE.name
-            build_lane_failure_suite(LANE_PROBE_FIXTURE, generated_path)
-            with gzip.open(generated_path, "rt", encoding="utf-8") as source:
-                generated = json.load(source)
-        with gzip.open(LANE_SUITE_FIXTURE, "rt", encoding="utf-8") as source:
-            recorded = json.load(source)
-        # This assessment belongs to the recorded run, not a newly built suite.
-        recorded["header"].pop("suite_scope")
-        assert generated == recorded, "Suite does not reproduce from probe observations"
-    finally:
-        sys.path.pop(0)
+
+LANE_REFERENCE_MAX_CHANGED_LINES = 4
 
 
 def verify_lane_failure_suite_table(seed=None):
-    with gzip.open(LANE_SUITE_FIXTURE, "rt", encoding="utf-8") as source:
-        data = json.load(source)
+    data = read_lane_failure_reference(LANE_SUITE_FIXTURE)
     with cache_lane_failure_fixture_model_facts():
         defaults = lane_failure_configured_defaults()
         assert data["header"]["defaults"] == defaults, "Configured lane recovery defaults changed"
@@ -163,10 +147,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
-    verify_lane_covering_array_preserves_none_value()
     verify_lane_covering_audit_rejects_missing_interaction()
+    verify_lane_reference_roundtrip_and_diff()
     verify_lane_failure_facts_cache_isolation()
-    verify_lane_failure_suite_reproduction()
     verify_lane_suite_function_arc_report()
     verify_lane_failure_suite_table(args.seed)
     print("PASS: lane-failure decision paths, outcomes, and numeric table")

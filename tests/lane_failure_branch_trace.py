@@ -1,8 +1,6 @@
 """Measure decision-module branch arcs reached by each lane-failure fixture cell."""
 import ast
 import functools
-import gzip
-import json
 import sys
 from pathlib import Path
 
@@ -12,12 +10,13 @@ from spendguard.analyze.treasury import lane_quota_cost
 from spendguard.generate.execution import adapters, lane_health
 from spendguard.manage.token_operations import lane_recovery
 
+from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference
 from test_lane_failure_decision_grid import observe_lane_failure_cell
 
 
 LANE_DECISION_MODULES = (adapters, lane_health, lane_recovery, lane_servability, lane_quota_cost)
 LANE_TRACE_REPO = Path(__file__).resolve().parent.parent
-LANE_TRACE_SUITE = Path(__file__).parent / "fixtures" / "lane_failure_suite_observations.json.gz"
+LANE_TRACE_SUITE = Path(__file__).parent / "fixtures" / LANE_REFERENCE_FILE
 
 
 @functools.cache
@@ -57,8 +56,7 @@ def report_lane_suite_function_arcs(function_names):
     Unknown or ambiguous names are errors, so a step-2 review cannot silently
     omit a function. The frozen catalog survives later source line shifts.
     """
-    with gzip.open(LANE_TRACE_SUITE, "rt", encoding="utf-8") as source:
-        recorded = json.load(source)
+    recorded = read_lane_failure_reference(LANE_TRACE_SUITE)
     taken = {tuple(arc) for row in recorded["rows"] for arc in row["branches"]}
     matches = recorded["function_arcs"]
     result = {}

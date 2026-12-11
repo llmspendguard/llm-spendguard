@@ -1,5 +1,4 @@
 """The lane decision suite cannot depend on the invoking user's environment."""
-import gzip
 import json
 import os
 from pathlib import Path
@@ -11,11 +10,12 @@ from unittest.mock import patch
 
 from lane_failure_branch_trace import observe_lane_failure_traced
 from lane_failure_categorical_model import cache_lane_failure_fixture_model_facts
+from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix
 from test_lane_failure_decision_grid import lane_failure_forbid_external_io, observe_lane_failure_cell
 
 
-LANE_HERMETIC_SUITE = Path(__file__).parent / "fixtures" / "lane_failure_suite_observations.json.gz"
+LANE_HERMETIC_SUITE = Path(__file__).parent / "fixtures" / LANE_REFERENCE_FILE
 LANE_HERMETIC_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "ZAI_API_KEY")
 LANE_HERMETIC_EXECUTABLES = ("codex", "claude", "gemini", "zai", "agy", "kimi")
 LANE_HERMETIC_DUMMY = "fixture-only"
@@ -100,8 +100,7 @@ def verify_lane_suite_contrasting_environments():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--observe":
-        with gzip.open(LANE_HERMETIC_SUITE, "rt", encoding="utf-8") as stream:
-            suite = json.load(stream)
+        suite = read_lane_failure_reference(LANE_HERMETIC_SUITE)
         with cache_lane_failure_fixture_model_facts():
             observations = {
                 "rows": [observe_lane_failure_traced(row["cell"]) for row in suite["rows"]],

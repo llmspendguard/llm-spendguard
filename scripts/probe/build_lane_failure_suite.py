@@ -10,10 +10,11 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from lane_failure_branch_trace import catalog_lane_suite_function_arcs  # noqa: E402
 from lane_failure_categorical_model import cache_lane_failure_fixture_model_facts  # noqa: E402
+from lane_failure_reference_text import LANE_REFERENCE_FILE, read_lane_failure_reference, write_lane_failure_reference  # noqa: E402
 from lane_failure_numeric_matrix import observe_lane_failure_numeric_matrix  # noqa: E402
 from test_lane_failure_decision_grid import observe_lane_failure_cell  # noqa: E402
 
-LANE_SUITE_PATH = ROOT / "tests" / "fixtures" / "lane_failure_suite_observations.json.gz"
+LANE_SUITE_PATH = ROOT / "tests" / "fixtures" / LANE_REFERENCE_FILE
 
 
 def build_lane_failure_suite(probe_path, suite_path=LANE_SUITE_PATH):
@@ -44,10 +45,10 @@ def build_lane_failure_suite(probe_path, suite_path=LANE_SUITE_PATH):
             included.add(key)
     with cache_lane_failure_fixture_model_facts():
         numeric = observe_lane_failure_numeric_matrix(observe_lane_failure_cell, header["defaults"])
+    header["suite_scope"] = read_lane_failure_reference(LANE_SUITE_PATH)["header"]["suite_scope"]
     data = {"header": header, "class_count": len(classes), "rows": rows, "numeric": numeric,
             "function_arcs": catalog_lane_suite_function_arcs()}
-    with gzip.open(suite_path, "wt", encoding="utf-8") as destination:
-        json.dump(data, destination, sort_keys=True)
+    write_lane_failure_reference(suite_path, data)
     print(f"classes={len(classes)} rows={len(rows)} bytes={suite_path.stat().st_size}")
 
 
