@@ -3,6 +3,9 @@ from spendguard.domain_context_surface import install_domain_context_surface
 LANE_REPROBE_COMMAND = "spendguard lanes --reprobe"
 
 install_domain_context_surface(globals(), {
+    "route_price_unknown_error": "spendguard.store.reference_data.pricing:PriceUnknownError",
+    "route_catalog_cache": "spendguard.store.reference_data.catalog:CATALOG_CACHE",
+    "route_catalog_lane_mark_times": "spendguard.store.reference_data.model_catalog:catalog_lane_mark_times",
     "route_live_model_ids": "spendguard.store.reference_data.catalog:live_model_ids",
     "route_model_price": "spendguard.store.reference_data.pricing:price",
     "route_lane_base": "spendguard.store.reference_data.lane_catalog:configured_base",

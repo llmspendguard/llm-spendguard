@@ -1,6 +1,10 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "route_shed_lanes": "spendguard.manage.admission.plan_admission:_shed_set",
+    "route_headroom_threshold": "spendguard.manage.admission.plan_admission:_threshold",
+    "BUDGET_AUXILIARY_POOL_KEY": "spendguard.manage.admission.admission_accessors:BUDGET_AUXILIARY_POOL_KEY",
+    "resolve__ensure_budget_auxiliary_read_schema": "spendguard.manage.admission.admission_accessors:resolve__ensure_budget_auxiliary_read_schema",
     "exact_route_preflight": "spendguard.manage.admission.model_preflight:_preflight_one",
     "route_metered_readiness": "spendguard.manage.admission.model_preflight:metered_call_readiness",
     "estimate_eval_billed_cost": "spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost",

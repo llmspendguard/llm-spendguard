@@ -26,11 +26,11 @@ def _route_served_check(provider, model):
 
 def _route_price_check(provider, model):
     from spendguard.store.reference_data import route_model_price
-    from spendguard import pricing
+    from spendguard.store.reference_data import route_price_unknown_error
 
     card = route_model_price(model, provider=provider)
     if card.get("provider") != provider:
-        raise pricing.PriceUnknownError("price belongs to another provider")
+        raise route_price_unknown_error("price belongs to another provider")
 
 
 def _preflight_note(served, corrected, priced, check_id):
@@ -80,17 +80,17 @@ def _exact_route_lane_unavailable(lane, provider, model, error_class):
 def _strict_servability_mark_times(lane):
     """Read the catalog fresh, distinguishing an absent catalog from a failed read."""
     import json
-    from spendguard.store.reference_data import catalog, model_catalog
+    from spendguard.store.reference_data import route_catalog_cache, route_catalog_lane_mark_times
 
     try:
-        with open(catalog.CATALOG_CACHE) as source:
+        with open(route_catalog_cache) as source:
             data = json.load(source)
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict):
         raise ValueError("catalog root must be an object")
     ids = (data.get("lane_unserved") or {}).get(lane)
-    return model_catalog.catalog_lane_mark_times(data, lane, ids)
+    return route_catalog_lane_mark_times(data, lane, ids)
 
 
 def _exact_route_active_mark(lane, provider, model):

@@ -39,11 +39,14 @@
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
         "resolve_merge_lane_observation",
+        "route_catalog_cache",
+        "route_catalog_lane_mark_times",
         "route_lane_base",
         "route_lane_provider",
         "route_lanes",
         "route_live_model_ids",
         "route_model_price",
+        "route_price_unknown_error",
         "strict_request_billed_bound"
       ]
     },
@@ -163,8 +166,8 @@
         "provider_key_status",
         "read_json_cache_entry",
         "recall_model",
-      "reclaim_config_value",
-      "record_billed_scope_violation",
+        "reclaim_config_value",
+        "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
         "report_ledger_connection_counts",
@@ -435,7 +438,19 @@
         "generate.execution.embed_batch_row_validation",
         "generate.execution.embed_batch_verdict"
       ],
-      "published_names": ["cacheable_system", "embed_collection_cli_exit_code", "json_schema_request", "provider_default_api_roots", "provider_for", "resolve_output_budget", "resolve_safe_input_chars"]
+      "published_names": [
+        "cacheable_system",
+        "embed_collection_cli_exit_code",
+        "exact_lane_state_gates",
+        "exact_route_executor_spec",
+        "exact_route_lane_cooling",
+        "exact_route_model_cooling",
+        "json_schema_request",
+        "provider_default_api_roots",
+        "provider_for",
+        "resolve_output_budget",
+        "resolve_safe_input_chars"
+      ]
     },
     {
       "id": "work_integrity",
@@ -529,15 +544,19 @@
         "manage.admission.gate_event_sink"
       ],
       "published_names": [
+        "BUDGET_AUXILIARY_POOL_KEY",
         "LaneUnavailableRefusal",
         "SpendGateRefused",
         "estimate_eval_billed_cost",
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
+        "route_headroom_threshold",
         "route_metered_readiness",
+        "route_shed_lanes",
         "scoped_sdk_retry_count"
       ]
     },
@@ -621,7 +640,11 @@
         "analyze.cost_estimation.expected_output",
         "analyze.cost_estimation.provider_tokens"
       ],
-      "published_names": ["expected_output_tokens", "provider_char_ratio", "stop_or_locked"]
+      "published_names": [
+        "expected_output_tokens",
+        "provider_char_ratio",
+        "stop_or_locked"
+      ]
     },
     {
       "id": "treasury",
@@ -875,7 +898,10 @@
         "publish_distribution_stream_exclusive",
         "read_live_mcp_release_status",
         "release_version",
-        "restart_and_verify_live_mcp"
+        "restart_and_verify_live_mcp",
+        "route_lane_cli_presence",
+        "route_lane_headroom",
+        "route_probe_cache_path"
       ]
     },
     {

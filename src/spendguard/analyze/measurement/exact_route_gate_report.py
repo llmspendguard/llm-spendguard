@@ -19,14 +19,14 @@ def _recorded_route_auth(lane):
     neither source is available when a CLI lane lacks its binary.
     """
     import json
-    from spendguard import lane_registry
-    from spendguard.platform import lanes
+    from spendguard.store.reference_data import lane_spec
+    from spendguard.platform import route_lane_cli_presence, route_probe_cache_path
 
-    spec = lane_registry.lane_spec(lane) or {}
-    has_bin, cli = lanes._lane_cli_presence(spec)
+    spec = lane_spec(lane) or {}
+    has_bin, cli = route_lane_cli_presence(spec)
     if has_bin and not cli:
         return "binary-missing"
-    path = lanes._probe_cache_path()
+    path = route_probe_cache_path()
     try:
         probes = json.loads(path.read_text())
     except FileNotFoundError:
@@ -42,18 +42,18 @@ def _recorded_route_auth(lane):
 
 
 def _offline_route_headroom(lane):
-    from spendguard import lane_registry
-    from spendguard.manage.admission import plan_admission
-    from spendguard.platform import platform_accessors
+    from spendguard.store.reference_data import lane_spec
+    from spendguard.manage.admission import route_shed_lanes, route_headroom_threshold
+    from spendguard.platform import route_lane_headroom
 
-    if lane in plan_admission._shed_set():
+    if lane in route_shed_lanes():
         return False
-    rows = platform_accessors.resolve_lane_headroom(do_fetch=False)
+    rows = route_lane_headroom(do_fetch=False)
     row = next((item for item in rows if item.get("lane") == lane), None)
     if row and row.get("known") and row.get("remaining_pct") is not None:
-        if float(row["remaining_pct"]) <= plan_admission._threshold():
+        if float(row["remaining_pct"]) <= route_headroom_threshold():
             return False
-        if not (lane_registry.lane_spec(lane) or {}).get("subagent_host"):
+        if not (lane_spec(lane) or {}).get("subagent_host"):
             return True
     return None
 
@@ -83,20 +83,20 @@ def _offline_route_readiness_values(lane, provider):
 
 
 def _exact_route_gate_evidence(lane, provider, model, marked, mark_error=None):
-    from spendguard.generate.execution import adapters
+    from spendguard.generate.execution import (exact_route_executor_spec, exact_route_lane_cooling,
+                                               exact_route_model_cooling, exact_lane_state_gates)
 
     def executor_enabled():
-        lane_spec = adapters._LANES.get(provider, (None, None))
-        enabled = lane_spec[0] == lane and adapters._executor() in ("pool", lane)
+        enabled, module, package = exact_route_executor_spec(lane, provider)
         if enabled:
             import importlib
-            importlib.import_module(f".{lane_spec[1]}", adapters.__package__)
+            importlib.import_module(f".{module}", package)
         return enabled
 
     values, errors, binary_missing = _offline_route_readiness_values(lane, provider)
     for name, reader in (("executor-disabled", executor_enabled),
-                         ("lane-cooling", lambda: adapters._lane_cooling(lane)),
-                         ("cooling", lambda: adapters._lane_model_cooling(lane, model))):
+                         ("lane-cooling", lambda: exact_route_lane_cooling(lane)),
+                         ("cooling", lambda: exact_route_model_cooling(lane, model))):
         try:
             values[name] = reader()
         except Exception as error:
@@ -108,7 +108,7 @@ def _exact_route_gate_evidence(lane, provider, model, marked, mark_error=None):
     values["lane_cooling"] = values.pop("lane-cooling")
     if mark_error:
         errors["marked-unserved"] = mark_error
-    state = adapters._exact_lane_state_gates(enabled=enabled, marked_unserved=marked,
+    state = exact_lane_state_gates(enabled=enabled, marked_unserved=marked,
                                               model_cooling=cooling, **values)
     for name in ("auth", "headroom"):
         if values[name] is None and name not in errors:

@@ -76,7 +76,7 @@ def _ready(lane):
     to absorb a shed)."""
     from ... import reliability
     provider = reference_data_accessors.resolve_lane_provider(lane)
-    from spendguard.generate.execution.adapters import _exact_lane_state_gates
+    from spendguard.generate.execution import exact_lane_state_gates as _exact_lane_state_gates
     health = all((r.get("kind"), r.get("resource")) not in {("lane", lane), ("metered", provider)}
                  for r in reliability.health_reds())
     if _exact_lane_state_gates(health=health)["health"]["status"] == "fail":

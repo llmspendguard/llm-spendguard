@@ -361,6 +361,23 @@ def _returns_callresult(fn):
     return _wrapped
 
 
+def exact_route_executor_spec(lane, provider):
+    """Return whether the configured executor matches and its import target."""
+    lane_spec = _LANES.get(provider, (None, None))
+    enabled = lane_spec[0] == lane and _executor() in ("pool", lane)
+    return enabled, lane_spec[1], __package__
+
+
+def exact_route_lane_is_cooling(lane):
+    """Read the current lane cooldown through its execution owner."""
+    return _lane_cooling(lane)
+
+
+def exact_route_model_is_cooling(lane, model):
+    """Read the current model cooldown through its execution owner."""
+    return _lane_model_cooling(lane, model)
+
+
 def _exact_lane_state_gates(*, enabled=None, marked_unserved=None, model_cooling=None, lane_cooling=None,
                             health=None, auth=None, headroom=None):
     """Evaluate dispatch's state predicates from a supplied snapshot, without I/O."""

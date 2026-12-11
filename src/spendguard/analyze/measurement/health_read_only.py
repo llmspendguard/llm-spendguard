@@ -22,7 +22,7 @@ def _health_red_is_superseded(resource, kind, source, row_ts, read_only, reliabi
 
 def _route_health_reds_impl(reliability, platform_accessors, since_hours=48, *, read_only=False):
     import datetime
-    from spendguard.manage.admission import admission_accessors as budget
+    from spendguard.manage import admission as budget
 
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=since_hours)).isoformat(timespec="seconds")
     try:
@@ -49,13 +49,12 @@ def _route_health_reds_impl(reliability, platform_accessors, since_hours=48, *, 
 def _read_health_red_rows(cutoff, read_only, budget, reliability):
     from contextlib import closing
     from pathlib import Path
-    from spendguard import config
-    from spendguard.store.configuration.ledger_connection import open_ledger_connection
+    from spendguard.store.configuration import db_path, ledger_op, open_ledger_connection
 
     query = ("SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM lane_health "
              "WHERE reachable=0 AND ts>=?")
     if read_only:
-        path = Path(config.db_path()).resolve()
+        path = Path(db_path()).resolve()
         if not path.exists():
             return []
         with closing(open_ledger_connection(path.as_uri() + "?mode=ro", uri=True, tune=False)) as db:
@@ -63,6 +62,6 @@ def _read_health_red_rows(cutoff, read_only, budget, reliability):
                 return []
             return db.execute(query, (cutoff,)).fetchall()
     reliability._health_db()
-    with config.ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
+    with ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
                           budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
         return db.execute(query, (cutoff,)).fetchall()
