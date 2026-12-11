@@ -108,6 +108,7 @@ def _preflight_one(spec, correct, *, exact_offline=False):
                 "note": "no provider for this id — pass it as vendor:model"}
     metered_id, _tier = (model, None) if exact_offline else _execution_accessors.resolve_metered_fallback_id(prov, model)
     from spendguard.analyze.measurement import route_offline_served_check, route_offline_price_check, route_preflight_note
+    from spendguard.analyze.measurement import retired_successor_disclosure
     served = route_offline_served_check(prov, metered_id) if exact_offline else _execution_accessors.resolve_served_check(prov, metered_id)
     corrected = _closest_or_halt(prov, metered_id) if (served == "stale" and correct) else None
     check_id = corrected or metered_id
@@ -129,7 +130,8 @@ def _preflight_one(spec, correct, *, exact_offline=False):
     usable = priced and served in ("served", "unchecked")
     note = route_preflight_note(served, corrected, priced, check_id)
     return {"spec": spec, "provider": prov, "model": model, "metered_id": metered_id, "served": served,
-            "corrected": corrected, "priced": priced, "usable": usable, "note": note}
+            "corrected": corrected, "priced": priced, "usable": usable, "note": note,
+            "successor": retired_successor_disclosure(model, model_record)}
 
 
 def preflight_models(specs, correct=True):
@@ -162,29 +164,23 @@ def configured_specs():
     """Every model id THIS install is configured to call — advisor.model, advisor.judge_model, each
     advisor.lane_models value, and each model in advisor.tiers. The default target of `spendguard preflight`: 'are all
     my configured ids still callable?', answerable $0 on a cadence."""
-    seen, specs = set(), []
-    def _add(m):
-        if m and m not in seen:
-            seen.add(m)
-            specs.append(m)
-    _add(config._cfg_get("advisor", "model", None))
-    _add(config._cfg_get("advisor", "judge_model", None))
-    for _lane, mv in (config._cfg_get("advisor", "lane_models", {}) or {}).items():
+    specs = [config._cfg_get("advisor", key, None) for key in ("model", "judge_model")]
+    for mv in (config._cfg_get("advisor", "lane_models", {}) or {}).values():
         # a lane's models are EITHER a bare id or a per-tier {cheap, strong} map — flatten
         # to ids (a raw dict is unhashable and crashed the `seen` set: `spendguard verify`).
-        for m in (mv.values() if isinstance(mv, dict) else [mv]):
-            _add(m)
+        specs.extend(mv.values() if isinstance(mv, dict) else [mv])
     tiers = config._cfg_get("advisor", "tiers", None) or {}
     if isinstance(tiers, dict):
-        for _g, models in tiers.items():
-            for m in (models or []):
-                _add(m)
-    return specs
+        for models in tiers.values():
+            specs.extend(models or [])
+    return list(dict.fromkeys(m for m in specs if m))
 
 
 def format_preflight(rows):
     """Human view of preflight_models rows: one line per spec → its metered id, served/priced, and a ✓/✗, then any
     STALE/UNPRICED ids named with their fix. So 'which of my model ids would fail a call' is a glance, not a run."""
+    from spendguard.analyze.measurement import format_retired_successor_line
+
     if not rows:
         return "no model ids to preflight (none configured; pass ids explicitly)."
     lines = ["model id preflight — resolved against the live served-catalog + pricing, $0 before any spend:",
@@ -193,6 +189,7 @@ def format_preflight(rows):
         mark = "✓" if r["usable"] else "✗"
         lines.append(f"  {(r['spec'] or '(empty)'):<34}{(r['metered_id'] or '—'):<26}{r['served']:<11}"
                      f"{('yes' if r['priced'] else 'NO'):<8}{mark}")
+        lines.extend(filter(None, (format_retired_successor_line(r),)))
     flagged = [r for r in rows if not r["usable"]]
     if flagged:
         lines.append("\n  ✗ NOT CALLABLE as written — fix before spending:")

@@ -6,4 +6,6 @@ install_domain_context_surface(globals(), {
     'route_offline_served_check': 'spendguard.analyze.measurement.model_route_report:_route_served_check',
     'route_offline_price_check': 'spendguard.analyze.measurement.model_route_report:_route_price_check',
     'route_preflight_note': 'spendguard.analyze.measurement.model_route_report:_preflight_note',
+    'retired_successor_disclosure': 'spendguard.analyze.measurement.model_route_report:retired_successor_disclosure',
+    'format_retired_successor_line': 'spendguard.analyze.measurement.model_route_report:format_retired_successor_line',
 })

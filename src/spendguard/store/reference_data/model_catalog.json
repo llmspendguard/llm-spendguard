@@ -632,6 +632,11 @@
       "vision": true,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "claude-opus-5-5",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
       }
     },
     "claude-opus-4-1": {
@@ -676,6 +681,11 @@
       "vision": true,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "claude-opus-5-5",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
       }
     },
     "claude-opus-4-5": {
@@ -969,6 +979,11 @@
       "vision": true,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "claude-sonnet-5-5",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
       }
     },
     "claude-sonnet-4-5": {
@@ -1018,7 +1033,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "claude-sonnet-5-5",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "claude-sonnet-4-6": {
       "id": "claude-sonnet-4-6",
@@ -1164,7 +1184,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "deepseek-flash",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "deepseek-v4-flash-vision-exp": {
       "id": "deepseek-v4-flash-vision-exp",
@@ -1212,7 +1237,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "deepseek-flash",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "deepseek-v4-pro": {
       "id": "deepseek-v4-pro",
@@ -1269,7 +1299,7 @@
         "gemini 3 flash",
         "gemini3-flash"
       ],
-      "retired_alias_of": null,
+      "retired_alias_of": "gemini-3-flash-preview",
       "metered_id": "gemini-3-flash",
       "lane_spellings": {},
       "price": {
@@ -1303,6 +1333,11 @@
       "vision": true,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "gemini-3.8-flash",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11. The retired record cites the preview model in its price and/or limit sources, supporting the identity link separately from this successor."
       }
     },
     "gemini-3.1-pro": {
@@ -1312,7 +1347,7 @@
         "gemini 3.1 pro",
         "gemini3.1-pro"
       ],
-      "retired_alias_of": null,
+      "retired_alias_of": "gemini-3.1-pro-preview",
       "metered_id": "gemini-3.1-pro",
       "lane_spellings": {},
       "price": {
@@ -1346,6 +1381,11 @@
       "vision": true,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "gemini-4-neon",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11. The retired record cites the preview model in its price and/or limit sources, supporting the identity link separately from this successor."
       }
     },
     "gemini-3.6-flash": {
@@ -1710,6 +1750,11 @@
       "vision": false,
       "capabilities": {
         "mode": "chat"
+      },
+      "successor": {
+        "id": "glm-5.3-flash",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
       }
     },
     "glm-5": {
@@ -2085,7 +2130,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "gpt-6.2-sol",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "gpt-5-mini": {
       "id": "gpt-5-mini",
@@ -2134,7 +2184,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "gpt-5.4-mini",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "gpt-5-nano": {
       "id": "gpt-5-nano",
@@ -2183,7 +2238,12 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14"
+      "as_of": "2026-11-14",
+      "successor": {
+        "id": "gpt-6-luna",
+        "decided": "2026-12-11",
+        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
+      }
     },
     "gpt-5.4": {
       "id": "gpt-5.4",
@@ -3238,6 +3298,290 @@
         "response_schema": true,
         "output_ceiling_exempt_reason": "xAI publishes no text output limit for this family."
       }
+    },
+    "claude-opus-5-5": {
+      "id": "claude-opus-5-5",
+      "provider": "anthropic",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-5-5",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 4.0,
+        "out": 20.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "claude-sonnet-5-5": {
+      "id": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "claude-sonnet-5-5",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 2.0,
+        "out": 10.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "deepseek-flash": {
+      "id": "deepseek-flash",
+      "provider": "deepseek",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "deepseek-flash",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 0.3,
+        "out": 1.2,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + existing curated deepseek-v4-flash provider price. Existing curated deepseek-v4-flash identifies deepseek-flash as its retired_alias_of and its provider-sourced price explicitly says billed at Flash; this corroborates identity and rate. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 393216,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "gemini-3-flash-preview": {
+      "id": "gemini-3-flash-preview",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3-flash-preview",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 0.5,
+        "out": 3.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "gemini-3.1-pro-preview": {
+      "id": "gemini-3.1-pro-preview",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3.1-pro-preview",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 2.0,
+        "out": 12.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 65536,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "gemini-4-neon": {
+      "id": "gemini-4-neon",
+      "provider": "gemini",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gemini-4-neon",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 3.0,
+        "out": 15.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 1048576,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "glm-5.3-flash": {
+      "id": "glm-5.3-flash",
+      "provider": "zai",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "glm-5.3-flash",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price_error": "Unpriced: LiteLLM and OpenRouter do not agree on input/output rates; reasoning settings not supplied by LiteLLM, left absent rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "litellm"
+      },
+      "vision": true
+    },
+    "gpt-6.2-sol": {
+      "id": "gpt-6.2-sol",
+      "provider": "openai",
+      "aliases": [],
+      "retired_alias_of": null,
+      "metered_id": "gpt-6.2-sol",
+      "lane_spellings": {},
+      "as_of": "2026-12-11",
+      "price": {
+        "in_": 2.0,
+        "out": 10.0,
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
+        "verified": "2026-12-11"
+      },
+      "price_error": null,
+      "capabilities": {
+        "mode": "chat",
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "aliases_exempt_reason": "No distinct alias was established by supplied evidence.",
+        "reasoning_exempt_reason": "LiteLLM supplies no reasoning configuration; omitted rather than guessed."
+      },
+      "context_window": {
+        "value": 922000,
+        "source": "litellm",
+        "verified": "2026-12-11"
+      },
+      "output_ceiling": {
+        "value": 128000,
+        "source": "litellm"
+      },
+      "vision": true
     }
   }
 }

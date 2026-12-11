@@ -17,6 +17,40 @@ _EXACT_ROUTE_REQUEST_CONDITIONS = (
 )
 
 
+def retired_successor_disclosure(model, record_lookup):
+    """Describe the curated successor without substituting it into dispatch."""
+    from spendguard.store.reference_data import price_for_date_from_record
+
+    record = record_lookup(model)
+    successor = (record or {}).get("successor")
+    if not successor:
+        return None
+    target_id = successor["id"]
+    target = record_lookup(target_id)
+    return {"id": target_id, "same_model": record.get("retired_alias_of") == target_id,
+            "historical_price": price_for_date_from_record(record),
+            "successor_price": price_for_date_from_record(target)}
+
+
+def _format_retired_rate_card(card):
+    """Show both published token rates, preserving unknown prices as unpriced."""
+    if not card:
+        return "unpriced"
+    return f"${card['in_']} input / ${card['out']} output per million tokens"
+
+
+def format_retired_successor_line(row):
+    """Format a successor disclosure when the catalog contains one."""
+    successor = row.get("successor")
+    if not successor:
+        return None
+    relation = "same model" if successor["same_model"] else "different model"
+    old_rate = _format_retired_rate_card(successor["historical_price"])
+    new_rate = _format_retired_rate_card(successor["successor_price"])
+    return (f"      successor: {successor['id']} ({relation}); "
+            f"{row['model']}: {old_rate}; {successor['id']}: {new_rate}")
+
+
 def _route_served_check(provider, model):
     from spendguard.store.reference_data import route_live_model_ids
 

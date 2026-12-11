@@ -71,6 +71,8 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
     "capabilities.mode": ("str", "required"),
+    "capabilities.aliases_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_exempt_reason": ("str", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -112,6 +114,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.style": ("str", "required"),
     "reasoning.tokens_param": ("str", "required"),
     "retired_alias_of": ("str", "nullable"),
+    "successor": ("dict", "optional"),
+    "successor.id": ("str", "required"),
+    "successor.decided": ("date", "required"),
+    "successor.basis": ("str", "required"),
     "vision": ("bool", "required"),
 }
 
@@ -124,7 +130,7 @@ CATALOG_DEFAULT_FACT_OWNERS = {
     "reasoning": "server", "billing_exempt_reason": "server", "as_of": "server",
     "vision": "litellm", "capabilities": "litellm", "context_window": "litellm",
     "output_ceiling": "litellm", "price": "price_author", "price_error": "price_author",
-    "price_intervals": "price_author",
+    "price_intervals": "price_author", "successor": "server",
 }
 _CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "context_window", "reasoning", "vision", "capabilities")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -393,9 +399,9 @@ _CATALOG_STORAGE_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
     "output_ceiling", "context_window", "as_of", "provider_base", "reasoning", "vision",
     "capabilities", "billing_exempt_reason",
-    "price_intervals",
+    "price_intervals", "successor",
 )
-_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "reasoning", "capabilities", "price_intervals"))
+_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "reasoning", "capabilities", "price_intervals", "successor"))
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
@@ -982,6 +988,37 @@ def _validate_catalog_price_intervals(record_id, intervals):
     return problems
 
 
+def _validate_catalog_successor(record_id, record, models):
+    """Require a sourced successor to name a current record of the same provider."""
+    if "successor" not in record:
+        return []
+    fact = record["successor"]
+    problems = []
+    if not isinstance(fact, dict):
+        return [f"{record_id}: successor must be an object"]
+    for field in ("id", "decided", "basis"):
+        if not isinstance(fact.get(field), str) or not fact[field].strip():
+            problems.append(f"{record_id}: successor.{field} must be a nonempty string")
+    decided = fact.get("decided")
+    try:
+        if not isinstance(decided, str) or not _ISO_DATE.fullmatch(decided):
+            raise ValueError
+        datetime.date.fromisoformat(decided)
+    except ValueError:
+        problems.append(f"{record_id}: successor.decided must be a calendar date (YYYY-MM-DD)")
+    target_id = fact.get("id")
+    target = models.get(target_id) if isinstance(target_id, str) else None
+    if target_id == record_id:
+        problems.append(f"{record_id}: successor cannot refer to itself")
+    elif target is None:
+        problems.append(f"{record_id}: successor {target_id!r} is not a catalog record")
+    elif target.get("provider") != record.get("provider"):
+        problems.append(f"{record_id}: successor {target_id!r} has a different provider")
+    elif target.get("successor") is not None:
+        problems.append(f"{record_id}: successor {target_id!r} is retired")
+    return problems
+
+
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     """Check the DATA CONTRACT and return a list of human-readable problems ([] = clean). Used by
     tests/test_model_catalog_ssot.py. Verifies: required top fields present; price fields (when a price exists) are
@@ -996,6 +1033,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     ids_present = set(models)
     today = datetime.datetime.now(datetime.timezone.utc).date()
     for rid, rec in models.items():
+        problems.extend(_validate_catalog_successor(rid, rec, models))
         for f in _REQUIRED_TOP:
             if not rec.get(f):
                 problems.append(f"{rid}: missing required field {f!r}")
