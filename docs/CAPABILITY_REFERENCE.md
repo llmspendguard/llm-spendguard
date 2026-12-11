@@ -317,8 +317,9 @@ Each absence below carries the registry's reviewed reason.
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
 | C292 | Index embedding batch files and emit vectors, anomalies and a completeness verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
 | C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
+| C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 765
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 768
 
 ## Capability parameter contracts
 
@@ -2205,6 +2206,12 @@ Active lane rejection marks take precedence, with rejection_expires_at (null for
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | model | string | yes | required | Exact provider:model identifier, for example openai:gpt-6-sol; provider and model are separated by a colon. |
+
+### C294: Render the catalog capability and surface parity scorecard.
+
+Rendered from the catalog scorecard view.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -4991,6 +4998,18 @@ Publish JSONL and return the completeness verdict, reasons and counts. Incomplet
 | model | Any | no | None | Embedding model; resolved from configuration when omitted. |
 
 Returns: `Any`
+
+<a id="core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182"></a>
+
+### `spendguard.interface.capability_scorecard_rendering:render_capability_scorecard`
+
+Source: `src/spendguard/interface/capability_scorecard_rendering.py`
+
+Render the catalog capability and surface parity scorecard.
+
+Takes no parameters.
+
+Returns: `str`
 
 <a id="core-eda57e550bf214b1f2efde61b1c321ed7a0fe5e267369e3291bcc2e15e44a63e"></a>
 

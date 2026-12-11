@@ -8,7 +8,9 @@ import tempfile
 
 CHILD_AUDIT_SUPPORT = frozenset(f"interface/{name}.py" for name in (
     "capability_ast_source_extraction", "capability_annotation_canonicalization",
-    "capability_binding_resolution", "capability_catalog_regeneration",
+    "capability_binding_resolution", "capability_catalog_regeneration", "capability_cli_projection_models",
+    "capability_core_classification",
+    "capability_rebinding_analysis",
     "capability_ast_signature_extraction", "capability_source_location",
     "capability_static_declarations", "capability_static_source_lookup",
     "capability_declaration_rows", "capability_signature_rows",

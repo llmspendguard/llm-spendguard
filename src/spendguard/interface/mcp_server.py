@@ -876,12 +876,14 @@ def register_mcp_tool(dispatch, name, entry, *, capability_id=None):
 
 def build_registry_mcp_tool_dispatch():
     """Use canonical legacy contracts and additive capability variants."""
+    from .capability_cli_projection_models import capability_legacy_mcp_export
     from .capability_registry import MCP_CONTRACTS, resolve_capability_callable
     from .capability_surface_generation import build_generated_capability_tools
 
     dispatch, coverage = build_generated_capability_tools(register_mcp_tool, MCPRegistrationInventory())
     for contract in MCP_CONTRACTS:
-        def invoke_legacy_contract(arguments, reference=contract.reference):
+        tool_name, tool_reference, capability_ids = capability_legacy_mcp_export(contract)
+        def invoke_legacy_contract(arguments, reference=tool_reference):
             return resolve_capability_callable(reference)(arguments)
         schema = {**contract.schema, "properties": {
             name: {**declaration, "description": declaration.get("description") or
@@ -891,9 +893,10 @@ def build_registry_mcp_tool_dispatch():
         parameter_docs = "\n".join(
             f"{name}: {declaration['description']}" for name, declaration in schema["properties"].items())
         description = contract.description + ("\nArguments:\n" + parameter_docs if parameter_docs else "\nTakes no arguments.")
-        register_mcp_tool(dispatch, contract.name, (description, schema, invoke_legacy_contract))
-        for capability_id in contract.capability_ids:
-            coverage.setdefault(capability_id, []).append(contract.name)
+        register_mcp_tool(dispatch, tool_name, (description, schema, invoke_legacy_contract))
+        for capability_id in capability_ids:
+            if capability_id is not None:
+                coverage.setdefault(capability_id, []).append(tool_name)
     return dispatch.freeze_mcp_inventory(), coverage
 
 

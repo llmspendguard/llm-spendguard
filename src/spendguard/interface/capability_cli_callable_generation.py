@@ -11,23 +11,11 @@ install_domain_context_surface(globals(), {
 
 
 
-def registered_callable_cli_commands():
+def registered_callable_cli_commands(capabilities=None):
     """Project explicitly exposed variant command names from registry data."""
     from .capability_registry import CAPABILITIES
-    from .capability_surface_generation import capability_variant_export_name
-
-    commands = {}
-    for capability in CAPABILITIES:
-        exposure = next(surface for surface in capability.surfaces if surface.surface == 'CLI')
-        for variant in capability.variants if exposure.present else ():
-            names = variant.cli_names or (capability_variant_export_name(capability, variant).replace('_', '-'),)
-            for command in names:
-                if command not in exposure.names:
-                    continue
-                if command in commands:
-                    raise ValueError(f'Duplicate generated CLI command: {command}')
-                commands[command] = (capability, variant)
-    return commands
+    from .capability_cli_projection_models import capability_callable_cli_projection
+    return capability_callable_cli_projection(CAPABILITIES if capabilities is None else capabilities)
 
 
 def decode_callable_cli_json(value):
