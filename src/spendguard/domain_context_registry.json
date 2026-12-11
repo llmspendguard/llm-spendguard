@@ -216,6 +216,7 @@
         "store.money_ledger.schema_indexes",
         "store.money_ledger.ledger_fork_locks",
         "store.money_ledger.ledger_daily_rollup",
+        "store.money_ledger.ledger_rollup_capture",
         "store.money_ledger.ledger_wal_maintenance",
         "store.money_ledger.ledger_deadletter",
         "store.money_ledger.ledger_deadletter_outcomes",
