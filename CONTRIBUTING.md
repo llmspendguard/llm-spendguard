@@ -49,8 +49,9 @@ from the repository root to regenerate its generated reference, scorecard and ou
 Run the same command with `--check` to list stale outputs without updating them. This is a
 contributor maintenance tool under `scripts/test`, rather than a product capability: it updates
 repository fixtures and documentation and has no runtime CLI, API or MCP surface.
-The command discovers hooked and hookless local virtual environments to regenerate both API
-pins; use `--hooked-python` and `--hookless-python` to specify them explicitly if needed.
+The command uses the current interpreter; supply `--hooked-python` and `--hookless-python`
+for both API pins. If only one mode is available, the other existing pin is retained and reported.
+Rebuilding a missing or malformed pin fixture requires both interpreter modes.
 
 ## Commits & PRs
 - Conventional, imperative subject; body explains *why* + what was verified (tests run, audit clean).

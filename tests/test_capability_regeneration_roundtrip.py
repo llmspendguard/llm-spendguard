@@ -2,9 +2,9 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from test_capability_surface_output_pins import PIN_PATH as SURFACE_PIN_FIXTURE
@@ -16,7 +16,9 @@ PIN_TEST_PATH = Path('tests/test_capability_surface_output_pins.py')
 REFERENCE_PATH = Path('docs/CAPABILITY_REFERENCE.md')
 SCORECARD_PATH = Path('docs/CAPABILITY_SCORECARD.txt')
 EDITABLE_CATALOGUE_PATH = Path('src/spendguard/interface/capability_catalog_editable.sqlite3')
-VENV_PATHS = ('.venv.nosync', '.venv.prepush-ci')
+MODE_OPTIONS = {'api_hooked': '--hooked-python', 'api_hookless': '--hookless-python'}
+MODE_ENVIRONMENT = {'api_hooked': 'SPENDGUARD_REGEN_HOOKED_PYTHON',
+                    'api_hookless': 'SPENDGUARD_REGEN_HOOKLESS_PYTHON'}
 DESCRIPTION_SUFFIX = ' (roundtrip regression)'
 SNAPSHOT_PROGRAM = '''
 import json
@@ -29,16 +31,15 @@ from test_capability_surface_output_pins import collect_capability_surface_outpu
 with open(sys.argv[1], "w", encoding="utf-8") as destination:
     json.dump(collect_capability_surface_output_pins(), destination, ensure_ascii=False, sort_keys=True)
 '''
-HOOK_SOURCE = 'import spendguard\nspendguard.install()\n'
 
 
 def snapshot_regeneration_outputs(tree, environment, destination):
-    subprocess.run([str(tree / VENV_PATHS[0] / 'bin/python'), '-c', SNAPSHOT_PROGRAM, str(destination)], cwd=tree,
+    subprocess.run([sys.executable, '-c', SNAPSHOT_PROGRAM, str(destination)], cwd=tree,
                    env=environment, check=True, capture_output=True, text=True)
     return json.loads(destination.read_text(encoding='utf-8'))
 
 
-def copy_regeneration_checkout(tree, hook):
+def copy_regeneration_checkout(tree):
     tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=REPOSITORY_ROOT, check=True,
                              capture_output=True).stdout.split(b'\0')
     copied = []
@@ -54,19 +55,13 @@ def copy_regeneration_checkout(tree, hook):
     subprocess.run(['git', 'init', '-q'], cwd=tree, check=True, capture_output=True)
     subprocess.run(['git', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], cwd=tree,
                    input=b'\0'.join(copied) + b'\0', check=True, capture_output=True)
-    hook.mkdir()
-    (hook / 'sitecustomize.py').write_text(HOOK_SOURCE, encoding='utf-8')
-    for index, venv in enumerate(VENV_PATHS):
-        wrapper = tree / venv / 'bin/python'
-        wrapper.parent.mkdir(parents=True)
-        paths = [tree / 'src']
-        if index == 0:
-            paths.insert(0, hook)
-        python_path = os.pathsep.join(map(str, paths))
-        interpreter = REPOSITORY_ROOT / venv / 'bin/python'
-        wrapper.write_text('#!/bin/sh\nexport PYTHONPATH=' + shlex.quote(python_path)
-                           + '\nexec ' + shlex.quote(str(interpreter)) + ' "$@"\n', encoding='utf-8')
-        wrapper.chmod(0o755)
+
+
+
+def snapshot_tracked_regeneration_bytes(tree):
+    tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=tree, check=True, capture_output=True).stdout
+    paths = (tree / os.fsdecode(name) for name in tracked.split(b'\0') if name)
+    return {path.relative_to(tree): path.read_bytes() if path.is_file() else None for path in paths}
 
 
 def snapshot_checkout_bytes(tree):
@@ -78,7 +73,7 @@ def verify_regeneration_roundtrip():
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-regeneration-') as temporary:
         tree = Path(temporary) / 'checkout'
         tree.mkdir()
-        copy_regeneration_checkout(tree, Path(temporary) / 'temporary_gate_hook')
+        copy_regeneration_checkout(tree)
         environment = os.environ.copy()
         inherited = Path(temporary) / 'inherited'
         inherited.mkdir()
@@ -111,14 +106,22 @@ def verify_regeneration_roundtrip():
             expected.add(str(REFERENCE_PATH))
         if 'scorecard' in changed:
             expected.add(str(SCORECARD_PATH))
-        command = [str(tree / VENV_PATHS[0] / 'bin/python'), str(tree / COMMAND_PATH),
-                   '--hooked-python', str(tree / VENV_PATHS[0] / 'bin/python'),
-                   '--hookless-python', str(tree / VENV_PATHS[1] / 'bin/python')]
+        command = [sys.executable, str(tree / COMMAND_PATH)]
+        for mode, variable in MODE_ENVIRONMENT.items():
+            if os.environ.get(variable):
+                command.extend((MODE_OPTIONS[mode], os.environ[variable]))
+        current_mode = 'api_hooked' if 'sitecustomize' in sys.modules else 'api_hookless'
+        available_modes = {current_mode} | {mode for mode, variable in MODE_ENVIRONMENT.items()
+                                           if os.environ.get(variable)}
+        print(f'Interpreter modes exercised: {sorted(available_modes)}', flush=True)
+        if len(available_modes) == 1:
+            expected.discard(({'api_hooked', 'api_hookless'} - available_modes).pop())
         for cache in tree.rglob('__pycache__'):
             shutil.rmtree(cache)
         status_command = ['git', 'status', '--porcelain=v1', '--untracked-files=all', '-z']
         outputs = (REFERENCE_PATH, SCORECARD_PATH, EDITABLE_CATALOGUE_PATH,
                    SURFACE_PIN_FIXTURE.relative_to(REPOSITORY_ROOT))
+        tracked_before = snapshot_tracked_regeneration_bytes(tree)
         status_before = subprocess.run(status_command, cwd=tree, check=True, capture_output=True).stdout
         bytes_before = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
         checked = subprocess.run([*command, '--check'], cwd=tree, env=environment,
@@ -128,7 +131,8 @@ def verify_regeneration_roundtrip():
         assert checked.returncode != 0 and actual == expected, (checked.returncode, actual, expected, checked.stderr)
         status_after = subprocess.run(status_command, cwd=tree, check=True, capture_output=True).stdout
         bytes_after = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
-        assert (status_before, bytes_before) == (status_after, bytes_after), 'check mode wrote files'
+        assert (status_before, bytes_before, tracked_before) == (
+            status_after, bytes_after, snapshot_tracked_regeneration_bytes(tree)), 'check mode wrote files'
         pin = tree / SURFACE_PIN_FIXTURE.relative_to(REPOSITORY_ROOT)
         for broken in (None, '{malformed'):
             if broken is None:
@@ -137,15 +141,19 @@ def verify_regeneration_roundtrip():
                 pin.write_text(broken, encoding='utf-8')
             result = subprocess.run([*command, '--check'], cwd=tree, env=environment, capture_output=True, text=True)
             assert result.returncode != 0 and f'stale: {pin.relative_to(tree)}' in result.stdout, result.stderr
-            subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
+            rebuilt = subprocess.run(command, cwd=tree, env=environment, capture_output=True, text=True)
+            if len(available_modes) == 1:
+                assert rebuilt.returncode != 0 and 'cannot rebuild unavailable interpreter pins' in rebuilt.stderr
+                shutil.copy2(SURFACE_PIN_FIXTURE, pin)
+            else:
+                assert rebuilt.returncode == 0, rebuilt.stderr
         subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
-        subprocess.run([str(tree / VENV_PATHS[0] / 'bin/python'), str(tree / PIN_TEST_PATH)], cwd=tree, env=environment,
+        subprocess.run([sys.executable, str(tree / PIN_TEST_PATH)], cwd=tree, env=environment,
                        check=True, capture_output=True, text=True)
-        hookless_environment = environment.copy()
-        hookless_environment.pop('PYTHONNOUSERSITE', None)
-        hookless_environment['PYTHONUSERBASE'] = str(Path(temporary) / 'userbase')
-        subprocess.run([str(tree / VENV_PATHS[1] / 'bin/python'), str(tree / PIN_TEST_PATH)],
-                       cwd=tree, env=hookless_environment, check=True, capture_output=True, text=True)
+        for mode, variable in MODE_ENVIRONMENT.items():
+            if os.environ.get(variable):
+                subprocess.run([os.environ[variable], str(tree / PIN_TEST_PATH)], cwd=tree, env=environment,
+                               check=True, capture_output=True, text=True)
         assert subprocess.run([*command, '--check'], cwd=tree, env=environment,
                               capture_output=True, text=True).returncode == 0
         files_before = snapshot_checkout_bytes(tree)

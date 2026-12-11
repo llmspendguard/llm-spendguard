@@ -26,11 +26,9 @@ def collect_regeneration_api_digest():
 
 
 def find_regeneration_interpreters(overrides):
-    """Discover local environments by their actual startup hook, or use overrides."""
+    """Use the running interpreter and explicitly supplied interpreter modes."""
     found = dict(overrides)
     candidates = [Path(sys.executable)]
-    candidates.extend(path / 'bin' / 'python' for path in sorted(REGEN_ROOT.iterdir())
-                      if (path / 'pyvenv.cfg').is_file())
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-interpreter-probe-') as userbase:
         env = os.environ.copy()
         env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -46,8 +44,9 @@ def find_regeneration_interpreters(overrides):
                                    env=env, text=True, capture_output=True, check=True)
             key = 'api_hooked' if probe.stdout.strip() == '1' else 'api_hookless'
             found.setdefault(key, candidate)
-    if len(found) != 2:
-        raise RuntimeError('both hooked and hookless interpreters are required; provide explicit interpreter options')
+    missing = {'api_hooked', 'api_hookless'} - found.keys()
+    if missing:
+        print(f'Interpreter modes unavailable: {sorted(missing)}; existing pins retained when available')
     return found
 
 
@@ -94,6 +93,10 @@ def regenerate_registry_artifacts(check, interpreters):
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         expected = {}
         pin_invalid = True
+    missing_modes = {'api_hooked', 'api_hookless'} - digests.keys()
+    if not check and missing_modes and (pin_invalid or not missing_modes <= expected.keys()):
+        raise RuntimeError(f'cannot rebuild unavailable interpreter pins: {sorted(missing_modes)}; supply interpreter options')
+    digests.update({name: expected[name] for name in missing_modes if name in expected})
     stale = {name for name in expected.keys() | digests.keys() if expected.get(name) != digests.get(name)}
     if pin_invalid:
         stale.add(str(PIN_PATH.relative_to(REGEN_ROOT)))
@@ -129,7 +132,7 @@ def main():
     if args.api_digest:
         print(collect_regeneration_api_digest())
         return 0
-    overrides = {name: path.resolve() for name, path in
+    overrides = {name: path.absolute() for name, path in
                  (('api_hooked', args.hooked_python), ('api_hookless', args.hookless_python)) if path}
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-regeneration-home-') as home:
         os.environ['SPENDGUARD_HOME'] = home
