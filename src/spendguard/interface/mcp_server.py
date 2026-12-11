@@ -942,100 +942,97 @@ def _tool_result(payload, is_error=False):
             "isError": bool(is_error)}
 
 
-def _handle_mcp_request(req, tools):
-    """One JSON-RPC request dict → its response dict, or None for a notification (no id → no reply). Pure and
-    side-effect-free apart from the tool call itself, so the whole protocol is testable without a live pipe."""
-    if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
-        return _err(req.get("id") if isinstance(req, dict) else None, -32600, "invalid JSON-RPC 2.0 request")
-    method, rid = req.get("method"), req.get("id")
-    is_notification = "id" not in req
-    if method == "initialize":
-        from spendguard.platform._version import __version__
-        from spendguard.platform import platform_accessors as _platform_accessors
-        client_ver = (req.get("params") or {}).get("protocolVersion")
-        _sv = _platform_accessors.resolve_served_sha() or {}
-        _ver = __version__ + (f"+{_sv['short']}" if _sv.get("short") else "")
-        return _ok(rid, {"protocolVersion": client_ver or PROTOCOL_VERSION,
-                         # listChanged: this server may send notifications/tools/list_changed (serve_stdio does,
-                         # after its first substantive request) so a client re-fetches tools/list — the path by
-                         # which a tool ADDED in an auto-respawn becomes visible without a manual reconnect.
-                         "capabilities": {"tools": {"listChanged": True}},
-                         "serverInfo": {"name": "spendguard", "version": _ver},
-                         # `instructions` is the MCP-standard way a server tells the client how to use it — so the
-                         # surface is self-documenting, not something a caller has to reverse-engineer.
-                         "instructions": (
-                             "spendguard's model-advisor, answered from THIS machine's own measured LLM usage.\n"
-                             "• spendguard_advise(intent) — rank models you've USED for a job-type by $/good "
-                             "(cost at the quality it held). $0.\n"
-                             "• spendguard_models() — the priced catalogue. $0.\n"
-                             "• spendguard_recommend(intent, k, quality_bar?, budget_usd?) — agentic top-K on the "
-                             "cost×quality frontier; infers how much precision the job needs. SPENDS a small, "
-                             "meta-capped LLM call — it estimates first and refuses over budget_usd.\n"
-                             "• spendguard_bakeoff(intent, candidates, budget_usd?) — measure cost×quality for a "
-                             "SLATE of untried models on a sample of the intent's tasks; records the result so "
-                             "advise/recommend include them after. Makes REAL metered calls — returns an estimate "
-                             "unless you pass budget_usd.\n"
-                             "• spendguard_savings() — the THIRD axis: what spendguard SAVED (certain measured + "
-                             "counterfactual from best-value/advisor swaps), by source. Kept SEPARATE from real-$ and "
-                             "est-value, never summed. $0.\n"
-                             "• spendguard_route_realized(intent, since?, as_of?, limit?) — REALIZED calls-ledger "
-                             "routing history; $0/read-only, distinct from route_cost/route_horizon projections.\n"
-                             "• spendguard_health(run?, timeout_s?) — BOUNDED reachability of every $0 subscription "
-                             "lane + every metered provider; one hung endpoint fails fast (timeout_s), never wedges. "
-                             "Lanes $0, metered pings ~pennies.\n"
-                             "• spendguard_delegate(task, files?, intent?, provider?, execute?) — offload a "
-                             "SELF-CONTAINED subtask to another provider plan; dry-run by default. It does NOT "
-                             "reroute this calling agent's own turns.\n"
-                             "TO MAKE SPENDGUARD PICK FOR YOU on a real call (not just advise): the programmatic API "
-                             "(_execution_accessors.resolve_call / vendor_call) takes reasoning='best-value' with an intent — it resolves "
-                             "the cheapest (model, effort) whose measured quality holds for that intent, and books the "
-                             "saving vs the counterfactual. Learn the per-intent effort with `spendguard effort-titrate "
-                             "<intent>` (CLI, estimate-first).\n"
-                             "An 'intent' is a job-type label (e.g. 'loinc-typing', 'code-review') — the same tag "
-                             "your calls are recorded under. Every result carries its own `note`/`caveats` "
-                             "explaining coverage and what to run next.\n"
-                             "\nSPEND & CONVERSATIONS (from this account's Claude Code transcripts + reconciled "
-                             "invoices — all $0, read-only):\n"
-                             "• spendguard_spend_overview() — REAL $ out the door vs est-value (plan-covered), the "
-                             "two axes kept separate, never summed.\n"
-                             "• spendguard_overage_status() — are we on PAID overage right now (weekly cap hit → "
-                             "billing per-token), plus real overage $ by month.\n"
-                             "• spendguard_top_conversations(by, limit) — what used the tokens, ranked by est-value "
-                             "or by real overage $.\n"
-                             "• spendguard_conversation_cost(conversation_id) — price one conversation.\n"
-                             "• spendguard_compaction_candidates(limit) — conversations expensive to keep alive, "
-                             "the $/turn re-read cost, and the ready-to-paste /compact command to save it.")})
-    if method in ("notifications/initialized", "initialized"):
-        return None                                    # a notification — acknowledged by silence
-    if method == "ping":
-        return _ok(rid, {})
-    if method == "tools/list":
-        return _ok(rid, {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (d, s, _fn) in tools.items()]})
-    if method == "tools/call":
-        params = req.get("params") or {}
-        name = params.get("name")
-        entry = tools.get(name)
-        if not entry:
-            return _err(rid, -32602, f"unknown tool {name!r} — have: {', '.join(tools)}")
-        _d, _s, fn = entry
-        try:
-            from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
-            with ledger_request_scope():
-                payload = fn(params.get("arguments") or {})
-            return _ok(rid, _tool_result(payload))
-        except Exception as e:
-            # a TOOL failure is reported as an isError result (the model can read it), not a transport error
-            return _ok(rid, _tool_result({"error": f"{type(e).__name__}: {e}",
-                                          "error_type": type(e).__name__}, is_error=True))
-    if is_notification:
-        return None                                    # unknown notification → ignore, never reply
-    return _err(rid, -32601, f"method not found: {method}")
-
-
 def _capture_mcp_request_handler(tools):
-    def handle_captured_mcp_request(req):
-        return _handle_mcp_request(req, tools)
-    return handle_captured_mcp_request
+    def handle(req):
+        """One JSON-RPC request dict → its response dict, or None for a notification (no id → no reply). Pure and
+        side-effect-free apart from the tool call itself, so the whole protocol is testable without a live pipe."""
+        if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
+            return _err(req.get("id") if isinstance(req, dict) else None, -32600, "invalid JSON-RPC 2.0 request")
+        method, rid = req.get("method"), req.get("id")
+        is_notification = "id" not in req
+        if method == "initialize":
+            from spendguard.platform._version import __version__
+            from spendguard.platform import platform_accessors as _platform_accessors
+            client_ver = (req.get("params") or {}).get("protocolVersion")
+            _sv = _platform_accessors.resolve_served_sha() or {}
+            _ver = __version__ + (f"+{_sv['short']}" if _sv.get("short") else "")
+            return _ok(rid, {"protocolVersion": client_ver or PROTOCOL_VERSION,
+                             # listChanged: this server may send notifications/tools/list_changed (serve_stdio does,
+                             # after its first substantive request) so a client re-fetches tools/list — the path by
+                             # which a tool ADDED in an auto-respawn becomes visible without a manual reconnect.
+                             "capabilities": {"tools": {"listChanged": True}},
+                             "serverInfo": {"name": "spendguard", "version": _ver},
+                             # `instructions` is the MCP-standard way a server tells the client how to use it — so the
+                             # surface is self-documenting, not something a caller has to reverse-engineer.
+                             "instructions": (
+                                 "spendguard's model-advisor, answered from THIS machine's own measured LLM usage.\n"
+                                 "• spendguard_advise(intent) — rank models you've USED for a job-type by $/good "
+                                 "(cost at the quality it held). $0.\n"
+                                 "• spendguard_models() — the priced catalogue. $0.\n"
+                                 "• spendguard_recommend(intent, k, quality_bar?, budget_usd?) — agentic top-K on the "
+                                 "cost×quality frontier; infers how much precision the job needs. SPENDS a small, "
+                                 "meta-capped LLM call — it estimates first and refuses over budget_usd.\n"
+                                 "• spendguard_bakeoff(intent, candidates, budget_usd?) — measure cost×quality for a "
+                                 "SLATE of untried models on a sample of the intent's tasks; records the result so "
+                                 "advise/recommend include them after. Makes REAL metered calls — returns an estimate "
+                                 "unless you pass budget_usd.\n"
+                                 "• spendguard_savings() — the THIRD axis: what spendguard SAVED (certain measured + "
+                                 "counterfactual from best-value/advisor swaps), by source. Kept SEPARATE from real-$ and "
+                                 "est-value, never summed. $0.\n"
+                                 "• spendguard_route_realized(intent, since?, as_of?, limit?) — REALIZED calls-ledger "
+                                 "routing history; $0/read-only, distinct from route_cost/route_horizon projections.\n"
+                                 "• spendguard_health(run?, timeout_s?) — BOUNDED reachability of every $0 subscription "
+                                 "lane + every metered provider; one hung endpoint fails fast (timeout_s), never wedges. "
+                                 "Lanes $0, metered pings ~pennies.\n"
+                                 "• spendguard_delegate(task, files?, intent?, provider?, execute?) — offload a "
+                                 "SELF-CONTAINED subtask to another provider plan; dry-run by default. It does NOT "
+                                 "reroute this calling agent's own turns.\n"
+                                 "TO MAKE SPENDGUARD PICK FOR YOU on a real call (not just advise): the programmatic API "
+                                 "(_execution_accessors.resolve_call / vendor_call) takes reasoning='best-value' with an intent — it resolves "
+                                 "the cheapest (model, effort) whose measured quality holds for that intent, and books the "
+                                 "saving vs the counterfactual. Learn the per-intent effort with `spendguard effort-titrate "
+                                 "<intent>` (CLI, estimate-first).\n"
+                                 "An 'intent' is a job-type label (e.g. 'loinc-typing', 'code-review') — the same tag "
+                                 "your calls are recorded under. Every result carries its own `note`/`caveats` "
+                                 "explaining coverage and what to run next.\n"
+                                 "\nSPEND & CONVERSATIONS (from this account's Claude Code transcripts + reconciled "
+                                 "invoices — all $0, read-only):\n"
+                                 "• spendguard_spend_overview() — REAL $ out the door vs est-value (plan-covered), the "
+                                 "two axes kept separate, never summed.\n"
+                                 "• spendguard_overage_status() — are we on PAID overage right now (weekly cap hit → "
+                                 "billing per-token), plus real overage $ by month.\n"
+                                 "• spendguard_top_conversations(by, limit) — what used the tokens, ranked by est-value "
+                                 "or by real overage $.\n"
+                                 "• spendguard_conversation_cost(conversation_id) — price one conversation.\n"
+                                 "• spendguard_compaction_candidates(limit) — conversations expensive to keep alive, "
+                                 "the $/turn re-read cost, and the ready-to-paste /compact command to save it.")})
+        if method in ("notifications/initialized", "initialized"):
+            return None                                    # a notification — acknowledged by silence
+        if method == "ping":
+            return _ok(rid, {})
+        if method == "tools/list":
+            return _ok(rid, {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (d, s, _fn) in tools.items()]})
+        if method == "tools/call":
+            params = req.get("params") or {}
+            name = params.get("name")
+            entry = tools.get(name)
+            if not entry:
+                return _err(rid, -32602, f"unknown tool {name!r} — have: {', '.join(tools)}")
+            _d, _s, fn = entry
+            try:
+                from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
+                with ledger_request_scope():
+                    payload = fn(params.get("arguments") or {})
+                return _ok(rid, _tool_result(payload))
+            except Exception as e:
+                # a TOOL failure is reported as an isError result (the model can read it), not a transport error
+                return _ok(rid, _tool_result({"error": f"{type(e).__name__}: {e}",
+                                              "error_type": type(e).__name__}, is_error=True))
+        if is_notification:
+            return None                                    # unknown notification → ignore, never reply
+        return _err(rid, -32601, f"method not found: {method}")
+
+    return handle
 
 
 handle = _capture_mcp_request_handler(_TOOLS)
@@ -1158,7 +1155,7 @@ def serve_stdio(inp=None, outp=None):
             announced = True
 
 
-def register_client(remove=False):
+def register_client(remove=False, *, _tools=_TOOLS):
     """Register (or unregister) spendguard as a stdio MCP server in the Claude Code client config, so its tools
     are reachable from every repo. Mirrors exactly how symgrep / 7thsense / ccwatch are registered — a top-level
     `mcpServers` entry in ~/.claude.json — and both the executable path (via receipt._spendguard_bin, resolved
@@ -1196,7 +1193,7 @@ def register_client(remove=False):
         print(f"unregistered spendguard MCP server from {p}")
     else:
         print(f"registered spendguard MCP server in {p}  (command: {_spendguard_bin()} mcp)")
-        print(f"  → restart Claude Code (or reconnect MCP) to pick up all {len(_TOOLS)} tools")
+        print(f"  → restart Claude Code (or reconnect MCP) to pick up all {len(_tools)} tools")
     return 0
 
 

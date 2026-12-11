@@ -210,6 +210,13 @@ def verify_mcp_transports_ignore_rebound_inventory():
                 finally:
                     client.close()
                     server.close()
+        from spendguard import config, receipt
+        with patch.object(config, "update_json", return_value={}), \
+             patch.object(receipt, "_spendguard_bin", return_value="spendguard"), \
+             contextlib.redirect_stdout(io.StringIO()) as registration_output:
+            mcp_server.register_client()
+        captured_count = len(stdio[0]["result"]["tools"])
+        assert f"all {captured_count} tools" in registration_output.getvalue()
         for responses in (stdio, http_responses):
             assert name not in {tool["name"] for tool in responses[0]["result"]["tools"]}
             assert responses[1]["error"]["code"] == -32602
