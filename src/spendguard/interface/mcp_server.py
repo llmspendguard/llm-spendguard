@@ -447,14 +447,14 @@ def capability_overage_status_operation(_args: dict):
 
 
 def capability_top_conversations_operation(args: dict):
-    import contextlib
+    from .capability_thread_capture import route_capability_thread_streams
     import io
     by = (args.get("by") or "est").lower()
     limit = int(args.get("limit") or 10)
     titles = _cc_titles()
     if by in ("overage", "real"):
         from .. import claudecode
-        with contextlib.redirect_stdout(io.StringIO()):
+        with route_capability_thread_streams(io.StringIO(), None):
             real = claudecode.attribute_overage(top=10 ** 6)
         rows = sorted((real or {}).items(), key=lambda x: -x[1])[:limit]
         return {"ranked_by": "real Claude Code overage $ (reconciled to invoices)",
@@ -479,11 +479,11 @@ def capability_conversation_cost_operation(args: dict):
 
 
 def capability_compaction_candidates_operation(args: dict):
-    import contextlib
+    from .capability_thread_capture import route_capability_thread_streams
     import io
     from .. import claudecode, compaction
     limit = int(args.get("limit") or 10)
-    with contextlib.redirect_stdout(io.StringIO()):
+    with route_capability_thread_streams(io.StringIO(), None):
         cands, (k, _kn), stats = claudecode.compaction_candidates(limit=limit)
         snippet = compaction.compact_snippet()
     titles = _cc_titles()

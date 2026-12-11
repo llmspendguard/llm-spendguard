@@ -41,11 +41,11 @@ def normalize_capability_tool_result(value):
 
 def capture_capability_tool_call(variant, arguments):
     """Keep printed reports out of MCP stdio and retain them as explicit output."""
-    from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
+    from .capability_thread_capture import route_capability_thread_streams
 
     output, errors = StringIO(), StringIO()
-    with redirect_stdout(output), redirect_stderr(errors):
+    with route_capability_thread_streams(output, errors):
         result = invoke_capability_tool_variant(variant, arguments)
     if variant.result_serializer == "ask_result_as_dict":
         result = result.as_dict()
