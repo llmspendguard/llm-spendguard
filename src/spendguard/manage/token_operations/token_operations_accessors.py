@@ -8,7 +8,7 @@ import types
 _token_operations_accessor_lock = threading.Lock()
 _token_operations_resolvers = {}
 _token_operations_loader_lock = threading.Lock()
-_pending_loaders = []
+_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
 
 
 def _late_bind_token_operations_module_function(resolver):
@@ -38,17 +38,23 @@ def _late_bind_token_operations_module_function(resolver):
 
 
 def register_lazy_loader(loader):
-    """Register a home loader to run once, immediately before the first unresolved access."""
+    """Register an idempotent home loader; every unresolved access runs it until one run has returned.
+
+    A concurrent first-touch runs the loader too instead of finding the pending set already emptied while
+    another thread is still importing the home: the import lock then makes it wait for the home's forwarders.
+    A loader that raises stays pending, so the next access re-raises the real error, not "not wired".
+    """
     with _token_operations_loader_lock:
-        _pending_loaders.append(loader)
+        _pending_loaders[loader] = None
 
 
 def _run_pending_loaders():
     with _token_operations_loader_lock:
         loaders = tuple(_pending_loaders)
-        _pending_loaders.clear()
     for loader in loaders:
         loader()
+        with _token_operations_loader_lock:
+            _pending_loaders.pop(loader, None)
 
 
 def __getattr__(attribute_name):

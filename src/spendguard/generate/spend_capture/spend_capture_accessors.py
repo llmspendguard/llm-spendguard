@@ -39,21 +39,27 @@ def _late_bind_spend_capture_module_function(resolver):
 _spend_capture_accessor_lock = threading.Lock()
 _spend_capture_resolvers = {"refuse_scoped_captured_transport": lambda *args, **kwargs: None}
 _spend_capture_loader_lock = threading.Lock()
-_spend_capture_pending_loaders = []
+_spend_capture_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
 
 
 def register_spend_capture_lazy_loader(loader):
-    """Register a home loader to run once, immediately before the first unresolved access."""
+    """Register an idempotent home loader; every unresolved access runs it until one run has returned.
+
+    A concurrent first-touch runs the loader too instead of finding the pending set already emptied while
+    another thread is still importing the home: the import lock then makes it wait for the home's forwarders.
+    A loader that raises stays pending, so the next access re-raises the real error, not "not wired".
+    """
     with _spend_capture_loader_lock:
-        _spend_capture_pending_loaders.append(loader)
+        _spend_capture_pending_loaders[loader] = None
 
 
 def _run_spend_capture_pending_loaders():
     with _spend_capture_loader_lock:
         loaders = tuple(_spend_capture_pending_loaders)
-        _spend_capture_pending_loaders.clear()
     for loader in loaders:
         loader()
+        with _spend_capture_loader_lock:
+            _spend_capture_pending_loaders.pop(loader, None)
 
 
 def __getattr__(attribute_name):

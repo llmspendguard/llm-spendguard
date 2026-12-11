@@ -8,7 +8,7 @@ import types
 _routing_accessor_lock = threading.Lock()
 _routing_resolvers = {}
 _routing_loader_lock = threading.Lock()
-_routing_pending_loaders = []
+_routing_pending_loaders = {}   # insertion-ordered loader -> None; removed only after it returned
 
 
 def _late_bind_routing_module_function(resolver):
@@ -38,17 +38,23 @@ def _late_bind_routing_module_function(resolver):
 
 
 def register_routing_lazy_loader(loader):
-    """Register a home loader to run once, immediately before the first unresolved access."""
+    """Register an idempotent home loader; every unresolved access runs it until one run has returned.
+
+    A concurrent first-touch runs the loader too instead of finding the pending set already emptied while
+    another thread is still importing the home: the import lock then makes it wait for the home's forwarders.
+    A loader that raises stays pending, so the next access re-raises the real error, not "not wired".
+    """
     with _routing_loader_lock:
-        _routing_pending_loaders.append(loader)
+        _routing_pending_loaders[loader] = None
 
 
 def _run_routing_pending_loaders():
     with _routing_loader_lock:
         loaders = tuple(_routing_pending_loaders)
-        _routing_pending_loaders.clear()
     for loader in loaders:
         loader()
+        with _routing_loader_lock:
+            _routing_pending_loaders.pop(loader, None)
 
 
 def __getattr__(attribute_name):
