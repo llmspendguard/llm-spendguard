@@ -1,0 +1,180 @@
+"""Observe retired-catalog call behavior with offline SDK transport and isolated ledger."""
+import itertools
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import io
+import tempfile
+import json
+import pathlib
+import os
+import socket
+import subprocess
+import sys
+import uuid
+import warnings
+from unittest.mock import patch
+
+import httpx
+import openai
+import tiktoken
+
+from spendguard import adapters, calls, config, models, pricing, provider_tokens, vendor_call
+from spendguard.generate.execution import price_identity_judge, submit
+from spendguard.manage.admission import gate, budget
+from spendguard.manage.admission.model_preflight import preflight_models
+from spendguard.store.reference_data import catalog, model_catalog
+
+REQUESTED = 'fixture-retired-model'
+TARGET = 'fixture-live-model'
+SUBSTITUTE = 'fixture-distinct-model'
+PROVIDER = 'openai'
+REQUEST_RATE = {'in_': 2.0, 'out': 4.0, 'batch_in': 1.0, 'batch_out': 2.0, 'verified': '2025-01-01'}
+TARGET_RATE = {'in_': 6.0, 'out': 8.0, 'batch_in': 3.0, 'batch_out': 4.0, 'verified': '2025-01-01'}
+TOKEN_COUNT = 100
+OUTPUT_CAP = 64
+CEILING = 1.0
+OBSERVATION_WORKERS = 4
+BYTE_VOCABULARY_SIZE = 256
+TOKEN_PATTERN = r'(?s).'
+FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'retired_catalog_call_observation_table.jsonl'
+
+
+def observe_retired_catalog_call(synced, evidence, priced, substitute_priced):
+    requested_record = {'id': REQUESTED, 'provider': PROVIDER, 'price': REQUEST_RATE}
+    target_record = {'id': TARGET, 'provider': PROVIDER}
+    if priced:
+        target_record['price'] = TARGET_RATE
+    if evidence in ('link', 'link+substitute'):
+        requested_record['retired_alias_of'] = TARGET
+    substitute_record = {'id': SUBSTITUTE, 'provider': PROVIDER}
+    if substitute_priced:
+        substitute_record['price'] = TARGET_RATE
+    records = {REQUESTED: requested_record, TARGET: target_record, SUBSTITUTE: substitute_record}
+    facts = {REQUESTED: {'served_substitute': (SUBSTITUTE, 1.0, 'fixture:: substitute', True)}} if evidence in ('substitute', 'identity+substitute', 'link+substitute') else {REQUESTED: {'served_substitute': ('', 1.0, 'fixture', True)}}
+    wire = []
+    checks = []
+    original_check = gate._rt_precheck
+    original_usd_check = gate._rt_precheck_usd
+    def track_check(provider, model, in_tok, est_out):
+        try:
+            return original_check(provider, model, in_tok, est_out)
+        except gate.SpendGateRefused:
+            if not checks:
+                checks.append([model, None])
+            raise
+    def track_usd_check(provider, model, estimate):
+        checks.append([model, estimate])
+        return original_usd_check(provider, model, estimate)
+    def respond(request):
+        sent = json.loads(request.content)
+        wire.append(sent['model'])
+        return httpx.Response(200, json={'id': uuid.uuid4().hex, 'object': 'chat.completion', 'created': 0,
+            'model': sent['model'], 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'},
+            'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}})
+    key = uuid.uuid4().hex
+    encoder = tiktoken.Encoding(name='fixture-byte-encoding', pat_str=TOKEN_PATTERN,
+                                mergeable_ranks={bytes([i]): i for i in range(BYTE_VOCABULARY_SIZE)},
+                                special_tokens={})
+    client = openai.OpenAI(api_key=key, max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    try:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(gate, '_rt_precheck_usd', side_effect=track_usd_check))
+            stack.enter_context(patch.object(socket.socket, 'connect', side_effect=AssertionError('network disabled')))
+            stack.enter_context(patch.object(tiktoken, 'get_encoding', return_value=encoder))
+            stack.enter_context(patch.object(tiktoken, 'encoding_for_model', return_value=encoder))
+            stack.enter_context(patch.dict(provider_tokens._enc_cache, {}, clear=True))
+            stack.enter_context(patch.object(provider_tokens, '_char_ratio', side_effect=AssertionError('tokenizer fallback')))
+            stack.enter_context(patch.object(gate, '_rt_precheck', side_effect=track_check))
+            with patch.dict(os.environ, {'SPENDGUARD_CALLS': '1', 'GATE_ALLOW': '0'}), patch.object(model_catalog, '_load_records', return_value=records), \
+             patch.object(models, 'facts', side_effect=lambda name: facts.get(name.split(':')[-1], {})), \
+             patch.object(catalog, 'live_model_ids', return_value=[TARGET, SUBSTITUTE] if synced else None), \
+             patch.object(catalog, 'lane_model_ids', return_value=None), \
+             patch.object(vendor_call, 'serves', return_value=False), \
+             patch.object(vendor_call, 'list_models', return_value={'models': [{'id': TARGET}]}), \
+             patch.object(price_identity_judge, '_same_model_as_ours', return_value=({REQUESTED: TARGET} if evidence in ('identity', 'identity+substitute') else {}, {})), \
+             patch.object(config, 'api_key', return_value=key), patch.object(openai, 'OpenAI', return_value=client), \
+             patch.object(gate, '_disabled', return_value=False):
+                pf = preflight_models([f'{PROVIDER}:{REQUESTED}'])[0]
+                history_cost = pricing.realtime_cost(REQUESTED, 1, 1, provider=PROVIDER)
+                history_id = calls.insert(PROVIDER, REQUESTED, 'realtime', history_cost, in_tok=1, out_tok=1,
+                                          ts='2026-01-01', intent='catalog-pin')
+                history = calls._calls_db().execute('SELECT rate_in FROM calls WHERE id = ?', (history_id,)).fetchone()[0]
+                estimate = pricing.estimate(REQUESTED, n=1, avg_in=TOKEN_COUNT, avg_out=TOKEN_COUNT)
+                db = calls._calls_db()
+                previous = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM calls').fetchone()[0]
+                refusal = None
+                try:
+                    result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
+                                           metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
+                    outcome = result.get('error_type')
+                except gate.SpendGateRefused as exc:
+                    outcome = 'SpendGateRefused'
+                    refusal = str(exc)
+                row = db.execute('SELECT requested_model, served_model, redirect_reason FROM calls WHERE rowid > ? ORDER BY rowid DESC LIMIT 1', (previous,)).fetchone()
+                allowed = None
+                if outcome == 'SpendGateRefused':
+                    previous_allowed = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM calls').fetchone()[0]
+                    before_unpriced = budget.unpriced_since('2020-01-01')
+                    with patch.dict(os.environ, {'GATE_ALLOW': '1'}), warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter('always')
+                        allowed_result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
+                                                       metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
+                    allowed_row = db.execute('SELECT requested_model, served_model, redirect_reason, cost FROM calls WHERE rowid > ? ORDER BY rowid DESC LIMIT 1', (previous_allowed,)).fetchone()
+                    allowed = {'error': allowed_result.get('error_type'), 'row': list(allowed_row) if allowed_row else None,
+                               'warnings': [str(w.message) for w in caught if issubclass(w.category, UserWarning)],
+                               'unpriced_before': before_unpriced, 'unpriced_after': budget.unpriced_since('2020-01-01')}
+                batch_unpriced = None
+                with tempfile.TemporaryDirectory(prefix='spendguard-agent-batch-') as batch_dir:
+                    batch_file = pathlib.Path(batch_dir) / 'request.jsonl'
+                    batch_file.write_text(json.dumps({'body': {'model': REQUESTED, 'input': 'offline'}}) + '\n')
+                    batch_estimate = submit.estimate_submission_jsonl_cost(str(batch_file), REQUESTED)
+                    assert batch_estimate['token_basis'] == 'tiktoken'
+                    assert batch_estimate['in_tok'] == len(encoder.encode('offline'))
+                    if outcome == 'SpendGateRefused' and checks[0][1] is None:
+                        batch_file.write_text(json.dumps({'body': {'model': checks[0][0], 'input': 'offline'}}) + '\n')
+                        try:
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                submit.guarded_submit(str(batch_file), checks[0][0], cap_dollars=0, submit=True, force=True)
+                        except (pricing.PriceUnknownError, RuntimeError) as exc:
+                            batch_unpriced = type(exc).__name__
+                return {'condition': [synced, evidence, priced, substitute_priced], 'preflight': [pf['served'], pf['corrected'], pf['priced'], pf['usable']],
+                        'guard_estimates': checks[:1], 'dispatch': wire[:1] if outcome != 'SpendGateRefused' else [], 'allowed_unpriced': allowed, 'row': list(row) if row else None, 'result_error': outcome,
+                        'estimate': estimate, 'historical_rate': history, 'batch_direct_effective_id_unpriced': batch_unpriced, 'refusal': refusal,
+                        'batch_direct_effective_id_basis': ('effective ID supplied directly; batch routing from requested ID is unavailable' if batch_unpriced else None),
+                        'batch_estimate': batch_estimate}
+    finally:
+        client.close()
+
+
+def run_isolated_retired_catalog_case(condition):
+    with tempfile.TemporaryDirectory(prefix='spendguard-agent-case-') as home:
+        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_CALLS='1', GATE_RT_BUDGET=str(CEILING))
+        result = subprocess.run([sys.executable, __file__, '--case', json.dumps(condition)],
+                                env=env, capture_output=True, text=True, check=True)
+        return json.loads(result.stdout.splitlines()[-1])
+
+
+def verify_retired_catalog_call_observation_table():
+    expected = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
+    conditions = set(itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True)))
+    assert {tuple(cell['condition']) for cell in expected} == conditions
+    assert len(expected) == len(conditions)
+    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+        actual_rows = executor.map(run_isolated_retired_catalog_case, (cell['condition'] for cell in expected))
+        for cell, actual in zip(expected, actual_rows):
+            assert cell['against_contract'] in ('KEEP', 'CHANGE') and cell['reason']
+            assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
+
+
+if __name__ == '__main__':
+    gate.install(register_interpreter=False)
+    if '--case' in sys.argv:
+        print(json.dumps(observe_retired_catalog_call(*json.loads(sys.argv[2])), sort_keys=True))
+    elif '--observe' in sys.argv:
+        cases = itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True))
+        with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+            for observed in executor.map(run_isolated_retired_catalog_case, cases):
+                print(json.dumps(observed, sort_keys=True), flush=True)
+    else:
+        verify_retired_catalog_call_observation_table()
+        print('retired catalog observation table passed')
