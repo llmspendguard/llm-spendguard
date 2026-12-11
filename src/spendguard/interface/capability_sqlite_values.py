@@ -1,0 +1,10 @@
+"""Canonical serialization of catalog values."""
+
+import json
+
+
+def capability_compiler_json(value):
+    """Serialize declaration and signature values without runtime addresses."""
+    def stable_default(item):
+        return {"unreviewed_python_value_type": f"{type(item).__module__}.{type(item).__qualname__}"}
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=stable_default)
