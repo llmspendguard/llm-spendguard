@@ -1,6 +1,7 @@
 """Find source declarations and reject ambiguous callable shapes."""
 
 import ast
+from functools import lru_cache
 
 def capability_source_last_declaration(tree, name, module, before_line=None):
     """Find a unique declaration, optionally at an alias assignment point."""
@@ -16,7 +17,7 @@ def capability_source_last_declaration(tree, name, module, before_line=None):
         raise ValueError(f"static export unavailable or dynamic: {module}:{name}")
     if len(matches) != 1:
         raise ValueError(f"multiple bindings: {module}:{name}")
-    return matches[0]
+    return matches[-1]
 
 
 def capability_declarations_for_name(node, name):
@@ -132,4 +133,87 @@ def capability_member_rebound(tree, qualified):
                 and isinstance(node.value, ast.Name) and [node.value.id, node.attr] == qualified):
             return True
         pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def capability_namespace_self_reference(node, module, sys_names, self_names):
+    """Recognize syntactic references to this module or its namespace."""
+    if isinstance(node, ast.Name):
+        return node.id in self_names
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return capability_namespace_call_reference(node, module, sys_names, self_names)
+    if isinstance(node, ast.Attribute) and node.attr == '__dict__':
+        return capability_namespace_self_reference(node.value, module, sys_names, self_names)
+    if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Attribute):
+        return False
+    return capability_namespace_module_index(node, module, sys_names)
+
+
+def capability_namespace_call_reference(node, module, sys_names, self_names):
+    """Recognize namespace dictionaries returned by builtins."""
+    if node.keywords:
+        return False
+    if node.func.id in {'globals', 'vars'} and not node.args:
+        return True
+    return (node.func.id == 'vars' and len(node.args) == 1
+            and capability_namespace_self_reference(node.args[0], module, sys_names, self_names))
+
+
+def capability_namespace_module_index(node, module, sys_names):
+    """Recognize a reference to this module in sys.modules."""
+    owner = node.value
+    return (owner.attr == 'modules' and isinstance(owner.value, ast.Name)
+            and owner.value.id in sys_names
+            and (isinstance(node.slice, ast.Name) and node.slice.id == '__name__'
+                 or isinstance(node.slice, ast.Constant) and node.slice.value == module))
+
+
+@lru_cache(maxsize=None)
+def capability_dynamic_namespace(tree, module):
+    """Detect syntax that can mutate the current module's runtime namespace."""
+    # The source can assign through globals, vars, or its own module object.
+    # Inspect all scopes because a later call may execute a nested mutation.
+    # Treat dynamic execution as unknown: the string can construct bindings.
+    # Track imported aliases of sys and explicit aliases of the module object.
+    # These facts only identify constructs; no source code is executed here.
+    nodes = list(ast.walk(tree))
+    sys_names = {alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
+                 for alias in node.names if alias.name == 'sys'}
+    self_names = {alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
+                  for alias in node.names if alias.name == module}
+    capability_namespace_aliases(nodes, module, sys_names, self_names)
+    return any(capability_namespace_mutation(node, module, sys_names, self_names) for node in nodes)
+
+
+def capability_namespace_aliases(nodes, module, sys_names, self_names):
+    """Follow syntactic aliases of the module or namespace to a fixed point."""
+    # Aliases can themselves be assigned to other names later in the source.
+    # Iterate until every syntactically reachable alias has been discovered.
+    assignments = [node for node in nodes if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    while True:
+        prior = len(self_names)
+        for node in assignments:
+            if node.value and capability_namespace_self_reference(node.value, module, sys_names, self_names):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                self_names.update(target.id for target in targets if isinstance(target, ast.Name))
+        if len(self_names) == prior:
+            break
+
+
+def capability_namespace_mutation(node, module, sys_names, self_names):
+    """Recognize dynamic execution, module setattr, and namespace item writes."""
+    # Dictionary mutators and item assignments both change name resolution.
+    # Attribute writes and setattr can change the module object directly.
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id in {'exec', 'eval'}:
+            return True
+        if node.func.id in {'setattr', 'delattr'} and node.args:
+            return capability_namespace_self_reference(node.args[0], module, sys_names, self_names)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr in {'update', 'clear', 'pop', 'popitem', 'setdefault', '__setitem__', '__delitem__'}:
+            return capability_namespace_self_reference(node.func.value, module, sys_names, self_names)
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return capability_namespace_self_reference(node.value, module, sys_names, self_names)
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return capability_namespace_self_reference(node.value, module, sys_names, self_names)
     return False

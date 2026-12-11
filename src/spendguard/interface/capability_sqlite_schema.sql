@@ -6,3 +6,7 @@ CREATE TABLE declaration_extra (id INTEGER PRIMARY KEY, extra_json TEXT UNIQUE);
 CREATE TABLE parameter_declared (capability_id TEXT, binding_reference TEXT, name TEXT, source_file TEXT, declared_type TEXT, declared_default TEXT, required INTEGER, help_text TEXT, extra_id INTEGER REFERENCES declaration_extra(id));
 CREATE TABLE parameter_doc (capability_id TEXT, binding_index INTEGER, name TEXT, source TEXT, text TEXT);
 CREATE TABLE compile_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE capability_surface_binding (capability_id TEXT NOT NULL, surface TEXT NOT NULL, binding_kind TEXT NOT NULL, binding_reference TEXT, reason TEXT NOT NULL, PRIMARY KEY(capability_id, surface));
+CREATE TABLE capability_export_binding (capability_id TEXT, surface TEXT NOT NULL, export_name TEXT NOT NULL, reference TEXT NOT NULL, origin TEXT NOT NULL);
+CREATE TABLE capability_core_classification (capability_id TEXT PRIMARY KEY, class TEXT NOT NULL, core_reference TEXT, candidate_core TEXT, unresolved_count INTEGER NOT NULL);
+CREATE TABLE capability_core_candidate (capability_id TEXT, binding_index INTEGER, canonical_reference TEXT, unresolved_reason TEXT, PRIMARY KEY(capability_id, binding_index));

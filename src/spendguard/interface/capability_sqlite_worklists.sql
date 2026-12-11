@@ -83,3 +83,38 @@ SELECT d.rowid AS declaration_id, d.capability_id, d.name, d.source_file,
             WHEN d.binding_reference IS NULL THEN 'no unique matching typed binding parameter'
             ELSE 'binding unresolved or ambiguous' END AS reason
 FROM parameter_declared d;
+CREATE VIEW capability_scorecard AS
+WITH classes(label, ordinal) AS (VALUES ('SINGLE', 1), ('ADAPTED', 2), ('DIVERGENT', 3), ('UNREVIEWED_PARTIAL', 4), ('UNREVIEWED_SPLIT', 5), ('UNREVIEWED_NONE', 6)),
+     kinds(label, ordinal) AS (VALUES ('core', 1), ('adapter-of-core', 2), ('distinct', 3), ('absent-deliberate', 4), ('absent-undeclared', 5), ('unreviewed', 6))
+SELECT 'Capabilities' AS section, label, (SELECT count(*) FROM capability_core_classification WHERE class = label) AS value,
+       (SELECT count(*) FROM capability) AS denominator, ordinal AS ordering FROM classes
+UNION ALL
+SELECT 'Surface cells', label, (SELECT count(*) FROM capability_surface_binding WHERE binding_kind = label),
+       (SELECT count(*) * 3 FROM capability), 10 + ordinal FROM kinds
+UNION ALL
+SELECT 'Bindings', 'resolved', (SELECT count(*) FROM core_binding WHERE resolved = 1),
+       (SELECT count(*) FROM core_binding), 20
+UNION ALL
+SELECT 'Bindings', 'raw argv', (SELECT count(*) FROM capability_raw_argument_bindings),
+       (SELECT count(*) FROM core_binding), 21
+UNION ALL
+SELECT 'Export bindings', e.surface,
+       (SELECT count(*) FROM capability_surface_binding s, json_each(s.binding_reference)
+        WHERE s.surface = e.surface), count(*), 22
+FROM capability_export_binding e
+WHERE e.capability_id IS NOT NULL AND e.capability_id IN (SELECT id FROM capability) GROUP BY e.surface
+UNION ALL
+SELECT 'Legacy MCP tools', 'mapped', count(DISTINCT export_name),
+       (SELECT count(DISTINCT export_name) FROM capability_export_binding WHERE origin = 'legacy'), 23
+FROM capability_export_binding WHERE origin = 'legacy' AND capability_id IS NOT NULL
+UNION ALL
+SELECT 'Legacy MCP tools', 'unmapped', count(DISTINCT export_name),
+       (SELECT count(DISTINCT export_name) FROM capability_export_binding WHERE origin = 'legacy'), 24
+FROM capability_export_binding WHERE origin = 'legacy' AND capability_id IS NULL
+UNION ALL
+SELECT 'Unresolved cells', unresolved_reason, count(*),
+       (SELECT count(*) FROM capability_surface_binding WHERE binding_kind = 'unreviewed'), 30
+FROM (SELECT DISTINCT s.capability_id, s.surface, c.unresolved_reason
+      FROM capability_surface_binding s JOIN capability_core_candidate c ON c.capability_id = s.capability_id
+      WHERE s.binding_kind = 'unreviewed' AND c.unresolved_reason IS NOT NULL)
+GROUP BY unresolved_reason;

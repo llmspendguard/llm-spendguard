@@ -156,10 +156,14 @@ def capability_verify_compiled_disk_key(destination):
 def capability_compile_snapshot(destination):
     """Build using sources captured by the isolated snapshot interpreter."""
     from .capability_ast_source_extraction import capability_compiler_sources
-    from .capability_catalog_regeneration import capability_write_catalog_capabilities
+    from .capability_core_classification import capability_write_compiled_catalog
     from .capability_ast_source_extraction import capability_catalog_source_key, capability_source_digest_and_rows
     from .capability_declaration_rows import capability_write_external_declarations
 
+    from . import capability_binding_resolution, capability_static_source_lookup
+
+    capability_binding_resolution.CAPABILITY_CACHE_SNAPSHOT = True
+    capability_static_source_lookup.CAPABILITY_CACHE_STATIC_SNAPSHOT = True
     sources = capability_compiler_sources()
     digest, registry_rows = capability_source_digest_and_rows(sources)
     from .capability_ast_source_extraction import capability_compiler_records
@@ -167,7 +171,7 @@ def capability_compile_snapshot(destination):
     with sqlite3.connect(destination) as connection:
         connection.executescript(CAPABILITY_SQLITE_SCHEMA)
         connection.executescript(CAPABILITY_SQLITE_WORKLIST_VIEWS.format(manual_source=CAPABILITY_CLI_MANUAL_RESOURCE))
-        capability_write_catalog_capabilities(connection, capabilities, registry_rows, digest)
+        capability_write_compiled_catalog(connection, capabilities, registry_rows, digest, sources)
         capability_write_external_declarations(connection, capabilities, sources)
         connection.executemany("INSERT INTO compile_meta VALUES (?, ?)", (("schema_version", str(CAPABILITY_SQLITE_SCHEMA_VERSION)), ("source_content_hash", capability_catalog_source_key(sources))))
     with sqlite3.connect(destination) as connection:

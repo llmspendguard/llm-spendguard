@@ -77,11 +77,10 @@ def capability_contract_documentation(capability, variant):
 
 
 def capability_variant_export_name(capability, variant):
-    """Use the declared implementation identity to distinguish callable variants."""
-    module_name, qualified_name = variant.reference.split(":", 1)
-    return "capability_" + capability.semantic_id.replace("-", "_") + "_" + (
-        module_name.removeprefix("spendguard.") + "_" + qualified_name
-    ).replace(".", "_")
+    """Build the shared export name without loading extraction at import time."""
+    from .capability_cli_projection_models import capability_build_variant_export_name
+
+    return capability_build_variant_export_name(capability, variant)
 
 
 class CapabilityApiCallable:
@@ -122,8 +121,10 @@ def make_capability_api_wrapper(capability, variant):
     """Expose the exact core's signature lazily and preserve all argument omissions."""
     return CapabilityApiCallable(capability, variant)
 
+
 def build_capability_api_exports():
     """Every declared callable variant has a discoverable lazy root export."""
+    from .capability_cli_projection_models import capability_exported_variants
     exports = {}
     coverage = {}
     for capability in CAPABILITIES:
@@ -131,7 +132,7 @@ def build_capability_api_exports():
         if api_exposure.absence_classification == "DELIBERATE":
             continue
         coverage[capability.id] = []
-        for variant in capability.variants:
+        for variant in capability_exported_variants(capability, "API"):
             wrapper = make_capability_api_wrapper(capability, variant)
             if wrapper.__name__ in exports:
                 raise ValueError(f"Duplicate generated capability export: {wrapper.__name__}")
@@ -230,15 +231,14 @@ def invoke_capability_tool_variant(variant, arguments):
 
 def build_generated_capability_tools(register_tool, tools):
     """Build additive tools and an exact capability-to-tool coverage inventory."""
+    from .capability_cli_projection_models import capability_exported_variants
     coverage = {}
     for capability in CAPABILITIES:
         exposure = next(surface for surface in capability.surfaces if surface.surface == "MCP")
         if exposure.absence_classification == "DELIBERATE":
             continue
         coverage[capability.id] = []
-        for variant in capability.variants:
-            if any(surface == "MCP" for surface, _ in variant.surface_restrictions):
-                continue
+        for variant in capability_exported_variants(capability, "MCP"):
             name = capability_variant_export_name(capability, variant)
             invoke_declared_tool = tools.generated_mcp_binding(capability.id, name)
             register_tool(tools, name, (

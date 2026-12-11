@@ -1,11 +1,17 @@
 """Follow syntactic imports and aliases to source callable definitions."""
 
 import ast
+from functools import lru_cache
 
 from .capability_source_location import capability_legacy_module_map, capability_module_source
 from .capability_static_declarations import (
-    capability_source_last_declaration, capability_source_callable_node,
+    capability_source_last_declaration, capability_source_callable_node, capability_dynamic_namespace,
 )
+
+from .capability_rebinding_analysis import capability_global_name_written
+
+CAPABILITY_CACHE_STATIC_SNAPSHOT = False
+
 
 def capability_attribute_parts(expression):
     """Extract the components of a syntactic name or attribute chain."""
@@ -30,6 +36,22 @@ def capability_import_target(module, is_package, statement):
     return ".".join([*base, *([statement.module] if statement.module else [])])
 
 
+@lru_cache(maxsize=None)
+def capability_parse_static_source(path):
+    """Parse each immutable snapshot source once."""
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def capability_checked_source_tree(path, module):
+    """Read a module and reject dynamic namespace mutation."""
+    parse = capability_parse_static_source if CAPABILITY_CACHE_STATIC_SNAPSHOT else capability_parse_static_source.__wrapped__
+    check = capability_dynamic_namespace if CAPABILITY_CACHE_STATIC_SNAPSHOT else capability_dynamic_namespace.__wrapped__
+    tree = parse(path)
+    if check(tree, module):
+        raise ValueError("dynamic_namespace")
+    return tree
+
+
 def capability_static_lookup(module, qualified, seen, source_root, before_line=None):
     """Follow definitions, static imports and assignment aliases to a function.
 
@@ -47,8 +69,10 @@ def capability_static_lookup(module, qualified, seen, source_root, before_line=N
     path, is_package = capability_module_source(module, source_root)
     if path is None:
         raise ValueError(f"source module unavailable: {module}")
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = capability_checked_source_tree(path, module)
     name, *remaining = qualified
+    if capability_global_name_written(tree, name):
+        raise ValueError('dynamic_namespace')
     node = capability_source_last_declaration(tree, name, module, before_line)
     if isinstance(node, tuple):
         statement, alias = node
@@ -60,4 +84,6 @@ def capability_static_lookup(module, qualified, seen, source_root, before_line=N
         return capability_static_lookup(module, [*parts, *remaining], seen, source_root, node.lineno)
     function = capability_source_callable_node(node, remaining, module, qualified)
     function.capability_source_tree = tree
+    function.capability_source_module = module
+    function.capability_source_qualified = ".".join(qualified)
     return function
