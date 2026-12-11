@@ -14,7 +14,9 @@ function, every arc of that function must be taken by a cell or decided. This
 is a local rule, not a gate for this pin.
 """
 import gzip
+import itertools
 import json
+import random
 import sys
 import tempfile
 from pathlib import Path
@@ -42,6 +44,34 @@ def verify_lane_covering_array_preserves_none_value():
         required, covered = verify_lane_covering_array(LANE_FAILURE_DIMENSIONS, 4, cells)
         assert required == covered
         assert any(cell["base_fallback"] is None for cell in cells)
+    finally:
+        sys.path.pop(0)
+
+
+LANE_AUDIT_MAX_COMBINATION_SCANS = 1
+
+
+def verify_lane_covering_audit_rejects_missing_interaction():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "probe"))
+    try:
+        from lane_failure_covering_probe import lane_covering_required_tuples, verify_lane_covering_array
+
+        strength = 2
+        dimensions = dict(itertools.islice(LANE_FAILURE_DIMENSIONS.items(), strength + 1))
+        names = tuple(dimensions)
+        cells = [dict(zip(names, values, strict=True)) for values in itertools.product(*dimensions.values())]
+        required = lane_covering_required_tuples(dimensions, strength)
+        with patch.object(itertools, "combinations", wraps=itertools.combinations) as combinations:
+            assert verify_lane_covering_array(dimensions, strength, cells) == (len(required), len(required))
+        assert combinations.call_count <= LANE_AUDIT_MAX_COMBINATION_SCANS, "Audit repeats dimension scans per row"
+        interaction = next(iter(required))
+        incomplete = [cell for cell in cells if not all(cell[names[index]] == value for index, value in interaction)]
+        try:
+            verify_lane_covering_array(dimensions, strength, incomplete)
+        except AssertionError as error:
+            assert "required tuples" in str(error)
+        else:
+            raise AssertionError("Coverage audit accepted a missing interaction")
     finally:
         sys.path.pop(0)
 
@@ -106,7 +136,7 @@ def verify_lane_failure_suite_reproduction():
         sys.path.pop(0)
 
 
-def verify_lane_failure_suite_table():
+def verify_lane_failure_suite_table(seed=None):
     with gzip.open(LANE_SUITE_FIXTURE, "rt", encoding="utf-8") as source:
         data = json.load(source)
     with cache_lane_failure_fixture_model_facts():
@@ -114,7 +144,10 @@ def verify_lane_failure_suite_table():
         assert data["header"]["defaults"] == defaults, "Configured lane recovery defaults changed"
         observe_lane_failure_traced({key: values[0] for key, values in LANE_FAILURE_DIMENSIONS.items()})
         classes = set()
-        for index, row in enumerate(data["rows"]):
+        rows = list(enumerate(data["rows"]))
+        if seed is not None:
+            random.Random(seed).shuffle(rows)
+        for index, row in rows:
             observed = observe_lane_failure_traced(row["cell"])
             expected = {key: row[key] for key in ("observed", "branches", "executed_functions")}
             assert observed == expected, f"Lane suite row {index} {row.get('labels', [])}: expected {expected}, got {observed}"
@@ -125,9 +158,15 @@ def verify_lane_failure_suite_table():
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seed", type=int, default=None)
+    args = parser.parse_args()
     verify_lane_covering_array_preserves_none_value()
+    verify_lane_covering_audit_rejects_missing_interaction()
     verify_lane_failure_facts_cache_isolation()
     verify_lane_failure_suite_reproduction()
     verify_lane_suite_function_arc_report()
-    verify_lane_failure_suite_table()
+    verify_lane_failure_suite_table(args.seed)
     print("PASS: lane-failure decision paths, outcomes, and numeric table")

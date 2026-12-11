@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 from lane_failure_branch_trace import observe_lane_failure_traced
 from lane_failure_categorical_model import cache_lane_failure_fixture_model_facts
@@ -18,6 +19,8 @@ LANE_HERMETIC_SUITE = Path(__file__).parent / "fixtures" / "lane_failure_suite_o
 LANE_HERMETIC_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "ZAI_API_KEY")
 LANE_HERMETIC_EXECUTABLES = ("codex", "claude", "gemini", "zai", "agy", "kimi")
 LANE_HERMETIC_DUMMY = "fixture-only"
+LANE_HERMETIC_SOCKET_TARGET = ("fixture.invalid", 12345)
+LANE_HERMETIC_PROCESS_ARGV = [LANE_HERMETIC_EXECUTABLES[0], "fixture-argument"]
 
 
 def verify_lane_fixture_rejects_external_io():
@@ -31,6 +34,34 @@ def verify_lane_fixture_rejects_external_io():
             assert expected in str(error), str(error)
         else:
             raise AssertionError(f"External IO was not refused: {expected}")
+
+
+def verify_lane_fixture_reports_all_attempts():
+    target = LANE_HERMETIC_SOCKET_TARGET
+    argv = LANE_HERMETIC_PROCESS_ARGV
+    try:
+        with lane_failure_forbid_external_io(cell={"failure": "fixture"}):
+            for action in (lambda: socket.create_connection(target), lambda: subprocess.Popen(argv)):
+                try:
+                    action()
+                except RuntimeError:
+                    pass
+    except RuntimeError as error:
+        report = str(error)
+        assert "cell={'failure': 'fixture'}" in report
+        assert repr(target) in report and repr(argv) in report
+        assert "family=" in report.splitlines()[0] and "stack=" in report.splitlines()[0]
+        assert "verify_lane_fixture_reports_all_attempts" in report
+    else:
+        raise AssertionError("Swallowed external IO attempts were not reported")
+
+
+def verify_lane_fixture_isolates_storm_transport():
+    from spendguard.manage.token_operations import storm_route
+
+    with patch.object(storm_route, "route", side_effect=AssertionError("live storm route reached")):
+        result = observe_lane_failure_cell(guarded_entry=True, metered_only=True, caller_intent=True)
+    assert result["type"] != "AssertionError", result
 
 
 def verify_lane_suite_contrasting_environments():
@@ -79,5 +110,7 @@ if __name__ == "__main__":
         Path(sys.argv[2]).write_text(json.dumps(observations, sort_keys=True), encoding="utf-8")
     else:
         verify_lane_fixture_rejects_external_io()
+        verify_lane_fixture_reports_all_attempts()
+        verify_lane_fixture_isolates_storm_transport()
         verify_lane_suite_contrasting_environments()
         print("PASS: lane suite hermetic across contrasting environments and rejects external IO")

@@ -1,9 +1,11 @@
 """Observe five lane-failure cells through the real call path."""
 import contextlib
+import functools
 import importlib
 import os
 import socket
 import subprocess
+import traceback
 from types import SimpleNamespace
 from unittest.mock import patch
 from collections import Counter
@@ -46,41 +48,87 @@ class LaneFixtureExternalIOError(RuntimeError):
 
 
 @contextlib.contextmanager
-def lane_failure_forbid_external_io():
+def lane_failure_forbid_external_io(cell=None):
     """Refuse external operations and report attempts swallowed by the call path."""
     attempts = []
 
-    def reject_socket(*args, **kwargs):
-        attempts.append("lane fixture forbids socket")
+    def reject_lane_fixture_attempt(kind, details):
+        attempts.append(f"lane fixture forbids {kind}; cell={cell!r}; {details}; stack=\n"
+                        + "".join(traceback.format_stack()[:-1]))
         raise LaneFixtureExternalIOError(attempts[-1])
 
-    def reject_process(*args, **kwargs):
-        attempts.append("lane fixture forbids process")
-        raise LaneFixtureExternalIOError(attempts[-1])
+    def reject_socket_creation(*args, **kwargs):
+        family = kwargs.get("family", args[0] if args else socket.AF_INET)
+        reject_lane_fixture_attempt("socket", f"family={family!r}; target=None; args={args!r}; kwargs={kwargs!r}")
+
+    def reject_lane_socketpair(*args, **kwargs):
+        family = kwargs.get("family", args[0] if args else socket.AF_UNIX)
+        reject_lane_fixture_attempt("socket", f"operation=socketpair; family={family!r}; target=None; "
+                                    f"args={args!r}; kwargs={kwargs!r}")
+
+    def reject_socket_connection(*args, **kwargs):
+        target = kwargs.get("address", args[0] if args else None)
+        reject_lane_fixture_attempt("socket", f"family=unknown; target={target!r}; args={args!r}; kwargs={kwargs!r}")
+
+    def reject_lane_address_lookup(host, port, *args, **kwargs):
+        family = kwargs.get("family", args[0] if args else socket.AF_UNSPEC)
+        reject_lane_fixture_attempt("socket", f"operation=getaddrinfo; family={family!r}; target={(host, port)!r}")
+
+    def reject_socket_method(operation):
+        def reject_lane_socket_method(instance, *args, **kwargs):
+            target = kwargs.get("address", args[-1] if args else None)
+            reject_lane_fixture_attempt("socket", f"operation={operation}; family={instance.family!r}; "
+                                        f"target={target!r}; args={args!r}; kwargs={kwargs!r}")
+        return reject_lane_socket_method
+
+    def reject_process_operation(operation):
+        def reject_lane_process_start(*args, **kwargs):
+            if operation.startswith("spawnv"):
+                argv = args[2] if len(args) > 2 else kwargs.get("argv")
+            elif operation.startswith("execv") or operation.startswith("posix_spawn"):
+                argv = args[1] if len(args) > 1 else kwargs.get("argv")
+            elif operation.startswith("spawnl"):
+                argv = args[2:]
+            elif operation.startswith("execl"):
+                argv = args[1:]
+            else:
+                argv = kwargs.get("args", args[0] if args else None)
+            reject_lane_fixture_attempt("process", f"operation={operation}; argv={argv!r}; "
+                                        f"args={args!r}; kwargs={kwargs!r}")
+        return reject_lane_process_start
 
     with contextlib.ExitStack() as stack:
         for name in ("connect", "connect_ex", "sendto", "sendmsg"):
             if hasattr(socket.socket, name):
-                stack.enter_context(patch.object(socket.socket, name, reject_socket))
-        stack.enter_context(patch.object(socket, "socket", reject_socket))
-        stack.enter_context(patch.object(socket, "create_connection", reject_socket))
-        stack.enter_context(patch.object(socket, "socketpair", reject_socket))
-        stack.enter_context(patch.object(subprocess, "Popen", reject_process))
+                stack.enter_context(patch.object(socket.socket, name, reject_socket_method(name)))
+        stack.enter_context(patch.object(socket, "socket", reject_socket_creation))
+        stack.enter_context(patch.object(socket, "create_connection", reject_socket_connection))
+        stack.enter_context(patch.object(socket, "getaddrinfo", reject_lane_address_lookup))
+        stack.enter_context(patch.object(socket, "socketpair", reject_lane_socketpair))
+        stack.enter_context(patch.object(subprocess, "Popen", reject_process_operation("Popen")))
         for name in ("system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp",
                      "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
                      "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"):
             if hasattr(os, name):
-                stack.enter_context(patch.object(os, name, reject_process))
+                stack.enter_context(patch.object(os, name, reject_process_operation(name)))
         try:
             yield
         finally:
             if attempts:
-                raise LaneFixtureExternalIOError(attempts[0])
+                raise LaneFixtureExternalIOError("\n".join(attempts))
+
+
+def identify_lane_failure_cell(function):
+    @functools.wraps(function)
+    def run_identified_lane_failure_cell(*args, **kwargs):
+        with lane_failure_forbid_external_io(cell={"args": args, "kwargs": kwargs}):
+            return function(*args, **kwargs)
+    return run_identified_lane_failure_cell
 
 
 @patch.dict(os.environ, {}, clear=True)
 @isolate_lane_failure_home()
-@lane_failure_forbid_external_io()
+@identify_lane_failure_cell
 def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False, ledger_fails=False,
                               allow_metered=False, failure="generic", auth="yes", cooling=False,
                               choice=None, no_metered_fallback=None, allow_metered_fallback=None,
@@ -105,6 +153,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     from spendguard.manage.admission import admission_accessors, bulkgate
     from spendguard.manage.routing import lane_balance
     from spendguard.manage.token_operations import dispatch as dispatch_control
+    from spendguard.manage.token_operations import storm_route
     from spendguard.analyze.measurement import reliability
     from spendguard.analyze.measurement import lane_servability
     from spendguard.store.call_corpus import call_corpus_accessors
@@ -207,6 +256,10 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                 "text": None if metered_failure else LANE_GRID_ANSWER, "cost": 0,
                 "error": "lane-grid metered failure" if metered_failure else None}
 
+    def fixture_storm_route(model, *args, **kwargs):
+        adapters._execution_accessors.resolve_provider_for(model)
+        return record_once(model, _skip_lane=True)
+
     learned_limits = {}
 
     def fixture_learned_limit(vendor, **values):
@@ -287,6 +340,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (lane_quota_cost, "anthropic_lane_names", lambda: {LANE_GRID_LANE}),
             (adapters, "_start_consumer_registration", lambda: None),
             (adapters, "_route_through_queue_enabled", lambda: False),
+            # Keep metered-only cells on the fixture transport, not a background Batch API worker.
+            (storm_route, "route", fixture_storm_route),
             (adapters, "_MAXTOK_WARN_LEDGER", set()),
             (adapters, "_SUBST_WARN_LEDGER", set()),
             (adapters, "_lane_echoed", set()),

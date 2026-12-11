@@ -97,7 +97,7 @@ LANE_FAILURE_HELD_CONSTANTS = {
     "upstream_preconditions": {"value": "valid schema and fitting payload", "evidence": "src/spendguard/generate/execution/adapters.py:2928,2940"},
     "model": {"value": "fixture OpenAI model with lane mapping", "evidence": "src/spendguard/generate/execution/adapters.py:1609"},
     "ambient_configuration": {"value": "environment and user configuration replaced with fixture defaults; numeric settings varied separately", "evidence": "tests/lane_failure_categorical_model.py:lane_failure_configured_defaults"},
-    "transport": {"value": "fixture lane and metered responses; socket and process creation forbidden", "evidence": "tests/test_lane_failure_decision_grid.py:observe_lane_failure_cell"},
+    "transport": {"value": "fixture lane executor, metered key lookup and storm route replace their real counterparts; the storm submit path and its tokenizer are not executed; socket and process creation forbidden", "evidence": "tests/test_lane_failure_decision_grid.py:observe_lane_failure_cell"},
 }
 LANE_FAILURE_SETTING_NAMES = ("attempts", "backoff_s", "backoff_multiplier", "queue_deadline_s", "queue_poll_s", "lane_json_reask")
 

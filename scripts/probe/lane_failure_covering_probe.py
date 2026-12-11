@@ -61,27 +61,39 @@ def lane_covering_array(dimensions, strength):
     if strength == 1:
         size = max(map(len, dimensions.values()))
         return [{name: values[index % len(values)] for name, values in dimensions.items()} for index in range(size)]
-    rows = [list(values) for values in itertools.product(*(dimensions[name] for name in names[:strength]))]
+    encoded_values = []
+    decoded_values = {}
+    for position, name in enumerate(names):
+        codes = {}
+        for value in dimensions[name]:
+            if value not in codes:
+                code = len(decoded_values)
+                codes[value] = code
+                decoded_values[code] = (position, value)
+        encoded_values.append(tuple(codes[value] for value in dimensions[name]))
+    initial_values = list(itertools.product(*(dimensions[name] for name in names[:strength])))
+    rows = [list(values) for values in itertools.product(*encoded_values[:strength])]
     for index in range(strength, len(names)):
         combinations = tuple(itertools.combinations(range(index), strength - 1))
         uncovered = {
-            tuple(zip(previous, values[:-1])) + ((index, values[-1]),)
+            values
             for previous in combinations
-            for values in itertools.product(*(dimensions[names[i]] for i in previous), dimensions[names[index]])
+            for values in itertools.product(*(encoded_values[i] for i in previous), encoded_values[index])
         }
         for row in rows:
-            projections = [tuple((i, row[i]) for i in previous) for previous in combinations]
-            value = max(dimensions[names[index]], key=lambda v: sum(p + ((index, v),) in uncovered for p in projections))
+            projections = list(itertools.combinations(row, strength - 1))
+            value = max(encoded_values[index], key=lambda v: sum(p + (v,) in uncovered for p in projections))
             row.append(value)
-            uncovered.difference_update(p + ((index, value),) for p in projections)
-        seeds = iter(sorted(uncovered, key=repr))
+            uncovered.difference_update(p + (value,) for p in projections)
+        seeds = iter(sorted(uncovered, key=lambda seed: repr(tuple(decoded_values[value] for value in seed))))
         while uncovered:
             seed = next(seeds)
             while seed not in uncovered:
                 seed = next(seeds)
             unassigned = object()
             row = [unassigned] * (index + 1)
-            for position, value in seed:
+            for value in seed:
+                position, _ = decoded_values[value]
                 row[position] = value
             for position in range(index):
                 if row[position] is not unassigned:
@@ -91,30 +103,41 @@ def lane_covering_array(dimensions, strength):
                                for previous in itertools.combinations(assigned, strength - 2)]
                 def score(value, row=row, position=position, index=index, uncovered=uncovered, projections=projections):
                     row[position] = value
-                    return sum(tuple((i, row[i]) for i in previous) + ((index, row[index]),) in uncovered
+                    return sum(tuple(row[i] for i in previous) + (row[index],) in uncovered
                                for previous in projections)
-                row[position] = max(dimensions[names[position]], key=score)
+                row[position] = max(encoded_values[position], key=score)
             rows.append(row)
+            initial_values.append(tuple(decoded_values[value][1] for value in row[:strength]))
             uncovered.difference_update(
-                tuple((i, row[i]) for i in previous) + ((index, row[index]),)
+                tuple(row[i] for i in previous) + (row[index],)
                 for previous in combinations
             )
-    return [dict(zip(names, row, strict=True)) for row in rows]
+    return [dict(zip(names, (*initial, *(decoded_values[value][1] for value in row[strength:])), strict=True))
+            for initial, row in zip(initial_values, rows, strict=True)]
 
 
 def verify_lane_covering_array(dimensions, strength, cells):
     required = lane_covering_required_tuples(dimensions, strength)
     names = tuple(dimensions)
-    covered = set()
-    for cell in cells:
+    rows_by_value = [{} for _ in names]
+    for row_index, cell in enumerate(cells):
         if lane_failure_unreachable_reason(cell):
             raise ValueError(f"Covering generator produced an unreachable cell: {cell}")
-        for indexes in itertools.combinations(range(len(names)), strength):
-            covered.add(tuple((index, cell[names[index]]) for index in indexes))
-    missing = required - covered
+        for index, name in enumerate(names):
+            value_rows = rows_by_value[index]
+            value = cell[name]
+            value_rows[value] = value_rows.get(value, 0) | (1 << row_index)
+    missing = set()
+    for interaction in required:
+        index, value = interaction[0]
+        matching_rows = rows_by_value[index].get(value, 0)
+        for index, value in interaction[1:]:
+            matching_rows &= rows_by_value[index].get(value, 0)
+        if not matching_rows:
+            missing.add(interaction)
     if missing:
         raise AssertionError(f"Covering array misses {len(missing)} required tuples; first: {next(iter(missing))}")
-    return len(required), len(required & covered)
+    return len(required), len(required)
 
 
 def named_lane_review_cells(dimensions):
