@@ -1,7 +1,22 @@
 """AWS Bedrock coverage — direct boto3 (for teams NOT routing through LiteLLM). Patches botocore's single dispatch
 method `BaseClient._make_api_call`, and for bedrock-runtime model invocations records token usage into the SAME
-realtime ledger as the SDK gate. CAPTURE-focused + strictly FAIL-OPEN: it never alters or blocks the AWS call (the
-real call runs untouched; only our recording is guarded).
+realtime ledger as the SDK gate. Outside a billed ceiling the real call runs untouched and recording is fail-open.
+Within a billed ceiling captured model invocations are refused before dispatch.
+
+Scope containment also installs a lightweight dispatch wrapper when capture is not enabled. Both wrappers inspect
+the service and operation before dispatch; non-model AWS operations pass through unchanged. A scoped invocation is
+refused before botocore sends it because the reservation door does not bound its provider-specific request. The
+scope-only wrapper does not enable recording, and existing wrappers are retained to avoid double wrapping.
+
+The predicate uses botocore's service model and operation name, the same dispatch facts that identify calls this
+adapter can record. It does not inspect request text or infer intent. Streaming invocations are included because
+they may incur cost even when token counts cannot be observed from the response stream. Other AWS services and
+other Bedrock operations continue through the original dispatch method.
+
+The lightweight wrapper is installed on the shared BaseClient dispatch method. It is marked separately from the
+recording wrapper: either marker prevents installing a duplicate, but only a recording wrapper produces ledger
+events. Its refusal callback consults the active context at dispatch time, so calls after leaving a scope behave as
+they did before entry, even though the harmless wrapper remains installed.
 
 Opt-in: `spendguard.install_bedrock()` after importing boto3 (botocore is heavy/common, so the startup gate only
 auto-wires it if botocore is already imported — never force-imports it for non-AWS users). Patching the ONE class
@@ -42,15 +57,16 @@ def _toks(operation_name, response):
             int(output_header_count) if output_header_count is not None else None)
 
 
+
+
 def _wrap(orig):
     @functools.wraps(orig)
     def w(self, operation_name, api_params):
-        try:
-            svc = self.meta.service_model.service_name
-        except Exception:
-            svc = ""
-        if svc != "bedrock-runtime" or operation_name not in (_OPS | _STREAM_OPS):
+        if not is_captured_bedrock_invocation(self, operation_name, _OPS | _STREAM_OPS):
             return orig(self, operation_name, api_params)          # fast passthrough for all other boto3 traffic
+        from .spend_capture_accessors import resolve_refuse_scoped_captured_transport
+        resolve_refuse_scoped_captured_transport(
+            "bedrock_unreserved", "captured Bedrock invocation cannot be reserved")
         if operation_name in _STREAM_OPS:
             resp = orig(self, operation_name, api_params)          # untouched: the body is the caller's
             try:
@@ -70,6 +86,8 @@ def _wrap(orig):
     return w
 
 
+
+
 def install(force: bool = False) -> bool:
     """Patch botocore's dispatch so bedrock-runtime usage is captured (idempotent). Only wires if botocore is already
     imported, unless `force` (the explicit `spendguard.install_bedrock()` path). Returns True iff now patched."""
@@ -83,3 +101,12 @@ def install(force: bool = False) -> bool:
         return True
     bc.BaseClient._make_api_call = _wrap(bc.BaseClient._make_api_call)
     return True
+
+
+
+def is_captured_bedrock_invocation(client, operation_name, operations):
+    try:
+        return (client.meta.service_model.service_name == "bedrock-runtime"
+                and operation_name in operations)
+    except Exception:
+        return False

@@ -4,6 +4,9 @@ Guards: onstart snippet installs+hooks+verifies; verify is FAIL-CLOSED (error/un
 box's realtime log and rolls it into the local ledger scoped to the project, IDEMPOTENTLY (re-sync replaces, never
 double-counts — the API-spend protocol's no-double-count rule for remote spend)."""
 import os, sys, tempfile, datetime
+import contextlib
+import sqlite3
+from unittest.mock import patch
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -56,6 +59,37 @@ record_script_check(fails, "ingest_remote: GPU spend is NOT in the LLM total (sp
 # re-ingest the SAME box → replaces, never doubles
 budget.ingest_remote("m2a-h200", "manga2anime", rows)
 record_script_check(fails, "ingest_remote: IDEMPOTENT (re-sync replaces, no double-count)", abs(remote_spent("manga2anime") - 4.0) < 1e-9)
+
+# A failed replacement must roll back both money and its audit chain.
+def remote_failure_preserves_rows(remove_bulk_transaction=False):
+    ledger = budget._ledger()
+    def ledger_rows_before_and_after():
+        with sqlite3.connect(ledger.db_path) as db:
+            return tuple(tuple(db.execute(f"SELECT * FROM {table} ORDER BY rowid"))
+                         for table in ("spend_events", "spend_audit"))
+    original_writer = budget._record_spend_event
+    attempts = []
+    def fail_second_remote_insert(*args, **kwargs):
+        attempts.append(None)
+        if len(attempts) == len(rows):
+            raise RuntimeError("injected remote insert failure")
+        return original_writer(*args, **kwargs)
+    before = ledger_rows_before_and_after()
+    bulk_patch = (patch.object(type(ledger), "bulk", return_value=contextlib.nullcontext())
+                  if remove_bulk_transaction else contextlib.nullcontext())
+    with bulk_patch, patch.object(budget, "_record_spend_event", side_effect=fail_second_remote_insert):
+        try:
+            budget.ingest_remote("m2a-h200", "manga2anime", rows)
+        except RuntimeError as error:
+            assert str(error) == "injected remote insert failure"
+        else:
+            raise AssertionError("remote failure was swallowed")
+    return before == ledger_rows_before_and_after()
+
+record_script_check(fails, "ingest_remote: failed replacement rolls back money and audit", remote_failure_preserves_rows())
+record_script_check(fails, "mutation: removing the transaction changes money or audit", not remote_failure_preserves_rows(True))
+# Restore the seed after the intentionally destructive mutant.
+budget.ingest_remote("m2a-h200", "manga2anime", rows)
 # a different box adds independently
 budget.ingest_remote("m2a-3090", "manga2anime", [{"day": TODAY, "model": "x", "provider": "anthropic", "cost": 1.0}])
 record_script_check(fails, "ingest_remote: different box accumulates", abs(remote_spent("manga2anime") - 5.0) < 1e-9)

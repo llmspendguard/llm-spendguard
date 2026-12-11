@@ -20,8 +20,11 @@ LANE_TOKEN_COST_MAXIMA_LOCK_SUFFIX = ".lock"
 LANE_TOKEN_COST_MAXIMA_BACKUP_COUNT = 0
 
 
-class PlanQuotaRefusal(RuntimeError):
-    """A deliberate refusal before subscription-plan quota is consumed."""
+def __getattr__(name):
+    """Preserve the historical quota exception export through its owning context."""
+    if name == "PlanQuotaRefusal":
+        return _platform_accessors.resolve_plan_quota_refusal()
+    raise AttributeError(name)
 
 
 class DegradedLaneTokenCostSnapshot(dict):
@@ -165,7 +168,7 @@ def apply_anthropic_avoidance(candidate_lanes, *, auth_over_quota=False):
     if alternatives:
         return alternatives
     if candidates and not auth_over_quota:
-        raise PlanQuotaRefusal("Anthropic is the sole ready+capable lane; refusing plan quota while "
+        raise _platform_accessors.resolve_plan_quota_refusal()("Anthropic is the sole ready+capable lane; refusing plan quota while "
                                "routing.avoid_claude_lane is on (pass auth_over_quota=True to authorize).")
     return candidates
 
@@ -207,6 +210,9 @@ def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headr
     statements = estimate_lane_quota(calls_per_lane, intent=intent, headroom_rows=headroom_rows,
                                      token_costs=token_costs)
     refusals = []
+    # Preserve whether known headroom was exceeded separately from other refusals.
+    # Unknown evidence must stay an admission refusal rather than being mislabeled.
+    exhausted = False
     limit_pct = max_plan_fraction() * 100.0
     for row in statements:
         pct = row["pct_of_cap"]
@@ -230,11 +236,13 @@ def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headr
         if row["live_remaining_pct"] is None:
             refusals.append(f"{row['lane']}: live headroom unknown; projected {pct:.2f}% cannot be authorized")
         elif pct > float(row["live_remaining_pct"]):
+            exhausted = True
             shortfall = pct - float(row["live_remaining_pct"])
             refusals.append(f"{row['lane']}: projected {pct:.2f}% exceeds headroom "
                             f"{float(row['live_remaining_pct']):.2f}% (shortfall {shortfall:.2f}%)")
     if refusals and not auth_over_quota:
-        raise PlanQuotaRefusal("; ".join(refusals) + "; pass auth_over_quota=True to authorize")
+        refusal_type = _platform_accessors.resolve_plan_quota_exhausted_refusal() if exhausted else _platform_accessors.resolve_plan_quota_refusal()
+        raise refusal_type("; ".join(refusals) + "; pass auth_over_quota=True to authorize")
     return {"ok": not refusals or auth_over_quota, "refusals": refusals, "lanes": statements}
 
 
@@ -255,19 +263,19 @@ def enforce_single_call_plan_fraction(lane, projected_tokens, *, auth_over_quota
         headroom_rows = _platform_accessors.resolve_lane_headroom(do_fetch=False)
     row = estimate_lane_quota({lane: 1}, headroom_rows=headroom_rows, token_costs=token_costs)[0]
     if row["cost_evidence_degraded"] and not auth_over_quota:
-        raise PlanQuotaRefusal(f"{lane}: {DEGRADED_LANE_TOKEN_COST_REFUSAL} "
+        raise _platform_accessors.resolve_plan_quota_refusal()(f"{lane}: {DEGRADED_LANE_TOKEN_COST_REFUSAL} "
                                "(pass auth_over_quota=True to authorize)")
     if not row["quota_known"]:
         return row
     cap = row.get("cap_tokens")
     if cap is None:
         if not auth_over_quota:
-            raise PlanQuotaRefusal(f"{lane}: plan availability cannot be measured; refusing call closed "
+            raise _platform_accessors.resolve_plan_quota_refusal()(f"{lane}: plan availability cannot be measured; refusing call closed "
                                    "(pass auth_over_quota=True to authorize)")
         return row
     fraction = float(projected_tokens) / float(cap)
     if fraction > max_plan_fraction() and not auth_over_quota:
-        raise PlanQuotaRefusal(
+        raise _platform_accessors.resolve_plan_quota_refusal()(
             f"{lane}: projected call {projected_tokens} tokens / availability {cap} tokens = {fraction:.2%}, "
             f"above {max_plan_fraction():.2%}; pass auth_over_quota=True to authorize")
     return row

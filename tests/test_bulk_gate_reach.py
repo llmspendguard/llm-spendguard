@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import lane_balance, lane_catalog, lane_bandit, adapters, dispatch, lane_economics, bulkgate as bg, gate as sg
+from spendguard.manage.routing.lane_balance import lane_bulk_work_signature
 
 fails = []
 
@@ -61,8 +62,16 @@ record_script_check(fails, "enforce=warn: an ungated bulk fan is ALLOWED (would-
 # ── enforce=block + a FRESH gate_sig (estimate+test+eval passing) → ALLOWED ──
 os.environ["SPENDGUARD_ENFORCE"] = "block"
 _orig_gs = bg.gate_status
-bg.gate_status = lambda s, **k: {"fresh": True, "reason": ""} if s == "GATED" else _orig_gs(s, **k)
-res2 = _run("warden:gated", "c.jsonl", gate_sig="GATED")
+work_signature = lane_bulk_work_signature("warden:gated")
+bg.gate_status = lambda s, **k: {"fresh": True, "reason": ""} if s == work_signature else _orig_gs(s, **k)
+res2 = _run("warden:gated", "c.jsonl", gate_sig=work_signature)
+try:
+    _run("warden:different", "different.jsonl", gate_sig=work_signature)
+except bg.GateBlocked:
+    wrong_work_refused = True
+else:
+    wrong_work_refused = False
+record_script_check(fails, "fresh signature from another intent is refused", wrong_work_refused)
 bg.gate_status = _orig_gs
 record_script_check(fails, "enforce=block: a fan WITH a fresh gate_sig is ALLOWED (the discipline was met)",
    len(res2) == 30 and all(r.get("text") for r in res2))

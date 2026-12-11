@@ -42,3 +42,4 @@ class GateBlocked(SpendGateRefused):
 
 class LaneUnavailableRefusal(MeteredCallRefused):
     """A subscription lane cannot serve without an explicit metered opt-in."""
+

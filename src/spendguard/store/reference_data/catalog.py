@@ -268,10 +268,15 @@ def main(argv=None):
     # propagates), so it needs no wrapper here.
     from ... import model_catalog
     from ...egress import saas_accessors
-    n_cur = saas_accessors.resolve_sync_catalog_overlay()
+    from .catalog_seed_rendering import CatalogUnsupportedModelFields
+    try:
+        n_cur = saas_accessors.resolve_sync_catalog_overlay()
+    except CatalogUnsupportedModelFields as error:
+        print(f"  curated overlay not synced: {error}", file=sys.stderr)
+        return 1
     if n_cur:
         print(f"  curated overlay: {n_cur} models synced (source dates preserved) → {model_catalog.catalog_authoring_path()}")
-    return 0
+    return int(bool(getattr(n_cur, "skipped", 0)))
 
 
 _reference_data_accessors.set_lane_model_ids_resolver(lambda *args, **kwargs: lane_model_ids(*args, **kwargs))

@@ -180,6 +180,7 @@ def _probe_metered_one(prov, mid, timeout_s):
 def sweep(run=False, timeout_s=20, deadline=None):
     """Estimate or concurrently probe lanes and metered providers within one monotonic deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
+    import contextvars
     if deadline is None:
         deadline = time.monotonic() + HEALTH_OVERALL_DEADLINE_S
     if not run:
@@ -222,13 +223,13 @@ def sweep(run=False, timeout_s=20, deadline=None):
     pool = ThreadPoolExecutor(max_workers=HEALTH_PROBE_WORKERS)
     futures = {}
     for prov, mid in pl["metered"]:
-        futures[pool.submit(_probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
+        futures[pool.submit(contextvars.copy_context().run, _probe_metered_one, prov, mid, min(timeout_s, max(0.0, deadline - time.monotonic())))] = ("metered", (prov, mid), time.monotonic())
     try:
         done, unfinished = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
         # Do not start CPU-heavy CLIs while metered requests are in flight.
         if pl["lanes"] and not unfinished and time.monotonic() < deadline:
             started = time.monotonic()
-            lane_future = pool.submit(_platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
+            lane_future = pool.submit(contextvars.copy_context().run, _platform_accessors.resolve_probe, timeout_s=timeout_s, deadline=deadline,
                                       scheduling=out["lane_scheduling"])
             futures[lane_future] = ("lanes", None, started)
             lane_done, lane_unfinished = wait([lane_future], timeout=max(0.0, deadline - time.monotonic()))
@@ -398,6 +399,7 @@ def _persist_lane_remediation_verdict(sig, kind, resource, out):
 def remediate(sweep_result, model=None, deadline=None):
     """Classify failed resources concurrently, returning pending actions at the monotonic deadline."""
     import time
+    import contextvars
     from concurrent.futures import ThreadPoolExecutor, wait
 
     down = [(kind, name, fields) for kind, group in (("lane", "lanes"), ("metered", "metered"))
@@ -405,7 +407,7 @@ def remediate(sweep_result, model=None, deadline=None):
     if not down:
         return []
     pool = ThreadPoolExecutor(max_workers=min(len(down), _REMEDIATION_WORKERS))
-    pending = {pool.submit(_classify_remediation, kind, name, fields.get("reason"), model, fields, deadline):
+    pending = {pool.submit(contextvars.copy_context().run, _classify_remediation, kind, name, fields.get("reason"), model, fields, deadline):
                (kind, name, fields) for kind, name, fields in down}
     timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
     done, unfinished = wait(pending, timeout=timeout)
@@ -621,67 +623,12 @@ def _persist_health(sweep_result, acts=None):
         db.commit()
 
 
-def health_reds(since_hours=48):
-    """The resources recorded UNREACHABLE by the last check (fresh within since_hours) →
-    [{resource,kind,reason,fix,command}]. `reason` is the raw error class (e.g. AuthenticationError vs 'at capacity')
-    so a caller can tell a STALE KEY apart from a transient outage. $0 — a cached read, safe to call from the receipt
-    on every turn. [] when all healthy or no recent check."""
-    import datetime
-    import spendguard.manage.admission.admission_accessors as budget
-    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=since_hours)).isoformat(timespec="seconds")
-    try:
-        _health_db()
-        with config.ledger_op(budget.BUDGET_AUXILIARY_POOL_KEY,
-                              budget.resolve__ensure_budget_auxiliary_read_schema) as db, budget.resolve__lock():
-            rows = db.execute("SELECT resource,kind,reason,fix,command,source,ts,failure_kind FROM lane_health "
-                              "WHERE reachable=0 AND ts>=?",
-                              (cutoff,)).fetchall()
-        out, recovered, stale, stale_lanes = [], [], [], []
-        for resource, kind, reason, fix, command, source, row_ts, failure_kind in rows:
-            if source == "event" and kind == "lane":     # an EVENT down is stale once the lane stops cooling: it
-                try:                                      # RECOVERED. Resolve it (below) rather than silently drop it.
-                    if not _execution_accessors.resolve__lane_cooling(resource):
-                        recovered.append(resource)
-                        continue
-                except Exception:
-                    pass
-            if source == "sweep" and kind == "metered":
-                # A sweep-sourced metered red for a provider that can NEVER be (chat-)probed is STALE RESIDUE, not a
-                # live red: if the provider has no derivable probe TARGET — e.g. voyage, which is embed-ONLY, so
-                # _metered_target returns None and the sweep dropped it — no sweep can ever confirm it, yet its last
-                # chat-probe 'unreachable' row alarmed the receipt EVERY turn forever. It is 'unknown', not down, so
-                # it is dropped and DELETED (below) so it never fires again. This is PROVIDER-INTRINSIC (embed-only is
-                # a property of the provider, not of the key or environment), so a provider that IS chat-probeable but
-                # merely keyless right now keeps its red. Checked only when a metered red exists (the common no-reds
-                # path pays nothing). Fail SAFE: any error resolving the target → keep the red (never hide a real one).
-                try:
-                    _unprobeable = _metered_target(resource) is None
-                except Exception:
-                    _unprobeable = False
-                if _unprobeable:
-                    stale.append(resource)
-                    continue
-            if source == "sweep" and kind == "lane":
-                # A later successful live probe supersedes a daemon sweep failure. The two verdicts intentionally
-                # live in different stores, so reconcile them here and DELETE the stale red just like metered
-                # residue below. Full timestamps matter: same-day sweep/probe ordering must remain exact. Fail safe
-                # and keep the red if either timestamp is absent/malformed or the probe cache cannot be read.
-                try:
-                    from spendguard.platform import platform_accessors as _platform_accessors
-                    probe_ok, probe_ts = _platform_accessors.resolve__last_probe_ok(resource)
-                    sweep_at = datetime.datetime.fromisoformat(row_ts.replace("Z", "+00:00"))
-                    probe_at = datetime.datetime.fromisoformat(probe_ts.replace("Z", "+00:00"))
-                    if probe_ok and probe_at > sweep_at:
-                        stale_lanes.append(resource)
-                        continue
-                except Exception:
-                    pass
-            out.append({"resource": resource, "kind": kind, "reason": reason, "fix": fix, "command": command,
-                        "failure_kind": failure_kind})
-        _prune_superseded_lane_health(recovered, stale, stale_lanes)
-        return out
-    except Exception:
-        return []                                        # a health read must NEVER break the receipt
+def health_reds(since_hours=48, *, read_only=False):
+    """Read current health records, optionally without mutation or suppressed errors."""
+    import sys
+    from .health_read_only import _route_health_reds_impl
+    from spendguard.platform import platform_accessors
+    return _route_health_reds_impl(sys.modules[__name__], platform_accessors, since_hours, read_only=read_only)
 
 
 @best_effort_ledger_function

@@ -3,6 +3,8 @@ import os
 import sys
 import tempfile
 import sqlite3
+import atexit
+import shutil
 from contextlib import closing
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -13,7 +15,9 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["HOME"] = isolated_home
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from spendguard import budget, tag
+from spendguard import budget, conv, tag
+conv._DEFAULT_TDIR = tempfile.mkdtemp(prefix="spendguard-retag-transcripts-")
+atexit.register(shutil.rmtree, conv._DEFAULT_TDIR)
 
 
 def check_retag_meta_precedence_condition(name, condition):

@@ -7,8 +7,8 @@ absent, `_load_records()` returned {}, and every curated accessor silently degra
 Concretely the 0.11.3 per-provider embedding batch CLAMP was INERT for pip users (`embed_batch_ceiling` → None), with
 no fallback because litellm carries no embedding batch-cap data. It worked only on editable/dev installs.
 
-This pins that every non-.py data file physically present in the package dir is BOTH declared in package-data AND on
-disk — so a new runtime data file can't be added without also shipping it. Pure: reads pyproject + the dir, no build.
+This pins that runtime data files in the package root and interface subtree are declared in package-data, including
+interface resources read on import. Pure: reads pyproject + the dirs, no build.
 """
 import os
 import sys
@@ -16,7 +16,8 @@ from _script_checks import record_script_check
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(REPO, "src", "spendguard")
-DATA_EXT = (".json", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
+DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
+INTERFACE_DATA_DIR = "interface"
 
 
 def main():
@@ -40,6 +41,12 @@ def main():
        "prices.json" not in shipped and "prices.json" not in on_disk)
     for f in on_disk:
         record_script_check(fails, f"every runtime data file ships: {f}", f in shipped, str(f"package-data={sorted(shipped)}") if f"package-data={sorted(shipped)}" else "")
+    interface_data = sorted(os.path.relpath(os.path.join(directory, filename), PKG)
+                            for directory, _, filenames in os.walk(os.path.join(PKG, INTERFACE_DATA_DIR))
+                            for filename in filenames if filename.endswith(DATA_EXT))
+    for resource in interface_data:
+        record_script_check(fails, f"interface data ships: {resource}", resource in shipped,
+                            f"package-data={sorted(shipped)}" if resource not in shipped else "")
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_packaging_data_files: {len(fails)} failure(s)")
     return 1 if fails else 0

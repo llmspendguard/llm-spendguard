@@ -1,0 +1,5 @@
+{"custom_id":"embed-ok","response":{"status_code":200,"body":{"data":[{"embedding":[0.125,-0.5,1.0]}],"usage":{"prompt_tokens":3,"total_tokens":3}}},"error":null}
+{"custom_id":"embed-error","response":null,"error":{"code":"invalid_request","message":"input rejected"}}
+{"custom_id":"embed-malformed","response":{"status_code":200,"body":{"data":[{"embedding":[0.1,"invalid"]}],"usage":{}}},"error":null}
+{"custom_id":"embed-multiple","response":{"status_code":200,"body":{"data":[{"embedding":[0.1]},{"embedding":[0.2]}],"usage":{}}},"error":null}
+{"custom_id":"embed-missing","response":{"status_code":200,"body":{"data":[],"usage":{}}},"error":null}

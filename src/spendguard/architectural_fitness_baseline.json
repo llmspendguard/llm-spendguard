@@ -199,6 +199,14 @@
             "max_cc": 14,
             "mi": 31.495769967324797
           },
+          "src/spendguard/analyze/measurement/exact_route_gate_report.py": {
+            "max_cc": 15,
+            "mi": 27.216335858469595
+          },
+          "src/spendguard/analyze/measurement/health_read_only.py": {
+            "max_cc": 15,
+            "mi": 41.86816212661251
+          },
           "src/spendguard/analyze/measurement/lane_eligibility.py": {
             "max_cc": 8,
             "mi": 63.79826181155333
@@ -210,6 +218,10 @@
           "src/spendguard/analyze/measurement/measurement.py": {
             "max_cc": 19,
             "mi": 36.15367900937047
+          },
+          "src/spendguard/analyze/measurement/model_route_report.py": {
+            "max_cc": 9,
+            "mi": 34.381095827267856
           },
           "src/spendguard/analyze/measurement/prompts.py": {
             "max_cc": 69,
@@ -583,6 +595,10 @@
             "max_cc": 0,
             "mi": 100.0
           },
+          "src/spendguard/interface/callable_cli_argument_validation.py": {
+            "max_cc": 9,
+            "mi": 60.03740974244316
+          },
           "src/spendguard/interface/capability_cli_callable_generation.py": {
             "max_cc": 13,
             "mi": 34.59780241815678
@@ -679,6 +695,14 @@
             "max_cc": 2,
             "mi": 100.0
           },
+          "src/spendguard/manage/admission/billed_ceiling_door.py": {
+            "max_cc": 9,
+            "mi": 31.24650940942856
+          },
+          "src/spendguard/manage/admission/billed_ceiling_scope.py": {
+            "max_cc": 7,
+            "mi": 34.59211053885806
+          },
           "src/spendguard/manage/admission/bulkgate.py": {
             "max_cc": 35,
             "mi": 4.479017862910724
@@ -710,6 +734,10 @@
           "src/spendguard/manage/admission/residency_gate.py": {
             "max_cc": 25,
             "mi": 35.028116921535904
+          },
+          "src/spendguard/manage/admission/sample_judging.py": {
+            "max_cc": 10,
+            "mi": 27.702729393658785
           },
           "src/spendguard/manage/admission/semcache.py": {
             "max_cc": 16,
@@ -923,6 +951,18 @@
             "max_cc": 6,
             "mi": 29.16802351674683
           },
+          "src/spendguard/store/call_corpus/batch_output_rows.py": {
+            "max_cc": 13,
+            "mi": 80.00341503986746
+          },
+          "src/spendguard/store/call_corpus/batch_result_interpretation.py": {
+            "max_cc": 11,
+            "mi": 45.31748905910149
+          },
+          "src/spendguard/store/call_corpus/embed_collection_output.py": {
+            "max_cc": 8,
+            "mi": 70.60132333025805
+          },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
             "mi": 6.834202915344901
@@ -954,6 +994,10 @@
           "src/spendguard/store/configuration/config.py": {
             "max_cc": 23,
             "mi": 0.0
+          },
+          "src/spendguard/store/configuration/capability_catalog_settings.py": {
+            "max_cc": 4,
+            "mi": 57.905821450298085
           },
           "src/spendguard/store/configuration/config_accessors.py": {
             "max_cc": 2,
@@ -990,6 +1034,10 @@
           "src/spendguard/store/money_ledger/ledger_fork_locks.py": {
             "max_cc": 2,
             "mi": 100.0
+          },
+          "src/spendguard/store/money_ledger/ledger_rollup_capture.py": {
+            "max_cc": 4,
+            "mi": 56.0144180617657
           },
           "src/spendguard/store/money_ledger/ledger_schema_migrations.py": {
             "max_cc": 2,
@@ -1039,6 +1087,10 @@
             "max_cc": 2,
             "mi": 88.58
           },
+          "src/spendguard/store/reference_data/lane_stamp_pricing.py": {
+            "max_cc": 9,
+            "mi": 54.51009262563455
+          },
           "src/spendguard/store/reference_data/model_catalog.py": {
             "max_cc": 50,
             "mi": 0.0
@@ -1058,6 +1110,10 @@
           "src/spendguard/store/reference_data/pricing_accessors.py": {
             "max_cc": 2,
             "mi": 52.48083475823707
+          },
+          "src/spendguard/store/reference_data/request_billed_bound.py": {
+            "max_cc": 10,
+            "mi": 42.27582743045928
           },
           "src/spendguard/store/reference_data/reasoning_equivalence.py": {
             "max_cc": 18,
@@ -1158,6 +1214,26 @@
           "src/spendguard/analyze/spend_reporting/spend_reporting_resolver_bootstrap.py": {
             "max_cc": 1,
             "mi": 100.0
+          },
+          "src/spendguard/generate/execution/embed_batch_collection.py": {
+            "max_cc": 13,
+            "mi": 54.397063469194585
+          },
+          "src/spendguard/generate/execution/embed_batch_indexing.py": {
+            "max_cc": 12,
+            "mi": 45.95365654207294
+          },
+          "src/spendguard/generate/execution/embed_batch_row_judgment.py": {
+            "max_cc": 12,
+            "mi": 38.73854980930619
+          },
+          "src/spendguard/generate/execution/embed_batch_row_validation.py": {
+            "max_cc": 7,
+            "mi": 51.87878607920025
+          },
+          "src/spendguard/generate/execution/embed_batch_verdict.py": {
+            "max_cc": 13,
+            "mi": 39.13412378447316
           },
           "src/spendguard/generate/execution/embeddings.py": {
             "max_cc": 38,
@@ -1378,6 +1454,90 @@
           "src/spendguard/store/configuration/ledger_thread_pool_reaper.py": {
             "max_cc": 8,
             "mi": 53.44729697531539
+          },
+          "src/spendguard/interface/capability_core_classification.py": {
+            "max_cc": 15,
+            "mi": 34.33557028330697
+          },
+          "src/spendguard/interface/capability_scorecard_rendering.py": {
+            "max_cc": 2,
+            "mi": 76.55471099040834
+          },
+          "src/spendguard/interface/capability_sqlite_compiler.py": {
+            "max_cc": 2,
+            "mi": 59.35915854218639
+          },
+          "src/spendguard/interface/capability_sqlite_reader.py": {
+            "max_cc": 2,
+            "mi": 72.10788837284005
+          },
+          "src/spendguard/interface/capability_sqlite_values.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
+          "src/spendguard/interface/capability_annotation_canonicalization.py": {
+            "max_cc": 9,
+            "mi": 57.79961007640734
+          },
+          "src/spendguard/interface/capability_ast_source_extraction.py": {
+            "max_cc": 7,
+            "mi": 39.47761985664404
+          },
+          "src/spendguard/interface/capability_binding_resolution.py": {
+            "max_cc": 8,
+            "mi": 48.70956396331524
+          },
+          "src/spendguard/interface/capability_signature_rows.py": {
+            "max_cc": 14,
+            "mi": 37.340440563594846
+          },
+          "src/spendguard/interface/capability_declaration_rows.py": {
+            "max_cc": 12,
+            "mi": 57.8534162114192
+          },
+          "src/spendguard/interface/capability_catalog_regeneration.py": {
+            "max_cc": 3,
+            "mi": 76.66024467271397
+          },
+          "src/spendguard/interface/capability_catalog_connection.py": {
+            "max_cc": 5,
+            "mi": 43.23811807639012
+          },
+          "src/spendguard/interface/capability_catalog_records.py": {
+            "max_cc": 1,
+            "mi": 66.78349033798654
+          },
+          "src/spendguard/interface/capability_ast_signature_extraction.py": {
+            "max_cc": 7,
+            "mi": 29.099155819175515
+          },
+          "src/spendguard/interface/capability_source_location.py": {
+            "max_cc": 3,
+            "mi": 58.82260646424154
+          },
+          "src/spendguard/interface/capability_static_declarations.py": {
+            "max_cc": 14,
+            "mi": 31.376361391219636
+          },
+          "src/spendguard/interface/capability_static_source_lookup.py": {
+            "max_cc": 8,
+            "mi": 46.24039434107124
+          },
+          "src/spendguard/interface/capability_capture_ownership.py": {
+            "max_cc": 5,
+            "mi": 48.30823662446111
+          },
+          "src/spendguard/interface/capability_thread_capture.py": {
+            "max_cc": 4,
+            "mi": 45.50613262784818
+          },
+          "src/spendguard/interface/capability_capture_fork_reset.py": {
+            "max_cc": 5,
+            "mi": 45.196113605389456
+          },
+          "src/spendguard/interface/capability_rebinding_analysis.py": {
+            "max_cc": 10,
+            "mi": 51.858767770409166
           }
         },
         "measured_extremes": {
@@ -1483,7 +1643,11 @@
     "reviewed_usage_bank_measurement": "Record reviewed usage bank measurement module complexity.",
     "reviewed_consumer_arm_source_protection": "Reviewed: consumer audit adds a caller-provided arming safety predicate so distribution can protect editable development checkouts; maximum cyclomatic complexity remains unchanged.",
     "reviewed_intent_family_visibility": "Reviewed the new intent family visibility module: small status, rendering, and doctor reporting functions; measured without changing existing file baselines.",
-    "reviewed_ledger_fd_hygiene_modules": "Measured extracted SQLite audit and thread-owned ledger cleanup modules."
+    "reviewed_ledger_fd_hygiene_modules": "Measured extracted SQLite audit and thread-owned ledger cleanup modules.",
+    "reviewed_embed_collection_identity_and_failures": "Reviewed embedding collection identity validation, failure containment, and streaming publication; measured only branch-added modules after reducing functions to complexity 15 or less.",
+    "reviewed_capability_extraction_module_split": "Register measured metrics for newly split static capability extraction modules.",
+    "reviewed_capability_thread_capture": "Register the new lazily loaded thread stream routing module with its measured complexity.",
+    "reviewed_capability_rebinding_analysis": "Measured the new binding analysis module; existing file ratchets remain unchanged."
   },
   "dead_allowlist": [
     {

@@ -12,7 +12,8 @@ import os
 import sys
 import tempfile
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-catalog-sync-")
+_test_home = tempfile.TemporaryDirectory(prefix="sg-catalog-sync-")
+os.environ["SPENDGUARD_HOME"] = _test_home.name
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -28,6 +29,7 @@ def main():
     _real = saas._request
     curated = {"gemini-embedding-001": {"id": "gemini-embedding-001", "provider": "gemini",
                "as_of": "2026-07-14",
+               "aliases": ["fixture-server-alias"],
                "capabilities": {"mode": "embedding", "embed_max_batch": {"value": 222}}}}
     try:
         # 1) a successful pull writes catalog_synced.json AND model_catalog reflects it
@@ -35,9 +37,11 @@ def main():
         n = saas.sync_catalog_overlay()
         record_script_check(fails, "a successful pull returns the curated model count", n == 1, str(n))
         record_script_check(fails, "catalog_synced.json was written under HOME", os.path.exists(model_catalog._overlay_path() or ""))
-        record_script_check(fails, "model_catalog reflects the synced curated fact (gemini embed ceiling 222, not the shipped 100)",
-           model_catalog.embed_batch_ceiling("gemini-embedding-001") == 222,
+        record_script_check(fails, "shipped measured ceiling survives the unsourced server update",
+           model_catalog.embed_batch_ceiling("gemini-embedding-001") == shipped_ceiling,
            str(model_catalog.embed_batch_ceiling("gemini-embedding-001")))
+        record_script_check(fails, "other server facts are synced", "fixture-server-alias" in
+                            model_catalog.model_record("gemini-embedding-001").get("aliases", []))
         record_script_check(fails, "server source-owned as_of survives the overlay round trip without local restamping",
            (model_catalog.model_record("gemini-embedding-001") or {}).get("as_of") == "2026-07-14")
 
@@ -45,14 +49,14 @@ def main():
         saas._request = lambda method, path, **kw: (_ for _ in ()).throw(RuntimeError("connection refused"))
         n2 = saas.sync_catalog_overlay()
         record_script_check(fails, "unreachable server → returns 0 (fail-open)", n2 == 0, str(n2))
-        record_script_check(fails, "the existing overlay is NOT wiped by an unreachable sync (gemini still 222)",
-           model_catalog.embed_batch_ceiling("gemini-embedding-001") == 222)
+        record_script_check(fails, "the existing overlay is NOT wiped by an unreachable sync",
+           model_catalog.embed_batch_ceiling("gemini-embedding-001") == shipped_ceiling)
 
         # 3) an empty curated response does NOT overwrite a good overlay
         saas._request = lambda method, path, **kw: {"models": {}, "count": 0}
         n3 = saas.sync_catalog_overlay()
-        record_script_check(fails, "empty curated response → returns 0, overlay untouched (gemini still 222)",
-           n3 == 0 and model_catalog.embed_batch_ceiling("gemini-embedding-001") == 222, str(n3))
+        record_script_check(fails, "empty curated response → returns 0, overlay untouched",
+           n3 == 0 and model_catalog.embed_batch_ceiling("gemini-embedding-001") == shipped_ceiling, str(n3))
 
         # 4) a deliberate spend/deadline stop PROPAGATES (never downgraded to a silent skip)
         def _stop(*a, **k):
@@ -72,4 +76,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    shipped_ceiling = model_catalog.embed_batch_ceiling("gemini-embedding-001")
+    try:
+        result = main()
+    finally:
+        _test_home.cleanup()
+    sys.exit(result)

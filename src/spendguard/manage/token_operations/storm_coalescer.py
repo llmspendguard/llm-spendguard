@@ -26,6 +26,7 @@ MECHANISMS OPENED (Prompt 8): the bucket starts full (→ own pacer, I5); submit
 provider-aware batch seam); plan_batch_chunks returns int counts (→ slice overflow by count, never drop the tail, I14).
 """
 import math
+import contextvars
 import logging
 import traceback
 import threading
@@ -34,6 +35,7 @@ from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
 from typing import Callable
 
 from .storm_realtime_wait import await_realtime_attempt
+from ..admission import SpendGateRefused
 
 _STORM_FAILURE_LOGGER = logging.getLogger(__name__)
 
@@ -46,13 +48,20 @@ def _is_rate_limited(r):
 
 
 class _Pending:
-    """One submitted request + the future the caller awaits. `seq` preserves submission identity for demux/order."""
-    __slots__ = ("req", "future", "seq")
+    """One submitted request and its future; `seq` preserves demux and ordering.
+
+    Capture each submitter separately because one cohort can contain unrelated
+    ceiling scopes. Workers use a copy so retry and concurrent paths do not
+    attempt to enter the same Context simultaneously. The planner itself has
+    no single submitter's context and must never choose one for a whole cohort.
+    """
+    __slots__ = ("req", "future", "seq", "context")
 
     def __init__(self, req, seq):
         self.req = req
         self.future = Future()
         self.seq = seq
+        self.context = contextvars.copy_context()
 
 
 class _Pacer:
@@ -312,7 +321,12 @@ class StormCoalescer:
                     if time.monotonic() >= request_deadline:
                         reroute.append(p)
                         return
-                r = self._execute_realtime(p.req)
+                r = p.context.copy().run(self._execute_realtime, p.req)
+            # Refusals are terminal: rerouting them could spend through a
+            # different door and hide a billed ceiling or bound violation.
+            except SpendGateRefused as e:
+                self._set(p, e, "refused")
+                return
             except BaseException as e:                              # a worker exception is THIS item's failure, not the cohort's
                 r = {"text": None, "error": "realtime: %s" % (str(e)[:120]), "status_code": None}
             with rl_lock:
@@ -365,12 +379,17 @@ class StormCoalescer:
         failed = []
         # A throwing submitter may already have side effects. Isolate BEFORE submission,
         # rather than bisect/retry an ambiguous group and potentially double-bill siblings.
+        # This also lets every batch retain the originating request's scope.
+        # Never reuse another pending request's captured context for it.
         for group in ([pending_job] for pending_job in pend):
             if not group:
                 continue
             by_id = {str(p.seq): p for p in group}           # seq is the stable custom_id for demux
             try:
-                out = self._execute_batch([(str(p.seq), p.req) for p in group])
+                out = group[0].context.copy().run(self._execute_batch, [(str(p.seq), p.req) for p in group])
+            except SpendGateRefused as e:
+                self._set(group[0], e, "refused")
+                continue
             except BaseException as e:                       # whole-submit failure: typed-error the group (never pending)
                 _STORM_FAILURE_LOGGER.exception("storm batch job failed: ids=%s", list(by_id))
                 self._resolve_error(list(by_id.values()), "batch submit ids=%r: %r\n%s" %
@@ -415,17 +434,15 @@ class StormCoalescer:
         # set_result raises InvalidStateError if a RACING path already resolved this future — swallow it so resolution
         # is idempotent and exactly-once under concurrency (the check-then-set TOCTOU would crash the worker instead).
         try:
-            p.future.set_result(dict(r, served_via=via) if isinstance(r, dict) else r)
+            resolve = p.future.set_exception if isinstance(r, SpendGateRefused) else p.future.set_result
+            resolve(dict(r, served_via=via) if isinstance(r, dict) else r)
         except InvalidStateError:
             pass
 
     def _resolve_error(self, pends, msg):
         for p in pends:
-            try:
-                p.future.set_result({"text": None, "error": "coalescer: %s" % msg, "provider": self.provider,
-                                     "served_via": "error", "status_code": None})
-            except InvalidStateError:
-                pass
+            self._set(p, {"text": None, "error": "coalescer: %s" % msg, "provider": self.provider,
+                          "status_code": None}, "error")
 
     def close(self, wait=True, drain_timeout_s=None):
         """Stop accepting work, let the planner exit, and (if wait) DRAIN in-flight routing/batch work so every future

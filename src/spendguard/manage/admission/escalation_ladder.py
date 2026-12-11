@@ -1,6 +1,7 @@
 """Pure escalation admission plus fail-safe zero-billable stall cancellation."""
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from typing import Callable
@@ -67,15 +68,14 @@ def cancel_on_zero_billable(run: Callable[[], object], soft_deadline_s: float, *
             done.set()
 
     started = time.monotonic()
-    worker = threading.Thread(target=target, name="spendguard-zero-billable", daemon=True)
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(target,),
+                              name="spendguard-zero-billable", daemon=True)
     worker.start()
     expired = not done.wait(float(soft_deadline_s))
     proof = transport in _ZERO_SAFE
     if transport in _SIGNALLED:
         proof = bool(zero_billable_proven and zero_billable_proven())
-    cancelled = False
-    if expired and proof and cancel is not None:
-        cancelled = bool(cancel())
+    cancelled = bool(cancel()) if expired and proof and cancel is not None else False
     if cancelled:
         from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
         _call_corpus_accessors.resolve_calls_record_call(

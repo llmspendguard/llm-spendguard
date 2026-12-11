@@ -10,9 +10,8 @@ from spendguard.generate.execution import codex_exec
 from spendguard.platform import host_scheduler_boundary
 
 PIPE_TIMEOUT_SECONDS = 2
-SLEEP_SECONDS = 5
 SUCCESS_PROGRAM = "pass"
-SLEEP_PROGRAM = f"import time; time.sleep({SLEEP_SECONDS})"
+BLOCKED_PIPE_PROGRAM = "import threading; threading.Event().wait()"
 
 
 def assert_subprocess_pipes_closed(processes):
@@ -36,11 +35,13 @@ def exercise_subprocess_pipe_lifecycle(operation, outcome):
         def communicate(self, *args, **kwargs):
             if outcome == "exception":
                 raise RuntimeError("injected communication failure")
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired(self.args, kwargs.get("timeout"))
             return super().communicate(*args, **kwargs)
 
     def run_pipe_probe(_command, **kwargs):
         kwargs.pop("timeout", None)
-        program = SLEEP_PROGRAM if outcome == "timeout" else SUCCESS_PROGRAM
+        program = BLOCKED_PIPE_PROGRAM if outcome == "timeout" else SUCCESS_PROGRAM
         return original_run([sys.executable, "-c", program], timeout=PIPE_TIMEOUT_SECONDS, **kwargs)
 
     with patch.object(subprocess, "Popen", PipeTrackedProcess), patch.object(subprocess, "run", run_pipe_probe):

@@ -10,6 +10,7 @@ record_saving() too — same pipe.
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 import datetime
 import math
+from functools import partial
 from pathlib import Path
 
 from ... import config
@@ -17,6 +18,7 @@ import spendguard.manage.admission.admission_accessors as budget
 from decimal import Decimal, localcontext
 import logging
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function
+from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_decision_aggregate_dicts
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 
 SAVINGS_NANO_COLUMNS = {column: f"{column}_nano" for column in ("amount",)}
@@ -24,8 +26,7 @@ SAVINGS_NANO_COLUMNS = {column: f"{column}_nano" for column in ("amount",)}
 
 def _savings_nano_amounts(amount):
     # Fixed-signature writers accept only raw amounts; nano mirrors are derived.
-    return tuple(None if amount is None else real_usd_to_nano_usd(float(amount))
-                 for amount in (amount,))
+    return (None if amount is None else real_usd_to_nano_usd(float(amount)),)
 
 
 def _backfill_savings_nano_columns(connection, missing_columns):
@@ -183,7 +184,7 @@ def _lognormal_cumulants(mu, cv):
 def by_dims_guarded(since=None):
     """Per (day, project, source): event count + SUMMED cumulants — the additive payload the server rolls up."""
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_stream_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("savings"):
         return []
     where = "WHERE day >= ?" if since else ""
@@ -220,7 +221,7 @@ def saved_since(since=None):
     else is `counterfactual` — kept SEPARATE so the two are never blurred into one over-confident number. This is a
     THIRD axis (avoided $), never added into real-$ (billed) or est-value (plan)."""
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_stream_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("savings"):
         per = {}
     else:
@@ -331,14 +332,17 @@ def decisions_since(since=None):
     return [dict(zip(_DECISION_COLS, r.values)) for r in rows]
 
 
+_stream_decision_aggregate_rows = partial(resolve_stream_decision_aggregate_dicts, columns=_DECISION_COLS)
+
+
 def decisions_summary(since=None, intent_limit=None):
     """Aggregate the decision rows → {decisions, saved_usd, by_intent:[{intent, decisions, saved_usd}]} — the value
     proof, per intent. Without a limit, Σ(by_intent saved) == saved_usd is the un-regressable completeness check;
     a limit deliberately returns only the highest-saving intent groups while preserving the all-row totals."""
     if intent_limit is None:
-        rows = decisions_since(since)
-        by_intent, total = {}, 0.0
-        for d in rows:
+        by_intent, total, count = {}, 0.0, 0
+        for d in _stream_decision_aggregate_rows(since):
+            count += 1
             total = _decision_nullable_sum((total, d.get("saved_usd")))
             k = d.get("intent") or "(none)"
             b = by_intent.setdefault(k, {"intent": k, "decisions": 0, "saved_usd": 0.0})
@@ -346,7 +350,7 @@ def decisions_summary(since=None, intent_limit=None):
             b["saved_usd"] = _decision_nullable_sum((b["saved_usd"], d.get("saved_usd")))
         for b in by_intent.values():
             b["saved_usd"] = _decision_nullable_round(b["saved_usd"], 4)
-        return {"decisions": len(rows), "saved_usd": _decision_nullable_round(total, 4),
+        return {"decisions": count, "saved_usd": _decision_nullable_round(total, 4),
                 "by_intent": sorted(by_intent.values(), key=lambda x: (x["saved_usd"] is not None, x["saved_usd"] or 0), reverse=True)}
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
@@ -395,7 +399,7 @@ def decision_rollup(since=None):
     which is the savings-by-intent receipt. No intent/project/time/free-form provenance leaves the client."""
     fields = ("requested_model", "requested_effort", "chosen_model", "chosen_effort")
     groups = {}
-    for d in decisions_since(since):
+    for d in _stream_decision_aggregate_rows(since):
         cls = _decision_reason_class(d)
         key = tuple(d.get(f) for f in fields) + (cls,)
         row = groups.setdefault(key, {**dict(zip(fields, key[:4])), "reason_class": cls, "n": 0,
@@ -457,7 +461,7 @@ def shed_summary(since=None):
         except Exception:
             return model
     by_route, n, avoided, preserved, free_n, paid_n = {}, 0, 0.0, 0.0, 0, 0
-    for d in decisions_since(since):
+    for d in _stream_decision_aggregate_rows(since):
         cls = _shed_class(d.get("why"))
         if cls is None:
             continue

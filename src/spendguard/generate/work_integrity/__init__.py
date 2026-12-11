@@ -25,6 +25,7 @@ install_domain_context_surface(globals(), {
     "check_envelope": "spendguard.generate.work_integrity.output_contract:check_envelope",
     "check_item": "spendguard.generate.work_integrity.output_contract:check_item",
     "check_items_against_contract": "spendguard.generate.work_integrity.output_contract:check_items_against_contract",
+    "check_output_contract_schema": "spendguard.generate.work_integrity.output_contract:_check_schema",
     "compare_fingerprints": "spendguard.generate.work_integrity.job_fingerprint:compare_fingerprints",
     "compute_job_fingerprint": "spendguard.generate.work_integrity.job_fingerprint:compute_job_fingerprint",
     "contract_hash": "spendguard.generate.work_integrity.output_contract:contract_hash",

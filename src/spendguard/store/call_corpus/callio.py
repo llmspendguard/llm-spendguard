@@ -909,3 +909,7 @@ _call_corpus_accessors.set_find_live_batch_by_metadata_resolver(find_live_batch_
 _call_corpus_accessors.set_good_rates_resolver(good_rates)
 _call_corpus_accessors.set_set_quality_resolver(set_quality)
 _call_corpus_accessors.set_unjudged_resolver(unjudged)
+
+# The embedding collector shares the same client factory without changing chat collection.
+# Resolve it lazily so existing clients and test substitutes remain authoritative.
+_call_corpus_accessors.set__oai_client_resolver(_oai_client)

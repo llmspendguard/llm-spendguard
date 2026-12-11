@@ -76,16 +76,21 @@ def _ready(lane):
     to absorb a shed)."""
     from ... import reliability
     provider = reference_data_accessors.resolve_lane_provider(lane)
-    if any((r.get("kind") == "lane" and r.get("resource") == lane)
-           or (r.get("kind") == "metered" and r.get("resource") == provider)
-           for r in reliability.health_reds()):
+    from spendguard.generate.execution import exact_lane_state_gates as _exact_lane_state_gates
+    health = all((r.get("kind"), r.get("resource")) not in {("lane", lane), ("metered", provider)}
+                 for r in reliability.health_reds())
+    if _exact_lane_state_gates(health=health)["health"]["status"] == "fail":
         return False
-    if _execution_accessors.resolve__lane_cooling(lane):
+    if _exact_lane_state_gates(lane_cooling=_execution_accessors.resolve__lane_cooling(lane))["lane-cooling"]["status"] == "fail":
         return False
-    row = next((r for r in _platform_accessors.resolve_lanes_status().get("lanes", []) if r.get("lane") == lane), None)
-    if not row or not row.get("enabled") or row.get("auth") not in ("ok", "unknown"):
+    row = next((r for r in _platform_accessors.resolve_lanes_status().get("lanes", []) if r.get("lane") == lane), {})
+    auth = {"unknown": None, "ok": True}.get(row.get("auth"), False)
+    gates = _exact_lane_state_gates(enabled=bool(row.get("enabled")), auth=auth)
+    if any(gates[name]["status"] == "fail" for name in ("executor-disabled", "auth")):
         return False
-    return not lane_risk(lane)["at_risk"]
+    risk = lane_risk(lane)
+    headroom = False if risk["at_risk"] else (True if risk.get("known") else None)
+    return _exact_lane_state_gates(headroom=headroom)["headroom"]["status"] != "fail"
 
 
 def _best_ready_alt_lane(primary, tier="cheap"):

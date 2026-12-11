@@ -17,6 +17,8 @@ CONVERSATIONS = {
     "c": [1],
     "d": [1, 1],
 }
+FRACTIONAL_BOUND = 0.1
+FRACTIONAL_EVENT = "1970-01-01T00:00:00.500000+00:00"
 
 
 def test_cc_context_aggregates_exceed_cap(tmp_path, monkeypatch):
@@ -121,6 +123,28 @@ def test_cc_candidate_surfaces_report_returned(monkeypatch):
     assert requested == [1, 1]
 
 
+def test_cc_fractional_occurred_at_filters(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr(config, "db_path", lambda: tmp_path / "fixture.db")
+    with sqlite3.connect(config.db_path()) as connection:
+        connection.execute("CREATE TABLE spend_events (source TEXT, conv_id TEXT, occurred_at TEXT, "
+                           "model TEXT, in_tok INTEGER, cache_read_tok INTEGER, cache_write_tok INTEGER)")
+        connection.execute("INSERT INTO spend_events (source, conv_id, occurred_at, in_tok) VALUES (?, ?, ?, ?)",
+                           ("claude-code", "fractional", FRACTIONAL_EVENT, MIN_CONTEXT))
+
+    def filtered_counts():
+        turns = ledger_read.read_cc_conversation_turns(FRACTIONAL_BOUND)
+        pages = ledger_read.read_cc_compaction_scan(MIN_CONTEXT, 1, min_day=FRACTIONAL_BOUND)
+        return len(turns), sum(len(rows) for rows, _ in pages)
+
+    assert filtered_counts() == (1, 1)
+    original_binder = ledger_read.bind_ledger_time_bound
+    monkeypatch.setattr(ledger_read, "bind_ledger_time_bound",
+                        lambda bound, precision="second": original_binder(bound, precision="second"))
+    assert filtered_counts() == (0, 0), "second-precision mutation must exclude both events"
+
+
 if __name__ == "__main__":
     from pathlib import Path
     from tempfile import TemporaryDirectory
@@ -132,3 +156,6 @@ if __name__ == "__main__":
     with pytest.MonkeyPatch.context() as fixture_patch:
         test_cc_candidate_surfaces_report_returned(fixture_patch)
     print("PASS test_cc_candidate_surfaces_report_returned")
+    with TemporaryDirectory() as fixture_directory, pytest.MonkeyPatch.context() as fixture_patch:
+        test_cc_fractional_occurred_at_filters(Path(fixture_directory), fixture_patch)
+    print("PASS test_cc_fractional_occurred_at_filters (second-precision mutation excluded both)")

@@ -20,7 +20,6 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
-import contextlib
 import io
 import os, sys, json, functools, datetime, time, threading
 
@@ -1738,12 +1737,34 @@ def _wrap_gated(orig, is_async, pre=None, post=None):
     return w
 
 
+def _scoped_gate_orig(orig, is_async, scoped):
+    if scoped is None:
+        return orig
+    from .billed_ceiling_door import scoped_sdk_call_wrapper, scoped_unsupported_sdk_wrapper
+    if scoped is False:
+        return scoped_unsupported_sdk_wrapper(orig, is_async)
+    return scoped_sdk_call_wrapper(orig, scoped, is_async)
+
+
+def _deferred_scoped_gate_orig(orig, is_async, scoped):
+    if is_async:
+        @functools.wraps(orig)
+        async def deferred_async(*args, **kwargs):
+            return await _scoped_gate_orig(orig, is_async, scoped)(*args, **kwargs)
+        return deferred_async
+
+    @functools.wraps(orig)
+    def deferred_sync(*args, **kwargs):
+        return _scoped_gate_orig(orig, is_async, scoped)(*args, **kwargs)
+    return deferred_sync
+
+
 def _wrap_rt(orig, est_fn, act_fn, is_async):
     # Two fail-open halves around the real call: pre-check (only deliberate enforcement may block) and post-account
     # (never raises, never alters the result). The user's LLM call must be untouched by any gate bug. See
     # tests/test_gate_properties.py for the invariants this upholds. Structure shared via _wrap_gated.
     return _wrap_gated(
-        orig, is_async,
+        _deferred_scoped_gate_orig(orig, is_async, act_fn), is_async,
         pre=lambda self, a, kw: _rt_precheck_guard(est_fn, kw),
         post=lambda kw, r, t0: _account_failopen(r, kw.get("model"), kw, est_fn, act_fn, t0, is_async),
     )
@@ -1897,13 +1918,18 @@ _STREAM_PASSTHROUGH = "passthrough:inner-create-records"
 def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
     @functools.wraps(orig)
     def stream(self, *a, **kw):
+        from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
+        reservation = None
+        if final_attr != _STREAM_PASSTHROUGH:
+            reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)                    # NOT awaited: .stream() returns the manager directly
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
         t0 = time.time()
         try:
-            return _GatedAsyncStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
-                                            final_attr, est_fn, act_fn)
+            gated = _GatedAsyncStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
+                                             final_attr, est_fn, act_fn)
+            return wrap_billed_stream_manager(gated, reservation, final_attr, act_fn)
         except SpendGateRefused:
             raise                                     # never fail-open on a deliberate stop
         except Exception as e:                        # LOUD fail-open: a wrapper bug must not break the caller's
@@ -1917,13 +1943,18 @@ def _wrap_async_stream(orig, final_attr, est_fn, act_fn):
 def _wrap_stream(orig, final_attr, est_fn, act_fn):
     @functools.wraps(orig)
     def stream(self, *a, **kw):
+        from .billed_ceiling_door import scoped_sdk_stream_reservation, wrap_billed_stream_manager
+        reservation = None
+        if final_attr != _STREAM_PASSTHROUGH:
+            reservation = scoped_sdk_stream_reservation(self, a, kw)
         mgr = orig(self, *a, **kw)
         if final_attr == _STREAM_PASSTHROUGH:
             return mgr                                # inner gated create records; a recorder here would double-count
         t0 = time.time()
         try:
-            return _GatedStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
-                                       final_attr, est_fn, act_fn)
+            gated = _GatedStreamManager(mgr, kw.get("model") or (a[0] if a else "?"), kw, t0,
+                                        final_attr, est_fn, act_fn)
+            return wrap_billed_stream_manager(gated, reservation, final_attr, act_fn)
         except SpendGateRefused:
             raise                                     # never fail-open on a deliberate stop
         except Exception as e:                        # LOUD fail-open: an un-proxied stream beats a broken call,
@@ -2101,7 +2132,7 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
         except Exception as e:
             print(f"[spend_gate] WARN unit accounting failed ({e}); call unaffected", file=sys.stderr)
         return r
-    return _wrap_gated(orig, is_async, pre=_unit_pre, post=_unit_post)
+    return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async, pre=_unit_pre, post=_unit_post)
 
 
 def _apply_units(module_path, class_name, method, est_usd_fn, act_fn, is_async):
@@ -2159,7 +2190,8 @@ def _guard(gate_fn, kw, a):
 def _gate_wrap(orig, gate_fn, is_async):
     # Batch surfaces: a single pre-call guard (only SpendGateRefused propagates; all else fails open), no accounting.
     # Structure shared via _wrap_gated.
-    return _wrap_gated(orig, is_async, pre=lambda self, a, kw: _guard(gate_fn, kw, a))
+    return _wrap_gated(_deferred_scoped_gate_orig(orig, is_async, False), is_async,
+                       pre=lambda self, a, kw: _guard(gate_fn, kw, a))
 
 
 def _apply(module_path, class_name, method, gate_fn, is_async):
@@ -2356,24 +2388,64 @@ def _imported_adapter_sdk_is_wired(module_name):
     return bool(getattr(adapter_module, verifier_name)())
 
 
-def _register_installing_enforcing_interpreter() -> None:
-    """Register this interpreter silently, routing every diagnostic to fleet status for doctor."""
+_gate_registration_lock = threading.Lock()
+_gate_registration_attempted = False
+_gate_registration_owner = None
+
+
+def _reset_gate_registration_after_fork():
+    """A forked interpreter needs its own registration and an unlocked lock."""
+    global _gate_registration_lock, _gate_registration_attempted, _gate_registration_owner
+    _gate_registration_lock = threading.Lock()
+    _gate_registration_attempted = False
+    _gate_registration_owner = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_gate_registration_after_fork)
+
+
+def _register_installing_enforcing_interpreter() -> bool:
+    """Collect our diagnostics explicitly while leaving host process streams untouched.
+
+    Third-party code invoked during registration, such as a distribution finder,
+    retains its normal access to the host's streams.
+    """
     registration_stderr = io.StringIO()
     enforcing_fleet = None
     registration_exception = None
-    with contextlib.redirect_stderr(registration_stderr):
+    try:
+        from spendguard.platform import platform_accessors as enforcing_fleet
+        registration_result = enforcing_fleet.resolve_register_enforcing_interpreter(diagnostic_stream=registration_stderr)
+    except Exception as exc:
+        registration_exception = exc
+        registration_result = False
+    captured_stderr = registration_stderr.getvalue()
+    if enforcing_fleet is not None and (registration_exception is not None or captured_stderr.strip()):
         try:
-            from spendguard.platform import platform_accessors as enforcing_fleet
-            enforcing_fleet.resolve_register_enforcing_interpreter()
-        except Exception as exc:
-            registration_exception = exc
-        captured_stderr = registration_stderr.getvalue()
-        if enforcing_fleet is not None and (registration_exception is not None or captured_stderr.strip()):
-            try:
-                enforcing_fleet.resolve_record_enforcing_interpreter_registration_failure(
-                    exception=registration_exception, captured_stderr=captured_stderr)
-            except Exception:
-                pass
+            enforcing_fleet.resolve_record_enforcing_interpreter_registration_failure(
+                exception=registration_exception, captured_stderr=captured_stderr)
+        except Exception:
+            pass
+    return registration_result is True
+
+
+def _register_interpreter_once_with_reentry_guard():
+    """Claim bookkeeping once without waiting for foreign registration code."""
+    global _gate_registration_attempted, _gate_registration_owner
+    owner = object()
+    try:
+        with _gate_registration_lock:
+            if _gate_registration_attempted or _gate_registration_owner is not None:
+                return
+            _gate_registration_owner = owner
+        succeeded = _register_installing_enforcing_interpreter()
+        with _gate_registration_lock:
+            _gate_registration_attempted = succeeded
+    finally:
+        with _gate_registration_lock:
+            if _gate_registration_owner is owner:
+                _gate_registration_owner = None
 
 
 def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
@@ -2409,10 +2481,13 @@ def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
     try:                                         # raw-HTTP visibility net (capture-first, never blocks) — SDK-originated
         from ... import http_capture               # traffic is suppressed via the _call_orig ContextVar (no double count)
         http_capture.install()
+        global arm_billed_ceiling_transports
+        arm_billed_ceiling_transports = http_capture.arm_billed_ceiling_transports
+        _admission_accessors.set_arm_billed_ceiling_transports_resolver(arm_billed_ceiling_transports)
     except Exception as e:
         print(f"[spend_gate] WARN raw-HTTP capture skipped: {e}", file=sys.stderr)
     if register_interpreter:
-        _register_installing_enforcing_interpreter()
+        _register_interpreter_once_with_reentry_guard()
 
 
 def _any_patched():
@@ -3122,3 +3197,99 @@ _admission_accessors.set_refuse_metered_resolver(lambda *a, **k: refuse_metered(
 _admission_accessors.set_register_resolver(lambda *a, **k: register(*a, **k))
 _admission_accessors.set_require_resolver(lambda *a, **k: require(*a, **k))
 _admission_accessors.set_ungated_fans_resolver(lambda *a, **k: ungated_fans(*a, **k))
+
+
+from .spend_refusal_error import GateBlocked, LaneUnavailableRefusal
+
+
+class PlanQuotaRefusal(RuntimeError):
+    """A deliberate refusal before subscription-plan quota is consumed."""
+
+
+class PlanQuotaExhaustedRefusal(PlanQuotaRefusal):
+    """Known remaining plan quota cannot cover the requested work."""
+
+
+class LaneBulkInputError(ValueError):
+    """The supplied lane fan inputs cannot describe a valid run."""
+
+    reason_class = "input_error"
+"""Typed, stable subprocess failure records for lane fans.
+
+The numeric codes and reason strings are a public CLI contract. Provider details remain
+in ``message``; they are never inspected to determine a reason class.
+"""
+
+
+GATE_NOT_SATISFIED = "gate_not_satisfied"
+QUOTA_EXHAUSTED = "quota_exhausted"
+QUOTA_ADMISSION_REFUSED = "quota_admission_refused"
+LANE_UNAVAILABLE = "lane_unavailable"
+BILLED_CALL_REFUSED = "billed_call_refused"
+FAN_FAILED = "fan_failed"
+UNCLASSIFIED = "unclassified"
+INPUT_ERROR = "input_error"
+RESILIENCE_REFUSED = "resilience_refused"
+
+LANE_REFUSAL_EXIT_CODES = {
+    GATE_NOT_SATISFIED: 20,
+    QUOTA_EXHAUSTED: 21,
+    QUOTA_ADMISSION_REFUSED: 25,
+    LANE_UNAVAILABLE: 22,
+    BILLED_CALL_REFUSED: 23,
+    FAN_FAILED: 24,
+    UNCLASSIFIED: 26,
+    INPUT_ERROR: 27,
+    RESILIENCE_REFUSED: 28,
+}
+
+
+def lane_refusal_record(error, *, intent, count, threshold, signature, gate_status_reason=None, lane=None):
+    """Translate source exception identity into a JSON-ready refusal and exit code."""
+    if isinstance(error, GateBlocked):
+        reason_class = GATE_NOT_SATISFIED
+    elif isinstance(error, PlanQuotaExhaustedRefusal):
+        reason_class = QUOTA_EXHAUSTED
+    elif isinstance(error, PlanQuotaRefusal):
+        reason_class = QUOTA_ADMISSION_REFUSED
+    elif isinstance(error, LaneUnavailableRefusal):
+        reason_class = LANE_UNAVAILABLE
+    elif isinstance(error, MeteredCallRefused):
+        reason_class = BILLED_CALL_REFUSED
+    else:
+        reason_class = getattr(error, "reason_class", UNCLASSIFIED)
+        if reason_class not in LANE_REFUSAL_EXIT_CODES:
+            reason_class = UNCLASSIFIED
+    record = {"type": "refusal", "reason_class": reason_class, "message": str(error),
+              "intent": intent, "count": count, "threshold": threshold, "signature": signature,
+              "gate_status_reason": gate_status_reason, "lane": lane}
+    for field in ("blocked_party", "judge_model", "remedy_config_key", "remedy_cli_option"):
+        if hasattr(error, field):
+            record[field] = getattr(error, field)
+    return record, LANE_REFUSAL_EXIT_CODES[reason_class]
+
+
+def lane_failed_result_record(row, *, intent, count, threshold, signature):
+    """Translate a failed row's preserved source type; unknown errors stay generic."""
+    reason_class = row.get("refusal_class")
+    if reason_class not in LANE_REFUSAL_EXIT_CODES:
+        reason_class = UNCLASSIFIED
+    record = {"type": "refusal", "reason_class": reason_class, "message": row.get("error") or row.get("reason"),
+              "intent": intent, "count": count, "threshold": threshold, "signature": signature,
+              "gate_status_reason": None, "lane": row.get("lane")}
+    return record, LANE_REFUSAL_EXIT_CODES[reason_class]
+
+
+from . import admission_accessors as _refusal_accessors
+
+_refusal_accessors.set_lane_refusal_record_resolver(lane_refusal_record)
+_refusal_accessors.set_lane_failed_result_record_resolver(lane_failed_result_record)
+_refusal_accessors.set_lane_bulk_input_error_resolver(lambda: LaneBulkInputError)
+from spendguard.platform import platform_accessors as _quota_platform_accessors
+
+_quota_platform_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
+_quota_platform_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
+_refusal_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
+_refusal_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
+
+_refusal_accessors.set_lane_unavailable_reason_resolver(lambda: LANE_UNAVAILABLE)

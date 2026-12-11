@@ -70,7 +70,7 @@ WEEKLY_CAP_GUARD_ON_UNKNOWN_DEFAULT = "block"
 WEEKLY_CAP_GUARD_BLOCKED_SPAWN_TOOLS_DEFAULT = ["Task", "Agent"]
 
 _admission_accessor_lock = threading.Lock()
-_admission_resolvers = {}
+_admission_resolvers = {"refuse_unreserved_scoped_transport": lambda *args, **kwargs: None}
 
 # A recovery scope belongs to a logical sync invocation, not a wall-clock
 # interval or a process-wide reason. Context-local storage keeps concurrent
@@ -104,3 +104,29 @@ def __getattr__(attribute_name):
         globals()[attribute_name] = resolve_admission_symbol
         return resolve_admission_symbol
     raise AttributeError(attribute_name)
+
+
+def _scoped_transport_wrapper(original, target, refuse, *, asynchronous=False):
+    """Add only pre-send containment, leaving capture configuration unchanged."""
+    import functools
+    if asynchronous:
+        @functools.wraps(original)
+        async def scoped_async_transport(self, request, **kwargs):
+            refuse(target(request))
+            return await original(self, request, **kwargs)
+        wrapped = scoped_async_transport
+    else:
+        @functools.wraps(original)
+        def scoped_sync_transport(self, *args, **kwargs):
+            refuse(target(*args, **kwargs))
+            return original(self, *args, **kwargs)
+        wrapped = scoped_sync_transport
+    wrapped._billed_ceiling_contained = True
+    return wrapped
+
+
+def install_scoped_transport(owner, attribute, target, refuse, *, asynchronous=False):
+    original = getattr(owner, attribute)
+    if not (getattr(original, "_spend_gated", False)
+            or getattr(original, "_billed_ceiling_contained", False)):
+        setattr(owner, attribute, _scoped_transport_wrapper(original, target, refuse, asynchronous=asynchronous))

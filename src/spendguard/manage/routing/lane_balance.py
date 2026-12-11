@@ -12,7 +12,6 @@ paid capacity. Ash's conversation-mining idea (limit-signals in Claude Code tran
 Numbers come from the receipt's OWN per-source est-value cache, re-windowed the same way — so they MATCH the receipt
 rather than being a parallel computation that could disagree.
 """
-import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
 from ... import config, bulk_resilience
@@ -484,6 +483,42 @@ def _least_loaded_arm(arms, start, free_of, cooling_of):
     return pick
 
 
+def _resolve_bulk_lane_miss_policy(strategy, images_for, model_for, lanes, tier, on_miss, refuse_billed):
+    """Resolve automatic lane selection and the declared fallback policy."""
+    # QUOTA-AWARE strategy="auto" (the economic model): fan the plan lanes whose quota is LOW-OPPORTUNITY — idle/warm
+    # by MEASURED est-value, and not reserved for real coding — and BATCH the overflow (~half price), so cheap bulk
+    # never burns a HOT plan's scarce quota on work a batch could do for pennies. It only COMPOSES existing knobs: it
+    # derives `lanes=` from the measured lane_utilization state (idle/warm/HOT — reused, NOT a new threshold) plus the
+    # reserved-lane economics, and sets on_miss="batch" (the caller supplies batch_submit for the overflow). Applies to
+    # the TEXT LANE fan only — a pinned/vision matrix is already metered-pinned, not lane-routed. Economics unavailable,
+    # or every plan hot/reserved → it falls through to the normal fan (still batching the overflow).
+    if strategy is not None and strategy != "auto":
+        raise ValueError("bulk_delegate(strategy=…): expected 'auto' or None, got %r" % (strategy,))
+    if strategy == "auto" and images_for is None and not callable(model_for):
+        import spendguard.manage.admission.admission_accessors as _g0
+        _auto_stops = tuple(_g0.resolve_deliberate_stop_types())
+        if lanes is None and not tier:
+            try:
+                from ... import lane_economics as _le
+                _fill = [x["lane"] for x in lane_utilization().get("lanes", [])
+                         if x.get("state") != "hot" and not _le.prompt_lane_reserved(x["lane"])]
+                if _fill:
+                    lanes = _fill                        # fan only the under-used, non-reserved plans; batch the rest
+            except _auto_stops:
+                raise                                    # a spend refusal / deadline HALTS — never downgraded to 'keep going'
+            except Exception:
+                pass                                     # no measured economics → normal lane selection (overflow still batches)
+        if on_miss is None:
+            on_miss = "batch"
+    # MISS POLICY: on_miss (if given) wins over refuse_billed. "error"/"batch" run WITHOUT a realtime fallback (a
+    # lane miss stays a textless row); "batch" then groups the misses AFTER the fan (below). Validated at the door.
+    if on_miss is not None:
+        if on_miss not in ("api", "error", "batch"):
+            raise ValueError("bulk_delegate(on_miss=…): expected 'api' | 'error' | 'batch', got %r" % (on_miss,))
+        refuse_billed = on_miss in ("error", "batch")
+    return lanes, on_miss, refuse_billed
+
+
 def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   deadline_s=BULK_DELEGATE_DEFAULT_DEADLINE_S,
                   checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None,
@@ -492,7 +527,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   on_miss=None, batch_submit=None, batch_model=None, batch_cap=None,
                   hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True,
                   budget_usd=None, auth_over_quota=False, executor=None, lanes_or_default=False,
-                  pinned_model=None, settled_result_callback=None):
+                  pinned_model=None, settled_result_callback=None, template_id=None, template_version=None):
     """Fan a LIST of similar tasks across ALL viable idle lanes CONCURRENTLY — the right shape for a BULK job (e.g.
     symgrep's ~6k one-sentence symbol descriptions) that the per-call bandit would trickle one at a time. Each task
     runs on a lane (round-robin across the lanes the bandit rates GOOD for this intent), each admission BOUNDED by
@@ -564,7 +599,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
 
     `gate_sig` carries the bulk gate onto the LANE path (a lane runs a CLI subprocess, so the SDK-patch gate never
     fires — lane bulk was otherwise ungoverned). A genuinely-bulk fan (>= bulkgate.resolve_preview_max) is subject to the
-    SAME SPENDGUARD_ENFORCE discipline the SDK path gets: run bulkgate.gated_batch(...) (estimate→test→eval) and pass
+    SAME SPENDGUARD_ENFORCE discipline the SDK path gets: run _lane_gate_accessors.resolve_gated_batch(...) (estimate→test→eval) and pass
     the sig you gated as `gate_sig`; an ungated fan is refused under `block`, logged 'would-block' under `warn`
     (the default), allowed under `off`. force=True overrides. ($0 lanes have no spend to cap — this gate is the
     test/eval discipline, which is about whether the job was proven before N thousand items ran, not about dollars.)
@@ -594,7 +629,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                   guarded_submit, `batch_cap=` / advisor.batch_cap_usd the optional $ ceiling — so strategy="auto"
                   submits the overflow to the REAL OpenAI Batch API with no caller wiring. No batch model resolvable
                   → the misses stay batch_eligible (an uncapped auto-submit never happens by omission).
-    `on_miss` takes precedence over `refuse_billed` when both are set; None keeps the `refuse_billed` behaviour.
+    `refuse_billed` excludes paid miss policies; conflicting options are rejected before dispatch.
 
     `strategy="auto"` is the QUOTA-AWARE split (the economic model as one flag): spendguard picks WHICH plan lanes to
     fan and BATCHES the overflow, from the MEASURED lane economics, so the caller sets no lanes/on_miss. It fans only
@@ -626,6 +661,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     #   into their set_context exactly like intent — else a worker's metered-fallback wall-clock daemon attributes the
     #   row to None / a thread trampoline instead of the code that caused the fan.
     tasks = list(tasks)
+    if refuse_billed and (metered_only or on_miss in ("api", "batch")
+                          or (strategy == "auto" and on_miss is None)):
+        raise _lane_gate_accessors.resolve_lane_bulk_input_error()(
+            "refuse_billed conflicts with metered_only or a paid miss policy")
     # COST-AWARE FALLBACK PREVENTION (Warden #1, 2026-09-25): a BULK lane-miss on an EXPENSIVE arm (opus/sol) must not
     # silently bill that model's metered API — the $0 lane is free, the runaway is the paid fallback. UNLESS the caller
     # opted into paid — budget_usd CAPS it, metered_only WANTS it, or model_for PINS the model as the measurement (a
@@ -633,37 +672,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     # cheaper lane / batched), exactly like refuse_billed. A cheap arm (gemini/glm) is unaffected; the caller can raise
     # advisor.bulk_max_fallback_usd_per_mtok or set budget_usd to allow a pricey fallback.
     _allow_paid_expensive = (budget_usd is not None) or metered_only or bool(model_for)
-    # QUOTA-AWARE strategy="auto" (the economic model): fan the plan lanes whose quota is LOW-OPPORTUNITY — idle/warm
-    # by MEASURED est-value, and not reserved for real coding — and BATCH the overflow (~half price), so cheap bulk
-    # never burns a HOT plan's scarce quota on work a batch could do for pennies. It only COMPOSES existing knobs: it
-    # derives `lanes=` from the measured lane_utilization state (idle/warm/HOT — reused, NOT a new threshold) plus the
-    # reserved-lane economics, and sets on_miss="batch" (the caller supplies batch_submit for the overflow). Applies to
-    # the TEXT LANE fan only — a pinned/vision matrix is already metered-pinned, not lane-routed. Economics unavailable,
-    # or every plan hot/reserved → it falls through to the normal fan (still batching the overflow).
-    if strategy is not None and strategy != "auto":
-        raise ValueError("bulk_delegate(strategy=…): expected 'auto' or None, got %r" % (strategy,))
-    if strategy == "auto" and images_for is None and not callable(model_for):
-        import spendguard.manage.admission.admission_accessors as _g0
-        _auto_stops = tuple(_g0.resolve_deliberate_stop_types())
-        if lanes is None and not tier:
-            try:
-                from ... import lane_economics as _le
-                _fill = [x["lane"] for x in lane_utilization().get("lanes", [])
-                         if x.get("state") != "hot" and not _le.prompt_lane_reserved(x["lane"])]
-                if _fill:
-                    lanes = _fill                        # fan only the under-used, non-reserved plans; batch the rest
-            except _auto_stops:
-                raise                                    # a spend refusal / deadline HALTS — never downgraded to 'keep going'
-            except Exception:
-                pass                                     # no measured economics → normal lane selection (overflow still batches)
-        if on_miss is None:
-            on_miss = "batch"
-    # MISS POLICY: on_miss (if given) wins over refuse_billed. "error"/"batch" run WITHOUT a realtime fallback (a
-    # lane miss stays a textless row); "batch" then groups the misses AFTER the fan (below). Validated at the door.
-    if on_miss is not None:
-        if on_miss not in ("api", "error", "batch"):
-            raise ValueError("bulk_delegate(on_miss=…): expected 'api' | 'error' | 'batch', got %r" % (on_miss,))
-        refuse_billed = on_miss in ("error", "batch")
+    lanes, on_miss, refuse_billed = _resolve_bulk_lane_miss_policy(
+        strategy, images_for, model_for, lanes, tier, on_miss, refuse_billed)
     # CALLER KEYS (return_keyed): resolve BEFORE any fan work so a mis-shaped task_key fails at the door, not after
     # spending. A non-callable task_key is a per-task sequence — it MUST be exactly one key per task (a short list
     # would IndexError mid-fan or, worse, silently truncate the mapping). A callable is resolved per task at finalize.
@@ -711,25 +721,26 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     # lane fan is otherwise UNGOVERNED. The SPEND gate is moot ($0 on a plan) — but "was this proven to work before N
     # thousand ran?" is not about dollars: a free run that emits garbage still burns wall-clock and corrupts
     # downstream. So a genuinely-bulk fan (>= preview_max) gets the SAME enforce-mode gate the SDK path gets. The
-    # caller runs bulkgate.gated_batch(...) (estimate→test→eval) and passes the sig it gated as `gate_sig`; here we
+    # caller runs _lane_gate_accessors.resolve_gated_batch(...) (estimate→test→eval) and passes the sig it gated as `gate_sig`; here we
     # verify it is fresh+passing. block → REFUSE (GateBlocked, a deliberate stop fail-open handlers re-raise by
     # construction); warn → log 'would-block' and allow (the roll-out default); off → allow. force=True overrides.
     # bulkgate is imported DIRECTLY (not guarded into 'off'): if the safety gate itself cannot load, that is a real
     # failure and must FAIL CLOSED — silently substituting 'off' would let an un-proven fan of thousands run.
+    _signed_arms = None if tier or images_for is not None or callable(model_for) else _bulk_arms(intent, lanes=lanes)
+    if lanes_or_default and lanes and not _signed_arms and not tier and images_for is None and not callable(model_for):
+        _signed_arms = _bulk_arms(intent, lanes=None)
+        if _signed_arms:
+            _bulk_notify(f"intent {intent!r}: the confined lane(s) ({', '.join(lanes)}) have no viable arm yet "
+                         f"-> running UNCONFINED on the default delegate lane(s) "
+                         f"({', '.join(arm[0] for arm in _signed_arms)}) so the {len(tasks)} task(s) RUN. "
+                         "Declare models on the confined lanes to keep the confinement.")
     if not force:
-        import spendguard.manage.admission.admission_accessors as _bg
-        _bmode = _bg.resolve_mode()
-        if _bmode != "off" and len(tasks) >= _bg.resolve_preview_max():
-            _st = (_bg.resolve_gate_status(gate_sig) if gate_sig else
-                   {"fresh": False, "reason": "no gate_sig — this fan was never estimated/tested/evaluated"})
-            if not _st.get("fresh"):
-                _bg.resolve__log_block(gate_sig or "lane-bulk", "lanes", len(tasks), 0.0,
-                               "blocked" if _bmode == "block" else "would-block")   # (fail-safe internally)
-                if _bmode == "block":
-                    raise _admission_refusal_errors.GateBlocked(
-                        f"REFUSED: {len(tasks)} tasks fanned onto lanes for {intent!r} without a fresh gate "
-                        f"({_st.get('reason')}). A lane run is $0 but NOT proven — run bulkgate.gated_batch(...) "
-                        f"(estimate→test→eval) and pass gate_sig=<the sig you gated>, or force=True to own the risk.")
+        require_lane_bulk_gate(intent, len(tasks), system, lanes, tier, refuse_billed, schema, gate_sig,
+                               reasoning, metered_only, images=images_for is not None,
+                               template_id=template_id, template_version=template_version,
+                               callable_work=callable(prompt_for) or callable(model_for),
+                               vision_model=vision_model, pinned_model=pinned_model, effective_arms=_signed_arms)
+    LANE_UNAVAILABLE = _lane_gate_accessors.resolve_lane_unavailable_reason()
     # TIER CONFINEMENT (a cost RAIL, declared once). When `tier` is given, each lane contributes its OWN model FOR
     # this capability GROUP — lane_catalog.lane_model_for_tier(lane, tier): its cheap model for `cheap`, its strong
     # model for `strong`. So a bulk fan spreads across every plan's RIGHT-SIZED model (e.g. cheap describe → codex's
@@ -765,7 +776,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         # Split the model-DECLARED lanes from the AVAILABLE ones so a PERMANENT config gap (no lane serves this group
         # at all → refuses every run) is DISTINGUISHABLE from a TRANSIENT one (lanes serve it but are all cooling right
         # now → retry later). They demand opposite responses and used to be one message, indistinguishable as N misses.
-        _pool = lanes or _reference_data_accessors.resolve_lanes()
+        _pool = _lane_gate_effective_pool(lanes)
         _declared = [(ln, m) for ln in _pool
                      if (m := _reference_data_accessors.resolve_lane_model_for_tier(ln, tier))]
         arms = [(ln, m) for ln, m in _declared if not _execution_accessors.resolve__lane_cooling(ln)]
@@ -782,10 +793,10 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     f"--tier {tier!r}: every lane serving this group is cooling right now "
                     f"({', '.join(ln for ln, _m in _declared)}) — refusing rather than widening off-tier. TRANSIENT "
                     f"(capacity), NOT a config gap; retry when a lane frees, or add another lane to the group.")
-            return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": _reason, "error": _msg}
+            return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": _reason, "refusal_class": LANE_UNAVAILABLE, "fan_refused": True, "error": _msg}
                     for _ in tasks])
     else:
-        arms = _bulk_arms(intent, lanes=lanes)
+        arms = _signed_arms if _signed_arms is not None else _bulk_arms(intent, lanes=lanes)
         if not arms and lanes and lanes_or_default:
             # CONFINED-LANE DEAD-END GUARD: the caller confined to lanes= that yield NO viable arm right now — a fresh
             # intent the bandit has not rated yet, or confined lanes with no advisor.lane_models entry — which would
@@ -804,7 +815,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if not arms:
             _missing = (f"confined lane(s) ({', '.join(lanes)}) have no declared advisor.lane_models arm"
                         if lanes else "no viable lane (set advisor.lane_models; check `spendguard lanes`)")
-            return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "no_viable_lane",
+            return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "no_viable_lane", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
                      "error": _missing} for _ in tasks])
 
         if pinned_model:
@@ -819,7 +830,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                 _pin_error = (f"pinned model {pinned_model!r} cannot be served by the eligible lane arms "
                               f"({_eligible}); refusing rather than substituting a different model")
                 return _finalize([{"text": None, "lane": None, "use_name": None, "model": pinned_model,
-                                   "billed": False, "reason": "pinned_model_unavailable", "error": _pin_error}
+                                   "billed": False, "reason": "pinned_model_unavailable", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True, "error": _pin_error}
                                   for _ in tasks])
             arms = _matching_arms
 
@@ -834,7 +845,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if _reserved:
             arms = [a for a in arms if a[0] not in _reserved]
             if not arms:
-                return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved",
+                return _finalize([{"text": None, "lane": None, "use_name": None, "billed": False, "reason": "all_lanes_reserved", "refusal_class": LANE_UNAVAILABLE, "fan_refused": True,
                          "error": f"every viable lane is reserved ({', '.join(_reserved)}: self-use cap reached — "
                                   f"its prompt budget is held for real coding, not discretionary bulk). Re-run when "
                                   f"a lane frees up, or widen advisor.delegate_lanes."} for _ in tasks])
@@ -849,21 +860,48 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
 
     import hashlib as _hl
 
-    def _content_key(task):
-        # CONTENT identity, never position: sha256(system + task + intent). A re-run whose task LIST changed — symgrep
-        # re-describes only CHANGED functions, so order + composition shift between runs — resumes by MEANING, so a
-        # saved result can never be mapped onto a different task (a wrong description written into an index is the
-        # worst failure class). Two identical tasks share a key (identical result) — correct, not a collision.
-        h = _hl.sha256()
-        base = str(system) + "\x00" + str(task) + "\x00" + str(intent)
-        _m = model_for(task) if callable(model_for) else None
-        if _m:                                           # a resolved PER-TASK model (cross-vendor panel) is part of the
-            base += "\x00" + str(_m)                     # identity → two vendors on one task resume as SEPARATE results;
-            #                                              no per-task model (None, or model_for absent) → key unchanged
-        h.update(base.encode("utf-8", "replace"))
-        return h.hexdigest()[:24]
+    _MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
-    _keys = [_content_key(t) for t in tasks]
+    def _image_too_big(imgs):
+        for im in imgs:
+            try:
+                sz = len(im) if (isinstance(im, str) and im.startswith("data:")) else _os.path.getsize(im)
+            except Exception as e:
+                return ("image_unreadable", f"image unreadable ({type(e).__name__}: {str(e)[:50]})")
+            if sz > _MAX_IMAGE_BYTES:
+                return ("image_too_big", f"image {sz // 1024}KB exceeds {_MAX_IMAGE_BYTES // 1024}KB cap — downscale first")
+        return None
+
+    _checkpoint_images = {}
+    _checkpoint_image_failures = {}
+
+    # The gate and checkpoint share the complete work-class identity. Old checkpoint keys miss safely.
+    _checkpoint_work = lane_bulk_work_signature(
+        intent, system, lanes, tier, refuse_billed, schema, reasoning, metered_only,
+        images_for is not None, template_id, template_version, vision_model, pinned_model, _signed_arms) if checkpoint else None
+
+    def _content_key(index, task):
+        per_task_model = model_for(task) if callable(model_for) else None
+        image_identity = None
+        if checkpoint and images_for is not None:
+            import uuid
+            try:
+                images = list(images_for(task) if callable(images_for) else (images_for or []))
+                image_failure = _image_too_big(images)
+                if image_failure:
+                    _checkpoint_image_failures[index] = image_failure
+                    raise ValueError(image_failure[1])
+                loaded = [_execution_accessors.resolve__load_image(image) for image in images]
+                _checkpoint_images[index] = loaded
+                image_identity = [_hl.sha256(image["data_uri"].encode("utf-8")).hexdigest() for image in loaded]
+            except Exception as exc:
+                _checkpoint_image_failures.setdefault(index, ("image_unreadable", f"image read failed: {exc}"))
+                # A failed image read must never resume a prior success.
+                image_identity = uuid.uuid4().hex
+        identity = _json.dumps([_checkpoint_work, task, per_task_model, image_identity], sort_keys=True, default=str)
+        return _hl.sha256(identity.encode("utf-8", "replace")).hexdigest()[:24]
+
+    _keys = [_content_key(i, t) for i, t in enumerate(tasks)]
     results = [None] * len(tasks)
     if checkpoint and _os.path.exists(checkpoint):   # RESUME by CONTENT KEY (never by position)
         done, _stale = {}, 0
@@ -940,22 +978,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     # nor pile onto a saturated fan — worst case one free lane miss.
     _hedge_ms = int(hedge_ms if hedge_ms is not None else dispatch._limit("lane_hedge_ms", 0))
 
-    _MAX_IMAGE_BYTES = 32 * 1024 * 1024               # bound raw image bytes so a giant file is a LOUD row, not an OOM
     import spendguard.manage.admission.admission_accessors as _gate
     _STOP_TYPES = tuple(_gate.resolve_deliberate_stop_types())  # includes DispatchTimeout — fail CLOSED (no degrading fallback)
-
-    def _image_too_big(imgs):
-        # size BEFORE load: a data: URL by its string length, a path by its file size. Returns (reason_code, message)
-        # so callers branch on the CODE (structured), not free-form text — an image that would OOM fails loud and
-        # re-runnable instead. None when every image is within cap.
-        for im in imgs:
-            try:
-                sz = len(im) if (isinstance(im, str) and im.startswith("data:")) else _os.path.getsize(im)
-            except Exception as e:
-                return ("image_unreadable", f"image unreadable ({type(e).__name__}: {str(e)[:50]})")
-            if sz > _MAX_IMAGE_BYTES:
-                return ("image_too_big", f"image {sz // 1024}KB exceeds {_MAX_IMAGE_BYTES // 1024}KB cap — downscale first")
-        return None
 
     def _run_task_on_api(i, task):
         # The GOVERNED PINNED-MODEL runner — one core for a TEXT pinned-vendor matrix AND a VISION task. It rides the
@@ -976,11 +1000,16 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         if not _vm:
             return i, {**_b, "reason": "no_model", "outcome": _vc.PREFLIGHT_UNMET,
                        "error": "model_for returned no model for this task"}
-        _imgs = list(images_for(task) if callable(images_for) else (images_for or []))
+        if i in _checkpoint_image_failures:
+            reason, error = _checkpoint_image_failures[i]
+            return i, {**_b, "reason": reason, "outcome": _vc.PREFLIGHT_UNMET, "error": error}
+        _imgs = _checkpoint_images.get(i)
+        if _imgs is None:
+            _imgs = list(images_for(task) if callable(images_for) else (images_for or []))
         if _vision and not _imgs:                        # a VISION task genuinely needs an image; a TEXT pinned task does not
             return i, {**_b, "reason": "no_image", "outcome": _vc.PREFLIGHT_UNMET,
                        "error": "images_for returned empty — a vision task needs an image"}
-        if _imgs:
+        if _imgs and i not in _checkpoint_images:
             _big = _image_too_big(_imgs)
             if _big:
                 return i, {**_b, "reason": _big[0], "outcome": _vc.PREFLIGHT_UNMET, "error": _big[1]}
@@ -1130,8 +1159,11 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         except _STOP_TYPES as e:
             from spendguard.manage.admission.spend_refusal_error import MeteredCallRefused
             if no_fallback and isinstance(e, MeteredCallRefused):
+                lane_refusal_record = _lane_gate_accessors.resolve_lane_refusal_record
+                refusal, _ = lane_refusal_record(e, intent=intent, count=len(tasks), threshold=None,
+                                                  signature=gate_sig, lane=lane)
                 return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                           "reason": "lane_miss", "error": str(e)}
+                           "reason": "lane_miss", "refusal_class": refusal["reason_class"], "error": str(e)}
             raise                                            # a deliberate stop (refusal / deadline) propagates — it is
             #                                                  NOT downgraded to a textless row (_execution_accessors.resolve_call is not
             #                                                  supposed to raise these, but if one escapes, halt not hide)
@@ -1193,6 +1225,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         return i, _arity_checked(row, task, expect_ids)
 
     def _hedged_attempt(i, task, lane, use_name):
+        import contextvars
         # TAIL-HEDGING (opt-in via _hedge_ms): run the PRIMARY; if it hasn't returned a SERVED row within _hedge_ms,
         # fire a DUPLICATE on the most-free OTHER lane and take whichever yields text FIRST. Kills the per-CALL tail
         # (one stalled request stretching the whole batch wall) that dynamic dispatch alone can't — dispatch balances
@@ -1219,7 +1252,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                                 (_hedge_coordinator_deadline - _hedge_started_at)}
 
         try:
-            primary = pool.submit(_attempt_on_lane, i, task, lane, use_name, refuse_billed)
+            primary = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, lane, use_name, refuse_billed)
             try:
                 res = primary.result(timeout=_hedge_ms / 1000.0)   # a deliberate stop re-raises here → halts the fan
             except _cf.TimeoutError:
@@ -1243,7 +1276,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
                     return primary.result(timeout=max(0.0, _hedge_coordinator_deadline - _time.monotonic()))
                 except _cf.TimeoutError:
                     return _hedge_timeout_result()
-            hedge = pool.submit(_attempt_on_lane, i, task, hlane, hname, True)   # hedge is ALWAYS $0 (no_fallback=True)
+            hedge = pool.submit(contextvars.copy_context().run, _attempt_on_lane, i, task, hlane, hname, True)
             pending = {hedge} if res is not None else {primary, hedge}
             fallback = res                                    # a primary miss we already hold; returned iff the hedge misses too
             while pending:
@@ -1300,7 +1333,8 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             ex = _cf.ThreadPoolExecutor(max_workers=_fan_worker_count)
             _fan_timed_out = False
             _fan_deliberate_stop = None
-            _fut_idx = {ex.submit(_run_task_on_lane, i, tasks[i]): i for i in chunk}
+            import contextvars
+            _fut_idx = {ex.submit(contextvars.copy_context().run, _run_task_on_lane, i, tasks[i]): i for i in chunk}
 
             def _settle_fan_future(fut, future_indices=_fut_idx):
                 nonlocal _spent
@@ -1413,6 +1447,31 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
     return _finalize(results)
 
 
+def _bulk_most_expensive_arm_estimate(distinct_tasks, arms, system, out_tok):
+    """Price each task at its most expensive arm; unknown prices invalidate the estimate."""
+    from ... import pricing, provider_tokens
+    unpriced, total, selected_models = set(), 0.0, set()
+    for task in distinct_tasks or [None]:
+        costs = []
+        for lane, use_name in arms:
+            provider = _reference_data_accessors.resolve_lane_provider(lane)
+            model = f"{provider}:{use_name}"
+            text = ((system + "\n") if system else "") + (str(task) if task is not None else "")
+            in_tok = provider_tokens.count_text(text, provider=provider, model=model)
+            try:
+                cost = pricing.realtime_cost(model, in_tok, out_tok, provider=provider)
+                if cost is None:
+                    raise ValueError("missing realtime price")
+                costs.append((float(cost), model))
+            except (KeyError, TypeError, ValueError):
+                unpriced.add(model)
+        if task is not None and costs:
+            maximum = max(cost for cost, _ in costs)
+            total += maximum
+            selected_models.update(model for cost, model in costs if cost == maximum)
+    return (None if unpriced else total), sorted(unpriced), sorted(selected_models)
+
+
 def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None):
     """ZERO-SPEND preview of a bulk_delegate fan — the estimate-first discipline for the LANE path. bulk_delegate
     itself just runs; this answers "what would it cost / where would it land" BEFORE a single call is made. Returns
@@ -1422,14 +1481,13 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
       · arms — the (lane, model) set the fan WOULD spread across, resolved the SAME way bulk_delegate resolves it
         (tier= → each lane's right-sized model; else the bandit's GOOD lanes for this intent), reserved lanes
         filtered out identically; or `viable=False` + a reason when none is available (no spend either way);
-      · est_metered_usd_worst — the CEILING: every DISTINCT task falls off its lane to that model's METERED API
-        (the refuse_billed=False worst case). On plan-served lanes the real spend is $0; this is the number to
-        approve a fan against, never the expected cost. Priced from `pricing` (never a literal); INPUT tokens are
-        exact from the task+system text, OUTPUT from the intent's MEASURED p99 (bulkgate.resolve_maxtokens) when known,
-        else `out_est`, else a config nominal — `out_basis` says which so the estimate is auditable.
+      · est_metered_usd_worst — an estimate pricing each distinct task at its most expensive arm's metered API.
+        Input tokens are counted from task and system text; output tokens are estimated from measured p99,
+        caller input, or a configured nominal. The result is not a spend ceiling or generation limit.
+        `metered_most_expensive_arm_estimate_basis` identifies the selected models and output estimate basis.
     Mirrors crossllm's "budget_usd is None → estimate only, never spends" pattern for the lane fan."""
     import hashlib as _hl
-    from ... import lane_economics, pricing, provider_tokens
+    from ... import lane_economics, provider_tokens
     tasks = list(tasks)
     n_tasks = len(tasks)
     # DISTINCT calls: identical (system+task+intent) collapse to one content key — the same identity bulk_delegate's
@@ -1443,9 +1501,10 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
     # ARMS — resolved identically to bulk_delegate (tier group models, else the intent's good lanes), then the SAME
     # reserved-lane filter. A refusal here is a $0 "this fan can't run as asked" answer, not an error.
     if tier:
-        _pool = lanes or _reference_data_accessors.resolve_lanes()
+        _pool = _lane_gate_effective_pool(lanes)
         _declared = [(ln, m) for ln in _pool
                      if (m := _reference_data_accessors.resolve_lane_model_for_tier(ln, tier))]
+        ceiling_arms = _declared
         arms = [(ln, m) for ln, m in _declared if not _execution_accessors.resolve__lane_cooling(ln)]
         if not arms:
             reason = "tier_undeclared" if not _declared else "all_lanes_cooling"
@@ -1453,6 +1512,7 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
                     "est_metered_usd_worst": 0.0, "note": f"--tier {tier!r}: no runnable lane ({reason}) — nothing to estimate."}
     else:
         arms = _bulk_arms(intent, lanes=lanes)
+        ceiling_arms = arms
         if not arms:
             return {"viable": False, "reason": "no_viable_lane", "n_tasks": n_tasks, "n_distinct": n_distinct,
                     "arms": [], "est_metered_usd_worst": 0.0,
@@ -1466,38 +1526,44 @@ def estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None
                 "note": f"every viable lane is reserved ({', '.join(_reserved)}) — nothing to estimate."}
 
     # OUTPUT tokens — the intent's MEASURED p99 (never a literal nobody picked); fall back to a caller value, then a
-    # config nominal, recording which basis was used so the ceiling is auditable.
+    # config nominal, recording which basis was used so the estimate is auditable.
     out_tok, out_basis = resolve_bulk_output_token_estimate(intent, out_est=out_est)
 
-    # WORST-CASE metered ceiling: each DISTINCT task priced at its round-robin arm's model on the paid API. Input
-    # tokens are exact from the actual task+system text; unpriced models contribute $0 and are surfaced, never hidden.
+    # Plan values follow the round-robin allocation; the estimate considers every arm for every task.
     distinct_tasks, seen2 = [], set()
     for t in tasks:
         k = _hl.sha256((str(system) + "\x00" + str(t) + "\x00" + str(intent)).encode("utf-8", "replace")).hexdigest()[:24]
         if k not in seen2:
             seen2.add(k); distinct_tasks.append(t)
-    est, n_unpriced, _sys = 0.0, 0, str(system or "")
+    _sys = str(system or "")
+    lane_values = {}
     for j, t in enumerate(distinct_tasks):
         ln, use_name = arms[j % len(arms)]
         prov = _reference_data_accessors.resolve_lane_provider(ln)
         model = f"{prov}:{use_name}"
         _txt = (_sys + "\n" + str(t)) if _sys else str(t)
         in_tok = provider_tokens.count_text(_txt, provider=prov, model=model)   # PROVIDER-AWARE (real BPE × factor)
-        try:                                             # REALTIME price (not batch) — the worst-case ceiling is the
-            est += float(pricing.realtime_cost(model, in_tok, out_tok, provider=prov) or 0.0)   # metered fallback price
-        except (KeyError, TypeError, ValueError):        # no price card → count it, exclude from the ceiling (never $0-hide)
-            n_unpriced += 1
+        lane_value = _reference_data_accessors.resolve_use_name_cost(use_name, in_tok, out_tok, lane=ln)
+        row = lane_values.setdefault(ln, {"lane": ln, "basis": out_basis, "estimated_plan_value_usd": 0.0})
+        if lane_value is None:
+            row["basis"], row["estimated_plan_value_usd"] = "unknown", None
+        elif row["estimated_plan_value_usd"] is not None:
+            row["estimated_plan_value_usd"] += lane_value
+    est, unpriced_models, priced_models = _bulk_most_expensive_arm_estimate(distinct_tasks, ceiling_arms, _sys, out_tok)
+    estimate_basis = (f"Each distinct task uses its most expensive priced arm: {', '.join(priced_models) or 'none'}. "
+                      f"Output size is estimated at {out_tok} tokens ({out_basis}); it is not a generation limit.")
     from ... import lane_quota_cost
     quota = lane_quota_cost.quota_preflight(
         lane_quota_cost.planned_round_robin_lane_calls(n_distinct, [arm[0] for arm in arms]),
         intent=intent, auth_over_quota=True)
     return {"viable": True, "reason": None, "intent": intent, "n_tasks": n_tasks, "n_distinct": n_distinct,
+            "lanes": [ln for ln, _ in arms],
             "arms": [f"{_reference_data_accessors.resolve_lane_provider(ln)}:{m}" for ln, m in arms],
-            "quota": quota,
-            "est_metered_usd_worst": round(est, 6), "n_unpriced": n_unpriced, "out_tok": out_tok, "out_basis": out_basis,
-            "note": f"$0 on the {len(arms)} plan lane(s); worst case ${round(est, 4)} if all {n_distinct} distinct "
+            "quota": quota, "lane_plan_values": list(lane_values.values()),
+            "est_metered_usd_worst": est, "metered_most_expensive_arm_estimate_basis": estimate_basis, "n_unpriced": len(unpriced_models), "unpriced_models": unpriced_models, "out_tok": out_tok, "out_basis": out_basis,
+            "note": f"Plan value is estimated separately for {len(arms)} lane(s); most-expensive-arm metered estimate {est} if all {n_distinct} distinct "
                     f"tasks fell to the metered API (out={out_tok} tok, {out_basis})"
-                    + (f"; {n_unpriced} model(s) unpriced (excluded from the ceiling)" if n_unpriced else "")}
+                    + (f"; unpriced models: {', '.join(unpriced_models)}" if unpriced_models else "")}
 
 
 def _metered_substitute(subs, primary_spec):
@@ -1837,3 +1903,209 @@ from . import routing_accessors
 routing_accessors.set__lane_fee_resolver(_lane_fee)
 routing_accessors.set_lane_utilization_resolver(lane_utilization)
 routing_accessors.set_bulk_delegate_resolver(bulk_delegate)
+lane_fan_estimate = estimate_fan
+routing_accessors.set_lane_fan_estimate_resolver(estimate_fan)
+
+
+# Work-class signatures and estimate/test/eval for subscription lane fans.
+import contextlib
+import contextvars
+import json
+
+from spendguard.manage.admission import admission_accessors as _lane_gate_accessors
+from spendguard.manage.admission.spend_refusal_error import GateBlocked
+from spendguard.store.reference_data import reference_data_accessors
+
+LANE_FAN_MODEL = "subscription-lane-fan"
+_lane_gate_test_active = contextvars.ContextVar("lane_gate_test_active", default=False)
+
+
+def _lane_gate_effective_pool(lanes):
+    return list(lanes or config._cfg_get("advisor", "delegate_lanes", None) or reference_data_accessors.resolve_lanes())
+
+
+def lane_bulk_work_signature(intent, system=None, lanes=None, tier=None, refuse_billed=False, schema=None,
+                             reasoning=None, metered_only=False, images=False, template_id=None,
+                             template_version=None, vision_model=None, pinned_model=None, effective_arms=None):
+    """Bind shared instructions and routing configuration, not individual chunks, to the gate."""
+    import hashlib
+    pool = sorted(_lane_gate_effective_pool(lanes))
+    models = ({lane: reference_data_accessors.resolve_lane_model_for_tier(lane, tier) for lane in pool}
+              if tier else sorted(effective_arms if effective_arms is not None else _bulk_arms(intent, lanes=pool)))
+    work = {"intent": intent, "system": system, "lanes": pool, "tier": tier,
+            "models": models, "refuse_billed": refuse_billed, "schema": schema, "reasoning": reasoning,
+            "metered_only": metered_only, "images": images, "vision_model": vision_model, "pinned_model": pinned_model}
+    work_digest = hashlib.sha256(json.dumps(work, sort_keys=True, default=str).encode()).hexdigest()
+    return _lane_gate_accessors.resolve_sig(f"{LANE_FAN_MODEL}:{work_digest}", template_id=template_id,
+                                            template_version=template_version)
+
+
+@contextlib.contextmanager
+def _lane_gate_preview_scope():
+    token = _lane_gate_test_active.set(True)
+    try:
+        yield
+    finally:
+        _lane_gate_test_active.reset(token)
+
+
+def require_lane_bulk_gate(intent, count, system, lanes, tier, refuse_billed, schema, gate_sig, reasoning=None,
+                           metered_only=False, images=False, template_id=None, template_version=None,
+                           callable_work=False, vision_model=None, pinned_model=None, effective_arms=None):
+    """Enforce that a fresh signature belongs to this exact lane work class."""
+    if (_lane_gate_test_active.get() and count <= _lane_gate_accessors.resolve_preview_max()
+            or _lane_gate_accessors.resolve_mode() == "off" or count < _lane_gate_accessors.resolve_preview_max()):
+        return
+    expected = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
+                                        metered_only, images, template_id, template_version, vision_model, pinned_model,
+                                        effective_arms)
+    if callable_work and not (template_id and template_version):
+        status = {"fresh": False, "reason": "callable work requires template_id and template_version"}
+    else:
+        status = _lane_gate_accessors.resolve_gate_status(gate_sig) if gate_sig == expected else {
+            "fresh": False, "reason": "signature missing or belongs to a different lane work class"}
+    if status.get("fresh"):
+        return
+    _lane_gate_accessors.resolve__log_block(gate_sig or "lane-bulk", "lanes", count, None,
+                        "blocked" if _lane_gate_accessors.resolve_mode() == "block" else "would-block")
+    if _lane_gate_accessors.resolve_mode() == "block":
+        error = GateBlocked(f"REFUSED: {count} tasks fanned onto lanes for {intent!r} without a fresh gate "
+                            f"({status.get('reason')}). Run spendguard lanes --bulk {intent} --gate "
+                            "with the same inputs and --quality-bar, then pass --gate-sig with its signature.")
+        error.intent, error.count, error.threshold = intent, count, _lane_gate_accessors.resolve_preview_max()
+        error.signature, error.gate_status = gate_sig, status
+        raise error
+
+
+def _lane_gate_sample_indexes(tasks, signature, limit):
+    """Rank complete task contents with a work-class and whole-job digest."""
+    import hashlib
+
+    encoded = [json.dumps(task, sort_keys=True, default=str) for task in tasks]
+    job = json.dumps(sorted(encoded), ensure_ascii=True)
+    seed = hashlib.sha256((signature + job).encode()).digest()
+    ranked = sorted(range(len(tasks)), key=lambda index: (
+        hashlib.sha256(seed + encoded[index].encode()).digest(), encoded[index]))
+    return sorted(ranked[:limit])
+
+
+def _preflight_lane_gate_judge(model):
+    """Require the exact judge to have a ready, admissible subscription lane."""
+    from spendguard import lane_quota_cost
+    from spendguard.manage.admission import admission_accessors as plan_admission
+    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal, SpendGateRefused
+
+    try:
+        provider = _execution_accessors.resolve_provider_for(model)
+        lane = _execution_accessors.resolve__lane_for(provider)
+        if not lane or not plan_admission.resolve__ready(lane[0]):
+            raise LaneUnavailableRefusal("No ready subscription lane serves the eval judge.")
+        raw_model = model.split(":", 1)[-1]
+        _execution_accessors.resolve_expire_judge_lane_marks(lane[0])
+        if (_execution_accessors.resolve__lane_model_cooling(lane[0], raw_model) or
+                raw_model in set(_reference_data_accessors.resolve_lane_unserved_ids(lane[0]) or [])):
+            raise LaneUnavailableRefusal("The eval judge model is marked unserved on its lane.")
+        lane_quota_cost.apply_anthropic_avoidance([lane[0]])
+        from spendguard.advisor import META
+        costs = lane_quota_cost.measured_lane_token_cost(f"{META}:eval")
+        projected = (costs.get(lane[0]) or {}).get("tokens_per_call")
+        if projected is not None:
+            lane_quota_cost.enforce_single_call_plan_fraction(
+                lane[0], projected, token_costs={lane[0]: costs[lane[0]]})
+    except (SpendGateRefused, ValueError) as error:
+        refusal_type = type(error) if isinstance(error, SpendGateRefused) else LaneUnavailableRefusal
+        refusal = refusal_type("Eval judge is inadmissible; choose a ready subscription judge with "
+                               "--eval-model or configure gate.eval_model.")
+        refusal.blocked_party = "eval_judge"
+        refusal.judge_model = model
+        refusal.remedy_config_key = "gate.eval_model"
+        refusal.remedy_cli_option = "--eval-model"
+        raise refusal from error
+
+
+def lane_bulk_gate_plan(tasks, intent, system=None, lanes=None, tier=None, refuse_billed=False,
+                        quality_bar=None, schema=None, eval_model=None, reasoning=None, metered_only=False,
+                        images_for=None, vision_model=None, model_for=None, prompt_for=None,
+                        template_id=None, template_version=None, pinned_model=None):
+    """Describe the gate preview and its costs without executing a lane or judge."""
+    LaneBulkInputError = _lane_gate_accessors.resolve_lane_bulk_input_error()
+    from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
+    if not refuse_billed:
+        raise LaneBulkInputError("lane gate preview requires --refuse-billed")
+    if not tasks or not (quality_bar or "").strip():
+        raise LaneBulkInputError("lane gate needs tasks and a stated quality bar")
+    if images_for is not None:
+        raise LaneBulkInputError("image_fan_text_judge_unsupported: a text judge cannot assess image evidence")
+    if (callable(prompt_for) or callable(model_for)) and not (template_id and template_version):
+        raise LaneBulkInputError("callable work requires template_id and template_version")
+    if refuse_billed and metered_only:
+        raise LaneBulkInputError("refuse_billed conflicts with metered_only")
+    from spendguard.manage.routing import routing_accessors
+    judge = _lane_gate_accessors.resolve_gate_eval_model(eval_model)
+    estimate = routing_accessors.resolve_lane_fan_estimate(tasks, intent, system=system, lanes=lanes, tier=tier)
+    if not estimate.get("viable"):
+        raise LaneUnavailableRefusal(f"Lane fan estimate is not viable: {estimate.get('reason')}")
+    lane_values = estimate.get("lane_plan_values", [])
+    lane_cost = (sum(row["estimated_plan_value_usd"] for row in lane_values)
+                 if lane_values and all(row["estimated_plan_value_usd"] is not None for row in lane_values) else None)
+    signature = lane_bulk_work_signature(intent, system, lanes, tier, refuse_billed, schema, reasoning,
+                                        metered_only, images_for is not None, template_id, template_version,
+                                        vision_model, pinned_model)
+    sample_indexes = _lane_gate_sample_indexes(tasks, signature, _lane_gate_accessors.resolve_preview_max())
+    return {"signature": signature, "sampled_task_indexes": sample_indexes, "sample_size": len(sample_indexes),
+            "signature_scope": "Binds intent, shared system instruction, configured lane pool and models, routing options, "
+                               "schema, reasoning, image and model settings, and template identity/version; "
+                               "does not bind individual task contents. Different task files in this work class "
+                               "share authorization within gate.freshness_hours.",
+            "lanes": estimate.get("lanes", []), "eval_model": judge,
+            "billed_usd_by_refuse_billed_policy": 0.0, "estimated_lane_plan_value_usd": lane_cost,
+            "estimated_lane_plan_value_by_lane": lane_values,
+            "metered_most_expensive_arm_estimate_usd": (None if images_for is not None or callable(model_for)
+                                               or callable(prompt_for) else estimate.get("est_metered_usd_worst")),
+            "metered_estimate_unpriced_models": estimate.get("unpriced_models", []),
+            "metered_most_expensive_arm_estimate_basis": (None if images_for is not None or callable(model_for)
+                                                          or callable(prompt_for) else estimate.get("metered_most_expensive_arm_estimate_basis"))}
+
+
+def lane_bulk_gate_workflow(tasks, intent, system=None, lanes=None, tier=None, refuse_billed=False,
+                            quality_bar=None, schema=None, eval_model=None, reasoning=None, metered_only=False,
+                            images_for=None, vision_model=None, model_for=None, prompt_for=None,
+                            template_id=None, template_version=None, pinned_model=None):
+    """Run the existing gate over a real lane preview, refusing all metered fallbacks."""
+    plan = lane_bulk_gate_plan(tasks, intent, system, lanes, tier, refuse_billed, quality_bar, schema, eval_model,
+                               reasoning, metered_only, images_for, vision_model, model_for, prompt_for,
+                               template_id, template_version, pinned_model)
+    judge, signature = plan["eval_model"], plan["signature"]
+    sample_indexes = plan["sampled_task_indexes"]
+    _preflight_lane_gate_judge(judge)
+    from spendguard.manage.routing import routing_accessors
+    preview = [tasks[index] for index in sample_indexes]
+    prompts = [prompt_for(task) if callable(prompt_for) else task for task in preview]
+    indexed_preview = list(enumerate(preview))
+    with _lane_gate_accessors.resolve_gated_batch(signature, LANE_FAN_MODEL) as job:
+        job.note_estimate(plan["estimated_lane_plan_value_usd"], len(tasks))
+        def run_preview(_n):
+            with _lane_gate_preview_scope():
+                outputs = routing_accessors.resolve_bulk_delegate(indexed_preview, intent, system=system, lanes=lanes, tier=tier,
+                                                  refuse_billed=True, schema=schema, reasoning=reasoning,
+                                                  images_for=images_for,
+                                                  vision_model=vision_model,
+                                                  model_for=(lambda item: model_for(item[1])) if callable(model_for) else model_for,
+                                                  prompt_for=lambda item: prompts[item[0]],
+                                                  template_id=template_id, template_version=template_version,
+                                                  pinned_model=pinned_model)
+                return [{"task": task, "prompt": prompt, "output": output} for task, prompt, output in
+                        zip(preview, prompts, outputs, strict=True)]
+        sample = job.test(len(preview), run_preview,
+                          verify_fn=lambda rows: len(rows) == len(preview) and all(
+                              row["output"].get("text") is not None and not row["output"].get("error")
+                              and not row["output"].get("billed")
+                              for row in rows))
+        verdict = job.eval(quality_bar, sample=sample, model=judge, no_metered_fallback=True, shared_context=system)
+    status = _lane_gate_accessors.resolve_gate_status(signature)
+    if not status.get("fresh") or not verdict.get("pass"):
+        error = GateBlocked(f"Lane gate did not pass: {status.get('reason') or verdict.get('rationale')}")
+        error.intent, error.count, error.threshold = intent, len(tasks), _lane_gate_accessors.resolve_preview_max()
+        error.signature, error.gate_status = signature, status
+        raise error
+    return {**plan, "gate_status": status}

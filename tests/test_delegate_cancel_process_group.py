@@ -3,6 +3,7 @@ import errno
 import functools
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -26,6 +27,7 @@ PROCESS_GROUP_TEST_KILL_BASE_S = 2.0
 PROCESS_GROUP_TEST_SCHEDULER_CUSHION = 15
 PROCESS_GROUP_TEST_KILL_GRACE_S = PROCESS_GROUP_TEST_KILL_BASE_S * PROCESS_GROUP_TEST_SCHEDULER_CUSHION
 PROCESS_GROUP_TEST_POLL_S = 0.01
+PROCESS_GROUP_TEST_READY_TIMEOUT_S = float(os.environ.get("SPENDGUARD_TEST_GROUP_READY_TIMEOUT_S", "60"))
 PROCESS_GROUP_TEST_WARNING_CONTEXT = "delegate cancellation regression guard"
 PROCESS_GROUP_TEST_DIRECTORY_PREFIX = "sg-cancel-group-reap-"
 PROCESS_GROUP_TEST_WRITER_FILENAME_PREFIX = "writer-"
@@ -35,10 +37,12 @@ PROCESS_GROUP_TEST_WORKER_ONLY_MUTATION = "worker-only"
 PROCESS_GROUP_TEST_REPOSITORY_DIRECTORY_NAME = "repository"
 PROCESS_GROUP_TEST_ENABLED_VALUE = "1"
 PROCESS_GROUP_TEST_WRITER_CODE = """
-import pathlib,signal,sys,time
+import os,pathlib,signal,sys,time
 target=pathlib.Path(sys.argv[1])
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 counter=0
+(target / (sys.argv[2] + str(counter))).write_text(str(counter))
+print(os.getpid(), flush=True)
 while True:
     (target / (sys.argv[2] + str(counter))).write_text(str(counter))
     counter += 1
@@ -47,7 +51,9 @@ while True:
 PROCESS_GROUP_TEST_LEADER_CODE = """
 import signal,subprocess,sys,time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-child=subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]])
+child=subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]],
+                       stdout=subprocess.PIPE, text=True)
+assert int(child.stdout.readline()) == child.pid
 print(child.pid, flush=True)
 while True: time.sleep(float(sys.argv[4]))
 """
@@ -57,6 +63,36 @@ PROCESS_GROUP_TEST_EPERM_SKIP_REASON = (
 
 def discard_process_group_reap_warning(_message):
     """Accept an unexpected reaper warning where the surrounding assertion owns the verdict."""
+
+
+def read_cancel_group_ready_pid(leader):
+    """Wait until the writer has installed its handler and written its first file."""
+    ready, _, _ = select.select([leader.stdout], [], [], PROCESS_GROUP_TEST_READY_TIMEOUT_S)
+    assert ready, "writer readiness handshake timed out"
+    return int(leader.stdout.readline())
+
+
+def assert_cancel_group_has_no_live_members(group_id, descendant_pid):
+    """Check actual members when the platform denies a post-exit group probe."""
+    try:
+        os.killpg(group_id, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
+    except ProcessLookupError as error:
+        assert error.errno == errno.ESRCH
+    except PermissionError as error:
+        assert error.errno == errno.EPERM
+        for process in psutil.process_iter(["pid", "status"]):
+            try:
+                if os.getpgid(process.pid) == group_id:
+                    assert process.info["status"] == psutil.STATUS_ZOMBIE, (
+                        "cancel returned with a live process-group descendant")
+            except (ProcessLookupError, psutil.NoSuchProcess):
+                continue
+    else:
+        raise AssertionError("cancel returned with a live process-group descendant")
+    try:
+        assert psutil.Process(descendant_pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
 
 
 @functools.cache
@@ -69,8 +105,9 @@ def host_permits_foreign_session_killpg():
             [sys.executable, "-c", PROCESS_GROUP_TEST_LEADER_CODE, PROCESS_GROUP_TEST_WRITER_CODE,
              str(repository), PROCESS_GROUP_TEST_WRITER_FILENAME_PREFIX, str(PROCESS_GROUP_TEST_POLL_S)],
             start_new_session=True, stdout=subprocess.PIPE, text=True)
-        descendant_pid = int(leader.stdout.readline())
+        descendant_pid = None
         try:
+            descendant_pid = read_cancel_group_ready_pid(leader)
             try:
                 os.killpg(leader.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
                 os.killpg(leader.pid, signal.SIGTERM)
@@ -102,10 +139,11 @@ def host_permits_foreign_session_killpg():
                 os.killpg(leader.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
-            try:
-                os.kill(descendant_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if descendant_pid is not None:
+                try:
+                    os.kill(descendant_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             leader.wait(timeout=PROCESS_GROUP_TEST_KILL_GRACE_S)
 
 
@@ -117,8 +155,9 @@ def assert_cancel_group_guard_reaps_late_descendant():
             [sys.executable, "-c", PROCESS_GROUP_TEST_LEADER_CODE, PROCESS_GROUP_TEST_WRITER_CODE,
              str(repository), PROCESS_GROUP_TEST_WRITER_FILENAME_PREFIX, str(PROCESS_GROUP_TEST_POLL_S)],
             start_new_session=True, stdout=subprocess.PIPE, text=True)
-        descendant_pid = int(leader.stdout.readline())
+        descendant_pid = None
         try:
+            descendant_pid = read_cancel_group_ready_pid(leader)
             assert os.getpgid(leader.pid) == leader.pid
             assert os.getpgid(descendant_pid) == leader.pid
             if os.environ.get(PROCESS_GROUP_TEST_MUTATION_ENV) == PROCESS_GROUP_TEST_WORKER_ONLY_MUTATION:
@@ -134,16 +173,7 @@ def assert_cancel_group_guard_reaps_late_descendant():
                     emit_warning=discard_process_group_reap_warning)
             assert reaped is True
             leader.wait(timeout=PROCESS_GROUP_TEST_KILL_GRACE_S)
-            try:
-                os.killpg(leader.pid, process_group_reaper.PROCESS_GROUP_LIVENESS_PROBE_SIGNAL)
-            except ProcessLookupError as error:
-                assert error.errno == errno.ESRCH
-            else:
-                raise AssertionError("cancel returned with a live process-group descendant")
-            try:
-                assert psutil.Process(descendant_pid).status() == psutil.STATUS_ZOMBIE
-            except psutil.NoSuchProcess:
-                pass
+            assert_cancel_group_has_no_live_members(leader.pid, descendant_pid)
             shutil.rmtree(repository)
             assert not repository.exists()
         finally:
@@ -151,10 +181,11 @@ def assert_cancel_group_guard_reaps_late_descendant():
                 os.killpg(leader.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
-            try:
-                os.kill(descendant_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if descendant_pid is not None:
+                try:
+                    os.kill(descendant_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             leader.wait(timeout=PROCESS_GROUP_TEST_KILL_GRACE_S)
 
 
@@ -173,6 +204,23 @@ def assert_cancel_group_timeout_warns_and_returns():
             emit_warning=warnings.append)
     assert reaped is False
     assert len(warnings) == 1 and "still alive" in warnings[0] and "may still be writing" in warnings[0]
+
+
+def assert_cancel_group_denied_probe_requires_dead_members():
+    group_id = os.getpid()
+    member = Mock(pid=group_id, info={"status": psutil.STATUS_ZOMBIE})
+    with patch.object(os, "killpg", side_effect=PermissionError(errno.EPERM, "probe denied")), \
+            patch.object(os, "getpgid", return_value=group_id), \
+            patch.object(psutil, "process_iter", return_value=[member]), \
+            patch.object(psutil, "Process", return_value=Mock(status=Mock(return_value=psutil.STATUS_ZOMBIE))):
+        assert_cancel_group_has_no_live_members(group_id, group_id)
+        member.info["status"] = psutil.STATUS_RUNNING
+        try:
+            assert_cancel_group_has_no_live_members(group_id, group_id)
+        except AssertionError as error:
+            assert "live process-group descendant" in str(error)
+        else:
+            raise AssertionError("denied probe accepted a live member")
 
 
 def assert_zombie_group_scan_survives_disappearing_process():
@@ -228,6 +276,7 @@ if __name__ == "__main__":
         else:
             print(PROCESS_GROUP_TEST_EPERM_SKIP_REASON)
     assert_cancel_group_timeout_warns_and_returns()
+    assert_cancel_group_denied_probe_requires_dead_members()
     assert_zombie_group_scan_survives_disappearing_process()
     assert_empty_group_scan_is_not_zombie_proof()
     print("delegate cancel process-group guard: bounded timeout warning passed" if only_timeout_guard else

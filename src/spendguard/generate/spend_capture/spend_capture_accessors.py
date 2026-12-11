@@ -1,4 +1,8 @@
-"""Dependency-free resolver bridge for cross-domain spend-capture consumers."""
+"""Dependency-free resolver bridge for cross-domain spend-capture consumers.
+
+The transport refusal is inert until HTTP capture wires the admission bridge;
+this preserves standalone capture behavior before any scoped gate is active.
+"""
 
 import threading
 
@@ -33,7 +37,7 @@ def _late_bind_spend_capture_module_function(resolver):
     return call_current_spend_capture_module_function
 
 _spend_capture_accessor_lock = threading.Lock()
-_spend_capture_resolvers = {}
+_spend_capture_resolvers = {"refuse_scoped_captured_transport": lambda *args, **kwargs: None}
 _spend_capture_loader_lock = threading.Lock()
 _spend_capture_pending_loaders = []
 
