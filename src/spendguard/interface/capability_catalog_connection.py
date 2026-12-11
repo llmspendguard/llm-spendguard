@@ -31,8 +31,6 @@ import warnings
 from .capability_sqlite_values import CAPABILITY_SOURCE_SUFFIXES
 
 CAPABILITY_CATALOG_RESOURCE = "capability_catalog.sqlite3"
-CAPABILITY_CACHE_DIRECTORY = "capability-catalog"
-CAPABILITY_CACHE_PARENT = "cache"
 CAPABILITY_SIGNATURE_SUFFIX = ".signature.json"
 
 
@@ -56,13 +54,9 @@ def load_capability_cli_dispatch_bindings():
 
 def capability_catalog_cache_path(key):
     """Return the content-addressed cache entry for the current source key."""
-    from spendguard.store.configuration import active_spendguard_home
-    from spendguard.store.configuration.capability_catalog_settings import configured_capability_catalog_directory
+    from spendguard.store.configuration import resolved_capability_catalog_directory
     package_root = Path(__file__).resolve().parents[1]
-    cache_root = configured_capability_catalog_directory()
-    if cache_root is None:
-        cache_root = active_spendguard_home() / CAPABILITY_CACHE_PARENT / CAPABILITY_CACHE_DIRECTORY
-    cache_root = cache_root.expanduser().resolve()
+    cache_root = resolved_capability_catalog_directory()
     source_root = package_root.parent
     if (source_root.parent / "pyproject.toml").is_file():
         source_root = source_root.parent
@@ -98,7 +92,7 @@ def capability_signature_index_path():
 
 def capability_catalog_auxiliary_directory(key):
     """Keep coordination files in the named directory, or beside the default cache."""
-    from spendguard.store.configuration.capability_catalog_settings import configured_capability_catalog_directory
+    from spendguard.store.configuration import configured_capability_catalog_directory
     directory = capability_catalog_cache_path(key).parent
     return directory if configured_capability_catalog_directory() is not None else directory.parent
 

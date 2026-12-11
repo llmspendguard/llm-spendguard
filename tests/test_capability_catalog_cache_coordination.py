@@ -73,6 +73,7 @@ CATALOG_ISOLATED_CLI_COUNT = 3
 CATALOG_ISOLATED_CLI = r'''
 import os
 from pathlib import Path
+import shutil
 import runpy
 import sys
 root = Path(sys.argv[1]).resolve()
@@ -95,11 +96,26 @@ def observe_source_reads(event, args):
         if path.is_absolute() and path.is_relative_to(root / 'src' / 'spendguard') and path.suffix in {'.py', '.json', '.jsonl', '.sql'}:
             mode = args[1]
             if mode is None or 'r' in mode:
-                source_reads.append(str(path))
+                frame = sys._getframe()
+                importing = False
+                while frame:
+                    if frame.f_globals.get('__name__') in ('importlib._bootstrap', 'importlib._bootstrap_external'):
+                        importing = True
+                    if frame.f_code is catalog.capability_read_warm_catalog.__code__:
+                        if not importing:
+                            source_reads.append(str(path))
+                        break
+                    frame = frame.f_back
 if os.environ.get('CAPABILITY_TEST_TRACE'):
-    from spendguard.interface.capability_catalog_connection import open_capability_catalog
+    from spendguard.interface import capability_catalog_connection as catalog
+    if os.environ.get('CAPABILITY_TEST_INJECT_READ'):
+        original_signature = catalog.capability_input_signature
+        def signature_with_input_read():
+            (root / 'src' / 'spendguard' / '__init__.py').read_text()
+            return original_signature()
+        catalog.capability_input_signature = signature_with_input_read
     sys.addaudithook(observe_source_reads)
-    with open_capability_catalog():
+    with catalog.open_capability_catalog():
         pass
     Path(os.environ['CAPABILITY_TEST_TRACE']).write_text('\n'.join(source_reads))
 else:
@@ -119,7 +135,7 @@ def verify_catalog_is_shared_across_isolated_cli_processes():
         shutil.copyfile(source / 'pyproject.toml', checkout / 'pyproject.toml')
         marker = root / 'compilations'
         shared_cache = root / 'catalogue'
-        def launch_cli(index, trace=False):
+        def launch_cli(index, trace=False, inject_read=False):
             isolated = root / str(index)
             isolated.mkdir()
             home = isolated / 'home'
@@ -127,6 +143,8 @@ def verify_catalog_is_shared_across_isolated_cli_processes():
             environment = dict(os.environ, HOME=str(home), TMPDIR=str(isolated), SPENDGUARD_HOME=str(isolated / 'spendguard'), SPENDGUARD_TEST_ISOLATED='1', SPENDGUARD_CAPABILITY_CATALOG_DIR=str(shared_cache))
             if trace:
                 environment['CAPABILITY_TEST_TRACE'] = str(root / 'source-reads')
+            if inject_read:
+                environment['CAPABILITY_TEST_INJECT_READ'] = '1'
             return subprocess.Popen([sys.executable, '-c', CATALOG_ISOLATED_CLI, str(checkout), str(marker)],
                                     cwd=isolated, env=environment, stdout=subprocess.DEVNULL)
 
@@ -136,8 +154,16 @@ def verify_catalog_is_shared_across_isolated_cli_processes():
         children = [launch_cli(index) for index in range(CATALOG_ISOLATED_CLI_COUNT, CATALOG_ISOLATED_CLI_COUNT * 2)]
         assert all(child.wait() == 0 for child in children)
         assert marker.read_text().splitlines() == ['compile']
-        assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2, trace=True).wait() == 0
+        for bytecode in checkout.rglob('__pycache__'):
+            shutil.rmtree(bytecode)
+        assert launch_cli('cold-trace', trace=True).wait() == 0
         assert not (root / 'source-reads').read_text(), (root / 'source-reads').read_text()
+        subprocess.run([sys.executable, '-m', 'compileall', '-q', str(checkout / 'src')], check=True)
+        assert any(checkout.rglob('*.pyc')), 'warm trace requires bytecode caches'
+        assert launch_cli('warm-trace', trace=True).wait() == 0
+        assert not (root / 'source-reads').read_text(), (root / 'source-reads').read_text()
+        assert launch_cli('trace-negative-control', trace=True, inject_read=True).wait() == 0
+        assert (root / 'source-reads').read_text(), 'tracer missed an input read inside the freshness check'
         source_input = checkout / 'src' / 'spendguard' / 'interface' / 'capability_static_declarations.py'
         source_input.write_text(source_input.read_text() + '\n# catalogue invalidation fixture\n')
         assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2 + 1).wait() == 0
@@ -171,7 +197,7 @@ def verify_isolated_catalog_audit_requires_immutable_readonly_uri():
         catalog = Path(directory) / (CATALOG_TEST_KEY + '.sqlite3')
         with sqlite3.connect(catalog) as connection:
             connection.execute('CREATE TABLE sample (value INTEGER)')
-        with patch('spendguard.interface.capability_catalog_connection.capability_catalog_cache_path', return_value=catalog):
+        with patch('spendguard.store.configuration.capability_catalog_settings.resolved_capability_catalog_directory', return_value=catalog.parent):
             readonly = f'{catalog.as_uri()}?mode=ro&immutable=1'
             assert audit.isolated_sqlite_is_readonly_capability_catalog(readonly, catalog)
             for candidate in (str(catalog), f'{catalog.as_uri()}?mode=rw&immutable=1', f'{catalog.as_uri()}?mode=ro'):

@@ -951,8 +951,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
 
 def __getattr__(name):
     if name in ("SETTINGS", "configured_agent_near_cap_threshold", "sections"):
-        from .capability_catalog_settings import resolve_config_schema_lazy_export
-        return resolve_config_schema_lazy_export(name, _CONFIG_SCHEMA_BASE_SETTINGS, config)
+        return config.resolve_config_schema_lazy_export(name, _CONFIG_SCHEMA_BASE_SETTINGS, config)
     raise AttributeError(name)
 
 

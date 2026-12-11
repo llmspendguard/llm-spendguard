@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 
 CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY = "SPENDGUARD_CAPABILITY_CATALOG_DIR"
+CAPABILITY_CACHE_DIRECTORY = "capability-catalog"
+CAPABILITY_CACHE_PARENT = "cache"
 CAPABILITY_CATALOG_SETTING = dict(
     section="core", key="capability_catalog_directory", store="env",
     env=CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY, default=None, kind="path", secret=False,
@@ -19,23 +21,12 @@ def configured_capability_catalog_directory():
 
 
 
-def resolve_config_schema_lazy_export(name, base_settings, config):
-    """Resolve schema exports without importing catalogue settings during gate startup."""
-    def resolved_settings():
-        if CAPABILITY_CATALOG_SETTING not in base_settings:
-            base_settings.append(CAPABILITY_CATALOG_SETTING)
-        return base_settings
+def resolved_capability_catalog_directory():
+    """Resolve the shared catalogue directory from the active configuration."""
+    from . import active_spendguard_home
 
-    def configured_agent_near_cap_threshold():
-        declared = next(item for item in resolved_settings()
-                        if item["section"] == "agent_spawn_gate" and item["key"] == "near_cap_remaining_pct")
-        return float(config._cfg_get("agent_spawn_gate", "near_cap_remaining_pct", declared["default"]))
+    directory = configured_capability_catalog_directory()
+    if directory is None:
+        directory = active_spendguard_home() / CAPABILITY_CACHE_PARENT / CAPABILITY_CACHE_DIRECTORY
+    return directory.expanduser().resolve()
 
-    def sections():
-        out = {}
-        for setting in resolved_settings():
-            out.setdefault(setting["section"], []).append(setting)
-        return out
-
-    return {"SETTINGS": resolved_settings, "configured_agent_near_cap_threshold": lambda: configured_agent_near_cap_threshold,
-            "sections": lambda: sections}[name]()

@@ -69,7 +69,7 @@ def is_coverage_data_file_path(database_path):
 
 def isolated_sqlite_is_readonly_capability_catalog(database, database_path):
     """Allow immutable read-only SQLite URIs in the shared catalogue cache."""
-    from spendguard.interface.capability_catalog_connection import capability_catalog_cache_path
+    from .capability_catalog_settings import resolved_capability_catalog_directory
 
     try:
         target = urlsplit(os.fsdecode(os.fspath(database)))
@@ -79,7 +79,7 @@ def isolated_sqlite_is_readonly_capability_catalog(database, database_path):
     return (target.scheme == SQLITE_FILE_URI_SCHEME
             and query.get(SQLITE_MEMORY_MODE_QUERY_KEY) == [SQLITE_READONLY_MODE_QUERY_VALUE]
             and query.get(SQLITE_IMMUTABLE_QUERY_KEY) == [SQLITE_IMMUTABLE_QUERY_VALUE]
-            and database_path.parent == capability_catalog_cache_path(database_path.stem).parent)
+            and database_path.parent == resolved_capability_catalog_directory())
 
 
 def isolated_sqlite_allowed_roots():
