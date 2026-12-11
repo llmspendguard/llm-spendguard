@@ -30,6 +30,13 @@ def normalize_pinned_default(value):
     return value
 
 
+def digest_capability_surface_outputs(outputs):
+    """Hash the same complete serializations used by the pin guard and writer."""
+    return {name: hashlib.sha256(json.dumps(value, ensure_ascii=False,
+                                           separators=(',', ':')).encode()).hexdigest()
+            for name, value in outputs.items()}
+
+
 def collect_capability_surface_output_pins():
     """Serialize generated output completely before computing each digest."""
     from spendguard.interface.capability_cli_callable_generation import registered_callable_cli_commands
@@ -113,9 +120,7 @@ def verify_capability_surface_output_pins():
         assert current is not None, 'editable capability catalogue is stale'
         current.close()
     outputs = collect_capability_surface_output_pins()
-    digests = {name: hashlib.sha256(json.dumps(value, ensure_ascii=False,
-                                               separators=(',', ':')).encode()).hexdigest()
-               for name, value in outputs.items()}
+    digests = digest_capability_surface_outputs(outputs)
     expected = json.loads(PIN_PATH.read_text())
     expected['api'] = expected.pop('api_hooked' if 'sitecustomize' in sys.modules else 'api_hookless')
     expected.pop('api_hookless' if 'sitecustomize' in sys.modules else 'api_hooked')
