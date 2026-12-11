@@ -241,7 +241,7 @@ def tracked_catalog_payload(record):
     return {field: copy.deepcopy(record[field]) for field in _TRACKED_FIELDS if field in record}
 
 
-def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", shared_source=False, *, upstream="server"):
+def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, upstream="server"):
     """Merge independently owned facts, retaining provenance and reporting refusals."""
     if isinstance(existing, dict) and isinstance(incoming, dict) and not existing.get("source"):
         merged = copy.deepcopy(existing)
@@ -287,7 +287,7 @@ def merge_upstream_catalog_updates(models, updates, today, upstream):
 
 def merge_row_updates(record, updates, today=None, *, upstream=None):
     """Merge updates, preserving other sourced capability facts and tracking freshness."""
-    before = copy.deepcopy(record)
+    before = copy.deepcopy(record) if upstream else tracked_catalog_payload(record)
     updates = copy.deepcopy(updates)
     if upstream:
         merged = merge_curated_sourced_facts(record, updates, record.get("id"), upstream=upstream)
@@ -295,7 +295,7 @@ def merge_row_updates(record, updates, today=None, *, upstream=None):
         record.update(merged)
     else:
         record.update(updates)
-    if record != before:
+    if (record if upstream else tracked_catalog_payload(record)) != before:
         stamp = today or datetime.datetime.now(datetime.timezone.utc).date()
         if isinstance(stamp, datetime.datetime):
             stamp = stamp.astimezone(datetime.timezone.utc).date()

@@ -112,13 +112,8 @@ for updates. Corrupt/missing catalogs and failed snapshots fail closed.
         price.update(source=source.strip(), verified=verified)
         price.pop("valid_until", None)
         price["valid_from"] = verified
-        if current_price is not None:
-            authorized = model_catalog.merge_curated_sourced_facts(
-                current_price, price, canonical, "price", upstream="price_author")
-            if any(authorized.get(field) != value for field, value in price.items()):
-                raise ValueError(f"price source ownership conflict for {canonical}")
         updates = _catalog_price_updates_for_verified_rate(record, current_price, price, verified)
-        model_catalog.merge_row_updates(record, updates, today=today, upstream="price_author")
+        model_catalog.merge_row_updates(record, updates, today=today)
         local_authors = _catalog_local_author_ids(document)
         document[CATALOG_LOCAL_AUTHOR_IDS_KEY] = sorted(local_authors | {canonical})
         authored_price_result.update({**price, "_source": price["source"], "_verified": verified,
@@ -178,7 +173,7 @@ def merge_synced_catalog_layer(models):
                 continue
             previous = records.get(identifier, snapshot.get(identifier, {}))
             merged = model_catalog.merge_curated_sourced_facts(previous, record, identifier)
-            if previous != merged:
+            if previous != merged and (previous or record.get("as_of")):
                 merged["as_of"] = record.get("as_of") or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             records[identifier] = merged
             if previous != merged or identifier not in snapshot:

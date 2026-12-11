@@ -112,7 +112,7 @@ Each absence below carries the registry's reviewed reason.
 | C086 | Escalate a prompt through a verified model ladder | cascade | spendguard.cascade.cascade(prompt, ladder, verify=None, intent=None, _caller=None) | capability_cascade_cascade_cascade | [spendguard.cascade:cascade](#core-d1f1430b4b40ae43360370c6cb3729c5405c102e811d6aa21c14cc1e9a7a96a6) |
 | C087 | Reconcile provider batch truth into the local ledger | reconcile-ledger | spendguard.ledger_sync.sync(since=None) | capability_reconcile_ledger_ledger_sync_sync | [spendguard.ledger_sync:sync](#core-37d9901b1f114021d51f5ea71f507bc2b00ac2fd3aaafb41c78d48887210c6ee) |
 | C088 | Compare provider-attested batch billing and the self-reported realtime capture floor with the ledger, reporting partial provider coverage separately | trust | spendguard.trust.trust_report(since=None, with_server=True) | capability_trust_trust_trust_report | [spendguard.trust:trust_report](#core-52fe78df70e11466d6e34c0b500b3739acf924ebae51f41e07fb83bd0f193190) |
-| C089 | Compare recorded model prices with provider catalog prices | cross-check | spendguard.generate.execution.price_identity_judge.cross_check_openrouter(run=False, scope=None) | capability_cross_check_generate_execution_price_identity_judge_cross_check_openrouter | [spendguard.generate.execution.price_identity_judge:cross_check_openrouter](#core-4d90559ced2c58af8960a2e94189560b2f057ea235784de02103f9d05c342a29) |
+| C089 | Compare recorded model prices with provider catalog prices | cross-check | spendguard.pricing.cross_check_openrouter(run=False, scope=None) | capability_cross_check_pricing_cross_check_openrouter | [spendguard.pricing:cross_check_openrouter](#core-8b3ec2ebe70fca1529f4b14d6787c943eb5b5588ce61d460616fc51406a59a2e) |
 | C090 | Bootstrap advisor evidence from repository and transcripts | bootstrap | spendguard.bootstrap.bootstrap(repo=None, transcripts=None, run=False, cap=50) | capability_bootstrap_bootstrap_bootstrap | [spendguard.bootstrap:bootstrap](#core-b6cb85c431fbc089694468330259d25681e6f54390f4101e99d9b71e2f7e9f45) |
 | C091 | Validate the historical advisor against stored evidence | validate | spendguard.validate.validate(verbose=True) | capability_validate_validate_validate | [spendguard.validate:validate](#core-d7aededd48b7e4be54ae90907288c404511e3b6c15c85c35d55cfcdbd53c7b24) |
 | C092 | Measure adopted-insight savings and optionally publish guarded deltas | realized | spendguard.realized.measure(intent=None, min_each=MIN_EACH); spendguard.realized.sync_to_guarded(rows=None) | capability_realized_realized_measure; capability_realized_realized_sync_to_guarded | [spendguard.realized:measure](#core-20358bc26412c54dfc04b25bb456afb9f03bb558af38b001fed1172984a9dcca); [spendguard.realized:sync_to_guarded](#core-52d49445a95739e6e14a81aed9c8e9a01741cb5919500e7f72889cbd15eb5166) |
@@ -4881,35 +4881,6 @@ MCP DELIBERATE variant restriction: An iterator cannot be returned as a bounded 
 
 Returns: `Any`
 
-<a id="core-4d90559ced2c58af8960a2e94189560b2f057ea235784de02103f9d05c342a29"></a>
-
-### `spendguard.generate.execution.price_identity_judge:cross_check_openrouter`
-
-Source: `src/spendguard/generate/execution/price_identity_judge.py:97`
-
-Price cross-check against OpenRouter's public models JSON. (rows, matched, total).
-
-TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),
-and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical
-here is provable: fetching, exact id equality, and comparing two published numbers for inequality.
-
-Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and
-significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a
-sub-threshold gap both render as "nothing to see".
-
-`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it
-defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs
-across the whole table for free, and what stayed unresolved is returned rather than hidden.
-
-`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing.
-
-| Parameter | Type | Required | Default | Contract |
-| --- | --- | --- | --- | --- |
-| run | Any | no | False | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
-| scope | Any | no | None | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
-
-Returns: `Any`
-
 <a id="core-09f864bb727cece42a26a81cb08f84b4728f6b416b25b9b10011fe39cadc8a20"></a>
 
 ### `spendguard.guard:decisions_summary`
@@ -6642,6 +6613,35 @@ Print per-category counts and bytes plus totals/freed bytes. The help and headin
 | home | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional spendguard home override; defaults to the configured active home. |
 
 Returns: `int`
+
+<a id="core-8b3ec2ebe70fca1529f4b14d6787c943eb5b5588ce61d460616fc51406a59a2e"></a>
+
+### `spendguard.pricing:cross_check_openrouter`
+
+Source: `src/spendguard/pricing.py:399`
+
+Price cross-check against OpenRouter's public models JSON. (rows, matched, total).
+
+TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),
+and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical
+here is provable: fetching, exact id equality, and comparing two published numbers for inequality.
+
+Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and
+significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a
+sub-threshold gap both render as "nothing to see".
+
+`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it
+defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs
+across the whole table for free, and what stayed unresolved is returned rather than hidden.
+
+`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| run | Any | no | False | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
+| scope | Any | no | None | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
+
+Returns: `Any`
 
 <a id="core-abfa7c8e78dafcb0985002e7811f19bc59f7f0c95b51b43f467791ca3b22a3e9"></a>
 
