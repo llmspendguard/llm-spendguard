@@ -39,6 +39,10 @@ STATUS_FAIL = "FAIL"
 STATUS_UNREVIEWED = "UNREVIEWED"
 STATUS_UNKNOWN = "UNKNOWN"
 STATUS_UNPRICED = "UNPRICED"
+USAGE_BANK_LANES_CONTEXT_KEY = "lanes"
+# These fields describe the environment at estimate time and enter no cost.
+# Lane measurements carry a read time, so freshness excludes them.
+USAGE_BANK_ESTIMATE_CONTEXT_FIELDS = frozenset({USAGE_BANK_LANES_CONTEXT_KEY})
 
 
 @dataclass(frozen=True, order=True)
@@ -187,7 +191,7 @@ def estimate_usage_bank(samples, stability_runs=DEFAULT_STABILITY_RUNS):
     return {
         "input_digest": hashlib.sha256(json.dumps([asdict(sample) for sample in samples], sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
         "cells": len(representatives),
-        "lanes": lane_catalog.catalog(),
+        USAGE_BANK_LANES_CONTEXT_KEY: lane_catalog.catalog(),
         "metered_probes": sum(row["probes"] for row in rows),
         "providers_usd": dict(sorted(by_provider.items())),
         "total_usd": None if any(row["cost_usd"] is None for row in rows) else sum(by_provider.values()),
@@ -240,7 +244,7 @@ def execute_usage_bank_metered(samples, estimate, execute=False, budget_usd=None
     """
     spendguard.require()
     current_estimate = estimate_usage_bank(samples, stability_runs)
-    if usage_bank_json_value(estimate) != usage_bank_json_value(current_estimate):
+    if usage_bank_estimate_freshness_basis(estimate) != usage_bank_estimate_freshness_basis(current_estimate):
         raise RuntimeError("metered pass refused: estimate does not match current inputs and pricing")
     estimate = current_estimate
     enforce_usage_bank_execution_gate(estimate, execute, budget_usd)
@@ -301,6 +305,14 @@ def usage_bank_json_value(value):
     if isinstance(value, (list, tuple)):
         return [usage_bank_json_value(item) for item in value]
     return value
+
+
+def usage_bank_estimate_freshness_basis(estimate):
+    """Compare all estimate fields except declared environment context."""
+    value = usage_bank_json_value(estimate)
+    if not isinstance(value, dict):
+        return value
+    return {key: item for key, item in value.items() if key not in USAGE_BANK_ESTIMATE_CONTEXT_FIELDS}
 
 
 def usage_bank_measurement(action="estimate", estimate_receipt=None, budget_usd=None,
