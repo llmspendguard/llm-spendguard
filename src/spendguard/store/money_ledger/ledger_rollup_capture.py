@@ -97,7 +97,7 @@ def retire_rollup_dirty_triggers_for_cutover(connection):
     connection.execute("DELETE FROM rollup_trigger_schema")
 
 
-def initialize_rollup_change_capture(connection, *, index_rows=None, ledger_class=None, decimal_aggregate=None):
+def initialize_rollup_change_capture(connection):
     """Install on the live table; a changed trigger invalidates the published frontier."""
     connection.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_CHANGE_TABLE} ("
                        "sequence INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, "

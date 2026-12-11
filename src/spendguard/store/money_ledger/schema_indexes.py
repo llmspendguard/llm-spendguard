@@ -13,18 +13,11 @@ def _quoted_schema_identifier(identifier):
     return f'"{identifier}"'
 
 
-def table_index_coverages(connection, table, *, index_rows=None):
+def table_index_coverages(connection, table):
     """Return ordered columns and uniqueness for indexes physically attached to ``table``."""
     _quoted_schema_identifier(table)
     coverages = []
-    # A caller that already enumerated the table can pass its snapshot here.
-    # This keeps related migration steps on the same schema inventory and avoids
-    # repeating the table-scoped PRAGMA for every consumer of that inventory.
-    # The caller owns the transaction and must refresh it after schema changes
-    # that add or remove indexes relevant to subsequent decisions.
-    if index_rows is None:
-        index_rows = connection.execute(f"PRAGMA index_list({table})").fetchall()
-    for index_row in index_rows:
+    for index_row in connection.execute(f"PRAGMA index_list({table})").fetchall():
         if index_row[4]:
             # A predicate-limited index cannot cover a whole-table requirement.
             continue
@@ -53,17 +46,6 @@ def _available_derived_index_name(connection, table, columns, unique):
         derivation_seed = "|".join((derivation_seed, *(str(value) for value in occupant)))
 
 
-def _create_ordered_schema_index(connection, table, columns, unique):
-    index_name = _available_derived_index_name(connection, table, columns, unique)
-    unique_sql = "UNIQUE " if unique else ""
-    quoted_columns = ", ".join(_quoted_schema_identifier(column) for column in columns)
-    connection.execute(
-        f"CREATE {unique_sql}INDEX {_quoted_schema_identifier(index_name)} "
-        f"ON {_quoted_schema_identifier(table)}({quoted_columns})"
-    )
-    return index_name
-
-
 def ensure_ordered_index_coverage(connection, table, columns, *, unique=False):
     """Ensure exact ordered-column coverage on the live table, independent of global index names."""
     ordered_columns = tuple(columns)
@@ -79,27 +61,29 @@ def ensure_ordered_index_coverage(connection, table, columns, *, unique=False):
     for existing_columns, existing_unique, existing_name in table_index_coverages(connection, table):
         if existing_columns == ordered_columns and (not unique or existing_unique):
             return existing_name
-    return _create_ordered_schema_index(connection, table, ordered_columns, unique)
+    index_name = _available_derived_index_name(connection, table, ordered_columns, unique)
+    unique_sql = "UNIQUE " if unique else ""
+    quoted_columns = ", ".join(_quoted_schema_identifier(column) for column in ordered_columns)
+    connection.execute(
+        f"CREATE {unique_sql}INDEX {_quoted_schema_identifier(index_name)} "
+        f"ON {quoted_table}({quoted_columns})"
+    )
+    return index_name
 
 
-def _validated_batch_index_columns(columns, live_columns, table):
-    ordered_columns = tuple(columns)
-    if not ordered_columns or not set(ordered_columns) <= live_columns:
-        missing = tuple(column for column in ordered_columns if column not in live_columns)
-        raise ValueError(f"index columns absent from {table}: {missing!r}")
-    return ordered_columns
-
-
-def ensure_ordered_indexes_coverage(connection, table, index_specs, *, index_rows=None):
+def ensure_ordered_indexes_coverage(connection, table, index_specs):
     """Batch form of :func:`ensure_ordered_index_coverage`, with one table index inventory read."""
     quoted_table = _quoted_schema_identifier(table)
     live_columns = {
         row[1] for row in connection.execute(f"PRAGMA table_info({quoted_table})").fetchall()
     }
-    coverages = list(table_index_coverages(connection, table, index_rows=index_rows))
+    coverages = list(table_index_coverages(connection, table))
     ensured_names = []
     for columns, unique in index_specs:
-        ordered_columns = _validated_batch_index_columns(columns, live_columns, table)
+        ordered_columns = tuple(columns)
+        if not ordered_columns or not set(ordered_columns) <= live_columns:
+            missing = tuple(column for column in ordered_columns if column not in live_columns)
+            raise ValueError(f"index columns absent from {table}: {missing!r}")
         existing_name = next(
             (name for indexed_columns, indexed_unique, name in coverages
              if indexed_columns == ordered_columns and (not unique or indexed_unique)),
@@ -108,7 +92,13 @@ def ensure_ordered_indexes_coverage(connection, table, index_specs, *, index_row
         if existing_name is not None:
             ensured_names.append(existing_name)
             continue
-        index_name = _create_ordered_schema_index(connection, table, ordered_columns, unique)
+        index_name = _available_derived_index_name(connection, table, ordered_columns, unique)
+        unique_sql = "UNIQUE " if unique else ""
+        quoted_columns = ", ".join(_quoted_schema_identifier(column) for column in ordered_columns)
+        connection.execute(
+            f"CREATE {unique_sql}INDEX {_quoted_schema_identifier(index_name)} "
+            f"ON {quoted_table}({quoted_columns})"
+        )
         coverages.append((ordered_columns, unique, index_name))
         ensured_names.append(index_name)
     return tuple(ensured_names)
