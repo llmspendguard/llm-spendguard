@@ -65,14 +65,18 @@ def _probe_cache_path():
     return config.HOME / "lanes_probe.json"
 
 
-def _last_probe_ok(lane):
+def _last_probe_ok(lane, *, strict=False):
     """(True, ISO timestamp) if the last recorded probe of this lane succeeded — the definitive auth evidence on
     macOS, where the claude CLI stores login in the keychain and no credentials file ever appears."""
     import json
     try:
         r = json.loads(_probe_cache_path().read_text()).get(lane) or {}
         return (bool(r.get("ok")), r.get("ts") or "")
+    except FileNotFoundError:
+        return (False, "")
     except Exception:
+        if strict:
+            raise
         return (False, "")
 
 
@@ -164,6 +168,12 @@ def lane_auth_status(lane, ttl=_AUTH_STATUS_TTL_S, use_cache=True):
         return {"authed": None, "cmd": ""}
 
 
+def _lane_cli_presence(spec):
+    mod = _import_executor_module(spec)
+    has_bin = hasattr(mod, "_bin")
+    return has_bin, mod._bin() if has_bin else None
+
+
 def lanes_status():
     """One dict per lane: is it enabled by advisor.executor, is its CLI on this host, does a login artifact exist,
     and the exact activation step if not. DATA-DRIVEN — one row per lane in lane_registry, NO per-lane code here
@@ -177,9 +187,7 @@ def lanes_status():
         # A lane is CLI-based (its exec exposes _bin → a host binary to find + a login artifact) or KEY-based (an
         # HTTP endpoint + key, no binary). The module DECLARES which by whether it defines _bin; readiness for both
         # is _lane_auth (login artifact / probe for CLI lanes, key presence for key lanes).
-        mod = _import_executor_module(spec)
-        has_bin = hasattr(mod, "_bin")
-        cli = mod._bin() if has_bin else None
+        has_bin, cli = _lane_cli_presence(spec)
         try:
             # CLI lane: auth is only meaningful once the binary exists (no CLI ⇒ nothing to be logged into).
             # Key lane: auth IS the key check, so always run it.
@@ -718,6 +726,34 @@ def _run_lane_bulk_cli_inner(argv):
                 for r in res[:3]:
                     print(f"  {r.get('lane')} · {r.get('use_name')}: "
                           + ((r.get("text") or r.get("error") or "")[:120].replace("\n", " ")))
+
+
+def _print_lane_measurements(measured):
+    if measured.get("status") == "unavailable":
+        print(f"    evidence unavailable ({measured['error_class']})")
+    elif measured["detail"]:
+        print(f"    measured served: {', '.join(measured['served']) or '(none)'}; as of {measured['asof']}")
+        if measured["rejected"]:
+            print(f"    measured rejected: {', '.join(measured['rejected'])}")
+    else:
+        print("    no measured calls yet")
+
+
+def print_declared_lane_catalog(catalog_rows):
+    """Display declared base models and measured observations for each lane."""
+    print("Lane model catalog — declared base model per lane and measured models:\n")
+    print(f"  {'lane':<13}{'provider':<10}{'reasoning':<18}{'declared base model per lane':<29}{'$/1M+1M':>8}   use-names")
+    for lane, row in catalog_rows.items():
+        quirk = row["reasoning"]
+        levels = f"({quirk['levels'][0]}..{quirk['levels'][-1]})" if quirk["levels"] else ""
+        reasoning = f"{quirk['style']}{levels}"
+        price = f"${row['price_1m_1m']:.2f}" if row["price_1m_1m"] is not None else "—"
+        print(f"  {lane:<13}{(row['provider'] or '?'):<10}{reasoning:<18}{(row['base'] or '(unset)'):<29}{price:>8}   "
+              f"{', '.join(row['use_names']) or '(no model configured)'}")
+        _print_lane_measurements(row["measured"])
+    print("\n  reasoning quirk: SUFFIX rides the use-name (gemini …-low/-high); PARAM/THINKING pass effort out-of-band"
+          " (use-name is the base). Prices are the BASE rate for the lane's provider — effort changes token count,"
+          " not $/token.")
 
 
 def main(argv=None):

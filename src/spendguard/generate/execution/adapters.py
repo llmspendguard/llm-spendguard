@@ -91,9 +91,11 @@ def _lane_for(prov, executor=None):
     `pool` enables every provider's lane; a single-lane setting enables only its own provider."""
     ex = executor.strip().lower() if executor is not None else _executor()
     lane, mod = _LANES.get(prov, (None, None))
-    if lane is None or ex not in ("pool", lane):
+    enabled = lane is not None and ex in ("pool", lane)
+    if _exact_lane_state_gates(enabled=enabled, marked_unserved=None,
+                               model_cooling=None)["executor-disabled"]["status"] == "fail":
         return None
-    if _lane_cooling(lane):
+    if _exact_lane_state_gates(lane_cooling=_lane_cooling(lane))["lane-cooling"]["status"] == "fail":
         return None
     import importlib
     try:
@@ -359,6 +361,46 @@ def _returns_callresult(fn):
     return _wrapped
 
 
+def exact_route_executor_spec(lane, provider):
+    """Return whether the configured executor matches and its import target."""
+    lane_spec = _LANES.get(provider, (None, None))
+    enabled = lane_spec[0] == lane and _executor() in ("pool", lane)
+    return enabled, lane_spec[1], __package__
+
+
+def exact_route_lane_is_cooling(lane):
+    """Read the current lane cooldown through its execution owner."""
+    return _lane_cooling(lane)
+
+
+def exact_route_model_is_cooling(lane, model):
+    """Read the current model cooldown through its execution owner."""
+    return _lane_model_cooling(lane, model)
+
+
+def _exact_lane_state_gates(*, enabled=None, marked_unserved=None, model_cooling=None, lane_cooling=None,
+                            health=None, auth=None, headroom=None):
+    """Evaluate dispatch's state predicates from a supplied snapshot, without I/O."""
+    gates = (("executor-disabled", enabled, True),
+             ("marked-unserved", marked_unserved, False),
+             ("cooling", model_cooling, False),
+             ("lane-cooling", lane_cooling, False),
+             ("health", health, True),
+             ("auth", auth, True),
+             ("headroom", headroom, True))
+    return {name: {"status": ("unknown" if value is None else
+                              "pass" if value == passing else "fail"),
+                   "evidence": value}
+            for name, value, passing in gates}
+
+
+def _exact_lane_gate_reason(*, enabled, marked_unserved, model_cooling):
+    """Return the first exact-model exclusion from the dispatch gate chain."""
+    gates = _exact_lane_state_gates(enabled=enabled, marked_unserved=marked_unserved,
+                                    model_cooling=model_cooling)
+    return next((name for name, result in gates.items() if result["status"] == "fail"), None)
+
+
 def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_only, allow_metered_fallback,
                                  resolved_from, resolution):
     # LANE-DROP PREFLIGHT (lane_servability) — a model a $0 LANE is MEASURED to no longer serve (a plan dropped it:
@@ -378,8 +420,10 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
         if _ldlane:
             from ... import lane_servability as _ld_ls
             _ld_ls.expire_lane_unserved_marks(_ldlane)
-        if (_ldlane and _executor() in ("pool", _ldlane)
-                and _ldraw in set(_reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or [])):
+        _ldenabled = bool(_ldlane and _executor() in ("pool", _ldlane))
+        _ldmarked = bool(_ldenabled and _ldraw in set(
+            _reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or []))
+        if _exact_lane_gate_reason(enabled=_ldenabled, marked_unserved=_ldmarked, model_cooling=False) == "marked-unserved":
             if no_substitution or measurement:
                 _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved", model, allow_metered_fallback or metered_only)
                 metered_only = True
@@ -1590,7 +1634,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     if _lane and _lane_too_big(_lane[0], prompt):
         _lane_refusal_reason = "too-big"
         _lane = None
-    elif _lane and _lane_model_cooling(_lane[0], raw):
+    elif _lane and _exact_lane_gate_reason(enabled=True, marked_unserved=False,
+                                          model_cooling=_lane_model_cooling(_lane[0], raw)) == "cooling":
         _lane_refusal_reason = "cooling"
         _lane = None                                 # prompt too big for this lane, OR this MODEL was rejected here
         #                                              recently (the API served it) → straight to API, don't re-intercept

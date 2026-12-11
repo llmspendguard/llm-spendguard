@@ -199,6 +199,14 @@
             "max_cc": 14,
             "mi": 31.495769967324797
           },
+          "src/spendguard/analyze/measurement/exact_route_gate_report.py": {
+            "max_cc": 15,
+            "mi": 27.216335858469595
+          },
+          "src/spendguard/analyze/measurement/health_read_only.py": {
+            "max_cc": 15,
+            "mi": 41.86816212661251
+          },
           "src/spendguard/analyze/measurement/lane_eligibility.py": {
             "max_cc": 8,
             "mi": 63.79826181155333
@@ -210,6 +218,10 @@
           "src/spendguard/analyze/measurement/measurement.py": {
             "max_cc": 19,
             "mi": 36.15367900937047
+          },
+          "src/spendguard/analyze/measurement/model_route_report.py": {
+            "max_cc": 9,
+            "mi": 34.381095827267856
           },
           "src/spendguard/analyze/measurement/prompts.py": {
             "max_cc": 69,

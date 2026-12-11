@@ -1,4 +1,4 @@
-"""Lane model CATALOG — the single source of truth for what each subscription LANE can invoke.
+"""Declared lane base models and measured subscription-lane model observations.
 
 Per lane it knows: the PROVIDER (fixes vendor ambiguity in pricing), the BASE model(s), how that lane expresses
 REASONING EFFORT (each provider's quirk), and therefore the actual USE-NAMES the lane calls with (e.g. the Gemini
@@ -131,16 +131,21 @@ _GENUINE_LANE_USE_NAME_COST = use_name_cost
 
 
 def catalog():
-    """The whole table: per lane → {provider, base, reasoning: {style, levels, default}, use_names, price_1m_1m}. This
-    is what `spendguard lanes --catalog` prints and what the bandit reads its ARMS from."""
+    """Per lane: provider, declared base, reasoning, use_names, price_1m_1m and measured served/rejected sets and asof.
+
+    The declared base is configuration, not an exhaustive list of the models the lane has served.
+    """
+    from ...analyze.measurement import observed_lane_models
+
     out = {}
     for lane in lanes():
         base = configured_base(lane)
         uns = use_names(lane)
         # a representative per-1M price (base rate; effort doesn't change it) — None if unpriced/ambiguous
         p1m = use_name_cost(uns[0], 1_000_000, 1_000_000, lane) if uns else None
+        measured = observed_lane_models(lane)
         out[lane] = {"provider": lane_provider(lane), "base": base, "reasoning": quirk(lane),
-                     "use_names": uns, "price_1m_1m": p1m}
+                     "use_names": uns, "price_1m_1m": p1m, "measured": measured}
     return out
 
 
@@ -215,19 +220,8 @@ def format_lane_fallback():
 def main(argv=None):
     """`spendguard lanes --catalog` — print the lane model catalog (provider · base · reasoning quirk · use-names ·
     price). The source of truth the pricing, recording, and bandit all read."""
-    cat = catalog()
-    print("Lane model catalog — what each subscription lane can invoke (provider · reasoning quirk · use-names):\n")
-    print(f"  {'lane':<13}{'provider':<10}{'reasoning':<18}{'base':<19}{'$/1M+1M':>8}   use-names")
-    for lane, c in cat.items():
-        q = c["reasoning"]
-        lv = f"({q['levels'][0]}..{q['levels'][-1]})" if q["levels"] else ""
-        rz = f"{q['style']}{lv}"
-        pr = f"${c['price_1m_1m']:.2f}" if c["price_1m_1m"] is not None else "—"
-        print(f"  {lane:<13}{(c['provider'] or '?'):<10}{rz:<18}{(c['base'] or '(unset)'):<19}{pr:>8}   "
-              f"{', '.join(c['use_names']) or '(no model configured)'}")
-    print("\n  reasoning quirk: SUFFIX rides the use-name (gemini …-low/-high); PARAM/THINKING pass effort out-of-band"
-          " (use-name is the base). Prices are the BASE rate for the lane's provider — effort changes token count,"
-          " not $/token.")
+    from spendguard.platform import print_declared_lane_catalog
+    print_declared_lane_catalog(catalog())
     return 0
 
 

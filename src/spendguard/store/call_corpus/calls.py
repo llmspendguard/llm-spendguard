@@ -1023,19 +1023,20 @@ def mean_out_by_executor_model(intent, call_class=None, origin_session=None):
     return out
 
 
-def lane_model_outcomes(executor, since=None, call_class=None):
+def lane_model_outcomes(executor, since=None, call_class=None, *, explicit_subscription=False, strict=False):
     """{model: {"ok", "fail", "last_ok", "last_fail", "by_outcome"}} for ONE lane (executor), grouped by model — the
     MEASURED served/rejected evidence lane_servability reads to decide which models a lane ACTUALLY serves. Never
     prose-parsed: a model the lane never succeeds on but repeatedly fails is a rejection established by the PATTERN
     (zero ok, sustained fail), not by reading an error string. `since` (ISO8601 UTC) bounds the window; None = all
     history. A DELIBERATE gate refusal is not a servability signal (the lane could have served it — the spend gate
-    said no), so it is counted in neither ok nor fail. {} on any error — a routing read must never raise."""
+    said no), so it is counted in neither ok nor fail. Read failures return empty unless strict is requested."""
     out = {}
     if not executor:
         return out
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_call_lane_outcomes as read_call_lane_outcomes
-        rows = read_call_lane_outcomes(executor, since, call_class)
+        options = {"explicit_subscription": True} if explicit_subscription else {}
+        rows = read_call_lane_outcomes(executor, since, call_class, **options)
         for row in rows:
             model, outcome, n, last_ts = row.values
             rec = out.setdefault(model or "?", {"ok": 0, "fail": 0, "last_ok": None,
@@ -1054,7 +1055,9 @@ def lane_model_outcomes(executor, since=None, call_class=None):
                     rec["last_fail"] = last_ts
             # outcome == '' (unsettled / pre-taxonomy row) counts toward neither — it is not evidence either way
     except Exception:
-        pass
+        if strict:
+            raise
+        return {}
     return out
 
 

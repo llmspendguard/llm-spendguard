@@ -98,7 +98,7 @@ def _closest_or_halt(prov, metered_id):
         return None                                       # a transient/lookup failure → correction unknown, proceed
 
 
-def _preflight_one(spec, correct):
+def _preflight_one(spec, correct, *, exact_offline=False):
     """Resolve ONE non-empty spec → its result dict (see preflight_models). A deliberate stop from _closest_or_halt
     propagates through untouched (the caller isolates any other failure into an error row)."""
     prov, model = _split_spec(spec)
@@ -106,14 +106,20 @@ def _preflight_one(spec, correct):
         return {"spec": spec, "provider": None, "model": model, "metered_id": model, "served": "unknown-provider",
                 "corrected": None, "priced": False, "usable": False,
                 "note": "no provider for this id — pass it as vendor:model"}
-    metered_id, _tier = _execution_accessors.resolve_metered_fallback_id(prov, model)       # what the metered API is really called with
-    served = _execution_accessors.resolve_served_check(prov, metered_id)                 # 'served' | 'stale' | 'unchecked'
+    metered_id, _tier = (model, None) if exact_offline else _execution_accessors.resolve_metered_fallback_id(prov, model)
+    from spendguard.analyze.measurement import route_offline_served_check, route_offline_price_check, route_preflight_note
+    served = route_offline_served_check(prov, metered_id) if exact_offline else _execution_accessors.resolve_served_check(prov, metered_id)
     corrected = _closest_or_halt(prov, metered_id) if (served == "stale" and correct) else None
     check_id = corrected or metered_id
     try:
-        pricing.realtime_cost(check_id, 1000, 100)
+        if exact_offline:
+            route_offline_price_check(prov, check_id)
+        else:
+            pricing.realtime_cost(check_id, 1000, 100)
         priced = True
-    except (KeyError, ValueError):                                      # the UNPRICED/unknown-model signal, narrowly
+    except (KeyError, ValueError) as exc:                                # the UNPRICED/unknown-model signal, narrowly
+        if exact_offline and not isinstance(exc, pricing.PriceUnknownError):
+            raise
         priced = False
     # usable = callable EXACTLY AS WRITTEN: served (or unchecked — a can't-know is not a no) AND priced. A STALE id is
     # NOT usable here even though DISPATCH now auto-resolves it (_execution_accessors.resolve_call → vendor_call.served_substitute picks
@@ -121,16 +127,7 @@ def _preflight_one(spec, correct):
     # configured id that is not served should be FIXED, not silently leaned on at every call. `corrected` names the
     # identity-preserving swap for the caller to apply to config; runtime resolution is the safety net, not the plan.
     usable = priced and served in ("served", "unchecked")
-    if served == "stale" and corrected:
-        note = f"STALE id — use '{corrected}' (currently-served same model)"
-    elif served == "stale":
-        note = "STALE id — no served equivalent found; fix the id before spending"
-    elif not priced:
-        note = f"UNPRICED ({check_id}) — add it to pricing.py (≥2 sources) before spending"
-    elif served == "unchecked":
-        note = "unchecked (catalog not synced) — proceeds; `spendguard sync-catalog` to validate the id is live"
-    else:
-        note = "ok — served + priced"
+    note = route_preflight_note(served, corrected, priced, check_id)
     return {"spec": spec, "provider": prov, "model": model, "metered_id": metered_id, "served": served,
             "corrected": corrected, "priced": priced, "usable": usable, "note": note}
 
