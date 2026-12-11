@@ -176,6 +176,7 @@ FILE_BUDGET_S = 600                      # per-file timeout — MIRROR tests/tes
 #                                          still catches real sleeps / runaway loops.
 _STRIP_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "VAST_API_KEY", "GEMINI_API_KEY",
                "RUNPOD_API_KEY", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "LAMBDA_API_KEY")
+GATE_GIT_LOCAL_ENV_COMMAND = ("git", "rev-parse", "--local-env-vars")
 
 
 def _test_files():
@@ -208,8 +209,29 @@ class GateTestEnvironmentError(RuntimeError):
     """The runner refused an environment that could reach real user state."""
 
 
+def _resolve_gate_git_repository_local_env_names():
+    """Ask Git which inherited variables can redirect operations to another repository."""
+    try:
+        result = subprocess.run(GATE_GIT_LOCAL_ENV_COMMAND, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise GateTestEnvironmentError(f"cannot determine git repository-local environment variables: {exc}") from exc
+    names = tuple(name for name in result.stdout.splitlines() if name)
+    if not names:
+        raise GateTestEnvironmentError("git reported no repository-local environment variables")
+    return names
+
+
+# Git reports a property of its binary, fixed for this process; resolve before callers can patch subprocess.
+GATE_GIT_REPOSITORY_LOCAL_ENV_NAMES = _resolve_gate_git_repository_local_env_names()
+
+
 def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
     """Require the canonical per-file roots immediately before child startup."""
+    leaked_git_names = sorted(name for name in GATE_GIT_REPOSITORY_LOCAL_ENV_NAMES if name in env)
+    if leaked_git_names:
+        raise GateTestEnvironmentError(
+            "test isolation violated: git repository-local variable(s) leaked: " + ", ".join(leaked_git_names)
+        )
     expected_home = os.path.realpath(scratch_home)
     for root_name in GATE_ISOLATED_HOME_ENV_NAMES:
         root_value = env.get(root_name)
@@ -258,6 +280,9 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env["no_proxy"] = env["NO_PROXY"] = "localhost,127.0.0.1"
     for k in _STRIP_KEYS:
         env.pop(k, None)
+    # Hooks, rebase --exec, and bisect run export these; children could otherwise mutate the real repo.
+    for name in GATE_GIT_REPOSITORY_LOCAL_ENV_NAMES:
+        env.pop(name, None)
     validate_gate_child_environment(env, scratch_home, scratch_tmpdir)
     return env
 

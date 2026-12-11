@@ -79,6 +79,7 @@ FLEET_TEST_ISOLATION_ENV = "SPENDGUARD_TEST_ISOLATED"
 FLEET_WHICH_NO_INSTALLATIONS_EXIT_CODE = 1
 FLEET_PIPX_INVENTORY_SOURCE = "pipx"
 FLEET_PIPX_INVENTORY_COMMAND = ("pipx", "list", "--json")
+FLEET_PIPX_HOME_ENV = "PIPX_HOME"
 FLEET_SNAPSHOT_ATTEMPTS = 3
 FLEET_SNAPSHOT_CHANGED = "consumer registry changed during read-only snapshot"
 _INTERPRETER_REGISTRATION_TABLE = "registered_interpreters"
@@ -1151,6 +1152,61 @@ def reconcile_registered_host_installations(discovered=None):
             "escapes": escapes, "gaps": gaps}
 
 
+def fleet_missing_pipx_inventory_gap():
+    """Prove all applicable pipx venv directories empty, or return a named gap."""
+    # pipx paths.py: explicit PIPX_HOME overrides platformdirs and historical homes;
+    # inspect both historical and current defaults when no override is set.
+    # https://github.com/pypa/pipx/blob/main/src/pipx/paths.py
+    override = os.environ.get(FLEET_PIPX_HOME_ENV)
+    if override:
+        homes = [pathlib.Path(override).expanduser()]
+    else:
+        try:
+            from platformdirs import user_data_path
+        except ImportError as exc:
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot resolve platform home: {exc}"}
+        home = pathlib.Path.home()
+        homes = [user_data_path(FLEET_PIPX_INVENTORY_SOURCE), home / ".local" / "pipx"]
+        if os.name == "nt":
+            homes.append(home / "pipx")
+    for home in homes:
+        venvs = home / "venvs"
+        try:
+            with os.scandir(venvs) as entries:
+                if next(entries, None) is not None:
+                    return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                            "reason": f"pipx executable missing; venvs exist in {venvs}"}
+        except FileNotFoundError as exc:
+            if not os.path.lexists(venvs):
+                continue
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot inventory {venvs}: {exc}"}
+        except OSError as exc:
+            return {"source": FLEET_PIPX_INVENTORY_SOURCE,
+                    "reason": f"pipx executable missing; cannot inventory {venvs}: {exc}"}
+    return None
+
+
+def fleet_record_missing_pipx_gap(exc, gaps):
+    """Record missing pipx evidence while retaining unrelated launch failures."""
+    if exc.filename == FLEET_PIPX_INVENTORY_COMMAND[0]:
+        gap = fleet_missing_pipx_inventory_gap()
+    else:
+        gap = {"source": FLEET_PIPX_INVENTORY_SOURCE, "reason": f"inventory unavailable: {exc}"}
+    if gap:
+        gaps.append(gap)
+
+
+def fleet_unique_installation_candidates(candidates):
+    """Deduplicate installations by absolute interpreter path."""
+    unique = {}
+    for candidate in candidates:
+        executable = str(pathlib.Path(candidate["python_executable"]).absolute())
+        unique.setdefault(executable, {**candidate, "python_executable": executable})
+    return list(unique.values())
+
+
 def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
     """Discover PATH and pipx installations without guessing logical identity; resolved interpreter path is identity."""
     isolated_test = bool(os.environ.get(FLEET_TEST_ISOLATION_ENV))
@@ -1177,6 +1233,9 @@ def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
                     pipx_document = {}
                 else:
                     pipx_document = json.loads(result.stdout)
+            except FileNotFoundError as exc:
+                fleet_record_missing_pipx_gap(exc, gaps)
+                pipx_document = {}
             except (OSError, ValueError, json.JSONDecodeError) as exc:
                 gaps.append({"source": FLEET_PIPX_INVENTORY_SOURCE,
                              "reason": f"inventory unavailable: {exc}"})
@@ -1203,11 +1262,7 @@ def discover_host_spendguard_installations(cli_paths=None, pipx_document=None):
                                "python_executable": str(pathlib.Path(venv_dir) / "bin" / "python")})
         else:
             raise RuntimeError("pipx spendguard installation has no interpreter location; identity unproven")
-    unique = {}
-    for candidate in candidates:
-        executable = str(pathlib.Path(candidate["python_executable"]).absolute())
-        unique.setdefault(executable, {**candidate, "python_executable": executable})
-    return {"installations": list(unique.values()), "gaps": gaps}
+    return {"installations": fleet_unique_installation_candidates(candidates), "gaps": gaps}
 
 
 def verify_and_refresh_registered_interpreters(apply=False):

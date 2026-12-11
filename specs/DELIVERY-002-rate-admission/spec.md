@@ -1,0 +1,166 @@
+# DELIVERY-002 — Rate Admission
+
+## Intent
+
+**Status: DRAFT**
+
+
+> *No user sees a 429.* A universal admission layer paces per-vendor TPM, self-calibrates from 429 **and** success headers, and PARKS a rate-blocked task; a batch fan can't starve realtime of a governor slot; the planner predicts the ceiling breach and paces/batches BEFORE it happens.
+
+Source: INTENT.md:112–114.
+
+## Decision
+
+No additional owner decision is recorded for this guarantee.
+
+## Functional Requirements
+
+- **DELIVERY-002-FR-01**: All callers receive per-vendor TPM admission; no user sees a 429. Learn from both 429 and successful response headers; durably park rate-blocked work without spending an attempt. Protect realtime from batch slot starvation and predict a ceiling breach early enough to actually pace or batch work.
+
+
+## Acceptance Scenarios
+
+- **DELIVERY-002-AS-01** (formerly AS-001 — UNPROVEN)
+  - Given: Provider A permits 100 tokens per minute, an 80-token batch is admitted, and a 30-token task is queued in the same fake-clock minute.
+  - When: Call the unlabelled public adapter, then advance the clock to the next minute.
+  - Then: The task parks without an attempt and later dispatches without a caller-visible 429.
+  - Oracle: Through unlabelled public `adapters.call`, with provider A at 100 tokens/minute, one 80-token batch already admitted, and a 30-token task queued, a fake clock remains in the same minute: the second task parks with zero attempts; after the minute rolls it dispatches once and returns its result. Both IDs are conserved and the caller sees no 429.
+  - Entry point: `adapters.call`
+  - Proving test: none yet
+  - Core gate: yes
+  - Reason: Parking before dispatch and protecting the caller from a 429 are the central admission guarantee.
+
+- **DELIVERY-002-AS-02** (formerly AS-reserve — UNPROVEN)
+  - Given: Default configuration has two governor slots.
+  - When: Submit two blocked batch jobs followed by a realtime job.
+  - Then: Realtime gets a slot and all IDs receive dispositions.
+  - Oracle: With default configuration and two governor slots, submit two blocked batch jobs followed by a realtime job: realtime enters a slot while at most one batch holds a slot (the reservation policy is PROPOSED; the supported guarantee is absence of starvation); all three IDs eventually receive dispositions.
+  - Entry point: `dispatch.Governor.acquire`
+  - Proving test: none yet
+  - Core gate: yes
+  - Reason: Realtime must not be starved by batch work.
+
+- **DELIVERY-002-AS-03** (formerly AS-429-learning — UNPROVEN)
+  - Given: A structured 429 header specifies a 100-token-per-minute limit.
+  - When: The governor observes the header and admits a subsequent task.
+  - Then: Subsequent admission uses the learned vendor limit without exposing the 429.
+  - Oracle: `dispatch.Governor` observes a structured 429 header specifying a 100-token/minute limit; the subsequent admission uses 100 for that vendor and exposes no 429 to the caller.
+  - Entry point: `dispatch.Governor`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-04** (formerly AS-success-learning — UNPROVEN)
+  - Given: A successful response advertises 200 tokens per minute after an earlier 100 limit.
+  - When: Admit subsequent work.
+  - Then: The new vendor limit is used.
+  - Oracle: A successful response advertises 200 tokens/minute after an earlier 100 limit; subsequent admission uses 200 for that vendor.
+  - Entry point: `adapters.call` (success response learning and subsequent admission)
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-05** (formerly AS-isolation — UNPROVEN)
+  - Given: Provider B has an independently configured 300-token limit.
+  - When: Learn provider A’s 100-token limit.
+  - Then: Provider B’s limit remains unchanged.
+  - Oracle: Learning provider A's 100-token limit leaves provider B's independently configured 300-token limit unchanged.
+  - Entry point: `adapters.call` (provider response learning); `dispatch.learned_limits` (inspection)
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-06** (formerly AS-prevent — UNPROVEN)
+  - Given: The backlog is 120 tokens and 100 are available in the current minute.
+  - When: Run the queue planner.
+  - Then: Excess work is delayed or batched and all IDs are accounted for.
+  - Oracle: `queue_planner.plan_loop` sees 120 tokens of backlog against 100 available in the current minute: at most 100 dispatch in that window and the remainder is actually delayed or batched; all IDs are accounted for.
+  - Entry point: `queue_planner.plan_loop`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-07** (formerly AS-cross-process — UNPROVEN)
+  - Given: Two processes each reserve 60 tokens against the same 100-token window.
+  - When: Reserve concurrently.
+  - Then: At most one reservation enters the window.
+  - Oracle: Two processes reserve 60 tokens each against the same 100-token window using `xp_rate_window.reserve`; at most one reservation enters that window and the other waits or parks.
+  - Entry point: `xp_rate_window.reserve`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-08** (formerly AS-unknown — UNPROVEN)
+  - Given: The provider limit is unknown.
+  - When: Request public admission.
+  - Then: Capacity is reported unknown and the task is not silently lost.
+  - Oracle: With no known provider limit, public admission reports capacity unknown rather than claiming a measured limit; a task is never silently lost.
+  - Entry point: Public admission; exact entry point unspecified
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-09** (formerly AS-oversized — UNPROVEN)
+  - Given: A 120-token request faces a 100-token window.
+  - When: Request admission.
+  - Then: The oversized request enters alone or is explicitly refused.
+  - Oracle: A 120-token request against a 100-token window enters alone, or is explicitly refused; no other task consumes the same capacity concurrently.
+  - Entry point: `xp_rate_window.reserve`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-10** (formerly AS-park-deadline — UNPROVEN)
+  - Given: Blocked task A reaches its deadline before capacity returns.
+  - When: Process the parked task.
+  - Then: A receives an explicit deadline disposition without a send or attempt.
+  - Oracle: A blocked task A reaches its deadline before capacity returns: A has one explicit deadline disposition, zero provider sends and zero consumed attempts.
+  - Entry point: `lane_queue.settle`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-11** (formerly AS-other-surfaces — UNPROVEN)
+  - Given: Known limits block one ID on each of SDK, raw HTTP and batch surfaces.
+  - When: Submit each ID through its entry point.
+  - Then: Each is admitted or parked without a caller-visible 429 and reaches a disposition.
+  - Oracle: SDK, raw HTTP and batch entry points each submit one rate-blocked ID with known limits: each is admitted or parked with no caller-visible 429 and exactly one eventual disposition.
+  - Entry point: SDK, raw HTTP and batch entry points; exact entry points unspecified
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-12** (formerly AS-G30 — PROPOSED, UNPROVEN)
+  - Given: A deadline is already impossible.
+  - When: Invoke `StormCoalescer`.
+  - Then: The outcome is explicitly late or refused.
+  - Oracle: With a deadline already impossible, `StormCoalescer` returns an explicit late or refused outcome rather than claiming on-time delivery. The selection of that outcome and agentic coalescing are proposed.
+  - Entry point: `StormCoalescer`
+  - Proving test: none yet
+
+- **DELIVERY-002-AS-13** (formerly AS-G37 — PROPOSED, UNPROVEN)
+  - Given: Required enforcement is active and the rate store fails; consider separately the absence of required enforcement.
+  - When: Reserve through the rate window.
+  - Then: Required mode refuses; the proposed nonrequired policy warns and proceeds.
+  - Oracle: With `require()` enforcement and a rate-store infrastructure failure, `xp_rate_window.reserve` refuses and sends zero provider calls; absent required enforcement the proposed policy warns and proceeds (SAFE-002).
+  - Entry point: `xp_rate_window.reserve`
+  - Proving test: none yet
+
+## Known Gaps
+
+- **DELIVERY-002-KG-01** `docs/ARCHITECTURE.md:30`: “PARTIAL — In-memory Future-based prospective queue. Cohorts flush at realtime budget, maximum wait, or idle gap; rolling reservations and pacing determine realtime versus Batch execution. Failed/missing keyed items alone retry; a batch submission failure is not bisected into repeated purchases. Bounded close warns about abandoned work. Coalescing is deterministic and has no per-call deadline/SLA flush.”
+- **DELIVERY-002-KG-02** `docs/ARCHITECTURE.md:33`: “PARTIAL — Shared-horizon, urgency-aware whole-job planning and execution, priced budget checks, checkpointed realtime bulk delegation and persisted batch handles. Batch leg is OpenAI only; submission failure/unsupported vendors fall back to realtime with reporting. Per-intent grouping takes the first nonempty system/schema rather than partitioning heterogeneous contracts.”
+- **DELIVERY-002-KG-03** `docs/ARCHITECTURE.md:37`: “PARTIAL — SQLite cross-process second/minute request/token reservations and deadlines; oversized requests run alone. Some SQLite infrastructure errors fail open. This is admission accounting, not durable job ownership.”
+- **DELIVERY-002-KG-04** `docs/ARCHITECTURE.md:38`: “PARTIAL — Separate SQLite durable lease queue: fingerprint deduplication, completed-result reuse, priority/deadline/retry/lease expiry, batch ownership and adoption, pause/recovery, archival purge and migration. Saturation parks without burning attempts. Predictive batch offload defaults off. Stored result JSON is capped at 4,000 bytes and can become unparsable, yielding an empty result.”
+- **DELIVERY-002-KG-05** `docs/ARCHITECTURE.md:80`: “PARTIAL — Unix-socket broker shares the pool across local clients; connection failure can use a local pool rather than preserving a single host-wide cap.”
+- **DELIVERY-002-KG-06** `docs/ARCHITECTURE.md:103`: “PARTIAL — Durable pre-submit manifests, lease IDs, orphan adoption and terminal completeness proofs, preventing accepted batch rebuy. Provider acceptance and local persistence are not atomic. Polling calls the OpenAI-only status helper even for Anthropic, leaving that path erroneous until expiry.”
+- **DELIVERY-002-KG-07** `docs/ARCHITECTURE.md:143`: “PARTIAL — SDK interception for OpenAI/Anthropic realtime, Responses, embeddings, batches and streaming, plus budgets, explicit refusals, external-cost gate and accepted-batch booking. Incidental errors can fail open. `require()` proves at least one patch when SDKs are present, not every surface; no installed SDK passes vacuously. Unknown prices are loudly recorded as unpriced zero, not invented. Abandoned streams and fine-tuning training cost are not fully captured.”
+- **DELIVERY-002-KG-08** `docs/ARCHITECTURE.md:166`: “PARTIAL — Best-effort httpx/requests/urllib response capture with SDK duplicate suppression. **Capture only, no pre-spend enforcement**; streams and some oversized/unknown-length bodies are skipped.”
+- **DELIVERY-002-KG-09** `docs/ARCHITECTURE.md:318`: “PARTIAL — Success-callback accounting, skipping already-gated SDK paths; capture only, not pre-spend enforcement.”
+- **DELIVERY-002-KG-10** `docs/ARCHITECTURE.md:319`: “PARTIAL — boto3 response capture; streams are not consumed and unknowns remain unpriced. No admission gate.”
+- **DELIVERY-002-KG-11** `docs/ARCHITECTURE.md:320`: “PARTIAL — Sync/async generation and embedding capture; no streaming capture or pre-spend enforcement, with best-effort failure handling.”
+- **DELIVERY-002-KG-12** `docs/ARCHITECTURE.md:387`: “Prospective coalescing already exists. Its missing pieces are agentic coalescing policy and per-call deadline/SLA flush, not the accumulation queue itself.”
+- **DELIVERY-002-KG-13** `docs/ARCHITECTURE.md:389`: “Anthropic submit/collect exists, but whole-job batch execution is OpenAI-only and tracker polling is not provider-correct throughout. Optional durable storm execution is not default wiring.”
+- **DELIVERY-002-KG-14** `docs/ARCHITECTURE.md:390`: “Codex pool admission hardening exists; broker failure/local fallback weakens a strict host-wide-cap guarantee.”
+- **DELIVERY-002-KG-15** `docs/ARCHITECTURE.md:391`: “Gate enforcement is not universal fail-closed coverage. Raw HTTP, LiteLLM, Bedrock and Vertex capture must not be mistaken for pre-spend admission; abandoned streams and fine-tuning cost have gaps.”
+- **DELIVERY-002-KG-16** `docs/ARCHITECTURE.md:31`: “BUILT — Default-on registry connecting eligible adapter calls to shared coalescers. Registry keys include vendor/model/intent/reasoning/system hash, not horizon; unknown rates decline coalescing. Pre-enqueue failure can fall through; post-enqueue ownership is authoritative to avoid rebuying. Busy registry capacity is soft and Future waiting has no separate timeout.”
+- **DELIVERY-002-KG-17** `docs/ARCHITECTURE.md:32`: “BUILT — Explicit storm submission plus default governed realtime and OpenAI/Anthropic batch executors, keyed collection and bounded polling. Optional durable batch executor adopts handles through the tracker; it is not the default and does not carry system/reasoning parameters.”
+- **DELIVERY-002-KG-18** `docs/ARCHITECTURE.md:36`: “BUILT — Global/provider/lane concurrency, cross-process slots, RPM/TPM admission, learned limits, Retry-After and connection-window AIMD. Metered admission precedes slot acquisition; oversized token requests can incur debt instead of deadlocking. Infrastructure failure can visibly run ungoverned. Adapter management defaults on; vendor facade does not enable shedding.”
+- **DELIVERY-002-KG-19** `docs/ARCHITECTURE.md:388`: “Durable queues, admission windows and whole-job planning are separate built mechanisms. Queue result truncation and mixed-contract whole-job grouping need explicit design attention.”
+
+## Open Questions
+
+None recorded.
+
+## Traceability
+
+**CONTRADICTS:** `tests/test_universal_admission.py:73–77` expects unlabelled adapter calls to bypass admission; `tests/test_dispatch_realtime_reserve.py:62–71` expects the default zero reserve to permit batch saturation. Partial coverage: `tests/test_rate_limit_selfcalibrate.py:47,62,83`, `tests/test_success_header_learning.py:74–85`, `tests/test_queue_planner_forecast.py:44`, `tests/test_dispatch_realtime_reserve.py:27`, `tests/test_incident_replay_storm.py:101–113`; `tests/test_queue_planner_offload.py:92` does not execute offload.
+
+## Other Context
+
+- **PROPOSED — deadline/coalescing policy:** Agentic coalescing and per-call deadline flush are design in flight, not established by FR-001 (docs/ARCHITECTURE.md:387). An impossible deadline must yield an explicit late or refused outcome; the choice is proposed.
+- **PROPOSED — infrastructure errors:** Block if enforcement was required and otherwise warn and proceed; see SAFE-002. Owner delegated the choice; this is not an owner decision adopting that policy.
+
+The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.

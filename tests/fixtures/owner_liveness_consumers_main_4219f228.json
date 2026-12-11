@@ -1,0 +1,884 @@
+[
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "alive",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Status reports stale live work as failed despite its matching live owner."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "CHANGE",
+    "reason": "A clock step alone causes a live owner to be treated as dead."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "A changed birth without a clock step denotes a recycled PID in this injected case."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "CHANGE",
+    "reason": "The shifted clock cannot distinguish a recycled PID from a live owner."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "absent",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "absent",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "An absent recorded PID proves death."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "same",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": false
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "malformed",
+      "observed": "different",
+      "clock_step": true,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "unknown",
+      "claimant": "cancelling",
+      "member": "running",
+      "maintenance": "skipped"
+    },
+    "label": "CHANGE",
+    "reason": "Unverifiable identity is not surfaced by all consumers."
+  },
+  {
+    "input": {
+      "owner": false,
+      "birth": "absent",
+      "observed": "absent",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "unmarked",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "No recorded owner follows the legacy path."
+  },
+  {
+    "input": {
+      "owner": false,
+      "birth": "absent",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": true
+    },
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "unmarked",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    },
+    "label": "KEEP",
+    "reason": "No recorded owner follows the legacy path."
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": true,
+      "scenario": "cancelling_observer"
+    },
+    "label": "KEEP",
+    "reason": "A mismatched recorded owner causes observer recovery even with a live claimant.",
+    "observed": {
+      "warm_action": "orphan",
+      "observer_recovery": true,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "dead",
+      "claimant": "lost",
+      "member": "cancelling",
+      "maintenance": "skipped"
+    }
+  },
+  {
+    "input": {
+      "owner": false,
+      "birth": "present",
+      "observed": "different",
+      "clock_step": false,
+      "lookup_available": true,
+      "scenario": "no_owner_child"
+    },
+    "label": "KEEP",
+    "reason": "With no owner, a mismatched child follows legacy loss recovery.",
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "lost",
+      "status_owner_liveness": null,
+      "warm": "unmarked",
+      "claimant": "lost",
+      "member": "lost",
+      "maintenance": "reclaimed"
+    }
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": false,
+      "lookup_available": true,
+      "scenario": "terminal_execution"
+    },
+    "label": "CHANGE",
+    "reason": "Maintenance selects the terminal execution, while stale status reports the live owner failed.",
+    "observed": {
+      "warm_action": "preserved",
+      "observer_recovery": false,
+      "status": "failed",
+      "status_owner_liveness": null,
+      "warm": "alive",
+      "claimant": "cancelling",
+      "member": "success",
+      "maintenance": "reclaimed"
+    }
+  },
+  {
+    "input": {
+      "owner": true,
+      "birth": "present",
+      "observed": "same",
+      "clock_step": false,
+      "scenario": "missing_psutil_import"
+    },
+    "observed": {
+      "warm": "ModuleNotFoundError: psutil",
+      "claimant": "ModuleNotFoundError: psutil",
+      "member": "ModuleNotFoundError: psutil",
+      "maintenance": "ModuleNotFoundError: psutil",
+      "status": "ModuleNotFoundError: psutil"
+    },
+    "label": "KEEP",
+    "reason": "Missing psutil prevents consumer modules loading and surfaces an import error before a liveness decision."
+  }
+]
