@@ -3,23 +3,11 @@
 
 def expire_servability_marks(lane, int_config, provider_lanes, ttl_default):
     """Audit and clear expired marks; unknown timestamps remain marked for operator review."""
-    import datetime as dt
     from spendguard.store.call_corpus import resolve_calls_record_call
-    from spendguard.store.reference_data import resolve_lane_unserved_mark_times, resolve_merge_lane_observation
+    from spendguard.store.reference_data import resolve_merge_lane_observation
 
-    ttl = int_config("mark_ttl_hours", ttl_default, "SPENDGUARD_LANE_MARK_TTL_HOURS")
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=ttl)
-    marks = resolve_lane_unserved_mark_times(lane)
-    expired = []
-    for model, stamp in marks.items():
-        try:
-            marked = dt.datetime.fromisoformat(stamp)
-            if marked.tzinfo is None:
-                marked = marked.replace(tzinfo=dt.timezone.utc)
-        except (TypeError, ValueError):
-            continue
-        if marked <= cutoff:
-            expired.append(model)
+    active, expired = read_active_servability_marks(lane, int_config, ttl_default)
+    marks = {**active, **expired}
     def audit_expired_mark(model, marked):
         if marked or model not in expired:
             raise RuntimeError("unexpected lane mark transition during expiry")
@@ -30,7 +18,33 @@ def expire_servability_marks(lane, int_config, provider_lanes, ttl_default):
     if expired:
         resolve_merge_lane_observation(lane, [], sorted(set(marks) - set(expired)),
                                                   audit_transition=audit_expired_mark)
-    return expired
+    return list(expired)
+
+
+def read_active_servability_marks(lane, int_config, ttl_default, *, marks=None):
+    """Read the exact marks admission expires, without mutating the catalog."""
+    import datetime as dt
+    from spendguard.store.reference_data import resolve_lane_unserved_mark_times
+
+    ttl = int_config("mark_ttl_hours", ttl_default, "SPENDGUARD_LANE_MARK_TTL_HOURS")
+    # Admission clears expired marks with an audited write. Read-only consumers
+    # must reach the same expiry verdict without performing that transition.
+    # Missing or invalid timestamps remain active, matching admission's rule.
+    now = dt.datetime.now(dt.timezone.utc)
+    active, expired = {}, {}
+    if marks is None:
+        marks = resolve_lane_unserved_mark_times(lane)
+    for model, stamp in marks.items():
+        try:
+            marked = dt.datetime.fromisoformat(stamp)
+            if marked.tzinfo is None:
+                marked = marked.replace(tzinfo=dt.timezone.utc)
+            expiry = marked + dt.timedelta(hours=ttl)
+        except (TypeError, ValueError):
+            active[model] = None
+            continue
+        (expired if expiry <= now else active)[model] = expiry.isoformat()
+    return active, expired
 
 
 def merge_servability_marks_with_audit(lane, served, rejected, provider_lanes, asof=None):

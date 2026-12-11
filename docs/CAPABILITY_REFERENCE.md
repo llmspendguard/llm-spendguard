@@ -227,7 +227,7 @@ Each absence below carries the registry's reviewed reason.
 | C201 | Read subscription quota headroom and measured quota cost | lanes | spendguard.lanes.lane_headroom(do_fetch=True) | capability_lanes__4_lanes_lane_headroom | [spendguard.lanes:lane_headroom](#core-b15e1d895b15d4e6bb8080223cf5e798a27d3fae56cedd57b391cbd1d7f84f8c) |
 | C202 | Recover formerly unserved lane-model combinations | lanes | spendguard.lane_servability.refresh_lane_servability(lane=None, announce=True, reprobe=False) | capability_lanes__5_lane_servability_refresh_lane_servability | [spendguard.lane_servability:refresh_lane_servability](#core-bdd0fa8273740598314d8a7c0f94b5ff083ecd8389e65aeff7319a0bdc3e1a69) |
 | C203 | Estimate or adjudicate avoidable metered intent usage | lanes | spendguard.lane_eligibility.lane_eligible_report(since=None, execute=False) | capability_lanes__6_lane_eligibility_lane_eligible_report | [spendguard.lane_eligibility:lane_eligible_report](#core-be26dee7a15789982c814ac30f6401b4d2d7eec71ab5de4cdc8f665a1361d6ff) |
-| C204 | Read served lane model and fallback catalog | lanes | spendguard.lane_catalog.catalog() | capability_lanes__7_lane_catalog_catalog | [spendguard.lane_catalog:catalog](#core-02c3faf57d29410f840bf770b52c29175b6a11451c4a3c02c969dc473349f053) |
+| C204 | Read declared base model per lane alongside measured served and rejected models | lanes | spendguard.lane_catalog.catalog() | capability_lanes__7_lane_catalog_catalog | [spendguard.lane_catalog:catalog](#core-02c3faf57d29410f840bf770b52c29175b6a11451c4a3c02c969dc473349f053) |
 | C205 | Read measured cross-lane bandit learning | lanes | spendguard.lane_bandit.learned_table(intent=None) | capability_lanes__8_lane_bandit_learned_table | [spendguard.lane_bandit:learned_table](#core-4d269fb22816632e9215ae3b0be5bdf40d941879c1023dd353d6a1c1b5097379) |
 | C206 | Run a cross-lane bakeoff and record its winner | lanes | spendguard.lane_bandit.run_bakeoff(intent, task, system=None, reasoning=None, timeout_s=None) | capability_lanes__9_lane_bandit_run_bakeoff | [spendguard.lane_bandit:run_bakeoff](#core-fbf2bd88e1402f846dc39fef7cdab67e403f6651d4052db5c60bb149ec7960cf) |
 | C207 | Estimate cross-lane bakeoff judge cost without spending | lanes | spendguard.lane_bandit.estimate_judge_cost(bakeoffs=(10, 100, 1000)) | capability_lanes__10_lane_bandit_estimate_judge_cost | [spendguard.lane_bandit:estimate_judge_cost](#core-cfbb4ab8138c26e70e0a9f8c70d4662e850c6a3b623fdb26e5215a1ed5d2541f) |
@@ -316,8 +316,9 @@ Each absence below carries the registry's reviewed reason.
 | C290 | Return a strict realtime billed-dollar upper bound for one request, or raise a named refusal when it cannot be bounded. | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | spendguard.store.reference_data.request_billed_bound.strict_request_billed_bound | ABSENT (DELIBERATE): This process-local Python contract is intended for programmatic callers. | [spendguard.store.reference_data.request_billed_bound:strict_request_billed_bound](#core-5aa4bb58d71d55f1094e0ce7b0d2dd8f573b2b0474d7084e6f6221c76abe7a49) |
 | C291 | Estimate worst-case metered eval judging cost without network calls or spend. | ABSENT (DELIBERATE): The estimator consumes in-process task input texts for programmatic callers. | spendguard.manage.admission.estimate_eval_billed_cost; spendguard.manage.admission.bulkgate.eval_job | ABSENT (DELIBERATE): The estimate is intended for the process that holds the complete task texts and invokes eval. | [spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost](#core-84b8ed85d47531f3f97ab91551af2f2fa2e9b0e618cb4b9d091abd77dec41d46); [spendguard.manage.admission.bulkgate:eval_job](#core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d) |
 | C292 | Index embedding batch files and emit vectors, anomalies and a completeness verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
+| C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 762
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 765
 
 ## Capability parameter contracts
 
@@ -1624,7 +1625,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C204: Read served lane model and fallback catalog
+### C204: Read declared base model per lane alongside measured served and rejected models
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --catalog; governing flags: see command inventory `lanes`.
 
@@ -2196,6 +2197,14 @@ Takes no parameters.
 All vendor files are indexed before emission. COMPLETE requires no anomalies or missing IDs and whole readable vendor files; an unknown missing count is INCOMPLETE. Single-input vectors retain their original shape; multi-input info includes index. CLI and MCP publish incomplete collections to a partial sibling and return the verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. If a JSONL gap record cannot be serialized or written, EMBED_GAP_RECORD_FAILURE counts affected IDs in the INCOMPLETE verdict; their IDs cannot be learned from that count. Read-back containment is per row: an earlier anomaly record for an ID may remain when a later row becomes a resource gap; distinct reasons are counted separately.
 
 Takes no parameters.
+
+### C293: Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time.
+
+Active lane rejection marks take precedence, with rejection_expires_at (null for unknown expiry); otherwise lane verdicts use recent subscription outcomes with an explicit lane executor: served, rejected, observed-failures-inconclusive, never_observed, or unavailable when recent evidence is absent. Historical success counts and timestamps are shown as evidence, not current verdicts. Metered availability is served, unknown when the catalog is unchecked, or unavailable. Read failures have unavailable status and error_class. Summary names evidence gaps or observed routes, including lane uncertainty alongside a served metered route. No provider call or store write occurs. State gate evidence and request conditions are listed; incomplete admission state evaluation prevents advertising a lane.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| model | string | yes | required | Exact provider:model identifier, for example openai:gpt-6-sol; provider and model are separated by a colon. |
 
 ## Programmatic core contracts
 
@@ -2914,6 +2923,20 @@ Merge or remove only spendguard's Agent|Task PreToolUse hook; back up before eve
 | executable | Any | no | None | Merge or remove only spendguard's Agent\|Task PreToolUse hook; back up before every changed write. |
 
 Returns: `Any`
+
+<a id="core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e"></a>
+
+### `spendguard.analyze.measurement.model_route_report:exact_model_route_report`
+
+Source: `src/spendguard/analyze/measurement/model_route_report.py`
+
+Active lane rejection marks take precedence, with rejection_expires_at (null for unknown expiry); otherwise lane verdicts use recent subscription outcomes with an explicit lane executor: served, rejected, observed-failures-inconclusive, never_observed, or unavailable when recent evidence is absent. Historical success counts and timestamps are shown as evidence, not current verdicts. Metered availability is served, unknown when the catalog is unchecked, or unavailable. Read failures have unavailable status and error_class. Summary names evidence gaps or observed routes, including lane uncertainty alongside a served metered route. No provider call or store write occurs. State gate evidence and request conditions are listed; incomplete admission state evaluation prevents advertising a lane.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| model | string | yes | required | Exact provider:model identifier, for example openai:gpt-6-sol; provider and model are separated by a colon. |
+
+Returns: `dict`
 
 <a id="core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78"></a>
 
@@ -5369,8 +5392,9 @@ Returns: `Any`
 
 Source: `src/spendguard/lane_catalog.py:119`
 
-The whole table: per lane → {provider, base, reasoning: {style, levels, default}, use_names, price_1m_1m}. This
-is what `spendguard lanes --catalog` prints and what the bandit reads its ARMS from.
+Per lane: provider, declared base, reasoning, use_names, price_1m_1m and measured served/rejected sets and asof.
+
+The declared base is configuration, not an exhaustive list of the models the lane has served.
 
 Takes no parameters.
 

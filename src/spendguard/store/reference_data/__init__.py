@@ -3,6 +3,11 @@ from spendguard.domain_context_surface import install_domain_context_surface
 LANE_REPROBE_COMMAND = "spendguard lanes --reprobe"
 
 install_domain_context_surface(globals(), {
+    "route_live_model_ids": "spendguard.store.reference_data.catalog:live_model_ids",
+    "route_model_price": "spendguard.store.reference_data.pricing:price",
+    "route_lane_base": "spendguard.store.reference_data.lane_catalog:configured_base",
+    "route_lanes": "spendguard.store.reference_data.lane_catalog:lanes",
+    "route_lane_provider": "spendguard.store.reference_data.lane_catalog:lane_provider",
     "apply_model_call_params": "spendguard.store.reference_data.models:apply_call_params",
     "canonical_model_id": "spendguard.store.reference_data.models:canonical_model_id",
     "model_record": "spendguard.store.reference_data.model_catalog:model_record",

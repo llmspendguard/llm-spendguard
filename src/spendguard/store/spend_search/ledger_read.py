@@ -1441,9 +1441,12 @@ def read_call_output_means(intent, call_class=None, origin_session=None, path=No
         tuple(parameters), group_by=(CALL_EXECUTOR_EXPRESSION, "model")), path)
 
 
-def read_call_lane_outcomes(executor, since=None, call_class=None, path=None):
+def read_call_lane_outcomes(executor, since=None, call_class=None, path=None, *, explicit_subscription=False):
     since = normalize_ledger_time_bound(since, "since")
     predicates, parameters = ["COALESCE(NULLIF(executor,''), provider)=?"], [executor]
+    if explicit_subscription:
+        predicates = ["executor=?", "kind=?"]
+        parameters = [executor, "subscription"]
     for column, operator, value in (("ts", ">=", since), ("call_class", "=", call_class)):
         if value is not None:
             predicates.append(f"{column}{operator}?")

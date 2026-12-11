@@ -3,4 +3,5 @@ from spendguard.domain_context_surface import install_domain_context_surface
 install_domain_context_surface(globals(), {
     "provider_char_ratio": "spendguard.analyze.cost_estimation.provider_tokens:_char_ratio",
     "expected_output_tokens": "spendguard.analyze.cost_estimation.expected_output:expect",
+    "stop_or_locked": "spendguard.analyze.cost_estimation.provider_tokens:_stop_or_locked",
 })

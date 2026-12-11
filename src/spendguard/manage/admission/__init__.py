@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "exact_route_preflight": "spendguard.manage.admission.model_preflight:_preflight_one",
+    "route_metered_readiness": "spendguard.manage.admission.model_preflight:metered_call_readiness",
     "estimate_eval_billed_cost": "spendguard.manage.admission.billed_ceiling_door:estimate_eval_billed_cost",
     "scoped_sdk_retry_count": "spendguard.manage.admission.billed_ceiling_scope:scoped_sdk_retry_count",
     "LaneUnavailableRefusal": "spendguard.manage.admission.spend_refusal_error:LaneUnavailableRefusal",
