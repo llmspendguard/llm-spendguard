@@ -64,22 +64,25 @@ print("-- _provider_batch_by_day: REAL fn, inner provider readers stubbed (no ne
 from spendguard import report
 from spendguard import reconcile_anthropic as _anth
 report.openai_by_day = lambda since=None: ({DAYS[0]: 10.0, "2026-05-01": 99.0}, 5)   # incl. a pre-`since` day
-_anth.cost_by_day = lambda since=None: ({DAYS[1]: 20.0}, {})
+_anth.cost_by_day = lambda since=None, strict_fetch=False: ({DAYS[1]: 20.0}, {})
 pb, pend = LS._provider_batch_by_day(SINCE)
 check("merges openai+anthropic per day", abs(pb.get(DAYS[0], 0) - 10.0) < 1e-9 and abs(pb.get(DAYS[1], 0) - 20.0) < 1e-9)
 check("drops days before `since`", "2026-05-01" not in pb)
 check("pending passthrough from openai", pend == 5)
 
-print("-- _provider_batch_by_day: provider errors fall back to empty (never crashes) --")
+print("-- _provider_batch_by_day: provider errors leave totals unknown --")
 def _oai_boom(since=None):
     raise RuntimeError("oai down")
-def _anth_boom(since=None):
+def _anth_boom(since=None, strict_fetch=False):
     raise RuntimeError("anth down")
 report.openai_by_day = _oai_boom
 _anth.cost_by_day = _anth_boom
-pb2, pend2 = LS._provider_batch_by_day(SINCE)
-check("both providers down → empty dict", pb2 == {})
-check("both providers down → pending 0", pend2 == 0)
+try:
+    LS._provider_batch_by_day(SINCE)
+except LS.LeakProviderFetchError as exc:
+    check("failed source makes totals and pending unknown", "openai" in str(exc))
+else:
+    check("failed source makes totals and pending unknown", False)
 
 LS._provider_batch_by_day = stub_provider   # NO network: canned per-day provider totals
 
@@ -114,11 +117,11 @@ print("-- leak_line: None when there is nothing to compare --")
 LS._provider_batch_by_day = lambda since: ({}, 0)
 check("empty provider → None", LS.leak_line(since=SINCE) is None)
 
-print("-- leak_line: None when _compute raises --")
+print("-- leak_line: unknown when _compute raises --")
 def boom(since):
     raise RuntimeError("provider down")
 LS._provider_batch_by_day = boom
-check("exception → None (never crashes the report)", LS.leak_line(since=SINCE) is None)
+check("exception → could not determine", "could not determine" in LS.leak_line(since=SINCE))
 
 print("-- sync: prints the table + returns totals; leak path --")
 LS._provider_batch_by_day = stub_provider
@@ -191,8 +194,7 @@ _ra2.CACHE_PATH = None        # os.path.exists(None) raises inside → anthropic
 audit_err = LS.audit_completeness()
 check("openai error surfaced", "error" in audit_err["openai"])
 check("anthropic error surfaced", "error" in audit_err["anthropic"])
-# on an openai error there's no 'unaccounted' list → `not None` → complete reports True (no gap seen)
-check("complete True when openai errored (no unaccounted seen)", audit_err["complete"] is True)
+check("complete False when providers errored", audit_err["complete"] is False)
 _ra2.CACHE_PATH = _ra2_cache
 ro.load_key = lambda: "sk-test"
 
@@ -238,6 +240,8 @@ summ3 = LS.reconcile_into_ledger(since=SINCE)
 check("openai error recorded", "openai" in summ3["errors"])
 check("anthropic error recorded", "anthropic" in summ3["errors"])
 check("both dropped from providers_ok", summ3["providers_ok"] == [])
+check("failed provider totals and leak are unknown", summ3["provider_total"] is None and summ3["ungoverned"] is None)
+check("failed provider coverage is unknown", summ3["coverage"] is None and summ3["complete"] is False)
 
 print("-- reconcile_into_ledger: AGENTIC per-subconversation attribution, day<since skipped --")
 report.openai_by_day = lambda since=None: ({DAYS[1]: 40.0}, 0)
