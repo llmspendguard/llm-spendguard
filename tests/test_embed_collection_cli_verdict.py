@@ -338,4 +338,10 @@ class EmbedCliVerdictTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    from spendguard.store.configuration.capability_catalog_settings import CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY
+
+    # Case-specific spendguard homes isolate their ledgers; share only the
+    # generated, content-addressed catalogue across the subprocesses.
+    with tempfile.TemporaryDirectory(prefix='spendguard-agent-cli-catalog-') as catalog:
+        with patch.dict(os.environ, {CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY: catalog}):
+            unittest.main(verbosity=2)

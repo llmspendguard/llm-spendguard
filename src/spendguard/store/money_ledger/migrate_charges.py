@@ -152,6 +152,8 @@ def run_cutover(db_path=None):
             # fixed name (no provenance guess); the file snapshot above is what guarantees nothing is lost.
             con.execute("DROP TABLE IF EXISTS spend_events_precutover")    # a prior aborted cutover's backup
             con.execute("ALTER TABLE spend_events RENAME TO spend_events_precutover")
+            from .ledger_rollup_capture import retire_rollup_dirty_triggers_for_cutover
+            retire_rollup_dirty_triggers_for_cutover(con)
             con.commit()
 
     run_ledger_write(preserve_precutover_spend_events, path=path)
