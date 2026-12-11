@@ -96,6 +96,9 @@ jobs:
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
+          catalog_dir=$(mktemp -d -t spendguard-ci-catalog-XXXXXXXX)
+          trap 'rm -rf "${catalog_dir:?}"' EXIT
+          export SPENDGUARD_CAPABILITY_CATALOG_DIR="$catalog_dir"
           SPENDGUARD_GATE_TIMINGS="$CI_GATE_TIMINGS" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
       - name: Snapshot every coverage input before transport
         run: python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"

@@ -995,6 +995,10 @@
             "max_cc": 23,
             "mi": 0.0
           },
+          "src/spendguard/store/configuration/capability_catalog_settings.py": {
+            "max_cc": 4,
+            "mi": 57.905821450298085
+          },
           "src/spendguard/store/configuration/config_accessors.py": {
             "max_cc": 2,
             "mi": 57.70792547819864

@@ -14,6 +14,9 @@ SQLITE_TEMPORARY_DATABASE_NAME = ""
 SQLITE_FILE_URI_SCHEME = "file"
 SQLITE_MEMORY_MODE_QUERY_KEY = "mode"
 SQLITE_MEMORY_MODE_QUERY_VALUE = "memory"
+SQLITE_READONLY_MODE_QUERY_VALUE = "ro"
+SQLITE_IMMUTABLE_QUERY_KEY = "immutable"
+SQLITE_IMMUTABLE_QUERY_VALUE = "1"
 ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS = ("HOME", "SPENDGUARD_HOME", "TMPDIR")
 COVERAGE_DATA_FILE_ENVIRONMENT_KEY = "COVERAGE_FILE"
 COVERAGE_DEFAULT_DATA_FILE_NAME = ".coverage"
@@ -64,21 +67,43 @@ def is_coverage_data_file_path(database_path):
     return database_path.name.startswith(COVERAGE_DEFAULT_DATA_FILE_NAME)
 
 
-def validate_isolated_sqlite_open_path(database):
-    """Fail closed when an isolated test's SQLite file escapes every declared scratch root."""
-    database_path = isolated_sqlite_target_path(database)
-    if database_path is None or is_coverage_data_file_path(database_path):
-        return
+def isolated_sqlite_is_readonly_capability_catalog(database, database_path):
+    """Allow immutable read-only SQLite URIs in the shared catalogue cache."""
+    from spendguard.interface.capability_catalog_connection import capability_catalog_cache_path
+
+    try:
+        target = urlsplit(os.fsdecode(os.fspath(database)))
+    except TypeError:
+        return False
+    query = parse_qs(target.query)
+    return (target.scheme == SQLITE_FILE_URI_SCHEME
+            and query.get(SQLITE_MEMORY_MODE_QUERY_KEY) == [SQLITE_READONLY_MODE_QUERY_VALUE]
+            and query.get(SQLITE_IMMUTABLE_QUERY_KEY) == [SQLITE_IMMUTABLE_QUERY_VALUE]
+            and database_path.parent == capability_catalog_cache_path(database_path.stem).parent)
+
+
+def isolated_sqlite_allowed_roots():
+    """Resolve the current scratch roots and the original isolated home."""
     live_allowed_roots = tuple(
         Path(root_value).expanduser().resolve()
         for environment_key in ISOLATED_SQLITE_ROOT_ENVIRONMENT_KEYS
         if (root_value := os.environ.get(environment_key))
     )
-    allowed_roots = live_allowed_roots + (
+    return live_allowed_roots + (
         (ISOLATED_SQLITE_IMPORT_HOME_ROOT.expanduser().resolve(),)
         if ISOLATED_SQLITE_IMPORT_HOME_ROOT is not None else ()
     )
+
+
+def validate_isolated_sqlite_open_path(database):
+    """Fail closed when an isolated test's SQLite file escapes every declared scratch root."""
+    database_path = isolated_sqlite_target_path(database)
+    if database_path is None or is_coverage_data_file_path(database_path):
+        return
+    allowed_roots = isolated_sqlite_allowed_roots()
     if any(database_path == allowed_root or allowed_root in database_path.parents for allowed_root in allowed_roots):
+        return
+    if isolated_sqlite_is_readonly_capability_catalog(database, database_path):
         return
     allowed_root_list = ", ".join(os.fspath(allowed_root) for allowed_root in allowed_roots) or "<none>"
     raise IsolatedSQLitePathError(

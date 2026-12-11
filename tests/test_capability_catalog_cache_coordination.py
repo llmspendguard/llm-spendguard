@@ -68,3 +68,125 @@ if __name__ == '__main__':
     verify_capability_cache_coordination()
     verify_gate_import_does_not_compile_catalogue()
     verify_no_tracked_capability_catalogue()
+
+CATALOG_ISOLATED_CLI_COUNT = 3
+CATALOG_ISOLATED_CLI = r'''
+import os
+from pathlib import Path
+import runpy
+import sys
+root = Path(sys.argv[1]).resolve()
+marker = Path(sys.argv[2])
+for name in tuple(sys.modules):
+    if name == 'spendguard' or name.startswith('spendguard.'):
+        del sys.modules[name]
+sys.path.insert(0, str(root / 'src'))
+from spendguard.interface import capability_sqlite_compiler as compiler
+original = compiler.compile_capability_sqlite
+def observed_compile(*args, **kwargs):
+    with marker.open('a') as stream:
+        stream.write('compile\n')
+    return original(*args, **kwargs)
+compiler.compile_capability_sqlite = observed_compile
+source_reads = []
+def observe_source_reads(event, args):
+    if event == 'open' and isinstance(args[0], str):
+        path = Path(args[0])
+        if path.is_absolute() and path.is_relative_to(root / 'src' / 'spendguard') and path.suffix in {'.py', '.json', '.jsonl', '.sql'}:
+            mode = args[1]
+            if mode is None or 'r' in mode:
+                source_reads.append(str(path))
+if os.environ.get('CAPABILITY_TEST_TRACE'):
+    from spendguard.interface.capability_catalog_connection import open_capability_catalog
+    sys.addaudithook(observe_source_reads)
+    with open_capability_catalog():
+        pass
+    Path(os.environ['CAPABILITY_TEST_TRACE']).write_text('\n'.join(source_reads))
+else:
+    sys.argv = ['spendguard', 'status']
+    runpy.run_module('spendguard', run_name='__main__')
+'''
+
+
+def verify_catalog_is_shared_across_isolated_cli_processes():
+    import shutil
+    with tempfile.TemporaryDirectory(prefix='spendguard-agent-shared-catalog-') as directory:
+        root = Path(directory)
+        checkout = root / 'checkout'
+        checkout.mkdir()
+        source = Path(__file__).resolve().parents[1]
+        shutil.copytree(source / 'src', checkout / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'capability_catalog.sqlite3'))
+        shutil.copyfile(source / 'pyproject.toml', checkout / 'pyproject.toml')
+        marker = root / 'compilations'
+        shared_cache = root / 'catalogue'
+        def launch_cli(index, trace=False):
+            isolated = root / str(index)
+            isolated.mkdir()
+            home = isolated / 'home'
+            home.mkdir()
+            environment = dict(os.environ, HOME=str(home), TMPDIR=str(isolated), SPENDGUARD_HOME=str(isolated / 'spendguard'), SPENDGUARD_TEST_ISOLATED='1', SPENDGUARD_CAPABILITY_CATALOG_DIR=str(shared_cache))
+            if trace:
+                environment['CAPABILITY_TEST_TRACE'] = str(root / 'source-reads')
+            return subprocess.Popen([sys.executable, '-c', CATALOG_ISOLATED_CLI, str(checkout), str(marker)],
+                                    cwd=isolated, env=environment, stdout=subprocess.DEVNULL)
+
+        for index in range(CATALOG_ISOLATED_CLI_COUNT):
+            assert launch_cli(index).wait() == 0
+        assert marker.read_text().splitlines() == ['compile']
+        children = [launch_cli(index) for index in range(CATALOG_ISOLATED_CLI_COUNT, CATALOG_ISOLATED_CLI_COUNT * 2)]
+        assert all(child.wait() == 0 for child in children)
+        assert marker.read_text().splitlines() == ['compile']
+        assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2, trace=True).wait() == 0
+        assert not (root / 'source-reads').read_text(), (root / 'source-reads').read_text()
+        source_input = checkout / 'src' / 'spendguard' / 'interface' / 'capability_static_declarations.py'
+        source_input.write_text(source_input.read_text() + '\n# catalogue invalidation fixture\n')
+        assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2 + 1).wait() == 0
+        assert marker.read_text().splitlines() == ['compile', 'compile']
+        assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2 + 2).wait() == 0
+        assert marker.read_text().splitlines() == ['compile', 'compile']
+        before_edit = source_input.stat()
+        original = source_input.read_text()
+        source_input.write_text(original.replace("catalogue invalidation fixture", "catalogue invalidation FIXTURE"))
+        os.utime(source_input, ns=(before_edit.st_atime_ns, before_edit.st_mtime_ns))
+        after_edit = source_input.stat()
+        assert after_edit.st_size == before_edit.st_size and after_edit.st_mtime_ns == before_edit.st_mtime_ns
+        if os.name == "posix" and hasattr(before_edit, "st_ctime_ns"):
+            assert after_edit.st_ctime_ns != before_edit.st_ctime_ns
+            assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2 + 3).wait() == 0
+            assert marker.read_text().splitlines() == ['compile', 'compile', 'compile']
+            assert launch_cli(CATALOG_ISOLATED_CLI_COUNT * 2 + 4).wait() == 0
+            assert marker.read_text().splitlines() == ['compile', 'compile', 'compile']
+        shutil.rmtree(shared_cache)
+        marker.unlink()
+        children = [launch_cli(index) for index in range(CATALOG_ISOLATED_CLI_COUNT * 4, CATALOG_ISOLATED_CLI_COUNT * 5)]
+        assert all(child.wait() == 0 for child in children)
+        assert marker.read_text().splitlines() == ['compile']
+    print('isolated sequential and concurrent CLI processes share one compilation: PASS')
+
+
+def verify_isolated_catalog_audit_requires_immutable_readonly_uri():
+    import sqlite3
+    from spendguard.store.configuration import isolated_sqlite_audit as audit
+    with tempfile.TemporaryDirectory(prefix='spendguard-agent-catalog-audit-') as directory:
+        catalog = Path(directory) / (CATALOG_TEST_KEY + '.sqlite3')
+        with sqlite3.connect(catalog) as connection:
+            connection.execute('CREATE TABLE sample (value INTEGER)')
+        with patch('spendguard.interface.capability_catalog_connection.capability_catalog_cache_path', return_value=catalog):
+            readonly = f'{catalog.as_uri()}?mode=ro&immutable=1'
+            assert audit.isolated_sqlite_is_readonly_capability_catalog(readonly, catalog)
+            for candidate in (str(catalog), f'{catalog.as_uri()}?mode=rw&immutable=1', f'{catalog.as_uri()}?mode=ro'):
+                assert not audit.isolated_sqlite_is_readonly_capability_catalog(candidate, catalog)
+            assert not audit.isolated_sqlite_is_readonly_capability_catalog(readonly, catalog.parent.parent / 'other.sqlite3')
+            with sqlite3.connect(readonly, uri=True) as connection:
+                try:
+                    connection.execute('INSERT INTO sample VALUES (1)')
+                except sqlite3.OperationalError:
+                    pass
+                else:
+                    raise AssertionError('immutable catalog accepted a write')
+    print('isolated shared catalog audit accepts only immutable read-only access: PASS')
+
+
+if __name__ == '__main__':
+    verify_catalog_is_shared_across_isolated_cli_processes()
+    verify_isolated_catalog_audit_requires_immutable_readonly_uri()

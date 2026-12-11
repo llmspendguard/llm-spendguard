@@ -62,6 +62,7 @@
       ],
       "backing_modules": [
         "store.configuration.config_schema",
+        "store.configuration.capability_catalog_settings",
         "store.configuration.config",
         "store.configuration.config_store",
         "store.configuration.declared_metered_config",
