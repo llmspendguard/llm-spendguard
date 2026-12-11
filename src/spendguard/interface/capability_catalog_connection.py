@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from functools import cache
 from importlib.resources import as_file, files
 from pathlib import Path
 import sqlite3
@@ -13,6 +14,20 @@ CAPABILITY_CACHE_PARENT = "cache"
 
 class CapabilityCatalogCacheError(RuntimeError):
     """A current capability catalog cannot be safely cached."""
+
+
+@cache
+def load_capability_cli_dispatch_bindings():
+    """Load reviewed command routing from the compiled catalogue."""
+    import json
+    from types import MappingProxyType
+    from .capability_cli_projection_models import CapabilityCliDispatchBinding
+
+    with open_capability_catalog() as connection:
+        return MappingProxyType({command: CapabilityCliDispatchBinding(**json.loads(record))
+                                 for command, record in connection.execute(
+                                     "SELECT command, declaration_json FROM capability_cli_dispatch_declaration ORDER BY rowid"
+                                 )})
 
 
 def capability_catalog_cache_path(key):
@@ -66,9 +81,17 @@ def capability_cached_catalog_resource(key):
     """Build or reuse the content-addressed catalog."""
     resource = capability_catalog_cache_path(key)
     from .capability_catalog_regeneration import regenerate_capability_sqlite
+    import fcntl
     try:
         resource.parent.mkdir(parents=True, exist_ok=True)
-        regenerate_capability_sqlite(lambda path: capability_compile_checked_cache(path, key), resource)
+        lock = resource.parent.parent / (key + ".lock")
+        with lock.open("a") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            existing = capability_open_matching_catalog(resource, key)
+            if existing is None:
+                regenerate_capability_sqlite(lambda path: capability_compile_checked_cache(path, key), resource)
+            else:
+                existing.close()
     except OSError as exc:
         raise CapabilityCatalogCacheError(f"cannot write capability catalog cache: {resource}") from exc
     return resource

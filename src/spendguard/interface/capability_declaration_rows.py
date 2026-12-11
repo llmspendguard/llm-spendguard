@@ -47,5 +47,3 @@ def capability_write_external_declarations(connection, capabilities, sources):
                 declaration = {"name": name, "schema": schema, "required": name in required}
                 capability_write_declaration(connection, capability_id, contract["reference"], declaration, CAPABILITY_MCP_CONTRACT_RESOURCE)
 
-
-

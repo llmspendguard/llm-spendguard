@@ -10,3 +10,4 @@ CREATE TABLE capability_surface_binding (capability_id TEXT NOT NULL, surface TE
 CREATE TABLE capability_export_binding (capability_id TEXT, surface TEXT NOT NULL, export_name TEXT NOT NULL, reference TEXT NOT NULL, origin TEXT NOT NULL);
 CREATE TABLE capability_core_classification (capability_id TEXT PRIMARY KEY, class TEXT NOT NULL, core_reference TEXT, candidate_core TEXT, unresolved_count INTEGER NOT NULL);
 CREATE TABLE capability_core_candidate (capability_id TEXT, binding_index INTEGER, canonical_reference TEXT, unresolved_reason TEXT, PRIMARY KEY(capability_id, binding_index));
+CREATE TABLE capability_cli_dispatch_declaration (command TEXT PRIMARY KEY, declaration_json TEXT NOT NULL);

@@ -6,6 +6,12 @@ EMBED_BATCH_COLLECT_CAPABILITY = 'embed_batch_collect'
 EMBED_PARTIAL_NAME_PATTERN = '{name}.partial-{state}'
 def invoke_registered_cli_command(command, rest, argv, *, handler_kwargs=None):
     """Preserve each registered handler's legacy argument and exit contract."""
+    from .capability_cli_projection_models import CAPABILITY_CLI_DISPATCH_RESOURCE, load_capability_cli_projection_resource
+
+    if command not in load_capability_cli_projection_resource(CAPABILITY_CLI_DISPATCH_RESOURCE):
+        from .capability_cli_callable_generation import invoke_callable_cli_command
+
+        return invoke_callable_cli_command(command, rest)
     from .capability_registry import CLI_COMMAND_BINDINGS, resolve_capability_callable
 
     binding = CLI_COMMAND_BINDINGS.get(command)
