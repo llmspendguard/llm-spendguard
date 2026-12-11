@@ -1,0 +1,161 @@
+# SAFE-002 — Gate Enforcement
+
+**Status: DRAFT**
+
+## Intent
+
+> *Fail closed.* `spendguard.require()` raises unless the gate is enforcing; ungoverned LLM code can't run silently.
+
+Source: INTENT.md:103.
+
+## Decision
+
+**PROPOSED — owner delegated, 2026-12-11:** block on a gate error when enforcement was required via `require()`; warn and proceed otherwise. This is not a deliberate spend refusal.
+
+## Functional Requirements
+
+- **SAFE-002-FR-01**: Required enforcement refuses execution if the gate is not enforcing in the actual interpreter. Successful governed calls preserve their provider result.
+- **SAFE-002-FR-02** (PROPOSED): Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
+
+## Acceptance Scenarios
+
+All scenarios are **UNPROVEN** unless stated. Provider transports are offline spies; expected sends count only provider dispatch.
+
+- **SAFE-002-AS-01** (FR-001): Install both core SDKs, sabotage repair of Anthropic `messages.create` while OpenAI is patched, and call `require()` in that interpreter. Expect a raised enforcement diagnostic naming the missing Anthropic surface and zero transport sends.
+  - Given: Install both core SDKs, sabotage repair of Anthropic `messages.create` while OpenAI is patched, and call `require()` in that interpreter.
+  - When: Exercise `spendguard.require`.
+  - Then: The observed result matches the oracle.
+  - Oracle: a raised enforcement diagnostic naming the missing Anthropic surface and zero transport sends.
+  - Entry point: `spendguard.require`.
+  - Proving test: none yet.
+- **SAFE-002-AS-02** — PROPOSED (FR-002): After `require()` succeeds, inject a gate callback error before an OpenAI chat transport: expect a surfaced gate-error diagnostic and zero sends. In a separate nonrequired process, expect one warning and exactly one send.
+  - Given: After `require()` succeeds, inject a gate callback error before an OpenAI chat transport.
+  - When: Exercise `OpenAI chat transport`.
+  - Then: The observed result matches the oracle.
+  - Oracle: a surfaced gate-error diagnostic and zero sends. In a separate nonrequired process, expect one warning and exactly one send.
+  - Entry point: `OpenAI chat transport`.
+  - Proving test: none yet.
+- **SAFE-002-AS-03** — PROPOSED (FR-002): Propagate an explicit required-mode marker into a child rate-store process and each PreToolUse hook; inject an internal error in each independently. Each emits a named diagnostic and permits zero protected dispatches. The marker transport and lifetime are an open design, not an existing `require()` guarantee.
+  - Given: Propagate an explicit required-mode marker into a child rate-store process and each PreToolUse hook; inject an internal error in each independently. Each emits a named diagnostic and permits zero protected dispatches. The marker transport and lifetime are an open design, not an existing `require()` guarantee.
+  - When: Exercise `child rate-store process and PreToolUse hooks`.
+  - Then: The observed result matches the oracle.
+  - Oracle: Propagate an explicit required-mode marker into a child rate-store process and each PreToolUse hook; inject an internal error in each independently. Each emits a named diagnostic and permits zero protected dispatches. The marker transport and lifetime are an open design, not an existing `require()` guarantee.
+  - Entry point: `child rate-store process and PreToolUse hooks`.
+  - Proving test: none yet.
+- **SAFE-002-AS-04** (FR-001): With enforcement disabled in the actual interpreter, `require()` raises a disabled-gate diagnostic and the provider spy sees zero sends.
+  - Given: With enforcement disabled in the actual interpreter, `require()` raises a disabled-gate diagnostic and the provider spy sees zero sends.
+  - When: Exercise `spendguard.require`.
+  - Then: The observed result matches the oracle.
+  - Oracle: With enforcement disabled in the actual interpreter, `require()` raises a disabled-gate diagnostic and the provider spy sees zero sends.
+  - Entry point: `spendguard.require`.
+  - Proving test: none yet.
+  - Core gate: yes
+  - Reason: Required enforcement must stop a call when the gate is disabled.
+- **SAFE-002-AS-05** (FR-001): A correctly installed gate permits one under-cap OpenAI chat call; the returned sentinel payload is unchanged and the spy sees exactly one send.
+  - Given: A correctly installed gate permits one under-cap OpenAI chat call; the returned sentinel payload is unchanged and the spy sees exactly one send.
+  - When: Exercise `OpenAI chat SDK call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: A correctly installed gate permits one under-cap OpenAI chat call; the returned sentinel payload is unchanged and the spy sees exactly one send.
+  - Entry point: `OpenAI chat SDK call`.
+  - Proving test: none yet.
+- **SAFE-002-AS-06** (FR-001): For each registered OpenAI and Anthropic sync/async chat, Responses where supported, embeddings and batch creation method, import the SDK after startup, exercise one allowed request and one deliberate refusal; allowed sends once and preserves the result, refused sends zero times. Missing supported SDK imports are explicit failures, not evidence of coverage.
+  - Given: For each registered OpenAI and Anthropic sync/async chat, Responses where supported, embeddings and batch creation method, import the SDK after startup, exercise one allowed request and one deliberate refusal; allowed sends once and preserves the result, refused sends zero times. Missing supported SDK imports are explicit failures, not evidence of coverage.
+  - When: Exercise `registered OpenAI and Anthropic SDK methods`.
+  - Then: The observed result matches the oracle.
+  - Oracle: For each registered OpenAI and Anthropic sync/async chat, Responses where supported, embeddings and batch creation method, import the SDK after startup, exercise one allowed request and one deliberate refusal; allowed sends once and preserves the result, refused sends zero times. Missing supported SDK imports are explicit failures, not evidence of coverage.
+  - Entry point: `registered OpenAI and Anthropic SDK methods`.
+  - Proving test: none yet.
+  - Core gate: yes
+  - Reason: Every supported governed surface must enforce admission in the calling interpreter.
+- **SAFE-002-AS-07** (FR-001): Register an extension method with an admission callback, install and require in the interpreter making the call; deliberate callback refusal produces zero extension transport sends. A separate interpreter without the hook must fail `require()` before sending.
+  - Given: Register an extension method with an admission callback, install and require in the interpreter making the call; deliberate callback refusal produces zero extension transport sends. A separate interpreter without the hook must fail `require()` before sending.
+  - When: Exercise `registered extension method`.
+  - Then: The observed result matches the oracle.
+  - Oracle: Register an extension method with an admission callback, install and require in the interpreter making the call; deliberate callback refusal produces zero extension transport sends. A separate interpreter without the hook must fail `require()` before sending.
+  - Entry point: `registered extension method`.
+  - Proving test: none yet.
+- **SAFE-002-AS-08** (FR-001): In a strict-startup child, make gate bootstrap irreparably fail and invoke an SDK call; expect a startup diagnostic and zero transport sends.
+  - Given: In a strict-startup child, make gate bootstrap irreparably fail and invoke an SDK call.
+  - When: Exercise `SDK call in strict-startup child`.
+  - Then: The observed result matches the oracle.
+  - Oracle: a startup diagnostic and zero transport sends.
+  - Entry point: `SDK call in strict-startup child`.
+  - Proving test: none yet.
+- **SAFE-002-AS-09** (FR-001): Exercise raw HTTP, `litellm.completion`, Bedrock `invoke_model_with_response_stream`, and Vertex `generate_content` through their real client entry points under required enforcement; for a refused request each provider spy sees zero sends. Capture callbacks alone do not meet this admission oracle.
+  - Given: Exercise raw HTTP, `litellm.completion`, Bedrock `invoke_model_with_response_stream`, and Vertex `generate_content` through their real client entry points under required enforcement; for a refused request each provider spy sees zero sends. Capture callbacks alone do not meet this admission oracle.
+  - When: Exercise `raw HTTP, litellm.completion, Bedrock invoke_model_with_response_stream, and Vertex generate_content`.
+  - Then: The observed result matches the oracle.
+  - Oracle: Exercise raw HTTP, `litellm.completion`, Bedrock `invoke_model_with_response_stream`, and Vertex `generate_content` through their real client entry points under required enforcement; for a refused request each provider spy sees zero sends. Capture callbacks alone do not meet this admission oracle.
+  - Entry point: `raw HTTP, litellm.completion, Bedrock invoke_model_with_response_stream, and Vertex generate_content`.
+  - Proving test: none yet.
+- **SAFE-002-AS-10** (FR-001; `refresh`): In the actual pricing-refresh interpreter with a missing gate, expect the enforcement diagnostic and zero provider sends.
+  - Given: In the actual pricing-refresh interpreter with a missing gate.
+  - When: Exercise `refresh`.
+  - Then: The observed result matches the oracle.
+  - Oracle: the enforcement diagnostic and zero provider sends.
+  - Entry point: `refresh`.
+  - Proving test: none yet.
+- **SAFE-002-AS-11** — PROPOSED (separate accounting contract; see ledger guarantees): A completed stream with fixture usage 100 input and 20 output tokens and rates $0.01 and $0.02 per token produces one $1.40 priced record; an abandoned stream without usage is explicitly unknown. A fine-tuning completion with provider-reported fixture charge $2 produces one $2 training-cost record.
+  - Given: A completed stream with fixture usage 100 input and 20 output tokens and rates $0.01 and $0.02 per token produces one $1.40 priced record; an abandoned stream without usage is explicitly unknown. A fine-tuning completion with provider-reported fixture charge $2 produces one $2 training-cost record.
+  - When: Exercise OpenAI chat completions with `stream=True`; fine-tuning job creation via `openai.fine_tuning.jobs.create`, followed by provider-billing reconciliation (completion accounting entry point not established)..
+  - Then: The observed result matches the oracle.
+  - Oracle: A completed stream with fixture usage 100 input and 20 output tokens and rates $0.01 and $0.02 per token produces one $1.40 priced record; an abandoned stream without usage is explicitly unknown. A fine-tuning completion with provider-reported fixture charge $2 produces one $2 training-cost record.
+  - Entry point: OpenAI chat completions with `stream=True`; fine-tuning job creation via `openai.fine_tuning.jobs.create`, followed by provider-billing reconciliation (completion accounting entry point not established)..
+  - Proving test: none yet.
+- **SAFE-002-AS-12** — PROPOSED (coverage audit, not FR-001): An unread source file causes `audit` to name that file and mark its coverage report incomplete.
+  - Given: An unread source file causes `audit` to name that file and mark its coverage report incomplete.
+  - When: Exercise `audit`.
+  - Then: The observed result matches the oracle.
+  - Oracle: An unread source file causes `audit` to name that file and mark its coverage report incomplete.
+  - Entry point: `audit`.
+  - Proving test: none yet.
+
+`require()` currently attempts repair; the irreparable-fault setup above is essential. `docs/ARCHITECTURE.md:143` says only one patch is checked, but current `gate.py:2525,2543,2578` checks each registered present core surface. No installed SDK still passes vacuously (`gate.py:2539`; `tests/test_require_no_provider.py:41`); optional SDKs have a weaker capture-callback contract (`gate.py:2546,2560`), and capture is not admission. No-SDK and unsupported-surface policy remains open.
+
+## Known Gaps
+
+Table columns: | Architecture | Quoted status and gap |
+
+
+- **SAFE-002-KG-01** | docs/ARCHITECTURE.md:37 `xp_rate_window` | PARTIAL — SQLite cross-process second/minute request/token reservations and deadlines; oversized requests run alone. Some SQLite infrastructure errors fail open. This is admission accounting, not durable job ownership. |
+- **SAFE-002-KG-02** | docs/ARCHITECTURE.md:143 `gate` | PARTIAL — SDK interception for OpenAI/Anthropic realtime, Responses, embeddings, batches and streaming, plus budgets, explicit refusals, external-cost gate and accepted-batch booking. Incidental errors can fail open. `require()` proves at least one patch when SDKs are present, not every surface; no installed SDK passes vacuously. Unknown prices are loudly recorded as unpriced zero, not invented. Abandoned streams and fine-tuning training cost are not fully captured. |
+- **SAFE-002-KG-03** | docs/ARCHITECTURE.md:145 `runner` | PARTIAL — Scoped bootstrap directory and child environment for executing commands with startup injection. Bootstrap catches errors; explicit require remains necessary for fail-closed callers. |
+- **SAFE-002-KG-04** | docs/ARCHITECTURE.md:147 `weekly_cap_guard` | PARTIAL — PreToolUse protection for recognized raw Codex shell execution and Agent/Task invocations, using cached weekly headroom. Unknown cap blocks absent override; internal errors fail open. |
+- **SAFE-002-KG-05** | docs/ARCHITECTURE.md:148 `agent_spawn_gate` | PARTIAL — Whole-task cached agentic near-cap spawn judgment, denial and delegation guidance; visible fail-open on internal failure. |
+- **SAFE-002-KG-06** | docs/ARCHITECTURE.md:166 `http_capture` | PARTIAL — Best-effort httpx/requests/urllib response capture with SDK duplicate suppression. **Capture only, no pre-spend enforcement**; streams and some oversized/unknown-length bodies are skipped. |
+- **SAFE-002-KG-07** | docs/ARCHITECTURE.md:318 `litellm_adapter` | PARTIAL — Success-callback accounting, skipping already-gated SDK paths; capture only, not pre-spend enforcement. |
+- **SAFE-002-KG-08** | docs/ARCHITECTURE.md:319 `bedrock_adapter` | PARTIAL — boto3 response capture; streams are not consumed and unknowns remain unpriced. No admission gate. |
+- **SAFE-002-KG-09** | docs/ARCHITECTURE.md:320 `vertex_adapter` | PARTIAL — Sync/async generation and embedding capture; no streaming capture or pre-spend enforcement, with best-effort failure handling. |
+- **SAFE-002-KG-10** | docs/ARCHITECTURE.md:193 `refresh` | PARTIAL — Optional paid web-assisted pricing lookup and explicit write mode; rejects truncated lookup replies. Direct SDK use relies on the installed gate rather than a local explicit require. |
+- **SAFE-002-KG-11** | docs/ARCHITECTURE.md:256 `audit` | PARTIAL — AST gating/known-model audit and optional estimated whole-file deep chunks. Unread files can yield no findings, so absence alone is not complete coverage proof. |
+
+- **SAFE-002-KG-12** | `docs/ARCHITECTURE.md:51` | “PARTIAL — Measured per-call quota cost, overage avoidance and plan-fraction preflight. Unknown quota can skip checks, so this is not universal fail-closed quota enforcement.” |
+- **SAFE-002-KG-13** | `docs/ARCHITECTURE.md:55` | “PARTIAL — Cached quota/overage risk, health/auth/cooldown-aware alternatives and confirmed substitutes. Actual cap refusal does not invent an alternate; unknown auth is not always rejected, and an auth-over-quota setting is unused.” |
+- **SAFE-002-KG-14** | `docs/ARCHITECTURE.md:63` | “PARTIAL — Confirmed substitutes, load balancing, prompt adaptations, optional bandit routing and checkpointed bulk delegation. Bulk supports keyed results, schemas, governor capacity, pins, vision API calls, free-lane hedging and batch-on-miss. Caps are checked between chunks; in-flight chunks can overshoot. Empty confined arms widen defaults; estimate deduplicates identical inputs while fresh bulk execution does not. Checkpoint keys omit schema/reasoning/images.” |
+- **SAFE-002-KG-15** | `docs/ARCHITECTURE.md:80` | “PARTIAL — Unix-socket broker shares the pool across local clients; connection failure can use a local pool rather than preserving a single host-wide cap.” |
+- **SAFE-002-KG-16** | `docs/ARCHITECTURE.md:105` | “PARTIAL — Fresh estimate/test/eval evidence tied to contract and data signatures, realtime checks, latency/output learning and runaway checks. Default mode warns rather than blocks. Evaluation clips evidence to its first 12,000 characters with notice, so is not whole-evidence judging.” |
+- **SAFE-002-KG-17** | `docs/ARCHITECTURE.md:136` | “`_guard` propagates deliberate refusal but warns and permits on other callback errors. `install` is idempotent at patched methods and contains per-surface installation failures; its optional `cap` argument sets `GATE_CAP` for this process (`src/spendguard/manage/admission/gate.py:2312`, `src/spendguard/manage/admission/gate.py:2342`). Extension authors inherit this fail-open boundary and must not mistake successful registration for comprehensive fail-closed SDK coverage.” |
+- **SAFE-002-KG-18** | `docs/ARCHITECTURE.md:144` | “BUILT — Managed repo rules, venv/user startup hooks, interpreter coverage, skill installation and schema-driven setup. Startup bootstrap catches installation failure, making explicit `require()` important. Skill installation copies instructions rather than all supporting assets.” |
+- **SAFE-002-KG-19** | `docs/ARCHITECTURE.md:357` | “PARTIAL — Stdio JSON-RPC and threaded HTTP MCP, client registration and 23 tools. Some tools can spend without mandatory budget staging; vision cache keys use path strings rather than image bytes and can become stale after file replacement.” |
+- **SAFE-002-KG-20** | `docs/ARCHITECTURE.md:359` | “BUILT — HTTP ask/embed/metadata/health surface with body limits, refusal responses and token requirement off loopback. `serve` requires enforcement; constructing a server alone does not.” |
+- **SAFE-002-KG-21** | `docs/ARCHITECTURE.md:363` | “BUILT — Lazy package API, optional adapter installers and automatic gate bootstrap; bootstrap can fail open unless required mode is set. Cost function is exported as estimate_cost to avoid shadowing estimate module.” |
+- **SAFE-002-KG-22** | `docs/ARCHITECTURE.md:391` | “Gate enforcement is not universal fail-closed coverage. Raw HTTP, LiteLLM, Bedrock and Vertex capture must not be mistaken for pre-spend admission; abandoned streams and fine-tuning cost have gaps.” |
+
+## Open Questions
+
+## Traceability
+
+Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks selected registered surfaces, unchanged results, ledger and zero transport on refusal; `tests/test_gate_failclosed.py:56,76` covers disabled and budget states. `tests/test_deliberate_refusal_is_never_failopen.py:54,77`, `tests/test_agent_spawn_gate.py:113`, and `tests/test_runner_wrapper.py:78` permit incidental errors without establishing required mode. None proves the proposed cross-process strict policy.
+
+## Other Context
+
+### Located cross-check findings
+
+- FR-002: proposed error policy leaked into unconditional scenarios; see proposed AS-002/003.
+- KNOWN GAP line 143: stale core-patch description and vacuous/optional SDK distinctions; see AS-012 note.
+- AS-001 and old G143: repairable fault and coupled accounting oracles; see AS-001/011.
+- Coverage: normal, disabled, startup, import, SDK and fine-tuning paths omitted; see AS-004–011.
+- KNOWN GAP: quota, admission, startup, extension and MCP boundaries omitted; see cited rows.
+- Traceability: selected positive and nonrequired fail-open tests omitted; see Traceability.
+- Cross-spec mappings: accounting and auditing are separately labelled, and SAFE-003/004 reference the proposed policy.
+
