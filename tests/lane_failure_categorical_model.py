@@ -4,6 +4,7 @@ import contextlib
 from copy import deepcopy
 import functools
 import inspect
+import os
 import textwrap
 from unittest.mock import patch
 
@@ -41,6 +42,8 @@ LANE_FAILURE_DIMENSIONS = {
     "substitute_failure": (False, True),
     "guarded_entry": (False, True),
     "proactive_substitute": (False, True),
+    "queue_deadline": ("default", "zero"),
+    "retry_backoff": ("default", "zero"),
 }
 LANE_FAILURE_DIMENSION_EVIDENCE = {
     "failure": "src/spendguard/generate/execution/adapters.py:1713,1718,1737,1751,1779,1787,1803",
@@ -73,6 +76,8 @@ LANE_FAILURE_DIMENSION_EVIDENCE = {
     "substitute_failure": "src/spendguard/generate/execution/adapters.py:1855,1862,1875,1882",
     "guarded_entry": "src/spendguard/generate/execution/adapters.py:1214,1216",
     "proactive_substitute": "src/spendguard/generate/execution/adapters.py:2878,2881,2908,2919",
+    "queue_deadline": "src/spendguard/generate/execution/adapters.py:1895; src/spendguard/manage/token_operations/lane_recovery.py:25",
+    "retry_backoff": "src/spendguard/manage/token_operations/lane_recovery.py:25,93",
 }
 LANE_FAILURE_HELD_CONSTANTS = {
     "prompt": {"value": "lane-grid fixture prompt", "evidence": "src/spendguard/generate/execution/adapters.py:1707"},
@@ -91,6 +96,8 @@ LANE_FAILURE_HELD_CONSTANTS = {
     "input_guard": {"value": "fixture prompt fits model input window", "evidence": "src/spendguard/generate/execution/adapters.py:2940"},
     "upstream_preconditions": {"value": "valid schema and fitting payload", "evidence": "src/spendguard/generate/execution/adapters.py:2928,2940"},
     "model": {"value": "fixture OpenAI model with lane mapping", "evidence": "src/spendguard/generate/execution/adapters.py:1609"},
+    "ambient_configuration": {"value": "environment and user configuration replaced with fixture defaults; numeric settings varied separately", "evidence": "tests/lane_failure_categorical_model.py:lane_failure_configured_defaults"},
+    "transport": {"value": "fixture lane and metered responses; socket and process creation forbidden", "evidence": "tests/test_lane_failure_decision_grid.py:observe_lane_failure_cell"},
 }
 LANE_FAILURE_SETTING_NAMES = ("attempts", "backoff_s", "backoff_multiplier", "queue_deadline_s", "queue_poll_s", "lane_json_reask")
 
@@ -120,6 +127,14 @@ def cache_lane_failure_fixture_model_facts():
 
 
 def lane_failure_configured_defaults():
+    """Read product defaults without inheriting configuration or environment overrides."""
+    from spendguard import config
+
+    with patch.dict(os.environ, {}, clear=True), patch.object(config, "_cfg_get", lambda section, key, default=None: default):
+        return derive_lane_failure_product_defaults()
+
+
+def derive_lane_failure_product_defaults():
     # Recover the defaults passed by the actual call sites instead of keeping another copy.
     from spendguard.analyze.measurement import lane_servability
     from spendguard.generate.execution import adapters, lane_health

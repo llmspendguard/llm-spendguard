@@ -3,12 +3,14 @@ import contextlib
 import importlib
 import os
 import socket
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from spendguard.manage.token_operations import lane_recovery
+from lane_failure_home_fixture import isolate_lane_failure_home
 
 
 LANE_GRID_LANE = "lane-grid-fixture"
@@ -36,8 +38,49 @@ LANE_GRID_TRANSIENT_STATUS = 429
 LANE_GRID_TRANSIENT_ERROR = "connection reset"
 LANE_GRID_INVALID_RECOVERY_ATTEMPTS = -1
 LANE_GRID_PROACTIVE_REASON = "fixture confirmed alternative"
+LANE_GRID_ZERO_WAIT = 0
 
 
+class LaneFixtureExternalIOError(RuntimeError):
+    """A fixture attempted an external operation that cannot be simulated."""
+
+
+@contextlib.contextmanager
+def lane_failure_forbid_external_io():
+    """Refuse external operations and report attempts swallowed by the call path."""
+    attempts = []
+
+    def reject_socket(*args, **kwargs):
+        attempts.append("lane fixture forbids socket")
+        raise LaneFixtureExternalIOError(attempts[-1])
+
+    def reject_process(*args, **kwargs):
+        attempts.append("lane fixture forbids process")
+        raise LaneFixtureExternalIOError(attempts[-1])
+
+    with contextlib.ExitStack() as stack:
+        for name in ("connect", "connect_ex", "sendto", "sendmsg"):
+            if hasattr(socket.socket, name):
+                stack.enter_context(patch.object(socket.socket, name, reject_socket))
+        stack.enter_context(patch.object(socket, "socket", reject_socket))
+        stack.enter_context(patch.object(socket, "create_connection", reject_socket))
+        stack.enter_context(patch.object(socket, "socketpair", reject_socket))
+        stack.enter_context(patch.object(subprocess, "Popen", reject_process))
+        for name in ("system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp",
+                     "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+                     "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe"):
+            if hasattr(os, name):
+                stack.enter_context(patch.object(os, name, reject_process))
+        try:
+            yield
+        finally:
+            if attempts:
+                raise LaneFixtureExternalIOError(attempts[0])
+
+
+@patch.dict(os.environ, {}, clear=True)
+@isolate_lane_failure_home()
+@lane_failure_forbid_external_io()
 def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False, ledger_fails=False,
                               allow_metered=False, failure="generic", auth="yes", cooling=False,
                               choice=None, no_metered_fallback=None, allow_metered_fallback=None,
@@ -47,7 +90,8 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                               quota_evidence="unmeasured", auth_over_quota=False, lane_call_alerts=False,
                               substitute_failure=False, caller_intent=False, tier_declared=False,
                               prior_announcement=False, invalid_recovery=False, avoid_lane=False,
-                              proactive_substitute=False, lane_cooling=False):
+                              proactive_substitute=False, lane_cooling=False,
+                              queue_deadline="default", retry_backoff="default"):
     """Drive a single call and record transport, policy, scheduling and persistence effects."""
     from lane_failure_queue_fixture import observe_failure_queue
     from lane_failure_history_fixture import install_lane_failure_history
@@ -68,7 +112,14 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
     dispatches, alerts, events, decisions, rows, metered, backoff = [], [], [], [], [], [], []
     classifications = []
     original_once = adapters._call_once
-    original_cfg_get = adapters.config._cfg_get
+    original_recovery_setting = lane_recovery.recovery_setting
+
+    def fixture_recovery_setting(key, default):
+        if key == "queue_deadline_s" and queue_deadline == "zero":
+            return LANE_GRID_ZERO_WAIT
+        if key == "backoff_s" and retry_backoff == "zero":
+            return LANE_GRID_ZERO_WAIT
+        return original_recovery_setting(key, default)
 
     def fixture_alert_config(section, name, default=None):
         if (section, name) == ("advisor", "lane_call_alerts"):
@@ -77,7 +128,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             return avoid_lane
         if invalid_recovery and (section, name) == ("lane_recovery", "attempts"):
             return LANE_GRID_INVALID_RECOVERY_ATTEMPTS
-        return original_cfg_get(section, name, default)
+        return default
 
     def record_auth_down(lane, command):
         if ledger_fails:
@@ -156,16 +207,11 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                 "text": None if metered_failure else LANE_GRID_ANSWER, "cost": 0,
                 "error": "lane-grid metered failure" if metered_failure else None}
 
-    network_attempts = []
     learned_limits = {}
 
     def fixture_learned_limit(vendor, **values):
         learned_limits.setdefault(vendor, {}).update({key: value for key, value in values.items()
                                                     if key in ("conn", "rpm", "tpm") and value})
-
-    def forbid_lane_grid_network(*args, **kwargs):
-        network_attempts.append(True)
-        raise RuntimeError("unexpected network access in lane decision fixture")
 
     def record_lane_grid_content(*args, **kwargs):
         if content_retention.content_retention_enabled() and not ledger_fails:
@@ -227,9 +273,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
         announcement_throttle.take(LANE_GRID_LANE)
     served_ids = {LANE_GRID_SUBSTITUTE, LANE_GRID_TIER_SUBSTITUTE} if available else set()
     with (observe_failure_queue(write_error) as queue, contextlib.ExitStack() as stack):
-        isolated_env = {key: value for key, value in os.environ.items()
-                        if key not in ("SPENDGUARD_AVOID_CLAUDE_LANE", "SPENDGUARD_LANE_ATTEMPTS")}
-        stack.enter_context(patch.dict(os.environ, isolated_env, clear=True))
+        stack.enter_context(patch.dict(os.environ, {}, clear=True))
         history = stack.enter_context(install_lane_failure_history(
             lane=LANE_GRID_LANE, mark_times=marks,
             served_ids=served_ids, tiers={"strong": LANE_GRID_TIER_SUBSTITUTE} if tier_declared else {},
@@ -256,6 +300,7 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (adapters, "_authoritative_lane_auth_status", lambda *a: {"authed": {"yes": True, "no": False,
                                                                                   "unknown": None}[auth]}),
             (adapters.config, "_cfg_get", fixture_alert_config),
+            (lane_recovery, "recovery_setting", fixture_recovery_setting),
             (lane_health, "_lane_announce", announcement_throttle),
             (lane_health, "print", lambda *a, **k: alerts.append(a)),
             (reliability, "note_lane_auth_down", record_auth_down),
@@ -266,8 +311,6 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
             (adapters, "_lane_chatter", lambda *a: None),
             (adapters, "_call_once", record_once),
             (content_retention, "record_governed_call_content", record_lane_grid_content),
-            (socket.socket, "connect", forbid_lane_grid_network),
-            (socket, "create_connection", forbid_lane_grid_network),
             (bulkgate, "_rt_window", {}), (bulkgate, "_rt_warned", {}),
             (dispatch_control, "_LEARNED", SimpleNamespace(
                 for_vendor=lambda vendor: learned_limits.get(vendor, {}), learn=fixture_learned_limit)),
@@ -315,8 +358,6 @@ def observe_lane_failure_cell(*, marked=False, pinned=False, refuse_billed=False
                                    schema=LANE_GRID_SCHEMA if schema is True or schema == "strict" else None)
         except Exception as error:
             caught = error
-    if network_attempts:
-        raise AssertionError("unexpected network access in lane decision fixture")
     rows.extend("calls" for row in history.calls)
     return {"type": type(caught).__name__ if caught else type(result).__name__,
             "reason": (getattr(caught, "reason", None) or str(caught)) if caught else result.get("error"),

@@ -3,15 +3,15 @@
 The fixture header lists the varied request, lane, failure, recovery, quota and
 history inputs, as well as held-constant conditions. Strength T=4 was chosen
 because four simultaneous conditions were the largest combination identified
-in the reviewed findings. The 2,202 probe cells cover all 1,401,031 declared
+in the reviewed findings. The 2,203 probe cells cover all 1,730,691 declared
 four-way tuples; the suite retains 1,176 outcome-and-branch classes in 1,181
 rows, plus 18 numeric cases. This is not the full product: interactions above
 four dimensions can be missed or masked.
 
-The recorded suite took 306 of 570 arcs inside executed functions. Of the 264
-untaken arcs, 24 were assessed out of scope, five unreachable and 235 remain
-undecided. Before step 2 changes a function, every arc of that function must be
-taken by a cell or decided. This is a local rule, not a gate for this pin.
+The fixture fixes the environment, home, configuration and transports; queue
+deadline and retry backoff are declared dimensions. Before step 2 changes a
+function, every arc of that function must be taken by a cell or decided. This
+is a local rule, not a gate for this pin.
 """
 import gzip
 import json
