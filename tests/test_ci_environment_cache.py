@@ -27,6 +27,9 @@ CI_CACHE_ACTION_INPUTS = {
 CI_CACHE_DISABLED_FIELDS = ("if", "continue-on-error", "defaults", "shell", "working-directory")
 CI_CACHE_NOOP_COMMAND = "true"
 CI_CACHE_UNUSED_FIELD = "x-unused-contract-evidence"
+CI_BYTECODE_ENV_KEY = "UV_COMPILE_BYTECODE"
+CI_BYTECODE_ENABLED_VALUE = "1"
+CI_BYTECODE_INSTALL_COMMAND = "uv pip install"
 
 
 def parse_ci_cache_run_lines(run_text):
@@ -71,8 +74,24 @@ def verify_ci_environment_cache_contract(workflow_text):
                 assert action_step["id"] == "python"
 
 
+def verify_ci_bytecode_precompiled_contract(workflow_text):
+    workflow = yaml.safe_load(workflow_text)
+    assert str(workflow["env"].get(CI_BYTECODE_ENV_KEY)) == CI_BYTECODE_ENABLED_VALUE, "workflow env"
+    for job_name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            if CI_BYTECODE_INSTALL_COMMAND not in step.get("run", ""):
+                continue
+            step_name = step.get("name", step.get("id", "unnamed step"))
+            for environment in (job.get("env", {}), step.get("env", {})):
+                if CI_BYTECODE_ENV_KEY in environment:
+                    assert str(environment[CI_BYTECODE_ENV_KEY]) == CI_BYTECODE_ENABLED_VALUE, (
+                        f"{job_name}/{step_name}"
+                    )
+
+
 ci_cache_original_text = CI_ENV_WORKFLOW.read_text()
 verify_ci_environment_cache_contract(ci_cache_original_text)
+verify_ci_bytecode_precompiled_contract(ci_cache_original_text)
 # Preserve every old fragment verbatim while moving one required command out of execution.
 ci_cache_unused_install_text = ci_cache_original_text.replace(
     CI_CACHE_INSTALL_LINES[-1], CI_CACHE_NOOP_COMMAND, CI_CACHE_EXPECTED_COUNT
