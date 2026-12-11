@@ -305,7 +305,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
                                min_other_calls: int | None = None, ledger_path: str | None = None,
                                bounded_log: str | None = None) -> int:
     """Run the existing protected-lane tripwire with its complete terminal precedence."""
-    import contextlib
+    from .capability_thread_capture import route_capability_thread_streams
     import io
     from types import SimpleNamespace
     from .. import config, lane_catalog
@@ -321,7 +321,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
 
     rendered_stream = io.StringIO()
     exit_codes = []
-    with contextlib.redirect_stdout(rendered_stream), contextlib.redirect_stderr(rendered_stream):
+    with route_capability_thread_streams(rendered_stream, rendered_stream):
         if not protected_targets:
             print("INCONCLUSIVE: no protected lanes are configured in advisor.shed_lanes")
             exit_codes.append(tripwire_module.INCONCLUSIVE_EXIT)

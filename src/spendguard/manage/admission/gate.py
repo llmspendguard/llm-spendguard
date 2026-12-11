@@ -20,7 +20,6 @@ Audit trail: data/spend_audit/gate_log.jsonl (one line per submission, with deci
 """
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import admission_accessors as _admission_accessors
-import contextlib
 import io
 import os, sys, json, functools, datetime, time, threading
 
@@ -2389,24 +2388,64 @@ def _imported_adapter_sdk_is_wired(module_name):
     return bool(getattr(adapter_module, verifier_name)())
 
 
-def _register_installing_enforcing_interpreter() -> None:
-    """Register this interpreter silently, routing every diagnostic to fleet status for doctor."""
+_gate_registration_lock = threading.Lock()
+_gate_registration_attempted = False
+_gate_registration_owner = None
+
+
+def _reset_gate_registration_after_fork():
+    """A forked interpreter needs its own registration and an unlocked lock."""
+    global _gate_registration_lock, _gate_registration_attempted, _gate_registration_owner
+    _gate_registration_lock = threading.Lock()
+    _gate_registration_attempted = False
+    _gate_registration_owner = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_gate_registration_after_fork)
+
+
+def _register_installing_enforcing_interpreter() -> bool:
+    """Collect our diagnostics explicitly while leaving host process streams untouched.
+
+    Third-party code invoked during registration, such as a distribution finder,
+    retains its normal access to the host's streams.
+    """
     registration_stderr = io.StringIO()
     enforcing_fleet = None
     registration_exception = None
-    with contextlib.redirect_stderr(registration_stderr):
+    try:
+        from spendguard.platform import platform_accessors as enforcing_fleet
+        registration_result = enforcing_fleet.resolve_register_enforcing_interpreter(diagnostic_stream=registration_stderr)
+    except Exception as exc:
+        registration_exception = exc
+        registration_result = False
+    captured_stderr = registration_stderr.getvalue()
+    if enforcing_fleet is not None and (registration_exception is not None or captured_stderr.strip()):
         try:
-            from spendguard.platform import platform_accessors as enforcing_fleet
-            enforcing_fleet.resolve_register_enforcing_interpreter()
-        except Exception as exc:
-            registration_exception = exc
-        captured_stderr = registration_stderr.getvalue()
-        if enforcing_fleet is not None and (registration_exception is not None or captured_stderr.strip()):
-            try:
-                enforcing_fleet.resolve_record_enforcing_interpreter_registration_failure(
-                    exception=registration_exception, captured_stderr=captured_stderr)
-            except Exception:
-                pass
+            enforcing_fleet.resolve_record_enforcing_interpreter_registration_failure(
+                exception=registration_exception, captured_stderr=captured_stderr)
+        except Exception:
+            pass
+    return registration_result is True
+
+
+def _register_interpreter_once_with_reentry_guard():
+    """Claim bookkeeping once without waiting for foreign registration code."""
+    global _gate_registration_attempted, _gate_registration_owner
+    owner = object()
+    try:
+        with _gate_registration_lock:
+            if _gate_registration_attempted or _gate_registration_owner is not None:
+                return
+            _gate_registration_owner = owner
+        succeeded = _register_installing_enforcing_interpreter()
+        with _gate_registration_lock:
+            _gate_registration_attempted = succeeded
+    finally:
+        with _gate_registration_lock:
+            if _gate_registration_owner is owner:
+                _gate_registration_owner = None
 
 
 def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
@@ -2448,7 +2487,7 @@ def install(cap: "float | None" = None, *, register_interpreter=True) -> None:
     except Exception as e:
         print(f"[spend_gate] WARN raw-HTTP capture skipped: {e}", file=sys.stderr)
     if register_interpreter:
-        _register_installing_enforcing_interpreter()
+        _register_interpreter_once_with_reentry_guard()
 
 
 def _any_patched():
