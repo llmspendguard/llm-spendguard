@@ -18,12 +18,14 @@ model_catalog.author_catalog_records (atomic + backups), which regenerates and v
 from ...capability_cli_parsing import add_registered_cli_argument
 from . import reference_data_accessors as _reference_data_accessors
 import argparse
+import copy
 import datetime
 import sys
 
 from ... import model_catalog
 
 CAPABILITY_SYNC_AUTHOR_REASON = "sync capabilities + upper bounds from LiteLLM"
+CAPABILITY_SYNC_SOURCE = "litellm"
 
 # LiteLLM supports_* field → our short capabilities key. supports_vision is handled separately (top-level `vision`,
 # what the guard reads). `mode` (chat/embedding/…) rides along as useful profile data.
@@ -193,12 +195,11 @@ def sync_capabilities(dry_run=False):
 Return the summary; dry_run writes nothing. The gateway regenerates the seed and
 SQLite floor together, verifies parity, and preserves a backup.
     """
-    models = model_catalog.all_records()
+    models = model_catalog.catalog_seed_document().get("models", {})
     updates, summary = _updates_for(models)
     run_date = datetime.datetime.now(datetime.timezone.utc).date()
-    changed = sum(model_catalog.tracked_catalog_payload(models[mid]) !=
-                  model_catalog.tracked_catalog_payload({**models[mid], **u})
-                  for mid, u in updates.items() if mid in models)
+    changed = model_catalog.merge_upstream_catalog_updates(copy.deepcopy(models), updates,
+                                                           run_date, CAPABILITY_SYNC_SOURCE)
     summary["changed"] = changed
     summary["no_op"] = len(updates) - changed
     summary["dry_run"] = bool(dry_run)
@@ -207,9 +208,10 @@ SQLite floor together, verifies parity, and preserves a backup.
 
     def _merge_capability_updates(doc, snapshot):
         m = (doc or {}).get("models") or {}
-        for mid, u in updates.items():
-            if mid in m:
-                model_catalog.merge_row_updates(m[mid], u, today=run_date)
+        locked_updates, locked_summary = _updates_for(m)
+        locked_changed = model_catalog.merge_upstream_catalog_updates(m, locked_updates,
+                                                                  run_date, CAPABILITY_SYNC_SOURCE)
+        summary.update(locked_summary, changed=locked_changed, no_op=len(locked_updates) - locked_changed)
         return doc
 
     model_catalog.author_catalog_records(_merge_capability_updates, reason=CAPABILITY_SYNC_AUTHOR_REASON, layer="seed")

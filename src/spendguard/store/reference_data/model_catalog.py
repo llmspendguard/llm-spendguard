@@ -37,10 +37,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import tempfile
 
 from .catalog_provenance import PROVENANCE_AUTHORED, PROVENANCE_SOURCED
-from .catalog_seed_rendering import render_catalog_seed
+from .catalog_seed_rendering import CatalogUnsupportedModelFields, render_catalog_seed
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CATALOG_JSON_FILENAME = "model_catalog.json"
@@ -117,12 +118,21 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
 REASONING_STYLES = ("param", "suffix", "thinking", "none")   # enum domain for reasoning.style (DATA_CONTRACT)
 _REQUIRED_TOP = ("id", "provider")                            # a record must at least identify itself + its vendor
 _TRACKED_FIELDS = ("price", "price_intervals", "vision", "capabilities", "context_window", "output_ceiling")
+CATALOG_DEFAULT_FACT_OWNERS = {
+    "id": "server", "provider": "server", "aliases": "server", "retired_alias_of": "server",
+    "metered_id": "server", "lane_spellings": "server", "provider_base": "server",
+    "reasoning": "server", "billing_exempt_reason": "server", "as_of": "server",
+    "vision": "litellm", "capabilities": "litellm", "context_window": "litellm",
+    "output_ceiling": "litellm", "price": "price_author", "price_error": "price_author",
+    "price_intervals": "price_author",
+}
 _CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "context_window", "reasoning", "vision", "capabilities")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BILLING_EXEMPT_REASON_FIELD = "billing_exempt_reason"
 CATALOG_UNIT_PRICES_FIELD = "unit_prices"
 CATALOG_OVERLAY_FILENAME = "catalog_synced.json"
 CATALOG_LOCAL_DATABASE_FILENAME = "catalog_local.sqlite"
+CATALOG_SKIPPED_RECORDS_SECTION = "_unrenderable_catalog_records"
 GEMINI_FLASH_FLOATING_ALIAS = "g-flash"
 GEMINI_FLASH_CATALOG_PROVIDER = "gemini"
 GEMINI_FLASH_BASE_SHAPE = re.compile(r"gemini-(?P<version>.*)-flash")
@@ -133,6 +143,35 @@ GEMINI_FLASH_VERSION_ZERO = 0
 
 class LatestGeminiFlashResolutionError(ValueError):
     """The complete catalog cannot identify one latest Gemini Flash base."""
+
+
+class CatalogOverlaySyncCount(int):
+    """Integer-compatible accepted count carrying the number of skipped records."""
+
+    def __new__(cls, accepted, skipped):
+        result = super().__new__(cls, accepted)
+        result.skipped = skipped
+        if skipped:
+            print(f"  curated overlay: {skipped} record(s) skipped", file=sys.stderr)
+        return result
+
+
+def isolate_unrenderable_catalog_records(document, skipped, author_ids_key, local_authors):
+    """Preserve unrenderable records outside the rendered model set and report each one."""
+    records = document["models"]
+    for identifier, record in list(records.items()):
+        try:
+            _prepare_catalog_bundle({"models": {identifier: record}})
+        except (ValueError, TypeError, OverflowError, sqlite3.Error) as error:
+            quarantine = document.setdefault(CATALOG_SKIPPED_RECORDS_SECTION, {})
+            if not isinstance(quarantine, dict):
+                raise ValueError("catalog unrenderable records section must be an object") from error
+            quarantine[identifier] = records.pop(identifier)
+            skipped.append(identifier)
+            print(f"  curated overlay skipped: {catalog_authoring_path()}: "
+                  f"model {identifier!r}: {error}", file=sys.stderr)
+    if author_ids_key in document:
+        document[author_ids_key] = sorted(local_authors - set(skipped))
 
 
 def latest_gemini_flash_base_id(models):
@@ -202,11 +241,61 @@ def tracked_catalog_payload(record):
     return {field: copy.deepcopy(record[field]) for field in _TRACKED_FIELDS if field in record}
 
 
-def merge_row_updates(record, updates, today=None):
-    """Merge top-level updates, advancing ``as_of`` only when the tracked payload changed."""
-    before = tracked_catalog_payload(record)
-    record.update(updates)
-    if tracked_catalog_payload(record) != before:
+def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, upstream="server"):
+    """Merge independently owned facts, retaining provenance and reporting refusals."""
+    if isinstance(existing, dict) and isinstance(incoming, dict) and not existing.get("source"):
+        merged = copy.deepcopy(existing)
+        for field, value in incoming.items():
+            if field == "as_of" and not field_path:
+                continue
+            child_path = f"{field_path}.{field}" if field_path else field
+            if field in merged:
+                merged[field] = merge_curated_sourced_facts(merged[field], value, model_id, child_path,
+                                                            upstream=upstream)
+            else:
+                owner = CATALOG_DEFAULT_FACT_OWNERS[child_path.split(".")[0]]
+                if owner == upstream:
+                    merged[field] = copy.deepcopy(value)
+                else:
+                    print(f"catalog fact refused: {model_id}: {child_path}: owner={owner}, incoming={upstream}",
+                          file=sys.stderr)
+        return merged
+    source = existing.get("source") if isinstance(existing, dict) else None
+    owner = source or CATALOG_DEFAULT_FACT_OWNERS[field_path.split(".")[0]]
+    writer = upstream
+    if existing != incoming and owner != writer:
+        print(f"catalog fact refused: {model_id}: {field_path}: owner={owner}, incoming={writer}", file=sys.stderr)
+        return copy.deepcopy(existing)
+    if isinstance(existing, dict) and isinstance(incoming, dict):
+        return {**copy.deepcopy(existing), **copy.deepcopy(incoming)}
+    if isinstance(existing, dict) and "value" in existing:
+        return {**copy.deepcopy(existing), "value": copy.deepcopy(incoming)}
+    return copy.deepcopy(incoming)
+
+
+def merge_upstream_catalog_updates(models, updates, today, upstream):
+    """Apply sourced updates and count records whose tracked payload changed."""
+    changed = 0
+    for model_id, update in updates.items():
+        if model_id in models:
+            record = models[model_id]
+            before = copy.deepcopy(record)
+            merge_row_updates(record, update, today=today, upstream=upstream)
+            changed += before != record
+    return changed
+
+
+def merge_row_updates(record, updates, today=None, *, upstream=None):
+    """Merge updates, preserving other sourced capability facts and tracking freshness."""
+    before = copy.deepcopy(record) if upstream else tracked_catalog_payload(record)
+    updates = copy.deepcopy(updates)
+    if upstream:
+        merged = merge_curated_sourced_facts(record, updates, record.get("id"), upstream=upstream)
+        record.clear()
+        record.update(merged)
+    else:
+        record.update(updates)
+    if (record if upstream else tracked_catalog_payload(record)) != before:
         stamp = today or datetime.datetime.now(datetime.timezone.utc).date()
         if isinstance(stamp, datetime.datetime):
             stamp = stamp.astimezone(datetime.timezone.utc).date()
@@ -1188,7 +1277,10 @@ def author_catalog_records(mutator, *, reason, layer=_CATALOG_LAYER_LOCAL):
         working = copy.deepcopy(document)
         result = mutator(working, snapshot)
         document = working if result is None else result
-        payloads = _prepare_catalog_bundle(document)
+        try:
+            payloads = _prepare_catalog_bundle(document)
+        except CatalogUnsupportedModelFields as error:
+            raise CatalogUnsupportedModelFields(f"{paths[0]}: {error}") from error
         _publish_catalog_bundle(paths, payloads)
     return str(paths[0])
 
