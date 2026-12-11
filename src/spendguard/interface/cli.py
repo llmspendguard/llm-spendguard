@@ -305,7 +305,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
                                min_other_calls: int | None = None, ledger_path: str | None = None,
                                bounded_log: str | None = None) -> int:
     """Run the existing protected-lane tripwire with its complete terminal precedence."""
-    import contextlib
+    from .capability_thread_capture import route_capability_thread_streams
     import io
     from types import SimpleNamespace
     from .. import config, lane_catalog
@@ -321,7 +321,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
 
     rendered_stream = io.StringIO()
     exit_codes = []
-    with contextlib.redirect_stdout(rendered_stream), contextlib.redirect_stderr(rendered_stream):
+    with route_capability_thread_streams(rendered_stream, rendered_stream):
         if not protected_targets:
             print("INCONCLUSIVE: no protected lanes are configured in advisor.shed_lanes")
             exit_codes.append(tripwire_module.INCONCLUSIVE_EXIT)
@@ -423,7 +423,7 @@ def _dispatch(argv=None):
     if cmd in ("--help", "-h", "help", "--commands"):
         print(help_text())
         return 0
-    if any(arg in ("--help", "-h") for arg in rest):
+    if any(arg in ("--help", "-h") for arg in rest) and not (cmd == "release" and rest[:1] == ["conflicts"]):
         from .capability_cli_help_generation import render_capability_cli_help
 
         print(render_capability_cli_help(cmd), end="")
@@ -772,7 +772,40 @@ def cli_core_fleet(rest, cmd, argv):
         return 1 if summ.get("unreviewed") else 0
 
 
+def cli_release_conflict_review(arguments):
+    """Dispatch explicit conflict review verbs through registered callable variants."""
+    import argparse
+    import json
+    from .capability_registry import CAPABILITIES
+    from .capability_surface_generation import capture_capability_tool_call
+
+    capability = next(item for item in CAPABILITIES if item.semantic_id == 'distribution_restore_conflicts')
+    parser = argparse.ArgumentParser(prog='spendguard release conflicts', description=capability.description)
+    verbs = parser.add_subparsers(dest='verb', required=True)
+    verbs.add_parser('list', help=capability.variants[0].documentation)
+    resolve = verbs.add_parser('resolve', help=capability.variants[1].documentation)
+    resolve.add_argument('conflict_id', help=capability.variants[1].parameters[0].help)
+    choices = resolve.add_mutually_exclusive_group(required=True)
+    for choice in capability.variants[1].parameters[1].schema.enum:
+        choices.add_argument('--' + choice, dest='choice', action='store_const', const=choice)
+    parsed = vars(parser.parse_args(arguments))
+    listing = parsed.pop('verb') == 'list'
+    variant = capability.variants[0 if listing else 1]
+    try:
+        result = capture_capability_tool_call(variant, parsed)
+    except (ValueError, OSError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if listing:
+        for conflict in result:
+            if conflict.get('diff'):
+                print(conflict['diff'], end='')
+    return 0
+
+
 def cli_core_release(rest, cmd, argv):
+        if rest and rest[0] == "conflicts":
+            return cli_release_conflict_review(rest[1:])
         import json as _json
         from .. import release as _rel
         st = _rel.release_status()
@@ -1019,6 +1052,15 @@ def cli_core_reprice(rest, cmd, argv):
             _dst.close()
             _src.close()
             print(f"snapshot: {_bak}")
+        from decimal import Decimal as _Decimal
+        repairs = _bud.run_admission_cost_kind_repair(model=_model, apply=_apply)
+        repairable = [row for row in repairs if row["method"] == "update"]
+        for kind in ("realtime", "batch"):
+            matching = [row for row in repairable if row["kind"] == kind]
+            amount = sum((_Decimal(str(row["amount"])) for row in matching), _Decimal(0))
+            print(f"  {kind} type repair: {len(matching)} row(s), ${amount} "
+                  f"{'updated' if _apply else 'would update'}")
+        print(f"  type repair: {len(repairs) - len(repairable)} locked row(s) skipped")
         plan = _bud.reprice_unpriced(model=_model, apply=_apply)
         from collections import Counter as _Counter
         methods = _Counter(p["method"] for p in plan)

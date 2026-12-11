@@ -1,4 +1,17 @@
-"""Realtime spend recording owned by the Spend Capture context."""
+"""Realtime spend recording owned by the Spend Capture context.
+
+Provider HTTP response parsing is kept alongside recording: the returned model and token fields become inputs to
+the same realtime accounting path. A missing output count is preserved as unknown rather than interpreted as zero;
+the fixed embeddings response shape is the exception because that operation does not generate completion tokens.
+Batch and file control endpoints are distinguished from generation endpoints because they do not themselves report
+generation usage. These parsers inspect documented structural fields and do not infer usage from arbitrary text.
+An unknown or malformed response shape returns no usage rather than fabricating a count. Control-plane paths are
+identified by their fixed path segments; generation usage is reconciled when its batch is actually processed.
+The response parser accepts both prompt/completion and input/output token field conventions and leaves output
+unknown if a provider omitted it. This matters to conservative settlement, where unknown cannot mean free.
+Provider usage extraction does not read or replace a stream; it accepts a decoded response body supplied by capture.
+An absent usage object returns no parsed result, allowing the caller to record the lack of coverage explicitly.
+"""
 
 import atexit as _atexit
 import datetime
@@ -14,11 +27,11 @@ from ...manage.admission import admission_accessors as _admission_accessors
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
 MEASUREMENT_EFFORT_DEFAULT = "provider-default"
-_REALTIME_FLUSH_CALL_COUNT = 200
 _rt_lock = threading.Lock()
 _rt_spent = 0.0
 _rt_agg = {}
 _rt_since_flush = 0
+_realtime_append_function = None
 
 _gate_warn_once = _admission_accessors.resolve__gate_warn_once
 _warn_implausible = _admission_accessors.resolve__warn_implausible
@@ -57,35 +70,22 @@ def realtime_spend_total():
     with _rt_lock:
         return _rt_spent
 
+def _record_realtime_log_gap(pending, error):
+    from .realtime_log_append import record_realtime_log_gap
+    record_realtime_log_gap(pending, error, _admission_accessors)
+
+
 def _rt_flush():
-    global _rt_agg, _rt_since_flush
+    global _rt_agg, _rt_since_flush, _realtime_append_function
     with _rt_lock:
         if not _rt_agg:
             return
-        items = list(_rt_agg.items()); _rt_agg = {}; _rt_since_flush = 0
-    try:
-        with open(RT_LOG, "a") as f:
-            for (day, prov, mdl), v in items:
-                calls, cost = v[0], v[1]
-                in_tok, out_tok, cached = (v[2], v[3], v[4]) if len(v) >= 5 else (None, None, None)
-                f.write(json.dumps({"day": day, "provider": prov, "model": mdl, "calls": calls,
-                                    "cost": round(cost, 6), "in_tok": in_tok, "out_tok": out_tok,
-                                    "cached_in_tok": cached}) + "\n")
-    except Exception as e:
-        # THE AGGREGATE WAS ALREADY EMPTIED ABOVE, so swallowing here DELETED real spend. These rows are
-        # calls that were made and BILLED; the log is the only record the gate has of them, and a full disk
-        # or a permissions change silently dropped every one — in the tool whose entire purpose is not
-        # losing track of spend. Put them back so the next flush retries, and say it happened.
-        with _rt_lock:
-            for k, v in items:
-                cur = _rt_agg.get(k)
-                if cur is None:
-                    _rt_agg[k] = list(v)
-                else:
-                    for i in range(min(len(cur), len(v))):
-                        cur[i] = None if cur[i] is None or v[i] is None else cur[i] + v[i]
-        _gate_warn_once(f"[spendguard] realtime spend log could not be written ({type(e).__name__}: "
-                   f"{str(e)[:60]}) — {len(items)} aggregated row(s) HELD for the next flush, not dropped.")
+        pending, _rt_agg = _rt_agg, {}
+        _rt_since_flush = 0
+        if _realtime_append_function is None:
+            from .realtime_log_append import append_realtime_records
+            _realtime_append_function = append_realtime_records
+        _realtime_append_function(RT_LOG, pending, _record_realtime_log_gap)
 
 
 def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None, per_item_max=None):
@@ -107,9 +107,7 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
                                   else a[telemetry_index] + int(token_observation))
         _rt_agg[k] = a
         _rt_since_flush += 1
-        flush = _rt_since_flush >= _REALTIME_FLUSH_CALL_COUNT
-    if flush:
-        _rt_flush()
+    _rt_flush()
     _m = pricing.normalize(model) if model else "?"
     _budget_record(cost, _m, provider, "realtime", quarantine=bool(_bad),   # cross-process ledger (sqlite)
                    basis=basis or budget_basis_estimate(), in_tok=in_tok, out_tok=out_tok)
@@ -412,6 +410,9 @@ def realtime_by_day(since=None):
     if not os.path.exists(RT_LOG):
         return by_day, by_model
     for ln in open(RT_LOG):
+        if not ln.endswith("\n"):
+            _record_realtime_log_gap({}, ValueError("unterminated realtime log line"))
+            continue
         ln = ln.strip()
         if not ln:
             continue
@@ -497,3 +498,35 @@ _admission_accessors.set__act_transcription_resolver(_act_transcription)
 _admission_accessors.set__act_speech_resolver(_act_speech)
 _admission_accessors.set__act_finetune_resolver(_act_finetune)
 _admission_accessors.set_realtime_spend_total_resolver(realtime_spend_total)
+
+
+def extract_raw_http_usage(body):
+    """(model, in_tok, out_tok) from a known provider response body, else None. Shapes: OpenAI chat
+    (usage.prompt/completion_tokens), Responses + Anthropic (usage.input/output_tokens), embeddings
+    (usage.prompt_tokens, out=0). Mechanical field reads — no meaning decided here."""
+    if not isinstance(body, dict):
+        return None
+    u = body.get("usage")
+    model = body.get("model") or ""
+    if not isinstance(u, dict):
+        return None
+    if "prompt_tokens" in u:
+        completion_count = u.get("completion_tokens")
+        if body.get("object") == "list":  # fixed embeddings response discriminator: no completion is generated
+            completion_count = 0
+        return model, int(u.get("prompt_tokens") or 0), int(completion_count) if completion_count is not None else None
+    if "input_tokens" in u or "output_tokens" in u:
+        response_output_count = u.get("output_tokens")
+        return model, int(u.get("input_tokens") or 0), int(response_output_count) if response_output_count is not None else None
+    return None
+
+
+def is_raw_http_batch_control_path(path):
+    """True iff `path` is a batch/file CONTROL-PLANE endpoint — submission, upload, or status/results — which by
+    nature carries NO token usage (the generation it manages bills later and reconciles by batch_id). A mechanical
+    match on the FIXED provider URL shapes (parsing, not a meaning decision): any path with a `files` or `batches`
+    segment covers OpenAI /v1/files, /v1/batches[/<id>] and Anthropic /v1/messages/batches[/...]. A GENERATION
+    endpoint (/chat/completions, /responses, /messages, /embeddings) has no such segment, so a missing usage THERE
+    stays a loud leak signal — this narrows the benign case to the control plane only."""
+    segs = (path or "").rstrip("/").split("/")
+    return "files" in segs or "batches" in segs

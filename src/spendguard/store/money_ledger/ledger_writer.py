@@ -18,6 +18,7 @@ import pathlib
 import fcntl
 import time
 import itertools
+import json
 import sqlite3
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 
@@ -32,6 +33,45 @@ LEDGER_WRITER_THREAD_NAME = "spendguard-ledger-writer"
 LEDGER_WRITER_LOCK_SUFFIX = ".writer.lock"
 LEDGER_WRITER_LOCK_HOLDER_SUFFIX = ".writer.lock.holder"
 LEDGER_WRITER_DEADLINE_POLL_DIVISOR = 64
+
+
+LEDGER_DEADLETTER_LOCK_SUFFIX = ".lock"
+
+
+@contextlib.contextmanager
+def locked_spend_deadletter_path(path):
+    retry_path = pathlib.Path(path)
+    retry_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(retry_path) + LEDGER_DEADLETTER_LOCK_SUFFIX, "a") as lock_handle:
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
+        scope = current_ledger_request_scope()
+        if scope is None:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        else:
+            while True:
+                require_ledger_writer_request_live()
+                try:
+                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(max(0, scope.deadline_at - time.monotonic())
+                               / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
+        try:
+            require_ledger_writer_request_live()
+            yield retry_path
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+
+
+def append_spend_deadletter_event(path, payload):
+    """Return only after the complete retry evidence is durably written."""
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_evidence_persistence_scope as ledger_evidence_persistence_scope
+    with ledger_evidence_persistence_scope(), locked_spend_deadletter_path(path) as retry_path:
+        with open(retry_path, "a") as spool:
+            spool.write(json.dumps(payload) + "\n")
+            spool.flush()
+            os.fsync(spool.fileno())
+
 
 
 def _ledger_writer_lock_holder_path(lock_path):

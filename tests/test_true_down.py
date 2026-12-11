@@ -99,7 +99,7 @@ seed(D1, "anthropic", LS._RT_RECON_MARKER, "realtime", 99.0, "lmm", conv="") # m
 truth = 105.0 + 10.0    # billed batch (70+35) + gate realtime log
 check("BEFORE true-down the ratio was ALARM (estimates 180 vs billed 105)",
       trust.verdict(truth, 180.0 + 10.0)[0] == "alarm")
-recorded = trust._ledger_llm_total(SINCE)
+recorded = trust.ledger_spend_kind(SINCE, "batch") + trust.ledger_spend_kind(SINCE, "realtime")
 check("recorded excludes realtime mirror rows ($110, not $209)", abs(recorded - 110.0) < 1e-6)
 check("AFTER true-down the verdict is ok", trust.verdict(truth, recorded)[0] == "ok")
 
@@ -133,17 +133,26 @@ seed(D1, "anthropic", SONNET, "batch", 60.0, "lmm")
 seed(D2, "anthropic", SONNET, "batch", 40.0, "healiom")      # est 100 vs billed 70 → TD 30, gap 0
 import spendguard.report as report, spendguard.reconcile_anthropic as ra
 import spendguard.backfill as backfill, spendguard.conv as conv, spendguard.saas as saas
+from spendguard.analyze.reconciliation import reconcile_openai
 report.openai_by_day = lambda: ({}, 0)
 ra.cost_by_day = lambda since=None: ({D1: 70.0}, {})
 backfill._openai_rows = lambda: []
 backfill._anthropic_rows = lambda: [("anthropic", SONNET, 70.0, 1_000_000, 50_000, D1, "b-a1")]
 conv.batch_project_map = lambda tdir=None: {}
 saas.saas_connection = lambda: {"enabled": True, "project": "lmm", "owns_account": True}
-summ = LS.reconcile_into_ledger(since=SINCE)
+reconcile_openai.load_key = lambda: None
+reconcile_openai.fetch_batches = lambda key: []
+with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as audit_cache:
+    audit_cache.write("{}")
+    audit_cache.flush()
+    ra.CACHE_PATH = audit_cache.name
+    summ = LS.reconcile_into_ledger(since=SINCE)
+check("audit sources succeeded and completeness is known", summ["complete"] and not summ["audit"]["openai"].get("error")
+      and not summ["audit"]["anthropic"].get("error"))
 check("summary carries the true-down stats", abs(summ["true_down"]["trued_down"] - 30.0) < 0.01)
 check("no spurious gap rows (account net is 0 after true-down)", summ["gap_rows"] == 0)
 check("accounted total == provider billed ($70)", abs(batch_total(exclude_reconciled=False) - 70.0) < 0.01)
-recorded2 = trust._ledger_llm_total(SINCE)
+recorded2 = trust.ledger_spend_kind(SINCE, "batch") + trust.ledger_spend_kind(SINCE, "realtime")
 check("trust verdict ok after reconcile+true_down (the push gate unblocks)",
       trust.verdict(70.0, recorded2)[0] == "ok")
 

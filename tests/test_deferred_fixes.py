@@ -22,6 +22,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 import io
 import contextlib
 import ast
+import json
 from pathlib import Path
 from unittest.mock import patch
 import spendguard
@@ -199,6 +200,10 @@ check("first-run entries are rendered in their group",
           f"  {entry['name']:<{CAPABILITY_CLI_GROUPED_COMMAND_WIDTH}} {entry['description']}"
           in help_lines[start_index + 1:next_group_index] for entry in first_run_help_entries))
 callable_commands = registered_callable_cli_commands()
+REQUIRED_PARAMETER_EXAMPLES = {
+    "string": "example", "integer": 1, "number": 1.0,
+    "boolean": True, "array": [], "object": {}, "null": None,
+}
 missing = []
 for advertised_command in cli._all_commands():
     advertised_binding = CLI_COMMAND_BINDINGS.get(advertised_command)
@@ -208,10 +213,33 @@ for advertised_command in cli._all_commands():
             missing.append(advertised_command)
             continue
         advertised_variant = advertised_declaration[1]
+        advertised_arguments = []
+        expected_arguments = {}
+        public_names = {target: source for source, target in advertised_variant.parameter_renames.items()}
+        for parameter in advertised_variant.parameters:
+            if (not parameter.required
+                    or any(surface == "CLI" for surface, _ in parameter.surface_restrictions)):
+                continue
+            public_name = public_names.get(parameter.name, parameter.name)
+            value = (parameter.schema.enum[0] if parameter.schema.enum
+                     else REQUIRED_PARAMETER_EXAMPLES[parameter.schema.type])
+            if parameter.schema.type == "array" and getattr(parameter.schema.items, "type", None) == "string":
+                value = [REQUIRED_PARAMETER_EXAMPLES["string"]]
+                argument_value = value[0]
+            else:
+                argument_value = (str(value) if parameter.schema.type in {"string", "integer", "number"}
+                                  else json.dumps(value))
+            advertised_arguments.append("--" + public_name.replace("_", "-"))
+            if not (parameter.schema.type == "boolean" and parameter.default is False):
+                advertised_arguments.append(argument_value)
+            if parameter.kind == "VAR_KEYWORD":
+                expected_arguments.update(value)
+            else:
+                expected_arguments[public_name] = value
         with patch("spendguard.capability_surface_generation.invoke_capability_tool_variant",
                    return_value=0) as callable_owner_mock:
-            advertised_result = cli._dispatch([advertised_command])
-            callable_owner_mock.assert_called_once_with(advertised_variant, {})
+            advertised_result = cli._dispatch([advertised_command, *advertised_arguments])
+            callable_owner_mock.assert_called_once_with(advertised_variant, expected_arguments)
             if advertised_result != 0:
                 missing.append(advertised_command)
     elif not cli_dispatch_preserves_owner_call(

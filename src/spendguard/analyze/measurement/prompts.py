@@ -98,18 +98,17 @@ def lint(intent=None, since=None, min_calls=MIN_CALLS, judge_batchable=False):
     small meta-caged LLM to rule packability per candidate (never a free $0 threshold-verdict). Default off → $0."""
     import sqlite3
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadOpenError, LedgerReadSchemaError
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_prompt_lint_evidence as read_prompt_lint_evidence
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_prompt_lint_evidence as read_prompt_lint_evidence
+    by_intent = {}
     try:
-        rows = read_prompt_lint_evidence(intent, since)
+        for row in read_prompt_lint_evidence(intent, since):
+            it, model, in_tok, out_tok, cost, finish, snip, kind = row.values
+            by_intent.setdefault(it, []).append(
+                (model or "", in_tok, out_tok, cost or 0.0, finish or "", snip or "", kind or ""))
     except LedgerReadOpenError:
         raise
     except (sqlite3.OperationalError, LedgerReadSchemaError):
-        rows = []
-
-    by_intent = {}
-    for row in rows:
-        it, model, in_tok, out_tok, cost, finish, snip, kind = row.values
-        by_intent.setdefault(it, []).append((model or "", in_tok, out_tok, cost or 0.0, finish or "", snip or "", kind or ""))
+        by_intent = {}
 
     findings = []
     _batch_cands = []          # (intent, model, rows, med_in, metered) → judged for packability after the loop (agentic)

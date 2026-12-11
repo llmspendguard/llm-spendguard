@@ -13,11 +13,13 @@
         "store.reference_data.catalog_provenance",
         "store.reference_data.catalog_seed_rendering",
         "store.reference_data.lane_catalog",
+        "store.reference_data.lane_stamp_pricing",
         "store.reference_data.lane_registry",
         "store.reference_data.model_catalog",
         "store.reference_data.models",
         "store.reference_data.money_scale",
         "store.reference_data.pricing",
+        "store.reference_data.request_billed_bound",
         "store.reference_data.pricing_accessors",
         "store.reference_data.reasoning_equivalence",
         "store.reference_data.reference_data_accessors",
@@ -27,11 +29,25 @@
         "store.reference_data.sync_capabilities"
       ],
       "published_names": [
+        "UnboundedRequestCost",
         "all_lanes",
+        "apply_model_call_params",
+        "canonical_model_id",
         "lane_spec",
+        "model_record",
+        "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
-        "resolve_merge_lane_observation"
+        "resolve_merge_lane_observation",
+        "route_catalog_cache",
+        "route_catalog_lane_mark_times",
+        "route_lane_base",
+        "route_lane_provider",
+        "route_lanes",
+        "route_live_model_ids",
+        "route_model_price",
+        "route_price_unknown_error",
+        "strict_request_billed_bound"
       ]
     },
     {
@@ -46,10 +62,13 @@
       ],
       "backing_modules": [
         "store.configuration.config_schema",
+        "store.configuration.capability_catalog_settings",
         "store.configuration.config",
         "store.configuration.config_store",
         "store.configuration.declared_metered_config",
         "store.configuration.ledger_connection",
+        "store.configuration.ledger_thread_pool_reaper",
+        "store.configuration.isolated_sqlite_audit",
         "store.configuration.provider_keys",
         "store.configuration.cli_resolution",
         "store.configuration.lane_subprocess_env",
@@ -60,6 +79,7 @@
         "store.configuration.codex_mcp_configuration"
       ],
       "published_names": [
+        "BILLED_VIOLATION_REQUIRED_FIELDS",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
@@ -76,6 +96,8 @@
         "api_get",
         "api_get_text",
         "api_key",
+        "billed_audit_rendering_fallbacks",
+        "billed_violation_fields_complete",
         "budget_backend",
         "budget_ledger_connection_memory",
         "cap",
@@ -85,7 +107,9 @@
         "codex_daemon_pool_settings",
         "codex_daemon_worker_home_stale_age_s",
         "codex_session_reap_settings",
+        "coerce_billed_audit_primitive",
         "configured_agent_near_cap_threshold",
+        "configured_capability_catalog_directory",
         "consumer_audit_settings",
         "consumer_declaration_for",
         "content_hash",
@@ -95,6 +119,7 @@
         "disk_guard_floor_bytes",
         "dotenv_key_shadow_report",
         "email_config",
+        "encode_audit_json",
         "ensure_ledger_schema",
         "escalation_baseline_epsilon",
         "escalation_ratio",
@@ -144,12 +169,14 @@
         "read_json_cache_entry",
         "recall_model",
         "reclaim_config_value",
+        "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
         "report_ledger_connection_counts",
         "require_ledger_home_alignment",
         "reset_ledger_conn",
         "resolve_cli",
+        "resolved_capability_catalog_directory",
         "rollback_ledger_conn",
         "rt_budget",
         "run_ledger_setup_pragmas",
@@ -192,8 +219,10 @@
         "store.money_ledger.schema_indexes",
         "store.money_ledger.ledger_fork_locks",
         "store.money_ledger.ledger_daily_rollup",
+        "store.money_ledger.ledger_rollup_capture",
         "store.money_ledger.ledger_wal_maintenance",
         "store.money_ledger.ledger_deadletter",
+        "store.money_ledger.ledger_deadletter_outcomes",
         "store.money_ledger.migrate_charges"
       ],
       "published_names": [
@@ -237,6 +266,7 @@
         "ManagedStatementParserFactsCoordinator",
         "admit_managed_cursor_step_lock",
         "bind_ledger_query_deadline",
+        "bind_ledger_time_bound",
         "consumer_empty_spend_compatibility",
         "count_lane_prompts",
         "count_recent_call_tests",
@@ -249,6 +279,7 @@
         "ledger_read_table_exists",
         "ledger_request_scope",
         "ledger_serialized_write_scope",
+        "normalize_ledger_time_bound",
         "print_lane_failure_visibility",
         "read_advisor_evidence",
         "read_bakeoff_measurements",
@@ -317,11 +348,28 @@
         "store.call_corpus.content_compression",
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
-        "store.call_corpus.routing_audit"
+        "store.call_corpus.batch_output_rows",
+        "store.call_corpus.routing_audit",
+        "store.call_corpus.batch_result_interpretation",
+        "store.call_corpus.embed_collection_output"
       ],
       "published_names": [
+        "BatchNotFinishedError",
+        "BatchTerminalError",
+        "EmbedCollectionIndexFailure",
+        "EmbedCollectionVerdict",
+        "batch_vendor_errors",
+        "interpret_batch_row_response",
+        "interpret_embed_batch_body",
+        "resolve__oai_client",
+        "resolve__stream_openai_batch_rows",
+        "resolve_calls_current",
         "resolve_calls_intent_spend",
-        "resolve_calls_record_call"
+        "resolve_calls_record_call",
+        "stream_embed_reconciliation",
+        "stream_embed_vendor_safely",
+        "stream_missing_embed_ids",
+        "write_collected_embeddings_jsonl"
       ]
     },
     {
@@ -336,11 +384,13 @@
         "generate.spend_capture.litellm_adapter",
         "generate.spend_capture.vertex_adapter",
         "generate.spend_capture.http_capture",
+        "generate.spend_capture.urllib_capture_cleanup",
         "generate.spend_capture.otel_ingest",
         "generate.spend_capture.claudecode",
         "generate.spend_capture.codex",
         "generate.spend_capture.chat",
         "generate.spend_capture.realtime_spend_recorder",
+        "generate.spend_capture.realtime_log_append",
         "generate.spend_capture.spend_capture_accessors",
         "generate.spend_capture.spend_capture_resolver_bootstrap",
         "generate.spend_capture.compaction",
@@ -385,9 +435,26 @@
         "generate.execution.vendor_call",
         "generate.execution.zai_exec",
         "generate.execution.zcode_exec",
-        "generate.execution.lane_work_directories"
+        "generate.execution.lane_work_directories",
+        "generate.execution.embed_batch_collection",
+        "generate.execution.embed_batch_indexing",
+        "generate.execution.embed_batch_row_judgment",
+        "generate.execution.embed_batch_row_validation",
+        "generate.execution.embed_batch_verdict"
       ],
-      "published_names": []
+      "published_names": [
+        "cacheable_system",
+        "embed_collection_cli_exit_code",
+        "exact_lane_state_gates",
+        "exact_route_executor_spec",
+        "exact_route_lane_cooling",
+        "exact_route_model_cooling",
+        "json_schema_request",
+        "provider_default_api_roots",
+        "provider_for",
+        "resolve_output_budget",
+        "resolve_safe_input_chars"
+      ]
     },
     {
       "id": "work_integrity",
@@ -429,6 +496,7 @@
         "check_envelope",
         "check_item",
         "check_items_against_contract",
+        "check_output_contract_schema",
         "compare_fingerprints",
         "compute_job_fingerprint",
         "contract_hash",
@@ -453,6 +521,7 @@
         "manage.admission.admission_accessors",
         "manage.admission.admission_resolver_bootstrap",
         "manage.admission.bulkgate",
+        "manage.admission.sample_judging",
         "manage.admission.escalation_ladder",
         "manage.admission.plan_admission",
         "manage.admission.model_preflight",
@@ -463,9 +532,12 @@
         "manage.admission.semcache",
         "manage.admission.gate",
         "manage.admission.intent_family_visibility",
+        "manage.admission.billed_ceiling_scope",
+        "manage.admission.billed_ceiling_door",
         "manage.admission.budget",
         "manage.admission.budget_ledger_access",
         "manage.admission.budget_accessors",
+        "manage.admission.budget_cost_kind_repair",
         "manage.admission.budget_quarantine",
         "manage.admission.budget_reattribution",
         "manage.admission.budget_reconciliation",
@@ -476,11 +548,20 @@
         "manage.admission.gate_event_sink"
       ],
       "published_names": [
+        "BUDGET_AUXILIARY_POOL_KEY",
         "LaneUnavailableRefusal",
+        "SpendGateRefused",
+        "estimate_eval_billed_cost",
+        "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
-        "resolve__lock"
+        "resolve__lock",
+        "route_headroom_threshold",
+        "route_metered_readiness",
+        "route_shed_lanes",
+        "scoped_sdk_retry_count"
       ]
     },
     {
@@ -563,7 +644,11 @@
         "analyze.cost_estimation.expected_output",
         "analyze.cost_estimation.provider_tokens"
       ],
-      "published_names": []
+      "published_names": [
+        "expected_output_tokens",
+        "provider_char_ratio",
+        "stop_or_locked"
+      ]
     },
     {
       "id": "treasury",
@@ -604,6 +689,9 @@
         "analyze.measurement.effort_titration",
         "analyze.measurement.reliability",
         "analyze.measurement.lane_servability",
+        "analyze.measurement.exact_route_gate_report",
+        "analyze.measurement.health_read_only",
+        "analyze.measurement.model_route_report",
         "analyze.measurement.route_realized",
         "analyze.measurement.realized",
         "analyze.measurement.guard",
@@ -615,7 +703,11 @@
         "analyze.measurement._lane_servability_evidence"
       ],
       "published_names": [
-        "record_decision"
+        "observed_lane_models",
+        "record_decision",
+        "route_offline_price_check",
+        "route_offline_served_check",
+        "route_preflight_note"
       ]
     },
     {
@@ -659,7 +751,9 @@
         "analyze.reconciliation.reconcile_gap_ownership",
         "analyze.reconciliation.reconcile_maintenance_owner",
         "analyze.reconciliation.realtime_oracle",
+        "analyze.reconciliation.realtime_log_floor",
         "analyze.reconciliation.trust",
+        "analyze.reconciliation.trust_source_split",
         "analyze.reconciliation.cost_integrity",
         "analyze.reconciliation.anomaly",
         "analyze.reconciliation.attribution",
@@ -804,8 +898,14 @@
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "inspect_live_mcp_service",
+        "print_declared_lane_catalog",
+        "publish_distribution_stream_exclusive",
         "read_live_mcp_release_status",
-        "restart_and_verify_live_mcp"
+        "release_version",
+        "restart_and_verify_live_mcp",
+        "route_lane_cli_presence",
+        "route_lane_headroom",
+        "route_probe_cache_path"
       ]
     },
     {
@@ -824,18 +924,40 @@
         "interface.serve",
         "interface.crossllm",
         "interface.capability_registry",
+        "interface.capability_core_classification",
+        "interface.capability_rebinding_analysis",
+        "interface.capability_scorecard_rendering",
+        "interface.capability_sqlite_compiler",
+        "interface.capability_sqlite_reader",
+        "interface.capability_sqlite_values",
+        "interface.capability_ast_source_extraction",
+        "interface.capability_annotation_canonicalization",
+        "interface.capability_ast_signature_extraction",
+        "interface.capability_source_location",
+        "interface.capability_static_declarations",
+        "interface.capability_static_source_lookup",
+        "interface.capability_binding_resolution",
+        "interface.capability_signature_rows",
+        "interface.capability_declaration_rows",
+        "interface.capability_catalog_regeneration",
+        "interface.capability_catalog_connection",
+        "interface.capability_catalog_records",
         "interface.capability_cli_projection_models",
         "interface.capability_cli_parsing",
+        "interface.callable_cli_argument_validation",
         "interface.capability_cli_callable_generation",
         "interface.capability_cli_dispatch_generation",
         "interface.capability_cli_help_generation",
         "interface.capability_surface_generation",
+        "interface.capability_thread_capture",
+        "interface.capability_capture_ownership",
+        "interface.capability_capture_fork_reset",
         "interface.capability_documentation",
         "interface.cli_arguments",
         "interface.ui",
         "__init__"
       ],
-      "published_names": []
+      "published_names": ["route_capability_thread_streams"]
     }
   ],
   "split_modules": {

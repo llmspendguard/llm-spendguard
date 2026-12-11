@@ -1,9 +1,10 @@
-"""Offline test for per-model profiles — NO network, NO db writes.
+"""Offline test for per-model profiles using an isolated ledger.
 
 Locks the empirically-verified family rules (the reasoning literal differs per model and the wrong one
 is a hard 400) and the self-heal decision logic.
 """
 from spendguard import models
+from uuid import uuid4
 
 
 def check(name, cond):
@@ -26,4 +27,7 @@ check("claude-opus → cache_min 1024 + explicit", models._family("claude-opus-4
 print("-- heal_reasoning decision (no db write on these) --")
 check("ignores unrelated errors", models.heal_reasoning("gpt-5.5", {"reasoning_effort": "minimal"}, "rate limit") is False)
 check("ignores when no reasoning_effort in kw", models.heal_reasoning("gpt-5.5", {"max_tokens": 5}, "does not support") is False)
+model_identity, intent_identity, reason_identity = (uuid4().hex for _ in range(3))
+models.add_fact(model_identity, f"ineffective:{intent_identity}", reason_identity)
+check("ineffective fact can be read with its timestamp", models.ineffective(model_identity, intent_identity)[0] == reason_identity)
 print("done.")

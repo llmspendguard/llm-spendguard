@@ -67,8 +67,7 @@ def to_spend_events(led=None, src_path=None, since=None):
         conv_id = r["conv_id"] or ""
         # A genuine $0 that is NOT an unpriced marker carries no money and no claim → skip. Unpriced ($0, marked)
         # is KEPT: "we couldn't price it" is a different claim from "it was free" (charge_to_event maps it).
-        is_unpriced_zero = (not cost) and (conv_id == UNPR or _opt(r, "basis").strip().lower() == budget.BASIS_UNPRICED)
-        if not cost and not is_unpriced_zero:
+        if not cost and conv_id != UNPR and _opt(r, "basis").strip().lower() != budget.BASIS_UNPRICED:
             skipped += 1
             continue
         # THE money/role/basis mapping — the SAME function the live gate write uses, so they cannot drift.
@@ -96,15 +95,13 @@ def to_spend_events(led=None, src_path=None, since=None):
             src_usd += cost
         events.append(ev)
     # PASS 2 — bulk insert (one txn; every row still individually audited).
-    n = 0
     with led.bulk():
         for ev in events:
             led.record_event(ev)
-            n += 1
     # include_void=True: quarantined-impossible rows land as status=void, so the conservation total must count
     # them too — else delta shows a phantom loss exactly equal to the quarantined $ (here ~$10.5k of it).
     dst_usd = led.sum_usd(source="migrate:charges", include_void=True)
-    return {"charges_rows": len(rows), "migrated": n, "skipped_zero": skipped,
+    return {"charges_rows": len(rows), "migrated": len(events), "skipped_zero": skipped,
             "src_total_usd": round(src_usd, 2), "dst_total_usd": round(dst_usd, 2),
             "delta_usd": round(src_usd - dst_usd, 6)}
 
@@ -135,13 +132,14 @@ def run_cutover(db_path=None):
     # ledger. This is the "old path made impossible" — the migration is a no-op after its source is gone.
     _probe = config.open_ledger_connection(path, tune=False)
     try:
-        _has_charges = bool(_probe.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='charges'").fetchone())
+        _has_charges = _probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='charges'").fetchone()
+        _has_charge_rows = _has_charges and _probe.execute("SELECT 1 FROM charges LIMIT 1").fetchone()
     finally:
         _probe.close()
-    if not _has_charges:
-        return {"charges_rows": 0, "migrated": 0, "skipped_zero": 0, "already_cutover": True,
-                "reconciles": True, "note": "charges retired — spend_events is the sole ledger; nothing to migrate"}
+    if not _has_charge_rows:
+        return {"charges_rows": 0, "migrated": 0, "skipped_zero": 0, "already_cutover": not _has_charges,
+                "reconciles": True, "note": "charges is empty or retired — nothing to migrate"}
 
     # Whole-file snapshot FIRST — the lossless recovery path (holds every prior row, incl. non-charges ones).
     snap = _budget.snapshot_once("cutover") if not db_path else _budget.snapshot(reason="cutover")
@@ -154,6 +152,8 @@ def run_cutover(db_path=None):
             # fixed name (no provenance guess); the file snapshot above is what guarantees nothing is lost.
             con.execute("DROP TABLE IF EXISTS spend_events_precutover")    # a prior aborted cutover's backup
             con.execute("ALTER TABLE spend_events RENAME TO spend_events_precutover")
+            from .ledger_rollup_capture import retire_rollup_dirty_triggers_for_cutover
+            retire_rollup_dirty_triggers_for_cutover(con)
             con.commit()
 
     run_ledger_write(preserve_precutover_spend_events, path=path)

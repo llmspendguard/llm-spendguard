@@ -21,7 +21,10 @@ DETACHED_TEST_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
 DETACHED_TEST_TESTS_ROOT = Path(__file__).resolve().parent
 DETACHED_TEST_EDIT_FILENAME = "detached-result.txt"
 DETACHED_TEST_EDIT_CONTENT = "isolated detached edit\n"
-DETACHED_TEST_DELAY_ENV = "SPENDGUARD_DETACHED_TEST_DELAY_S"
+DETACHED_TEST_BARRIER_ENV = "SPENDGUARD_DETACHED_TEST_BARRIER"
+DETACHED_TEST_BARRIER_FILENAME = "detached-barrier"
+DETACHED_TEST_READY_SUFFIX = ".ready"
+DETACHED_TEST_RELEASE_SUFFIX = ".release"
 DETACHED_TEST_GUARD_PREFIX = "sg-detached-join-guard-"
 DETACHED_TEST_GUARD_EXECUTION_ID = "offline-guard-execution"
 
@@ -121,8 +124,13 @@ def install_detached_lifetime_fixture():
 
     def execute_detached_lifetime_fixture(workspace):
         execution_id = execution_journal.current_durable_execution_id()
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(float(__import__('sys').argv[1]))",
-                                    os.environ.get(DETACHED_TEST_DELAY_ENV, str(DETACHED_TEST_COMPLETION_DELAY_S))])
+        process = subprocess.Popen([sys.executable, "-c",
+                                    "import pathlib,sys,time; ready=pathlib.Path(sys.argv[1]); "
+                                    "release=pathlib.Path(sys.argv[2]); ready.touch(); "
+                                    "exec('while not release.exists():\\n time.sleep(float(sys.argv[3]))')",
+                                    os.environ[DETACHED_TEST_BARRIER_ENV] + DETACHED_TEST_READY_SUFFIX,
+                                    os.environ[DETACHED_TEST_BARRIER_ENV] + DETACHED_TEST_RELEASE_SUFFIX,
+                                    str(DETACHED_TEST_POLL_S)])
         execution_journal.bind_durable_execution_child(execution_id, process.pid)
         process.wait()
         Path(workspace, DETACHED_TEST_EDIT_FILENAME).write_text(DETACHED_TEST_EDIT_CONTENT)
@@ -156,8 +164,8 @@ def check_detached_lifetime_boundary(cancel_isolated_job=False):
                        "SPENDGUARD_TEST_ISOLATED": "1", "SPENDGUARD_NO_AUTOINSTALL": "1",
                        "PYTHONPATH": os.pathsep.join(map(str, (directory, DETACHED_TEST_TESTS_ROOT,
                                                                 DETACHED_TEST_SOURCE_ROOT)))}
-        if cancel_isolated_job:
-            environment[DETACHED_TEST_DELAY_ENV] = str(DETACHED_TEST_COMPLETION_BOUND_S)
+        barrier = directory / DETACHED_TEST_BARRIER_FILENAME
+        environment[DETACHED_TEST_BARRIER_ENV] = str(barrier)
         detached = os.environ.get("SPENDGUARD_TEST_MUTATE_DAEMON_THREAD") != "1"
         launch = subprocess.run([
             sys.executable, "-c",
@@ -166,6 +174,10 @@ def check_detached_lifetime_boundary(cancel_isolated_job=False):
             f"detached={detached!r})))"], env=environment, capture_output=True, text=True,
             timeout=DETACHED_TEST_COMPLETION_BOUND_S, check=True, cwd=repository)
         job_id = json.loads(launch.stdout)["job_id"]
+        deadline = time.monotonic() + DETACHED_TEST_COMPLETION_BOUND_S
+        while not Path(str(barrier) + DETACHED_TEST_READY_SUFFIX).exists():
+            assert time.monotonic() < deadline, "detached provider did not reach readiness barrier"
+            time.sleep(DETACHED_TEST_POLL_S)
         if cancel_isolated_job:
             cancellation = subprocess.run([
                 sys.executable, "-c",
@@ -179,6 +191,8 @@ def check_detached_lifetime_boundary(cancel_isolated_job=False):
                 env=environment, capture_output=True, text=True, timeout=DETACHED_TEST_COMPLETION_BOUND_S * 2,
                 check=True)
             assert json.loads(cancellation.stdout)["state"] == "killed", cancellation.stdout
+        else:
+            Path(str(barrier) + DETACHED_TEST_RELEASE_SUFFIX).touch()
         # This interpreter is deliberately launched only AFTER the launcher exited.
         collector = subprocess.run([
             sys.executable, "-c",

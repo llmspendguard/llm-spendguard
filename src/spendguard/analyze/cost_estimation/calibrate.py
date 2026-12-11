@@ -240,24 +240,23 @@ def _calls_rows(label, model, transport, as_of=None):
     """calls rows for a cell (workload only, priced, tokenized). model matched post-normalize in python
     because the corpus stores raw ids (e.g. dated snapshots) while callers pass canonical names."""
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadOpenError, LedgerReadSchemaError
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_calibration_calls as read_calibration_calls
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_calibration_calls as read_calibration_calls
     want = pricing.normalize(model) if model else None
     rows = []
     try:
-        evidence = read_calibration_calls(META_PREFIX + "%", as_of=as_of)
+        for row in read_calibration_calls(META_PREFIX + "%", as_of=as_of):
+            it, m, kind, itok, otok, cost, ts = row.values
+            if want and pricing.normalize(m) != want:
+                continue
+            if label is not None and it != label:
+                continue
+            if transport is not None and kind != transport:
+                continue
+            rows.append((it, m, kind, itok, otok, cost, ts))
     except LedgerReadOpenError:
         raise
     except (sqlite3.OperationalError, LedgerReadSchemaError):
         return []
-    for row in evidence:
-        it, m, kind, itok, otok, cost, ts = row.values
-        if want and pricing.normalize(m) != want:
-            continue
-        if label is not None and it != label:
-            continue
-        if transport is not None and kind != transport:
-            continue
-        rows.append((it, m, kind, itok, otok, cost, ts))
     return rows
 
 
@@ -456,6 +455,17 @@ def record_prediction(job_id, label, model, predicted_usd, est_in=None, est_out_
         raise
 
 
+def _calibration_actual_totals(rows):
+    count, inputs, outputs, cost = 0, 0, 0, 0.0
+    for row in rows:
+        input_tokens, output_tokens, usd = row.values[:3]
+        count += 1
+        inputs = inputs + input_tokens if inputs is not None and input_tokens is not None else None
+        outputs = outputs + output_tokens if outputs is not None and output_tokens is not None else None
+        cost += usd or 0
+    return count, inputs, outputs, cost
+
+
 @serialize_ledger_function
 def pair(now=None):
     """Join predictions to captured actuals once their window has closed. Exact join first
@@ -465,34 +475,33 @@ def pair(now=None):
     now = time.time() if now is None else now
     horizon = _pair_horizon_s()
     con = _con()
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_calibration_actuals as read_calibration_actuals
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_calibration_actuals as read_calibration_actuals
     paired = expired = pending = 0
     try:
         preds = con.execute("SELECT job_id, ts, label, model FROM cost_predictions "
                             "WHERE paired_ts IS NULL").fetchall()
         for job_id, ts, label, model in preds:
             t0 = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-            rows = [row.values for row in read_calibration_actuals(chain=job_id)]
-            exact = bool(rows)
+            totals = _calibration_actual_totals(read_calibration_actuals(chain=job_id))
+            exact = bool(totals[0])
             if not exact:
                 want = pricing.normalize(model) if model else None
                 t_end = datetime.datetime.fromtimestamp(t0 + horizon, tz=datetime.timezone.utc) \
                     .isoformat(timespec="seconds")
-                rows = [row.values for row in read_calibration_actuals(
-                    intent=label, since=ts, until=t_end)
-                    if not want or pricing.normalize(row[4] or "") == want]
+                totals = _calibration_actual_totals(
+                    row for row in read_calibration_actuals(intent=label, since=ts, until=t_end)
+                    if not want or pricing.normalize(row[4] or "") == want)
             if now < t0 + horizon and not exact:
                 pending += 1                     # window still open — actuals may still arrive
                 continue
             stamp = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc) \
                 .isoformat(timespec="seconds")
-            if rows:
-                actual_usd = round(sum(r[2] or 0 for r in rows), 6)
+            if totals[0]:
+                actual_usd = round(totals[3], 6)
                 con.execute("UPDATE cost_predictions SET actual_in=?, actual_out=?, actual_usd=?, "
                             "actual_calls=?, paired_ts=?, actual_usd_nano=? WHERE job_id=?",
-                            (sum(r[0] for r in rows) if all(r[0] is not None for r in rows) else None,
-                             sum(r[1] for r in rows) if all(r[1] is not None for r in rows) else None,
-                             actual_usd, len(rows), stamp, _cost_prediction_nano_amounts(None, actual_usd)[1], job_id))
+                            (totals[1], totals[2],
+                             actual_usd, totals[0], stamp, _cost_prediction_nano_amounts(None, actual_usd)[1], job_id))
                 paired += 1
             else:
                 con.execute("UPDATE cost_predictions SET actual_calls=0, paired_ts=? WHERE job_id=?",
@@ -515,22 +524,22 @@ def backtest(as_json=False, min_cell=MIN_CELL_BACKTEST):
     The deck is stacked FOR naive on input; the learned win must come from output-fill, transport
     and residual — exactly the claimed error sources. Ship gate: calibrated beats naive overall."""
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadOpenError, LedgerReadSchemaError
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_calibration_calls as read_calibration_calls
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_calibration_calls as read_calibration_calls
+    cells, skipped_unpriced = {}, 0
     try:
-        raw = [row.values for row in read_calibration_calls(META_PREFIX + "%", backtest=True)]
+        for row in read_calibration_calls(META_PREFIX + "%", backtest=True):
+            it, m, kind, itok, otok, cost, ts = row.values
+            try:
+                canon = pricing.normalize(m)
+                pricing.price(canon)
+            except Exception:
+                skipped_unpriced += 1
+                continue
+            cells.setdefault((it, canon, kind), []).append((ts, itok, otok, cost, m))
     except LedgerReadOpenError:
         raise
     except (sqlite3.OperationalError, LedgerReadSchemaError):
-        raw = []
-    cells, skipped_unpriced = {}, 0
-    for it, m, kind, itok, otok, cost, ts in raw:
-        try:
-            canon = pricing.normalize(m)
-            pricing.price(canon)
-        except Exception:
-            skipped_unpriced += 1
-            continue
-        cells.setdefault((it, canon, kind), []).append((ts, itok, otok, cost, m))
+        cells = {}
 
     results, n_pred, c_apes, n_apes = [], 0, [], []
     for (label, model, transport), rows in sorted(cells.items()):
@@ -614,7 +623,7 @@ def cell_stats(as_of=None):
                           "p50": round(_quantile(vals, P_LO), 6), "p90": round(_quantile(vals, P_HI), 6)})
 
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadOpenError, LedgerReadSchemaError
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_calibration_calls as read_calibration_calls
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_calibration_calls as read_calibration_calls
     try:
         pairs = [row.values for row in read_calibration_calls(META_PREFIX + "%", distinct_cells=True)]
     except LedgerReadOpenError:

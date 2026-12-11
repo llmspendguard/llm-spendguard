@@ -90,6 +90,12 @@ def _initialize_spend_event_nano_schema(connection):
             return
     for nano_column in sorted(missing):
         connection.execute(f"ALTER TABLE spend_events ADD COLUMN {nano_column} INTEGER")
+    # Calls-only initialization can invoke this migration before SpendLedger
+    # opens. Install capture first whenever the legacy table has scope fields;
+    # otherwise the later full ledger initialization installs it untrusted.
+    if {"day", "org", "team", "project_primary"} <= available:
+        from .ledger_rollup_capture import initialize_rollup_change_capture
+        initialize_rollup_change_capture(connection)
     for legacy_column, nano_column in SPEND_EVENT_NANO_COLUMNS.items():
         for storage_row_id, raw_amount in connection.execute(
                 f"SELECT rowid,{legacy_column} FROM spend_events "
@@ -623,6 +629,9 @@ class SpendLedger:
             if col not in have:
                 self._conn.execute(f"ALTER TABLE spend_events ADD COLUMN {col} {decl}")
                 have.add(col)
+        initialize_rollup_dirty_triggers(self._conn)
+        from .ledger_rollup_capture import initialize_rollup_change_capture
+        initialize_rollup_change_capture(self._conn)
         if missing_nano_columns:
             self._backfill_spend_event_nano_columns()
         # Secondary indexes on spend_events. A NAME check is not enough here: the charges→spend_events cutover
@@ -645,7 +654,6 @@ class SpendLedger:
                 ("source", "conv_id", "occurred_at"), False
             )),
         )
-        initialize_rollup_dirty_triggers(self._conn)
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_event ON spend_audit(event_id)")
         return tuple(have)
 
@@ -1033,6 +1041,11 @@ class SpendLedger:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_spend_events as read_spend_events
         return [self._row(row) for row in read_spend_events(
             since=since, until=until, where=where, limit=limit, path=self.db_path)]
+
+    def untyped_money_axis_candidates(self, model=None):
+        """Return the complete, paged set of unambiguous legacy cost-kind candidates."""
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_read_untyped_money_axis_candidates
+        return [self._row(row) for row in resolve_read_untyped_money_axis_candidates(model, self.db_path)]
 
     def category_col(self, kind):
         """The money column for a spend category (batch→batch_usd, …), from the canonical _KIND_TO_USD map.

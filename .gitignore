@@ -91,3 +91,6 @@ scratchpad_corpus/
 # dev builds build it on demand from the seed (tests/conftest.py + scripts/test/chunked_suite.py call
 # build_catalog_db.ensure_catalog_database). Committing the binary would let it drift from its seed.
 src/spendguard/store/reference_data/catalog.sqlite
+
+# Generated from capability declarations and signatures at build time or first checkout use.
+src/spendguard/interface/capability_catalog.sqlite3

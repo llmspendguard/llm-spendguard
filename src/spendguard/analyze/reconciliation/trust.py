@@ -1,20 +1,15 @@
-"""Trust check — cross-check the AUTHORITATIVE provider billing against what spendguard RECORDED locally and PUSHED
-to the server, so a double-count or drift can't hide. The lesson from the 2x prod incident: the only ground truth
-is the provider's own bill; everything else must reconcile to it, loudly, every day.
+"""Compare provider-attested batch billing and local realtime capture against ledger records.
 
-  • provider_truth(since)  — OpenAI + Anthropic billing + gate-logged realtime (the authoritative $). None if a
-                             fetch fails (NEVER a fake 0 that would read as "all good").
-  • check(since)           — compare provider truth vs the local ledger AND the server total → a verdict per side.
-  • CLI `spendguard trust` — prints the verdict, exits non-zero on ALARM (so a daily scheduled run surfaces it).
-  • used as a PRE-PUSH GATE in saas.sync: a ledger that is >ALARM_RATIO× provider truth is NOT pushed (fail-closed),
-    so the double-count class can't reach prod again.
-
-Free (provider GETs + one server GET). Run daily.
+Only the batch comparison can raise a provider double-count alarm or block a push.
+The realtime log is a self-reported capture floor, not provider billing.
 """
 
 from ...capability_cli_parsing import registered_cli_option_token
 
 from ... import config
+from .trust_source_split import (collect_provider_attested_batches, overall_trust_level, print_realtime_capture,
+                                 read_realtime_capture_floor,
+                                 realtime_capture_verdict, realtime_provider_coverage)
 
 WARN_FRAC = 0.15      # |recorded − truth| / truth beyond this → WARN
 ALARM_RATIO = 1.4     # recorded ≥ this × truth → ALARM (almost certainly double-counting / accumulation)
@@ -37,88 +32,103 @@ def verdict(truth, recorded):
     return ("ok", f"recorded ${recorded:.2f} ≈ provider-billed ${truth:.2f} ({pct:+.0f}%)")
 
 
+
+# Keep external imports in this module, which owns the existing domain boundaries.
+# The split module receives callables so failures are handled at the read site.
+# Each provider is resolved independently to preserve partial billing evidence.
+# The reader functions keep their imports lazy so missing optional dependencies
+# are reported as unknown by the collector, alongside network and read errors.
+# Realtime failures similarly remain visible rather than becoming a zero floor.
+# Separating dependency resolution also keeps the provider and floor calculations
+# independent of the implementation of the admission and reporting domains.
+# Passing readers also preserves the separation between provider-attested billing
+# and the locally recorded realtime floor used for capture diagnostics.
+def read_trust_realtime_rows(since):
+    """Resolve realtime rows through admission."""
+    import spendguard.manage.admission.admission_accessors as gate
+    return gate.resolve_realtime_by_day(since=since)
+
+
+def read_trust_openai_batches():
+    """Resolve OpenAI batch rows through reporting."""
+    from ...report import openai_by_day
+    return openai_by_day()
+
+
+def read_trust_anthropic_batches(since):
+    """Resolve Anthropic batch rows through reconciliation."""
+    from . import reconcile_anthropic
+    return reconcile_anthropic.cost_by_day(since=since)
+
+
+def realtime_capture_floor(since):
+    """Read the local realtime capture floor."""
+    return read_realtime_capture_floor(since, read_trust_realtime_rows)
+
+
+def provider_attested_batches(since=None):
+    """Read provider batch billing independently."""
+    return collect_provider_attested_batches(
+        since or config.month_start_utc(), read_trust_openai_batches, read_trust_anthropic_batches
+    )
+
+
 def provider_truth(since=None):
-    """The authoritative LLM $ this period (OpenAI + Anthropic batch billing + gate-logged realtime). Returns a float,
-    or None if EITHER provider fetch fails — a partial/zero must never masquerade as the truth."""
-    # NORMALIZE to a string once: `since` arrives straight from CLI `--since` unparsed, and a source's day keys
-    # may be strings OR date objects — a mixed-type `d >= since` raised TypeError INSIDE the broad except below,
-    # silently flipping the whole provider_truth to UNKNOWN as if the fetch had failed. str-vs-str can't.
-    since = str(since or config.month_start_utc())
-    total, ok = 0.0, True
-    try:
-        from ...report import openai_by_day
-        oai, _ = openai_by_day()
-        total += sum(v for d, v in oai.items() if str(d) >= since)
-    except Exception:
-        ok = False
-    try:
-        from . import reconcile_anthropic as anth
-        an, _ = anth.cost_by_day(since=since)
-        total += sum(v for d, v in an.items() if str(d) >= since)
-    except Exception:
-        ok = False
-    try:
-        import spendguard.manage.admission.admission_accessors as gate
-        rt, _ = gate.resolve_realtime_by_day(since=since)
-        total += sum(v for d, v in rt.items() if str(d) >= since)
-    except Exception:
-        pass   # realtime is best-effort; the batch billing is the anchor
-    return round(total, 2) if ok else None
+    """Return provider-attested batch total, or None for an incomplete pull."""
+    providers = provider_attested_batches(since)
+    return None if any(v is None for v in providers.values()) else round(sum(providers.values()), 2)
 
 
-def _ledger_llm_total(since):
-    """What the LOCAL ledger recorded as LLM workload — the captured side that must reconcile to provider truth.
-    APPLES-TO-APPLES with provider_truth(), axis by axis:
-      • batch: gate estimate rows NETTED with their true-down corrections (ledger_sync.true_down brings estimates
-        to billed actuals at reconcile) ↔ truth's provider-billed batch. Excludes '(provider-batch)' backfill —
-        those rows MIRROR the provider side and would double-count against it.
-      • realtime: gate-live rows (actual tokens recorded at call time) ↔ truth's gate realtime_log (the same
-        capture). Excludes the realtime reconcile markers (history/oracle/reconstructed) — they mirror sources
-        that are NOT in provider_truth, so counting them here inflates only the recorded side (the old +$13
-        phantom drift).
-    Meta is excluded on both sides (it's spendguard's own spend, tracked separately)."""
+def ledger_spend_kind(since, kind):
+    """Read captured spend for one ledger kind, excluding mirrored reconciliation rows."""
     import spendguard.manage.admission.admission_accessors as budget
-    by = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)
-    rt = budget.resolve_by_day(kind="realtime", since=since, exclude_reconciled=True)
-    return round(sum(by.values()) + sum(rt.values()), 2)
+    rows = budget.resolve_by_day(kind=kind, since=since, exclude_reconciled=True)
+    return round(sum(rows.values()), 2)
 
 
+def attach_trust_server_crosscheck(out, since):
+    """Attach the server crosscheck or its explicit failure."""
+    try:
+        from ...egress import saas_accessors
+        x = saas_accessors.resolve_crosscheck(since=since)
+        if x.get("error"):
+            # A crosscheck that FAILED (network/auth) is NOT the same as "no server": dropping it left the CLI
+            # silent and the overall level untouched, so an UNVERIFIED server side read as fine. Surface it so
+            # the run never claims a sync it did not confirm.
+            out["server_error"] = x["error"]
+        else:
+            out["server"] = {"rows": x.get("server_rows"), "value_drift": x.get("value_drift"),
+                             "server_only_stale": x.get("server_only"), "local_only": x.get("local_only"),
+                             "in_sync": x.get("in_sync")}
+    except Exception as e:
+        out["server_error"] = f"{type(e).__name__}: {str(e)[:80]}"
+
+
+# Keep the two evidence classes separate: only provider-attested batch costs
+# support a billing comparison. The local realtime log is a capture floor and
+# cannot prove the provider bill or establish that the ledger double-counted.
+# Even matching realtime records leave a named provider-verification gap.
 def trust_report(since=None, with_server=True):
-    """Pull provider truth + the local ledger (+ the server total, if connected) and return the verdicts. The
-    daily trust report. Free."""
+    """Compare provider-attested batch billing and the local realtime capture floor with ledger rows."""
     since = since or config.month_start_utc()
-    truth = provider_truth(since)
-    ledger = _ledger_llm_total(since)
-    out = {"since": since, "provider_truth": truth, "ledger": ledger}
-    lvl, msg = verdict(truth, ledger)
+    attested = provider_attested_batches(since)
+    truth = None if any(v is None for v in attested.values()) else round(sum(attested.values()), 2)
+    batch = ledger_spend_kind(since, "batch")
+    realtime = ledger_spend_kind(since, "realtime")
+    floor, floor_error = realtime_capture_floor(since)
+    capture = realtime_capture_verdict(floor, realtime)
+    out = {"since": since, "provider_attested": attested, "self_reported_floor": floor,
+           "ledger": {"batch": batch, "realtime": realtime}, "realtime_capture": capture,
+           "coverage": realtime_provider_coverage()}
+    if floor_error:
+        out["realtime_floor_error"] = floor_error
+    lvl, msg = verdict(truth, batch)
     out["ledger_verdict"] = {"level": lvl, "msg": msg}
     if with_server:
-        try:
-            from ...egress import saas_accessors
-            x = saas_accessors.resolve_crosscheck(since=since)
-            if x.get("error"):
-                # A crosscheck that FAILED (network/auth) is NOT the same as "no server": dropping it left the CLI
-                # silent and the overall level untouched, so an UNVERIFIED server side read as fine. Surface it so
-                # the run never claims a sync it did not confirm.
-                out["server_error"] = x["error"]
-            else:
-                out["server"] = {"rows": x.get("server_rows"), "value_drift": x.get("value_drift"),
-                                 "server_only_stale": x.get("server_only"), "local_only": x.get("local_only"),
-                                 "in_sync": x.get("in_sync")}
-        except Exception as e:
-            out["server_error"] = f"{type(e).__name__}: {str(e)[:80]}"
-    out["level"] = "alarm" if lvl == "alarm" else ("warn" if lvl == "warn" else lvl)
-    # SERVER DRIFT MUST ELEVATE THE OVERALL LEVEL. out['level'] used ONLY the ledger verdict, so a server that was
-    # out of sync (in_sync False) left the overall status at the ledger's 'ok' — a drift nobody was alerted to. A
-    # drift is at least a warn; it never downgrades an existing alarm and never masks an 'unknown' billing fetch
-    # (so the elevation is gated on 'ok', not '!= alarm').
-    srv = out.get("server")
-    if srv and srv.get("in_sync") is False and out["level"] == "ok":
-        out["level"] = "warn"
-    # A server crosscheck we couldn't RUN is unverified too — at least a warn, never a silent ok.
-    if out.get("server_error") and out["level"] == "ok":
-        out["level"] = "warn"
+        attach_trust_server_crosscheck(out, since)
+    out["level"] = overall_trust_level(lvl, capture["level"], out)
     return out
+
 
 
 def cmd(argv=None):
@@ -131,7 +141,8 @@ def cmd(argv=None):
     lv = r["ledger_verdict"]
     icon = {"ok": "🟢", "warn": "🟡", "alarm": "🔴", "unknown": "⚪"}.get(lv["level"], "·")
     print(f"TRUST CHECK — provider billing vs recorded (since {r['since']})")
-    print(f"  {icon} ledger: {lv['msg']}")
+    print(f"  {icon} batch ledger: {lv['msg']}")
+    print_realtime_capture(r)
     if r.get("server"):
         s = r["server"]
         flag = "" if s.get("in_sync") else f"  ⚠ drift={s.get('value_drift')} stale-on-server={s.get('server_only_stale')} local-only={s.get('local_only')}"
@@ -141,7 +152,7 @@ def cmd(argv=None):
     if lv["level"] == "alarm":
         print("  *** ALARM: the recorded total is far above provider billing — investigate double-count before trusting/pushing. ***")
     elif r["level"] == "unknown":
-        print("  *** CANNOT VERIFY: provider billing fetch failed — do NOT trust the total (fix the key/network). ***")
+        print("  *** CANNOT VERIFY: a required check is unavailable — do NOT treat the result as verified. ***")
     # Exit on the OVERALL level (r['level']) — which folds in server drift AND an unverifiable billing fetch — not
     # the ledger verdict alone. 'unknown' (couldn't fetch billing) exits a non-zero 3, so a daily/CI run never reads
     # a failed verification as success.

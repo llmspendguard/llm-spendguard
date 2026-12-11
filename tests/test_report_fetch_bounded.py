@@ -9,7 +9,7 @@ every run and, on a stuck `has_more`/non-advancing cursor, looped forever at ~94
   • PAGE CAP TERMINATES — an always-advancing has_more still stops at max_pages (belt to the cursor's braces);
   • WINDOW SUMS ARE IDENTICAL — bounding avoids work, it does NOT change the answer: the in-window $ with a
     `since` bound equals the in-window $ from an unbounded pull;
-  • THE WATCHDOG FIRES — report._install_watchdog(t) raises within the wall-clock budget (and no-ops when unset).
+  • THE WATCHDOG FIRES — report._install_watchdog(t) arms the timer, raises when it fires, and restores it on cancel.
 Offline: urllib.request.urlopen + config.ssl_context are stubbed — no network, no spend.
 """
 import datetime
@@ -17,7 +17,8 @@ import json
 import os
 import sys
 import tempfile
-import time
+import signal
+from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-fetchbound-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
@@ -33,6 +34,7 @@ fails = []
 
 
 _UTC = datetime.timezone.utc
+WATCHDOG_TEST_SECONDS = 0.05
 
 
 def _ts(y, m, d):
@@ -150,17 +152,25 @@ bounded, _ = report.openai_by_day(since="2026-09-01")    # bounded pull → stop
 win = lambda bd: round(sum(v for d, v in bd.items() if d >= "2026-09-01"), 6)
 record_script_check(fails, "in-window $ is identical with and without the since bound", win(full) == win(bounded) and win(bounded) == 2.0)
 
-# ── THE WATCHDOG FIRES within its wall-clock budget, and no-ops when unset ──
+# ── THE WATCHDOG ARMS, FIRES, AND RESTORES THE PREVIOUS HANDLER ──
 record_script_check(fails, "watchdog is a no-op when max_seconds is unset", report._install_watchdog(None)() is None)
-fired = False
-cancel = report._install_watchdog(0.05)
-try:
-    time.sleep(0.4)                                      # SIGALRM interrupts the sleep and raises in-thread
-except report._WatchdogFired:
-    fired = True
-finally:
+previous_watchdog_handler = object()
+with patch.object(signal, "signal", return_value=previous_watchdog_handler) as install_signal, \
+        patch.object(signal, "setitimer") as arm_timer:
+    cancel = report._install_watchdog(WATCHDOG_TEST_SECONDS)
+    watchdog_handler = install_signal.call_args.args[1]
+    record_script_check(fails, "watchdog arms the requested deadline",
+                        arm_timer.call_args.args == (signal.ITIMER_REAL, WATCHDOG_TEST_SECONDS))
+    fired = False
+    try:
+        watchdog_handler(signal.SIGALRM, None)
+    except report._WatchdogFired:
+        fired = True
     cancel()
-record_script_check(fails, "the --max-seconds watchdog raises _WatchdogFired within the budget", fired)
+    record_script_check(fails, "watchdog raises _WatchdogFired when its timer fires", fired)
+    record_script_check(fails, "watchdog cancels the timer and restores the prior handler",
+                        arm_timer.call_args.args == (signal.ITIMER_REAL, 0)
+                        and install_signal.call_args.args == (signal.SIGALRM, previous_watchdog_handler))
 
 print(("[OK]" if not fails else "[FAIL]") + " report fetch bounded: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

@@ -13,6 +13,7 @@ supplies REAL fixtures (``monkeypatch`` via :class:`_pytest.monkeypatch.MonkeyPa
 fresh temp dir), expands ``@pytest.mark.parametrize``, runs every assertion, prints ``[OK]``/``[FAIL]``,
 and returns a nonzero exit code on any failure. An UNKNOWN fixture is a loud failure, never a silent skip.
 """
+import hashlib
 import inspect
 import itertools
 import os
@@ -145,3 +146,102 @@ def run_pytest_style(ns):
         return 1
     print(f"\n[OK] {module}: {ran} case(s) ran, 0 failures")
     return 0
+
+
+ROUTE_DEFAULT_HOME_NAME = ".spendguard"
+ROUTE_OWNERSHIP_MARKER = ".route-test-owner"
+ROUTE_OWNERSHIP_TOKEN_ENV = "SPENDGUARD_ROUTE_TEST_TOKEN"
+ROUTE_INHERITED_HOME_ENV = "SPENDGUARD_ROUTE_INHERITED_HOME"
+
+
+def run_owned_route_child(script, child_args, prefix):
+    """Create and attest a fresh child home before launching a ledger-writing test."""
+    import secrets
+    import subprocess
+
+    with tempfile.TemporaryDirectory(prefix=prefix) as home:
+        token = secrets.token_hex()
+        (pathlib.Path(home) / ROUTE_OWNERSHIP_MARKER).write_text(token)
+        env = dict(os.environ, SPENDGUARD_HOME=home, **{
+            ROUTE_OWNERSHIP_TOKEN_ENV: token,
+            ROUTE_INHERITED_HOME_ENV: os.environ.get("SPENDGUARD_HOME", ""),
+        })
+        return subprocess.run([sys.executable, script, *child_args], env=env, check=False).returncode
+
+
+def require_owned_route_child_home():
+    """Refuse an unattested, default, or inherited home before importing project code."""
+    home = os.environ.get("SPENDGUARD_HOME")
+    token = os.environ.get(ROUTE_OWNERSHIP_TOKEN_ENV)
+    inherited = os.environ.get(ROUTE_INHERITED_HOME_ENV)
+    if not home or not token or inherited is None:
+        raise SystemExit("route child requires an owned home")
+    path = pathlib.Path(home).resolve()
+    default = pathlib.Path.home() / ROUTE_DEFAULT_HOME_NAME
+    if path == default.resolve() or (inherited and path == pathlib.Path(inherited).resolve()):
+        raise SystemExit("route child refused default or inherited home")
+    try:
+        valid = (path / ROUTE_OWNERSHIP_MARKER).read_text() == token
+    except OSError:
+        valid = False
+    if not valid:
+        raise SystemExit("route child ownership marker mismatch")
+    return str(path)
+
+
+def snapshot_route_child_home(home):
+    """Capture every startup path and each file's content digest."""
+    return {str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+            for p in home.rglob("*")}
+
+
+def execute_route_child_with_snapshot(script, child_args, evidence_path):
+    """Measure the child's own home immediately before and after running its script."""
+    import json
+    import runpy
+
+    home = pathlib.Path(os.environ["SPENDGUARD_HOME"])
+    before = snapshot_route_child_home(home)
+    sys.argv = [script, *child_args]
+    try:
+        runpy.run_path(script, run_name="__main__")
+    finally:
+        pathlib.Path(evidence_path).write_text(json.dumps([before, snapshot_route_child_home(home)]))
+
+
+def verify_route_child_rejects_unowned_home(script, child_args, child_env_overrides):
+    """Compare a refused child with interpreter startup in an identical home."""
+    import json
+    import subprocess
+
+    with tempfile.TemporaryDirectory(prefix="spendguard-route-sentinel-") as root:
+        control = pathlib.Path(root) / "control"
+        refused = pathlib.Path(root) / "refused"
+        marker = "sentinel"
+        marker_bytes = b"unchanged"
+        for home in (control, refused):
+            home.mkdir()
+            (home / marker).write_bytes(marker_bytes)
+        env = dict(os.environ, **child_env_overrides)
+        for key in (ROUTE_OWNERSHIP_TOKEN_ENV, ROUTE_INHERITED_HOME_ENV):
+            env.pop(key, None)
+        control_result = subprocess.run(
+            [sys.executable, "-c", "pass"], env=dict(env, SPENDGUARD_HOME=str(control)), capture_output=True
+        )
+        evidence_path = pathlib.Path(root) / "child-evidence.json"
+        launcher = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from _pytest_fixture_bridge import execute_route_child_with_snapshot; "
+                    "execute_route_child_with_snapshot(sys.argv[2], sys.argv[4:], sys.argv[3])")
+        result = subprocess.run(
+            [sys.executable, "-c", launcher, str(pathlib.Path(__file__).parent), script,
+             str(evidence_path), *child_args], env=dict(env, SPENDGUARD_HOME=str(refused)), capture_output=True
+        )
+        control_paths = {p.relative_to(control) for p in control.rglob("*")}
+        refused_paths = {p.relative_to(refused) for p in refused.rglob("*")}
+        assert control_result.returncode == 0, control_result.stderr
+        assert result.returncode != 0 and refused_paths == control_paths, (
+            result.returncode, sorted(map(str, control_paths)), sorted(map(str, refused_paths))
+        )
+        before, after = json.loads(evidence_path.read_text())
+        assert before == after, (before, after)
+        assert all((home / marker).read_bytes() == marker_bytes for home in (control, refused))

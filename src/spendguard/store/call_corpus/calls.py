@@ -23,18 +23,14 @@ from ...schema_indexes import ensure_ordered_index_coverage
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
-
 from . import call_corpus_accessors as _call_corpus_accessors
-
 CALL_OBSERVATION_NANO_COLUMNS = _call_corpus_accessors.CALL_OBSERVATION_NANO_COLUMNS
-
 
 def _call_observation_nano_amounts(cost, input_cost_floor):
     # Mirrors are derived: public writers have fixed signatures rejecting nano
     # keyword arguments; callers supply only the preserved REAL amounts.
     return tuple(None if amount is None else real_usd_to_nano_usd(float(amount))
                  for amount in (cost, input_cost_floor))
-
 
 def _stamp_call_price_rates(connection, call_id, model, kind, timestamp):
     """Snapshot the effective token rates on a newly written call; never rewrites historical rows."""
@@ -507,6 +503,8 @@ def _initialize_call_observation_nano_schema(c):
                         ("cache_read_tok", "INTEGER"), ("cache_write_tok", "INTEGER"),
                         ("rate_in", "REAL"), ("rate_out", "REAL"),
                         ("cache_read_rate", "REAL"), ("cache_write_rate", "REAL"),
+                        ("pid", "INTEGER"), ("python_executable", "TEXT"),
+                        ("spendguard_version", "TEXT"), ("python_prefix", "TEXT"),
                         ("routing_snapshot_json", "TEXT"), ("request_schema_json", "TEXT"),
                         ("request_max_tokens", "INTEGER"), ("request_decomposition_json", "TEXT"),
                         *((column, "INTEGER") for column in CALL_OBSERVATION_NANO_COLUMNS.values())):
@@ -830,6 +828,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
                  (int(request_max_tokens) if request_max_tokens is not None else None),
                  routing_audit.encode_audit_json(request_decomposition), *settlement_values[3:],
                  *_call_observation_nano_amounts(settlement_values[2], settlement_values[4])))
+            _stamp_call_process_provenance(audit_connection, cid)
             _stamp_call_price_rates(audit_connection, cid, model, kind, ts)
             routing_audit.insert_linked_decision(
                 audit_connection,
@@ -924,6 +923,7 @@ def insert(provider, model, kind, cost, in_tok=0, out_tok=0, ts=None, intent=Non
              *settlement_values[:3], quality, quality_src, quality_conf,
              (effort or None), proj, call_class, origin_session, *settlement_values[3:],
              *_call_observation_nano_amounts(settlement_values[2], settlement_values[4])))
+        _stamp_call_process_provenance(_calls_db(), cid)
         _stamp_call_price_rates(_calls_db(), cid, model, kind, ts)
         _calls_db().commit()
     return cid
@@ -1023,19 +1023,20 @@ def mean_out_by_executor_model(intent, call_class=None, origin_session=None):
     return out
 
 
-def lane_model_outcomes(executor, since=None, call_class=None):
+def lane_model_outcomes(executor, since=None, call_class=None, *, explicit_subscription=False, strict=False):
     """{model: {"ok", "fail", "last_ok", "last_fail", "by_outcome"}} for ONE lane (executor), grouped by model — the
     MEASURED served/rejected evidence lane_servability reads to decide which models a lane ACTUALLY serves. Never
     prose-parsed: a model the lane never succeeds on but repeatedly fails is a rejection established by the PATTERN
     (zero ok, sustained fail), not by reading an error string. `since` (ISO8601 UTC) bounds the window; None = all
     history. A DELIBERATE gate refusal is not a servability signal (the lane could have served it — the spend gate
-    said no), so it is counted in neither ok nor fail. {} on any error — a routing read must never raise."""
+    said no), so it is counted in neither ok nor fail. Read failures return empty unless strict is requested."""
     out = {}
     if not executor:
         return out
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_call_lane_outcomes as read_call_lane_outcomes
-        rows = read_call_lane_outcomes(executor, since, call_class)
+        options = {"explicit_subscription": True} if explicit_subscription else {}
+        rows = read_call_lane_outcomes(executor, since, call_class, **options)
         for row in rows:
             model, outcome, n, last_ts = row.values
             rec = out.setdefault(model or "?", {"ok": 0, "fail": 0, "last_ok": None,
@@ -1054,7 +1055,9 @@ def lane_model_outcomes(executor, since=None, call_class=None):
                     rec["last_fail"] = last_ts
             # outcome == '' (unsettled / pre-taxonomy row) counts toward neither — it is not evidence either way
     except Exception:
-        pass
+        if strict:
+            raise
+        return {}
     return out
 
 
@@ -1155,3 +1158,11 @@ _call_corpus_accessors.set_calls_redirect_context_resolver(lambda *a, **k: redir
 _call_corpus_accessors.set_calls_set_context_resolver(lambda *a, **k: set_context(*a, **k))
 _call_corpus_accessors.set_calls_tested_recently_resolver(lambda *a, **k: tested_recently(*a, **k))
 _call_corpus_accessors.set_calls_module_contract(sys.modules[__name__])
+
+
+def _stamp_call_process_provenance(connection, call_id):
+    """Record the process writing this new observation; historical rows remain untouched."""
+    from ...platform import release_version
+    connection.execute(
+        "UPDATE calls SET pid=?, python_executable=?, spendguard_version=?, python_prefix=? WHERE id=?",
+        (os.getpid(), sys.executable, release_version, sys.prefix, call_id))

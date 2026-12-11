@@ -13,6 +13,7 @@ import json
 import threading
 import functools
 import contextlib
+import contextvars
 import sys
 from ... import config, pricing
 from spendguard.store.reference_data import reference_data_accessors as _reference_data_accessors
@@ -90,9 +91,11 @@ def _lane_for(prov, executor=None):
     `pool` enables every provider's lane; a single-lane setting enables only its own provider."""
     ex = executor.strip().lower() if executor is not None else _executor()
     lane, mod = _LANES.get(prov, (None, None))
-    if lane is None or ex not in ("pool", lane):
+    enabled = lane is not None and ex in ("pool", lane)
+    if _exact_lane_state_gates(enabled=enabled, marked_unserved=None,
+                               model_cooling=None)["executor-disabled"]["status"] == "fail":
         return None
-    if _lane_cooling(lane):
+    if _exact_lane_state_gates(lane_cooling=_lane_cooling(lane))["lane-cooling"]["status"] == "fail":
         return None
     import importlib
     try:
@@ -358,6 +361,46 @@ def _returns_callresult(fn):
     return _wrapped
 
 
+def exact_route_executor_spec(lane, provider):
+    """Return whether the configured executor matches and its import target."""
+    lane_spec = _LANES.get(provider, (None, None))
+    enabled = lane_spec[0] == lane and _executor() in ("pool", lane)
+    return enabled, lane_spec[1], __package__
+
+
+def exact_route_lane_is_cooling(lane):
+    """Read the current lane cooldown through its execution owner."""
+    return _lane_cooling(lane)
+
+
+def exact_route_model_is_cooling(lane, model):
+    """Read the current model cooldown through its execution owner."""
+    return _lane_model_cooling(lane, model)
+
+
+def _exact_lane_state_gates(*, enabled=None, marked_unserved=None, model_cooling=None, lane_cooling=None,
+                            health=None, auth=None, headroom=None):
+    """Evaluate dispatch's state predicates from a supplied snapshot, without I/O."""
+    gates = (("executor-disabled", enabled, True),
+             ("marked-unserved", marked_unserved, False),
+             ("cooling", model_cooling, False),
+             ("lane-cooling", lane_cooling, False),
+             ("health", health, True),
+             ("auth", auth, True),
+             ("headroom", headroom, True))
+    return {name: {"status": ("unknown" if value is None else
+                              "pass" if value == passing else "fail"),
+                   "evidence": value}
+            for name, value, passing in gates}
+
+
+def _exact_lane_gate_reason(*, enabled, marked_unserved, model_cooling):
+    """Return the first exact-model exclusion from the dispatch gate chain."""
+    gates = _exact_lane_state_gates(enabled=enabled, marked_unserved=marked_unserved,
+                                    model_cooling=model_cooling)
+    return next((name for name, result in gates.items() if result["status"] == "fail"), None)
+
+
 def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_only, allow_metered_fallback,
                                  resolved_from, resolution):
     # LANE-DROP PREFLIGHT (lane_servability) — a model a $0 LANE is MEASURED to no longer serve (a plan dropped it:
@@ -377,8 +420,10 @@ def _resolve_lane_drop_preflight(model, no_substitution, measurement, metered_on
         if _ldlane:
             from ... import lane_servability as _ld_ls
             _ld_ls.expire_lane_unserved_marks(_ldlane)
-        if (_ldlane and _executor() in ("pool", _ldlane)
-                and _ldraw in set(_reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or [])):
+        _ldenabled = bool(_ldlane and _executor() in ("pool", _ldlane))
+        _ldmarked = bool(_ldenabled and _ldraw in set(
+            _reference_data_accessors.resolve_lane_unserved_ids(_ldlane) or []))
+        if _exact_lane_gate_reason(enabled=_ldenabled, marked_unserved=_ldmarked, model_cooling=False) == "marked-unserved":
             if no_substitution or measurement:
                 _raise_no_metered_fallback_refusal(_ldlane, "model marked unserved", model, allow_metered_fallback or metered_only)
                 metered_only = True
@@ -1589,7 +1634,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     if _lane and _lane_too_big(_lane[0], prompt):
         _lane_refusal_reason = "too-big"
         _lane = None
-    elif _lane and _lane_model_cooling(_lane[0], raw):
+    elif _lane and _exact_lane_gate_reason(enabled=True, marked_unserved=False,
+                                          model_cooling=_lane_model_cooling(_lane[0], raw)) == "cooling":
         _lane_refusal_reason = "cooling"
         _lane = None                                 # prompt too big for this lane, OR this MODEL was rejected here
         #                                              recently (the API served it) → straight to API, don't re-intercept
@@ -1950,7 +1996,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             _lane_chatter(f"[spendguard] {lane_name} lane unavailable — cooling {int(_pool_cooldown_s())}s; the API "
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
-    if not _skip_lane and _configured_lane and (no_metered_fallback or _eff_executor in ("pool", _configured_lane)):
+    if no_metered_fallback or (not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane)):
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
@@ -2096,7 +2142,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                 _abox["m"] = _s.get_final_message()
                         except BaseException as _be:          # capture ALL (incl. the close-induced error); caller decides
                             _abox["e"] = _be
-                    _ath = threading.Thread(target=_astream, daemon=True)   # daemon: an abandoned hung stream must not hold the process
+                    _astream_context = contextvars.copy_context()
+                    _ath = threading.Thread(target=lambda: _astream_context.run(_astream), daemon=True)
                     _ath.start()
                     _ath.join(float(timeout_s))
                     if _ath.is_alive():
@@ -2329,7 +2376,8 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                         _box["r"] = _raw_create(**cw)
                     except BaseException as _be:              # capture ALL (incl. a close-induced error); main thread decides
                         _box["e"] = _be
-                _th = threading.Thread(target=_worker, daemon=True)   # daemon: an abandoned hung call must not hold the process
+                _worker_context = contextvars.copy_context()
+                _th = threading.Thread(target=lambda: _worker_context.run(_worker), daemon=True)
                 _th.start()
                 _th.join(float(timeout_s))
                 if _th.is_alive():
@@ -2465,7 +2513,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                             r = _bounded_create_with_catalog_output_cap(max_tokens, "max_tokens")
                             break
                         except Exception as e2:
-                            if isinstance(e2, _CallDeadline):
+                            if isinstance(e2, (_CallDeadline, *_og.resolve_deliberate_stop_types())):
                                 raise                        # a wall-clock deadline HALTS — do not walk to the next rung
                             _last = e2
                             continue
@@ -2515,7 +2563,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                                   f"result under dropped_why).", file=_s.stderr)
                         break
                     except Exception as e2:
-                        if isinstance(e2, _CallDeadline):
+                        if isinstance(e2, (_CallDeadline, *_og.resolve_deliberate_stop_types())):
                             raise                        # a wall-clock deadline HALTS — do not try the next rung
                         okw[_rung] = _saved               # that rung was not the problem — put it back
                         _last = e2
@@ -2695,7 +2743,10 @@ def _heal_token_budget(create_fn, start_budget, model):
             return None                                # not a real output ceiling → don't shrink further, don't learn
         try:
             r = create_fn(_try)
-        except Exception:
+        except Exception as error:
+            import spendguard.manage.admission.admission_accessors as _heal_admission
+            if _heal_admission.resolve_is_deliberate_stop(error):
+                raise
             continue                                   # still refused at this budget → keep halving
         try:
             from ... import models as _mm, pricing as _pr
@@ -3114,3 +3165,13 @@ def _reset_consumer_registration_after_fork():
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_consumer_registration_after_fork)
+
+
+def expire_judge_lane_marks(lane):
+    from ... import lane_servability
+    return lane_servability.expire_lane_unserved_marks(lane)
+
+
+_execution_accessors.set_expire_judge_lane_marks_resolver(expire_judge_lane_marks)
+
+_execution_accessors.set_safe_input_chars_resolver(safe_input_chars)

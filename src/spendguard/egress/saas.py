@@ -30,10 +30,13 @@ from . import saas_accessors as _saas_accessors
 
 from ..capability_cli_parsing import registered_cli_option_token
 import json
+import datetime
+import re
 import math
 import numbers
 import sys
 import time
+from types import SimpleNamespace
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -44,6 +47,31 @@ _INTERVAL_SECONDS = {"off": None, "hourly": 3600, "daily": 86400, "weekly": 6048
 _LEDGER_NONNEGATIVE_NUMBER_FIELDS = (
     "spend_micros", "calls", "in_tokens", "out_tokens", "cached_in_tokens",
 )
+_STATUS_SERVER_CONTRACT = {
+    "source": "src/lib/core.ts:validateStatusPayload",
+    "lane_usage": {"array": "by_lane", "max_rows": 16,
+        "fields": {"asof": ("nonblank", 40)},
+        "row": {"lane": ("nonblank", 64), "provider": ("nonblank", 64), "known": ("bool",),
+                "remaining_pct": ("optional_number", 0, 100), "reset_ts": ("optional_string", 40),
+                "remaining_abs": ("optional_number", 0, None)}},
+    "shed": {"array": "by_route", "max_rows": 12,
+        "fields": {"n_sheds": ("count",), "served_free_n": ("count",), "paid_n": ("count",),
+                   "avoided_overage_usd": ("amount",), "quota_preserved_usd": ("amount",)},
+        "row": {"from_lane": ("nonblank", None), "to_lane": ("nonblank", None),
+                "class": ("enum", ("overage", "quota", "proactive")), "n": ("count",),
+                "served_free_n": ("count",), "counterfactual_usd": ("amount",)}},
+    "decisions": {"array": "by_route", "max_rows": 24, "fields": {"n": ("count",)},
+        "row": {"requested_model": ("nullable_string", 64), "requested_effort": ("nullable_string", 64),
+                "chosen_model": ("nullable_string", 64), "chosen_effort": ("nullable_string", 64),
+                "reason_class": ("enum", ("paid-overage-admission", "proactive-shed", "quota-admission",
+                                           "best-value", "substitution", "pinned", "other")),
+                "n": ("count",), "billed_usd": ("amount",), "counterfactual_usd": ("amount",),
+                "savings_usd": ("number",)}},
+    "overage": {"array": "by_month", "max_rows": 6,
+        "fields": {"on_overage_now": ("bool",), "observed_windows": ("count",)},
+        "row": {"month": ("month",), "billed_overage_usd": ("amount",)}},
+}
+_STATUS_SAFE_INTEGER_MAX = 2 ** 53 - 1
 
 
 def saas_connection():
@@ -119,11 +147,93 @@ def _sanitize_ledger_day_totals_for_server(payload):
     return sanitized
 
 
+def _status_contract_rule_valid(value, rule, present=True):
+    kind = rule[0]
+    if kind.startswith("optional_") and (not present or value is None):
+        return True
+    if kind == "nullable_string" and value is None:
+        return present
+    if not present:
+        return False
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind in ("nonblank", "nullable_string", "optional_string"):
+        return (isinstance(value, str) and (kind != "nonblank" or bool(value.strip()))
+                and (rule[1] is None or len(value.encode("utf-16-le", errors="surrogatepass")) // 2 <= rule[1]))
+    if kind == "month":
+        return isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", value) is not None
+    if kind == "enum":
+        return value in rule[1]
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    try:
+        if not math.isfinite(value):
+            return False
+    except OverflowError:
+        return False
+    if kind == "count":
+        return value >= 0 and value <= _STATUS_SAFE_INTEGER_MAX and value == int(value)
+    if kind == "amount":
+        return value >= 0
+    if kind == "optional_number":
+        return value >= rule[1] and (rule[2] is None or value <= rule[2])
+    return kind == "number"
+
+
+def _status_contract_violations(item, fields):
+    if not isinstance(item, dict):
+        return ["object: expected object"]
+    return [f"{field}={item.get(field)!r}: {rule}" for field, rule in fields.items()
+            if not _status_contract_rule_valid(item.get(field), rule, field in item)]
+
+
+def _sanitize_status_snapshots(payload):
+    if not isinstance(payload, dict):
+        return payload, []
+    result, warnings = dict(payload), []
+    for name, contract in _STATUS_SERVER_CONTRACT.items():
+        if name == "source" or result.get(name) is None:
+            continue
+        snapshot = result[name]
+        problems = _status_contract_violations(snapshot, contract["fields"])
+        rows = snapshot.get(contract["array"]) if isinstance(snapshot, dict) else None
+        if not isinstance(rows, list):
+            problems.append(f"{contract['array']}: expected array")
+        if problems:
+            warnings.append(f"EXCLUDED {name} snapshot: {', '.join(problems)}")
+            result.pop(name)
+            continue
+        valid = []
+        for index, row in enumerate(rows):
+            violations = _status_contract_violations(row, contract["row"])
+            if index >= contract["max_rows"]:
+                violations.append(f"{contract['array']}: max_rows={contract['max_rows']}")
+            if violations:
+                warnings.append(f"EXCLUDED {name} row {index} {row!r}: {', '.join(violations)}")
+            else:
+                valid.append(row)
+        result[name] = {**snapshot, contract["array"]: valid}
+    for warning in warnings:
+        print(f"[spendguard] WARNING: {warning}", file=sys.stderr)
+    return result, warnings
+
+
+def _status_reset_timestamp(value):
+    if value is None:
+        return None
+    if not isinstance(value, (str, numbers.Real)) or isinstance(value, bool):
+        raise ValueError("expected epoch number or ISO-8601 timestamp")
+    from ..store import ledger_utc_instant
+    return ledger_utc_instant(value).isoformat()
+
+
 def _request(method, path, payload=None, timeout=15):
     """Speak the contract. Raises RuntimeError with a clear message if not ready or the server is unreachable.
     Returns parsed JSON on success."""
     if method == "POST" and path == "/v1/ledger":
         payload = _sanitize_ledger_day_totals_for_server(payload)
+    elif method == "POST" and path == "/v1/status":
+        payload, status_warnings = _sanitize_status_snapshots(payload)
     ok, reason = ready()
     if not ok:
         raise RuntimeError(f"spendguard SaaS not connected: {reason}")
@@ -143,7 +253,10 @@ def _request(method, path, payload=None, timeout=15):
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=config.ssl_context()) as r:
             body = r.read().decode()
-            return json.loads(body) if body else {}
+            result = json.loads(body) if body else {}
+            if method == "POST" and path == "/v1/status" and status_warnings:
+                result["warnings"] = status_warnings
+            return result
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"server {e.code} on {method} {path}: {e.read().decode()[:200]}")
     except urllib.error.URLError as e:
@@ -654,6 +767,28 @@ def push_workdone(since=None, by="month", dry=False):
         raise
 
 
+def _build_status_lane_snapshot():
+    from spendguard.platform import platform_accessors
+    rows, warnings = [], []
+    for row in platform_accessors.resolve_lane_headroom(do_fetch=False):
+        if not isinstance(row, dict):
+            rows.append(row)
+            continue
+        clean = {key: row[key] for key in
+                 ("lane", "provider", "known", "remaining_pct", "reset_ts", "remaining_abs") if key in row}
+        if "reset_ts" in clean:
+            try:
+                clean["reset_ts"] = _status_reset_timestamp(clean["reset_ts"])
+            except (ValueError, OverflowError, OSError) as error:
+                warnings.append(f"EXCLUDED lane_usage row {clean.get('lane')!r}: reset_ts: {error}")
+                continue
+        rows.append(clean)
+    if not rows:
+        return None, warnings
+    return {"asof": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "by_lane": rows}, warnings
+
+
 def push_status(dry=False):
     """Push this contributor's GATE-COVERAGE + PRICING-DRIFT snapshot → the server's /v1/status. Powers the org
     'X of N seats gated' panel (PRD #3) + the price-drift flag (PRD #6). Scrubbed: a `gated` bool (does THIS
@@ -666,6 +801,7 @@ def push_status(dry=False):
     cok, cwhy = contributor_ok()
     if not cok:
         return {"skipped": cwhy}
+    build_warnings = []
     gated, total_g, total = None, 0, 0
     try:
         from spendguard.platform import platform_accessors as _platform_accessors
@@ -673,8 +809,8 @@ def push_status(dry=False):
         _ver, has, enf = _platform_accessors.resolve__probe(_sys.executable)
         if has:
             gated = bool(enf); total = 1; total_g = 1 if enf else 0
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED gate coverage snapshot builder: {error}")
     drift = []
     try:                                                    # free, read-only OpenRouter price drift; tolerate offline
         rows, _m, _t = _execution_accessors.resolve_cross_check_openrouter()
@@ -684,8 +820,8 @@ def push_status(dry=False):
                 if not base:                     # (e.g. embedding out=0) divided by 1e-9 yields a bogus astronomical %
                     continue                     # neither price is meaningful → no drift % to report, skip the row
                 drift.append({"model": model, "pct": round(100 * abs((oi or 0) - (ri or 0)) / base)})
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED pricing drift snapshot builder: {error}")
     shed = decisions = overage_status = lane_usage = None
     try:                                                    # shed-effectiveness snapshot (scrubbed: lane names + counts
         from .. import guard                                 # + $ only, no prompts/paths/$spend). Powers the org "shed
@@ -693,40 +829,31 @@ def push_status(dry=False):
         if _s.get("n_sheds"):
             shed = {"n_sheds": _s["n_sheds"], "served_free_n": _s.get("served_free_n"), "paid_n": _s.get("paid_n"),
                     "avoided_overage_usd": _s.get("avoided_overage_usd"), "quota_preserved_usd": _s.get("quota_preserved_usd"),
-                    "by_route": (_s.get("by_route") or [])[:12]}   # bounded — top routes by counterfactual $
-    except Exception:
-        pass
+                    "by_route": (_s.get("by_route") or [])}   # bounded — top routes by counterfactual $
+    except Exception as error:
+        build_warnings.append(f"FAILED shed snapshot builder: {error}")
     try:
-        import datetime as _dt
-        from spendguard.platform import platform_accessors as _platform_accessors
-        by_lane = []
-        for row in _platform_accessors.resolve_lane_headroom(do_fetch=False)[:16]:
-            clean = {key: row[key] for key in
-                     ("lane", "provider", "known", "remaining_pct", "reset_ts", "remaining_abs")
-                     if key in row}
-            by_lane.append(clean)
-        if by_lane:
-            lane_usage = {"asof": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                          "by_lane": by_lane}
-    except Exception:
-        pass
+        lane_usage, lane_warnings = _build_status_lane_snapshot()
+        build_warnings.extend(lane_warnings)
+    except Exception as error:
+        build_warnings.append(f"FAILED lane_usage snapshot builder: {error}")
     try:
         _d = guard.decision_rollup()
         if _d.get("n"):
             decisions = _d
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED decisions snapshot builder: {error}")
     try:
         from .. import overage
         _o = overage.current_overage_status()
-        by_month = [{"month": str(month), "billed_overage_usd": float(dollars)}
-                    for month, dollars in list((_o.get("real_overage_by_month_usd") or {}).items())[:6]]
+        by_month = [{"month": month, "billed_overage_usd": dollars}
+                    for month, dollars in list((_o.get("real_overage_by_month_usd") or {}).items())]
         if _o.get("on_overage_now") or by_month:
-            overage_status = {"on_overage_now": bool(_o.get("on_overage_now")),
-                              "observed_windows": int(_o.get("observed_overage_windows") or 0),
+            overage_status = {"on_overage_now": _o.get("on_overage_now", False),
+                              "observed_windows": _o.get("observed_overage_windows", 0),
                               "by_month": by_month}
-    except Exception:
-        pass
+    except Exception as error:
+        build_warnings.append(f"FAILED overage snapshot builder: {error}")
     payload = {"member_ref": contributor(), "gated": gated,
                "interpreters": {"gated": total_g, "total": total}, "drift": drift[:50], "client": _client_version()}
     if shed:
@@ -737,10 +864,19 @@ def push_status(dry=False):
         payload["overage"] = overage_status
     if lane_usage:
         payload["lane_usage"] = lane_usage
+    payload, contract_warnings = _sanitize_status_snapshots(payload)
+    for warning in build_warnings:
+        print(f"[spendguard] WARNING: {warning}", file=sys.stderr)
+    warnings = build_warnings + contract_warnings
     if dry:
+        if warnings:
+            payload["warnings"] = warnings
         return payload
     try:
-        return _request("POST", "/v1/status", payload)
+        result = _request("POST", "/v1/status", payload)
+        if warnings:
+            result["warnings"] = warnings + result.get("warnings", [])
+        return result
     except RuntimeError as e:
         if " 404" in str(e) or " 405" in str(e):
             return {"skipped": "server has no /v1/status endpoint yet"}
@@ -833,13 +969,13 @@ def run_commands(since=None):
     for c in cmds:
         kind = c.get("kind")
         res = {}
+        reconciliation_incomplete = False
         try:
             if kind in ("reconcile", "full"):
                 from .. import ledger_sync
                 rec = ledger_sync.reconcile_into_ledger(since=since)   # writes provider-truth gap into the ledger
-                res["coverage"] = rec["coverage"]
-                res["provider_total"] = rec["provider_total"]
-                res["leak_usd"] = rec["ungoverned"]                   # ungoverned = the gap surfaced
+                reconciliation_incomplete = not rec.get("complete", False)
+                res.update(_saas_reconciliation_command_result(rec))
             if kind in ("retag", "full"):
                 from .. import tag
                 res["retagged"] = tag.retag_deterministic()
@@ -854,13 +990,21 @@ def run_commands(since=None):
                     _set_state(chat_request_pending=True,
                                chat_requested_by=(c.get("params") or {}).get("by") or c.get("requested_by") or "")
                     res["status"] = "awaiting_consent"     # surfaced via `spendguard chat status`; consent = `chat accept`
-            if kind in ("reconcile", "retag", "full"):
+            if kind in ("reconcile", "retag", "full") and not reconciliation_incomplete:
                 push_rollup(since=since)                    # re-push the corrected/reconciled ledger
             complete_command(c["id"], res)
             ran.append({"id": c["id"], "kind": kind, "result": res})
         except Exception as e:
             ran.append({"id": c["id"], "kind": kind, "error": str(e)})
     return {"ran": ran} if ran else {"skipped": "no pending commands"}
+
+
+def _saas_reconciliation_command_result(rec):
+    if not rec.get("complete", False):
+        return {"complete": False, "errors": rec.get("errors", {}),
+                "audit_errors": {name: source["error"] for name, source in rec.get("audit", {}).items()
+                                 if isinstance(source, dict) and "error" in source}}
+    return {"coverage": rec["coverage"], "provider_total": rec["provider_total"], "leak_usd": rec["ungoverned"]}
 
 
 # ── cadence: how often we push (config saas.sync_interval), tracked in saas_state.json ──
@@ -892,59 +1036,107 @@ def due():
     return False, f"next sync in ~{int((secs - elapsed)//3600)}h (interval {interval})"
 
 
+SAAS_SYNC_PHASE_NAMES = (
+    "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "due", "contributor",
+    "batch_reconciliation", "realtime_reconciliation", "resources", "trust", "rollup", "insights", "workdone",
+    "status", "commands", "policy", "truth", "chat", "lane_value", "signal", "validation", "verify", "state",
+)
+SAAS_SYNC_PHASE = SimpleNamespace(**{name: name for name in SAAS_SYNC_PHASE_NAMES})
+SAAS_SYNC_RECONCILIATION_PHASES = (SAAS_SYNC_PHASE.batch_reconciliation, SAAS_SYNC_PHASE.realtime_reconciliation)
+
+
+def measure_saas_reconciliation_phase(durations, phase, operation, **kwargs):
+    """Measure an attempted reconciliation, including a failed attempt."""
+    started = time.monotonic()
+    try:
+        return operation(**kwargs)
+    finally:
+        if durations is not None:
+            durations[phase] = time.monotonic() - started
+
+
 def sync(if_due=False, since=None):
+    """Run the sync with one fresh recovery point for its destructive steps."""
+    from spendguard.manage.admission import admission_accessors
+    token = admission_accessors._recovery_run.set({})
+    try:
+        durations = {}
+        result = _sync_with_recovery_scope(if_due=if_due, since=since, phase_durations=durations)
+        result["phase_wall_seconds"] = {phase: durations[phase] for phase in SAAS_SYNC_PHASE_NAMES if phase in durations}
+        return result
+    finally:
+        admission_accessors._recovery_run.reset(token)
+
+
+def _saas_sync_reconciliation_failure(reconciliation):
+    if reconciliation.get("errors") or (not reconciliation.get("complete", False) and not reconciliation.get("skipped")):
+        return {"skipped": "reconciliation incomplete — push blocked", "reconciliation": reconciliation}
+    return None
+
+
+def _saas_sync_chat_result(chat, run_chat):
+    return run_chat() if chat._chat_enabled() else {"skipped": "chat not enabled"}
+
+
+def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
-    ok, reason = ready()
+    def timed_saas_sync_phase(phase, operation, **kwargs):
+        return measure_saas_reconciliation_phase(phase_durations, phase, operation, **kwargs)
+
+    ok, reason = timed_saas_sync_phase(SAAS_SYNC_PHASE.readiness, ready)
     if not ok:
         return {"skipped": f"not connected: {reason}"}
     try:                                                  # record GPU instances EVERY run (cheap, free) so a frequent
         from .. import resources as _r                     # scheduler captures short-lived/destroyed instances even
-        _r.record_instance_history()                      # when the full push isn't due yet
+        timed_saas_sync_phase(SAAS_SYNC_PHASE.instance_history, _r.record_instance_history)
     except Exception:
         pass
     prices = {}
     try:                                                  # keep the LiteLLM price layer fresh (self-limits to once per
         from .. import sync as _price_sync                 # pricing.refresh_days) so unit/ft:/new-model rates price
-        prices = _price_sync.refresh_if_stale()           # themselves — rides this sync, no dedicated price scheduler
+        prices = timed_saas_sync_phase(SAAS_SYNC_PHASE.prices, _price_sync.refresh_if_stale)
     except Exception:
         pass
     catalog_refresh = {}
     try:                                                  # and the live model-catalog (self-limits to once per
         from ..store.reference_data import reference_data_accessors as _reference_data_accessors
-        catalog_refresh = _reference_data_accessors.resolve_refresh_catalog_if_stale()
+        catalog_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.catalog, _reference_data_accessors.resolve_refresh_catalog_if_stale)
     except Exception as _ce:
         catalog_refresh = {"error": str(_ce)[:120]}       # SURFACED, never silent — a refresh that didn't happen
     #                                                       must be visible in the sync result (see out["catalog"])
     balances_refresh = {}
     try:                                                  # and per-vendor metered balances (self-limits to once per
         from .. import balances as _balances               # balances.refresh_hours) so routing can prefer idle
-        balances_refresh = _balances.refresh_balances_if_stale()   # sunk-pool credit — rides this sync, no scheduler
+        balances_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.balances, _balances.refresh_balances_if_stale)
     except Exception as _be:
         balances_refresh = {"error": str(_be)[:120]}      # SURFACED in out["balances"], never silent
     headroom_refresh = {}
     try:                                                  # and the per-lane QUOTA HEADROOM snapshot (self-limits to
         from spendguard.platform import platform_accessors as _platform_accessors
-        headroom_refresh = _platform_accessors.resolve_refresh_headroom_if_stale()
+        headroom_refresh = timed_saas_sync_phase(SAAS_SYNC_PHASE.headroom, _platform_accessors.resolve_refresh_headroom_if_stale)
     except Exception as _he:
         headroom_refresh = {"error": str(_he)[:120]}      # SURFACED in out["headroom"], never silent
     if if_due:
-        d, why = due()
+        d, why = timed_saas_sync_phase(SAAS_SYNC_PHASE.due, due)
         if not d:
             return {"skipped": why}
-    cok, cwhy = contributor_ok()
+    cok, cwhy = timed_saas_sync_phase(SAAS_SYNC_PHASE.contributor, contributor_ok)
     if not cok:
         return {"skipped": cwhy}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        ledger_sync.reconcile_into_ledger(since=since)   # batch provider-truth gap → ledger
-        ledger_sync.reconcile_realtime(since=since)      # gate's realtime history (realtime_log) → ledger
-    except Exception:
-        pass
+        reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        reconciliation_failure = _saas_sync_reconciliation_failure(reconciliation)
+        if reconciliation_failure:
+            return reconciliation_failure
+        timed_saas_sync_phase(SAAS_SYNC_PHASE.realtime_reconciliation, ledger_sync.reconcile_realtime, since=since)
+    except Exception as e:
+        return {"skipped": "reconciliation failed — push blocked", "reconciliation": {"error": str(e)}}
     # work-done needs no gap-fill reconcile: it's re-derived from git + the call corpus (complete, idempotent push).
     try:                                                  # remote-compute (vast.ai GPU) → same org/project as LLM
         from .. import resources as _resources
-        res = _resources.sync()
+        res = timed_saas_sync_phase(SAAS_SYNC_PHASE.resources, _resources.sync)
     except Exception as e:
         res = {"skipped": f"resources unavailable: {str(e)[:80]}"}
     # PRE-PUSH TRUST GATE (fail-closed): never push a ledger that's far above provider billing — that's the
@@ -952,35 +1144,37 @@ def sync(if_due=False, since=None):
     tg = {}
     try:
         from .. import trust
-        tg = trust.trust_report(since=since, with_server=False)
+        tg = timed_saas_sync_phase(SAAS_SYNC_PHASE.trust, trust.trust_report, since=since, with_server=False)
         if tg.get("ledger_verdict", {}).get("level") == "alarm":
             return {"skipped": "TRUST GATE — push blocked", "trust": tg["ledger_verdict"]["msg"],
                     "fix": "run `spendguard trust` + `spendguard reconcile-ledger`; do not push until recorded ≈ provider-billed"}
     except Exception:
         pass   # trust check must never *break* the sync — only block a clearly-bad one
-    out = {"rollup": push_rollup(since=since), "insights": push_insights(),
-           "workdone": push_workdone(since=since), "status": push_status(),
-           "resources": res, "commands": run_commands(since=since), "trust": tg.get("ledger_verdict"),
+    out = {"rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
+           "insights": timed_saas_sync_phase(SAAS_SYNC_PHASE.insights, push_insights),
+           "workdone": timed_saas_sync_phase(SAAS_SYNC_PHASE.workdone, push_workdone, since=since),
+           "status": timed_saas_sync_phase(SAAS_SYNC_PHASE.status, push_status),
+           "resources": res, "commands": timed_saas_sync_phase(SAAS_SYNC_PHASE.commands, run_commands, since=since), "trust": tg.get("ledger_verdict"),
            "prices": prices, "catalog": catalog_refresh, "balances": balances_refresh, "headroom": headroom_refresh,
-           "policy": pull_policy()}     # pull the org/team's effective caps so the gate applies them (advisory/enforced)
+           "policy": timed_saas_sync_phase(SAAS_SYNC_PHASE.policy, pull_policy)}
     try:                                                  # provider-truth totals (keys stay local) → the server's
         from .. import truth as _truth                     # monthly close statement reconciles ledger vs these
-        out["truth"] = _truth.push_truth(since=since)
+        out["truth"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.truth, _truth.push_truth, since=since)
     except Exception as e:
         out["truth"] = {"skipped": f"truth push: {str(e)[:80]}"}
     try:                                                  # claude.ai chat attribution loop (only if opted in)
         from .. import chat as _chat
-        out["chat"] = _chat.loop(run=True, quiet=True) if _chat._chat_enabled() else {"skipped": "chat not enabled"}
+        out["chat"] = _saas_sync_chat_result(_chat, lambda: timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _chat.loop, run=True, quiet=True))
     except Exception as e:
         out["chat"] = {"skipped": f"chat loop: {str(e)[:80]}"}
     try:                                                  # ledger-valued lanes (gemini/zai) plan VALUE → the est-value
         from .. import lane_value as _lane_value           # dashboards (the client half of the server's EST_VALUE_CHANNELS)
-        out["lane_value"] = _lane_value.sync()
+        out["lane_value"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.lane_value, _lane_value.sync)
     except Exception as e:
         out["lane_value"] = {"skipped": f"lane_value sync: {str(e)[:80]}"}
     try:                                                  # per (project·intent·model) EFFICIENCY SIGNAL — cost + quality
         from . import signal as _signal                   # ($/good-result) + waste + tokens → /v1/signal → the server's
-        out["signal"] = _signal.push_signal()             # "by intent" P&L (the WHAT-KIND axis). Was only reachable via
+        out["signal"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.signal, _signal.push_signal)
         #                                                   the separate `spendguard signal push`; now it rides the sync
         #                                                   so intent-level cost+quality flows on the normal cadence.
     except Exception as e:
@@ -990,12 +1184,12 @@ def sync(if_due=False, since=None):
         out["signal"] = {"skipped": f"signal push: {str(e)[:80]}"}
     try:                                                  # AUTO-FRESH living insights vs the CURRENT corpus every
         from .. import validate as _validate               # sync (cheap, deterministic, NO LLM) — re-checks each
-        out["validated"] = _validate.validate(verbose=False)   # learning: corroborate / contradict / decay-if-stale,
+        out["validated"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.validation, _validate.validate, verbose=False)
     except Exception:                                     # so stale advice sinks without a manual `spendguard validate`.
         pass
     try:                                                  # FORENSIC SELF-CHECK rides the sync: with the catalog now
         from .. import verify as _verify                   # fresh, confirm every money path still holds — model ids
-        _vd = _verify.verify_system(probe=False)          # served+priced · failover map · keys · economics ($0)
+        _vd = timed_saas_sync_phase(SAAS_SYNC_PHASE.verify, _verify.verify_system, probe=False)
         _bad = {"bad_model_ids": [r["spec"] for r in _vd["preflight"] if not r["usable"]],
                 "broken_failover": [r["lane"] for r in _vd["fallback"] if not r["ok"]],
                 "missing_keys": [k["lane"] for k in _vd["keys"] if not k["ok"]]}
@@ -1019,7 +1213,7 @@ def sync(if_due=False, since=None):
         out["uid_mismatches"] = _um
         out["alert"] = (f"uid MISMATCH x{_um}: client _row_uid disagrees with server rowUid — rows may re-key "
                         f"(double-count). The uid algorithms have drifted; check core.mjs rowUid vs saas._row_uid.")
-    _set_state(last_sync=time.time())
+    timed_saas_sync_phase(SAAS_SYNC_PHASE.state, _set_state, last_sync=time.time())
     return out
 
 
@@ -1045,7 +1239,10 @@ def crosscheck(since=None):
     pushed) · server-only (stale, should be pruned). Scoped to the ACTUAL-$ axis (batch · realtime · GPU); est-VALUE
     rows (claude-code/claude-ai, billed=false) are excluded — they're reconciled by the chat loop, not here, so they'd
     otherwise read as false server_only. The trust layer over the sync. Free (no spend)."""
-    since = since or config.month_start_utc()
+    if since is None or since == "":
+        since = config.month_start_utc()
+    from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since"))
     ok, reason = ready()
     if not ok:
         return {"error": f"not connected: {reason}"}
@@ -1063,7 +1260,7 @@ def crosscheck(since=None):
     except Exception:
         gpu_ok = False
     try:
-        resp = _request("GET", "/v1/ledger?since=" + since)
+        resp = _request("GET", "/v1/ledger?" + urllib.parse.urlencode({"since": since}))
     except Exception as e:
         return {"error": str(e)}
     srv = {row["uid"]: row for row in (resp.get("rows") or []) if _is_actual_row(row)}   # ACTUAL-$ axis only

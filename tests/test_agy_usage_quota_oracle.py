@@ -13,6 +13,7 @@ Pins (offline; agy binary + subprocess stubbed, no CLI, no network):
 """
 import os
 from unittest.mock import patch
+from types import SimpleNamespace
 import sys
 import time
 import tempfile
@@ -63,16 +64,18 @@ check("a line without a %+timestamp is ignored (no false bucket)", agy._parse_us
 
 print("\n-- (b) _quota_reset_s: SOONEST reset among EXHAUSTED buckets; None when all have headroom (decision-free) --")
 _o_usage = agy.usage
+now = time.time()
+quota_test_clock = patch.object(agy, "time", SimpleNamespace(time=lambda: now))
+quota_test_clock.start()
 try:
-    now = time.time()
     agy.usage = lambda: [{"bucket": "Gemini Models", "remaining_pct": 0, "reset_ts": now + 3600},
                          {"bucket": "Claude and GPT models", "remaining_pct": 100, "reset_ts": now + 10}]
     r = agy._quota_reset_s()
-    check("one bucket exhausted → ~its reset (3600s), NOT the healthy bucket's sooner reset", 3590 <= r <= 3600)
+    check("one bucket exhausted → ~its reset (3600s), NOT the healthy bucket's sooner reset", r == 3600)
     agy.usage = lambda: [{"bucket": "Gemini Models", "remaining_pct": 0, "reset_ts": now + 5000},
                          {"bucket": "Claude and GPT models", "remaining_pct": 0, "reset_ts": now + 1200}]
     r2 = agy._quota_reset_s()
-    check("two exhausted → the SOONEST reset (1200s, the earliest the lane can recover)", 1190 <= r2 <= 1200)
+    check("two exhausted → the SOONEST reset (1200s, the earliest the lane can recover)", r2 == 1200)
     agy.usage = lambda: [{"bucket": "Gemini Models", "remaining_pct": 42, "reset_ts": now + 100},
                          {"bucket": "Claude and GPT models", "remaining_pct": 100, "reset_ts": now + 100}]
     check("all buckets have headroom → None (no cooldown, ordinary handling)", agy._quota_reset_s() is None)
@@ -82,6 +85,7 @@ try:
     check("an already-past reset → None (not a negative cool)", agy._quota_reset_s() is None)
 finally:
     agy.usage = _o_usage
+    quota_test_clock.stop()
 
 print("\n-- (c) usage() CACHES: a burst of failures costs ONE $0 CLI round-trip --")
 calls = {"n": 0}
@@ -131,11 +135,13 @@ with patch.dict(os.environ):
 
 print("\n-- (d) _error_result: window-less quota error → retry_after_s from /usage; an INLINE window still wins --")
 _o_usage2 = agy.usage
+now = time.time()
+quota_error_test_clock = patch.object(agy, "time", SimpleNamespace(time=lambda: now))
+quota_error_test_clock.start()
 try:
-    now = time.time()
     agy.usage = lambda: [{"bucket": "Gemini Models", "remaining_pct": 0, "reset_ts": now + 2400}]
     er = agy._error_result("agy status='ERROR'")            # the real window-less quota envelope
-    check("a window-less error gains retry_after_s from /usage", 2390 <= (er.get("retry_after_s") or 0) <= 2400)
+    check("a window-less error gains retry_after_s from /usage", er.get("retry_after_s") == 2400)
     agy.usage = lambda: [{"bucket": "Gemini Models", "remaining_pct": 100, "reset_ts": now + 2400}]
     er2 = agy._error_result("agy status='ERROR'")
     check("a window-less error with quota HEADROOM stays a plain error (no retry_after_s)", "retry_after_s" not in er2)
@@ -144,6 +150,7 @@ try:
     check("an INLINE reset window WINS over /usage (45s, not the weekly bucket)", er3.get("retry_after_s") == 45)
 finally:
     agy.usage = _o_usage2
+    quota_error_test_clock.stop()
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_agy_usage_quota_oracle: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

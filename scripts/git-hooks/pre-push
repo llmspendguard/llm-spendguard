@@ -1,0 +1,55 @@
+#!/bin/sh
+# Local pre-push hook: run the shared pre-push parity gate (scripts/test/prepush_ci_parity_gate.py)
+# before every push from this clone's main checkout or any of its worktrees.
+# Bypass for one push with: git push --no-verify
+set -eu
+
+PREPUSH_ZERO_SHA_PATTERN='^0+$'
+
+# git feeds "<local ref> <local sha> <remote ref> <remote sha>" per ref on stdin.
+# A push that only deletes refs has nothing to test.
+prepush_has_content=0
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    if ! printf '%s' "$local_sha" | grep -Eq "$PREPUSH_ZERO_SHA_PATTERN"; then
+        prepush_has_content=1
+    fi
+done
+if [ "$prepush_has_content" -eq 0 ]; then
+    exit 0
+fi
+
+prepush_toplevel=$(git rev-parse --show-toplevel)
+prepush_common_dir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
+prepush_main_checkout=$(dirname "$prepush_common_dir")
+prepush_gate="$prepush_toplevel/scripts/test/prepush_ci_parity_gate.py"
+prepush_venv_name=.venv.nosync
+
+# git exports GIT_DIR and related variables into every hook. The suite's own git subprocesses would inherit
+# them and act on THIS repository instead of their temp checkouts (observed: a test run under the hook wrote
+# core.bare=true and a [user] block into the shared .git/config). Clear git's repository-local variables.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
+if [ ! -f "$prepush_gate" ]; then
+    echo "[pre-push] no parity gate at $prepush_gate; skipping" >&2
+    exit 0
+fi
+
+# The gate's hooked leg runs <toplevel>/.venv.nosync. A worktree has none of its own,
+# so link it to the main checkout's dev venv (the name is gitignored).
+if [ ! -e "$prepush_toplevel/$prepush_venv_name" ]; then
+    if [ -x "$prepush_main_checkout/$prepush_venv_name/bin/python" ]; then
+        ln -s "$prepush_main_checkout/$prepush_venv_name" "$prepush_toplevel/$prepush_venv_name"
+        echo "[pre-push] linked $prepush_venv_name -> $prepush_main_checkout/$prepush_venv_name" >&2
+    else
+        echo "[pre-push] no $prepush_venv_name in $prepush_toplevel or $prepush_main_checkout; cannot run the gate" >&2
+        exit 1
+    fi
+fi
+
+# The dev venv's editable install points at the main checkout's src; put THIS checkout's src
+# first so both legs test the code being pushed.
+echo "[pre-push] running parity gate for $prepush_toplevel (bypass: git push --no-verify)" >&2
+cd "$prepush_toplevel"
+PYTHONPATH="$prepush_toplevel/src${PYTHONPATH:+:$PYTHONPATH}" \
+    exec "$prepush_toplevel/$prepush_venv_name/bin/python" "$prepush_gate" </dev/null

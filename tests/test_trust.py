@@ -16,6 +16,11 @@ fails = []
 lvl, msg = trust.verdict(2232.0, 4788.0)
 record_script_check(fails, "2x provider truth → ALARM (the prod incident)", lvl == "alarm" and "DOUBLE" in msg)
 
+# identical totals and duplicated ledger rows must remain distinguishable
+record_script_check(fails, "equal totals → ok", trust.verdict(1000.0, 1000.0)[0] == "ok")
+rows = [250.0, 750.0]
+record_script_check(fails, "duplicated ledger rows → alarm", trust.verdict(sum(rows), sum(rows + rows))[0] == "alarm")
+
 # recorded ≈ truth → ok
 record_script_check(fails, "recorded ≈ truth → ok", trust.verdict(2232.0, 2240.0)[0] == "ok")
 record_script_check(fails, "recorded within ±15% → ok", trust.verdict(1000.0, 1100.0)[0] == "ok")

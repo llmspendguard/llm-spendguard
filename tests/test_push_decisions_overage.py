@@ -25,7 +25,7 @@ def decision(requested, chosen, cls=None, basis="advisor", n=1, actual=1.0, coun
              "counterfactual_usd": counterfactual, "saved_usd": saved} for _ in range(n)]
 
 
-originals = (guard.decisions_since, saas.saas_connection, saas.contributor_ok, saas.contributor, setup._probe,
+originals = (guard._stream_decision_aggregate_rows, saas.saas_connection, saas.contributor_ok, saas.contributor, setup._probe,
              price_identity_judge.cross_check_openrouter, guard.shed_summary, guard.decision_rollup,
              overage.current_overage_status)
 try:
@@ -34,7 +34,7 @@ try:
             + decision("g", "h", basis="best-value") + decision("i", "j") + decision("same", "same")
             + [{"requested_model": None, "chosen_model": None, "basis": "delegate", "actual_usd": 4,
                 "counterfactual_usd": 5, "saved_usd": 1}])
-    guard.decisions_since = lambda since=None: rows
+    guard._stream_decision_aggregate_rows = lambda since=None: rows
     summary = guard.decision_rollup(since="2026-10-01")
     ck("decision total includes every row", summary["n"] == 8)
     ck("all bounded reason classes map structurally", {r["reason_class"] for r in summary["by_route"]} == {
@@ -47,7 +47,7 @@ try:
     for i in range(26):
         rows += decision(f"requested-{i}", f"chosen-{i}", "substitution", n=26 - i,
                          actual=i + 0.1, counterfactual=i + 0.2, saved=i + 0.3)
-    guard.decisions_since = lambda since=None: rows
+    guard._stream_decision_aggregate_rows = lambda since=None: rows
     summary = guard.decision_rollup()
     remainder = summary["by_route"][-1]
     ck("by_route is capped at 24 with an other rollup", len(summary["by_route"]) == 24
@@ -66,13 +66,13 @@ try:
     setup._probe = lambda executable: ("3", True, True)
     price_identity_judge.cross_check_openrouter = lambda: ([], None, None)
     guard.shed_summary = lambda: {"n_sheds": 0}
-    guard.decision_rollup = lambda: {"n": 1, "by_route": [{"reason_class": "other"}]}
+    guard.decision_rollup = lambda: {"n": 1, "by_route": [{"requested_model": None, "requested_effort": None, "chosen_model": None, "chosen_effort": None, "reason_class": "other", "n": 1, "billed_usd": 0, "counterfactual_usd": 0, "savings_usd": 0}]}
     overage.current_overage_status = lambda: {
         "on_overage_now": False, "observed_overage_windows": 3,
         "real_overage_by_month_usd": {f"2026-{month:02d}": month + 0.5 for month in range(10, 3, -1)}}
     payload = saas.push_status(dry=True)
     ck("decisions included only as aggregate", payload["decisions"] == {
-        "n": 1, "by_route": [{"reason_class": "other"}]})
+        "n": 1, "by_route": [{"requested_model": None, "requested_effort": None, "chosen_model": None, "chosen_effort": None, "reason_class": "other", "n": 1, "billed_usd": 0, "counterfactual_usd": 0, "savings_usd": 0}]})
     ck("overage reshaped and capped at six months", payload["overage"] == {
         "on_overage_now": False, "observed_windows": 3,
         "by_month": [{"month": f"2026-{month:02d}", "billed_overage_usd": month + 0.5}
@@ -84,7 +84,7 @@ try:
     empty = saas.push_status(dry=True)
     ck("empty decisions and overage omitted", "decisions" not in empty and "overage" not in empty)
 finally:
-    (guard.decisions_since, saas.saas_connection, saas.contributor_ok, saas.contributor, setup._probe,
+    (guard._stream_decision_aggregate_rows, saas.saas_connection, saas.contributor_ok, saas.contributor, setup._probe,
      price_identity_judge.cross_check_openrouter, guard.shed_summary, guard.decision_rollup,
      overage.current_overage_status) = originals
 

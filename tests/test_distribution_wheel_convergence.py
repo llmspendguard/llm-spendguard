@@ -29,6 +29,7 @@ EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
 
 def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     target = wheel_fixture_target(tmp_path)
+    (tmp_path / '.git').mkdir(exist_ok=True)
     interpreters = [{"python": str(tmp_path / str(index) / "bin" / "python"),
                      "venv": str(tmp_path / str(index)), "kind": "venv"}
                     for index in range(EDITABLE_POOL_FIXTURE_WORKERS)]
@@ -42,7 +43,8 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     caller_thread = get_ident()
     healthy_probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
                      "metadata_version": WHEEL_FIXTURE_VERSION, "sha": target["sha"],
-                     "dirty": False, "gate_enforcing": True}
+                     "dirty": False, "gate_enforcing": True,
+                     "import_path": str(tmp_path / "spendguard" / "__init__.py"), "site_packages": []}
 
     def editable_pool_fixture_refresh(python, checkout, timeout):
         assert checkout == str(tmp_path)
@@ -273,7 +275,8 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     target = wheel_fixture_target(tmp_path)
     healthy_wheel_probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,
                            "metadata_version": WHEEL_FIXTURE_VERSION, "sha": None,
-                           "dirty": True, "gate_enforcing": True}
+                           "dirty": True, "gate_enforcing": True,
+                           "import_path": str(tmp_path / "spendguard" / "__init__.py"), "site_packages": []}
     healthy_editable_probe = {**healthy_wheel_probe, "sha": target["sha"], "dirty": False}
     stale_wheel_probe = {**healthy_wheel_probe, "version": WHEEL_FIXTURE_OLD_VERSION,
                          "metadata_version": WHEEL_FIXTURE_OLD_VERSION}
@@ -316,7 +319,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert result["exit_code"] == 0, result
     assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
                                  "stragglers": [], "retired_dead": 0, "unreviewed": [],
-                                 "declared_non_probeable": 0}
+                                 "declared_non_probeable": 0, "development_checkouts": 0}
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True
@@ -362,13 +365,19 @@ def test_distribution_check_reports_install_kind_reasons(tmp_path):
     manifest_file = tmp_path / manifest.MANIFEST_FILENAME
     manifest_file.touch()
     healthy_host = distribution.distribution_surface_row("host", "host", True, True)
-    with patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
+    inventory = {"interpreters": [
+        {"python": surface["canonical_path"], "venv": str(Path(surface["canonical_path"]).parent.parent),
+         "kind": "venv", "install": surface} for surface in persisted["surfaces"]], "gaps": []}
+    def probe_wheel_fixture_interpreter(python, policy):
+        site = Path(python).parent.parent / "site-packages"
+        return {**probe, "import_path": str(site / "spendguard" / "__init__.py"), "site_packages": [str(site)]}
+    with patch.object(distribution.setup, "discover_distribution_interpreters", return_value=inventory), patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
             distribution, "distribution_policy", return_value=WHEEL_FIXTURE_POLICY), patch.object(
             distribution.consumer_audit, "audit_consumer_workspaces",
             return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
             manifest, "manifest_path", return_value=manifest_file), patch.object(
             manifest, "read_surface_manifest", return_value=persisted), patch.object(
-            distribution, "probe_distribution_interpreter", return_value=probe), patch.object(
+            distribution, "probe_distribution_interpreter", side_effect=probe_wheel_fixture_interpreter), patch.object(
             distribution, "attest_distribution_api_consumers", return_value=[]), patch.object(
             distribution, "attest_distribution_daemons", return_value=[]), patch.object(
             distribution, "attest_distribution_host", return_value=healthy_host):

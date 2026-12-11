@@ -15,6 +15,16 @@ MODEL_OPTIONAL_SOURCE_FIELDS = frozenset(("price_intervals",))
 MODEL_OPTIONAL_SCALAR_FIELDS = ("price_intervals",)
 
 
+class CatalogUnsupportedModelFields(ValueError):
+    """A model contains fields the catalog cannot preserve."""
+
+
+def catalog_unsupported_model_fields(model_id, record, origin):
+    """Identify unsupported fields without dropping authored data."""
+    fields = sorted(set(record) - MODEL_SOURCE_FIELDS - MODEL_OPTIONAL_SOURCE_FIELDS)
+    return f"{origin}: model {model_id!r}: unsupported model fields: {fields}" if fields else None
+
+
 def _catalog_seed_sql_literal(value):
     if value is None:
         return "NULL"
@@ -37,14 +47,12 @@ def render_catalog_seed(document, schema_text, *, provenance_authored, provenanc
     is valid for local authoring; the shipped-seed CLI rejects empty catalogs.
     """
     models = document.get("models") or {}
-    actual_fields = {key for record in models.values() for key in record}
-    unsupported_fields = actual_fields - MODEL_SOURCE_FIELDS - MODEL_OPTIONAL_SOURCE_FIELDS
-    if unsupported_fields:
-        raise ValueError(f"unsupported model fields: {sorted(unsupported_fields)}")
     statements = [schema_text.rstrip(), "", "BEGIN IMMEDIATE;"]
     scalar_fields = (*MODEL_SCALAR_FIELDS, *MODEL_OPTIONAL_SCALAR_FIELDS)
-    emitted_models = 0
     for model_id, record in sorted(models.items()):
+        problem = catalog_unsupported_model_fields(model_id, record, "catalog document")
+        if problem:
+            raise CatalogUnsupportedModelFields(problem)
         if record.get("id") != model_id:
             raise ValueError(f"catalog key/id mismatch: {model_id!r} != {record.get('id')!r}")
         statements.append(_catalog_seed_insert_statement(
@@ -52,7 +60,6 @@ def render_catalog_seed(document, schema_text, *, provenance_authored, provenanc
             tuple(record.get(field) for field in scalar_fields)
             + (sorted(record), provenance_authored),
         ))
-        emitted_models += 1
         for ordinal, alias in enumerate(record.get("aliases") or []):
             statements.append(_catalog_seed_insert_statement(
                 "model_aliases", ("model_id", "ordinal", "alias", "provenance"),
@@ -64,8 +71,6 @@ def render_catalog_seed(document, schema_text, *, provenance_authored, provenanc
                     "model_lane_spellings", ("model_id", "lane", "ordinal", "spelling", "provenance"),
                     (model_id, lane, ordinal, spelling, provenance_authored),
                 ))
-    if emitted_models != len(models):
-        raise AssertionError(f"emitted {emitted_models} model rows from {len(models)} source records")
     for section, entries in sorted((key, value) for key, value in document.items() if key != "models"):
         section_is_object = isinstance(entries, dict)
         statements.append(_catalog_seed_insert_statement(

@@ -32,6 +32,7 @@ from .budget_ledger_access import (
     _reset_ledger as _reset_ledger,
     budget_projection_reader as budget_projection_reader,
     budget_projection_snapshot,
+    append_admission_deadletter,
     finite_budget_projection,
     normalize_ledger_project_id,
     require_finite_budget_value,
@@ -360,9 +361,12 @@ def snapshot_once(reason):
     snapshot, not forty."""
     import os as _os
     import sys as _sys
-    if reason in _SNAPPED:
+    from . import admission_accessors as _recovery_accessors
+    run = _recovery_accessors._recovery_run.get()
+    if run is not None and run.get("snapshot"):
         return None
-    _SNAPPED.add(reason)
+    if run is None and reason in _SNAPPED:
+        return None
     try:
         p = snapshot(reason=reason, force=True)      # a destructive DELETE always gets a FRESH pre-op snapshot (not throttled)
     except Exception as e:
@@ -370,6 +374,10 @@ def snapshot_once(reason):
     else:
         err = "" if p else "snapshot() returned no path"
     if p:
+        if run is not None:
+            run["snapshot"] = p
+        else:
+            _SNAPPED.add(reason)
         _sys.stderr.write(f"  ledger snapshot before {reason}: {p}\n")
         return p
     # FAIL CLOSED. The first cut of this printed a note and let the DELETE proceed, which makes the whole
@@ -397,16 +405,18 @@ def ingest_remote(label, project, rows):
     n, total = 0, 0.0
     # REPLACE into spend_events (the money-of-record): drop this box's prior rows, then re-book the current ones,
     # so re-syncing a box never double-counts. remote_dec / by_key (this box's only readers) read spend_events.
-    _ledger().delete(where={"conv_id": conv}, actor="ingest_remote", reason="re-sync remote box (replace)")
-    for i, r in enumerate(rows or []):
-        cost = float(r.get("cost") or 0)
-        if not cost:
-            continue
-        day = r.get("day") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        _record_spend_event(r.get("provider") or "?", r.get("model") or "?", "remote", cost, conv_id=conv,
-                            project=proj, occurred_at=day + "T00:00:00+00:00", source="remote",
-                            dedup_suffix=":%s:%d" % (conv, i))
-        n += 1; total += cost
+    ledger = _ledger()
+    with ledger.bulk():
+        ledger.delete(where={"conv_id": conv}, actor="ingest_remote", reason="re-sync remote box (replace)")
+        for i, r in enumerate(rows or []):
+            cost = float(r.get("cost") or 0)
+            if not cost:
+                continue
+            day = r.get("day") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+            _record_spend_event(r.get("provider") or "?", r.get("model") or "?", "remote", cost, conv_id=conv,
+                                project=proj, occurred_at=day + "T00:00:00+00:00", source="remote",
+                                dedup_suffix=":%s:%d" % (conv, i), maintenance_ledger=ledger)
+            n += 1; total += cost
     return n, total
 
 
@@ -486,6 +496,7 @@ def charge_to_event(provider, model, kind, cost, conv_id="", basis="", intent=""
         "cost_basis": cost_basis, "billed": 0 if rec_kind == "est_chat" else 1,
     }
     if is_unpriced:
+        ev["cost_type"] = rec_kind
         ev["usd"] = None                                   # price unknown → no money column; a $0 forensic marker
     else:
         ev["kind"] = rec_kind
@@ -639,6 +650,11 @@ def unpriced_since(day):
 
 
 from .budget_unpriced import record_unpriced, reprice_unpriced  # noqa: F401  (compat re-exports: sink wiring + budget.reprice_unpriced callers resolve the moved names)
+
+def run_admission_cost_kind_repair(*args, **kwargs):
+    """Dispatch cost-kind repair through the admission budget seam."""
+    from .budget_cost_kind_repair import repair_untyped_cost_kinds
+    return repair_untyped_cost_kinds(*args, **kwargs)
 
 
 @_consumer_aggregate_snapshot
@@ -956,6 +972,228 @@ _admission_accessors.set_record_true_down_resolver(lambda *a, **k: record_true_d
 _admission_accessors.set_snapshot_resolver(lambda *a, **k: snapshot(*a, **k))
 _admission_accessors.set_snapshot_once_resolver(lambda *a, **k: snapshot_once(*a, **k))
 _admission_accessors.set_spend_event_retry_paths_resolver(lambda *a, **k: spend_event_retry_paths(*a, **k))
+_admission_accessors.set_append_admission_deadletter_resolver(append_admission_deadletter)
 _admission_accessors.set_spent_all_time_resolver(lambda *a, **k: spent_all_time(*a, **k))
 _admission_accessors.set_spent_since_resolver(lambda *a, **k: spent_since(*a, **k))
 _admission_accessors.set_unpriced_since_resolver(lambda *a, **k: unpriced_since(*a, **k))
+
+
+def _gate_status_failure_reason(fresh, est_ok, test_ok, verified, c_match, d_match, need_eval, eval_fresh, eval_verdict, eval_bar):
+    checks = ((not fresh and not est_ok, "estimate stale/missing"),
+              (not test_ok, "test stale/missing"),
+              (not verified, "the sample output did NOT match the declared contract"),
+              (not c_match, "the output contract CHANGED since the test"),
+              (not d_match, "the test ran on DIFFERENT data"),
+              (need_eval and not eval_fresh, "no eval yet — a STATED bar + an agentic verdict on the sample is required"),
+              (need_eval and not eval_verdict, "the eval FAILED its stated bar (a failing eval keeps scale blocked until a passing one exists)"),
+              (need_eval and not eval_bar, "the eval has no STATED bar"))
+    if fresh:
+        return ""
+    return next((reason for failed, reason in checks if failed), "")
+
+
+
+def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, lock, fresh_timestamp, require_eval,
+                               contract_hash):
+    """{estimated, tested, verified, fresh, contract, …} for this sig — freshness-aware.
+
+    Pass the CURRENT `contract` / `data_sig` and freshness additionally requires that they MATCH what was
+    tested. A test proves something about a shape and a data distribution; carrying it over to a different
+    shape or a different corpus is the "tested v1, ran v2" hole the sig already closes for the prompt."""
+    with config.ledger_op("bulkgate", ensure_schema) as db, lock:
+        r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
+                          "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
+                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
+                          "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
+                          "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
+                          "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
+                          "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label,eval_scope_id "
+                          "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+    if not r:
+        from spendguard.config import read_billed_scope_violations
+        violation_stats = {}
+        read_billed_scope_violations(None, stats=violation_stats)
+        return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
+                "eval_required": require_eval(), "fresh": False,
+                "contract": "", "contract_match": False, "data_match": False,
+                "eval_approved_billed_usd": None, "eval_planned_strict_usd": None,
+                "eval_scope_settled_usd": None, "eval_scope_outstanding_usd": None,
+                "eval_scope_admitted": None, "eval_scope_refused": None, "test_identity": None,
+                "test_sample_hash": None, "eval_sample_hash": None, "eval_shared_context_hash": None,
+                "eval_binding": None, "eval_sample_verification": "recorded", "eval_exempt_count": None,
+                "eval_scope_bound_violation_count": None, "eval_scope_bound_violations": None,
+                "eval_scope_late_bound_violation_count": None, "eval_scope_late_bound_violations": None,
+                **violation_stats,
+                "reason": "never estimated or tested"}
+    from spendguard.config import read_billed_scope_violations
+    status = _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
+    violation_stats = {}
+    events = read_billed_scope_violations(r[39], stats=violation_stats)
+    status.update(violation_stats)
+    late = [event for event in events if event["late"]]
+    status["eval_scope_late_bound_violation_count"] = len(late)
+    status["eval_scope_late_bound_violations"] = late
+    from .billed_ceiling_scope import reachable_billed_scope_failures
+    failures = reachable_billed_scope_failures(r[39])
+    status["eval_scope_violation_event_write_failures"] = failures
+    return status
+
+
+def _derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash):
+    est_ok, test_ok = fresh_timestamp(r[1]), fresh_timestamp(r[4])
+    c_match, d_match = _match_gate_test_contract(r, contract, data_sig, contract_hash)
+    # EVAL: a fresh, PASSING verdict against a STATED bar. Folded into `fresh` only when require_eval() is on, so a
+    # repo still on the estimate+test gate is unaffected; eval_ok is reported either way so the caller can see it.
+    eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval = _assess_gate_eval_binding(
+        r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval)
+    return _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match, eval_ok, need_eval,
+                                      eval_bar, eval_verdict, eval_fresh, reason)
+
+
+def _format_gate_ledger_status(sig, r, est_ok, test_ok, fresh, c_match, d_match, eval_ok, need_eval,
+                               eval_bar, eval_verdict, eval_fresh, reason):
+    import json
+    return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
+            "tested": test_ok, "test_n": r[5], "verified": bool(r[6]), "fresh": fresh,
+            "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
+            "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
+            "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
+            "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
+            "eval_method": r[20], "eval_calls": r[21], "eval_failure": r[22] or "",
+            "eval_approved_billed_usd": r[25], "eval_planned_strict_usd": r[26],
+            "eval_scope_settled_usd": r[27], "eval_scope_outstanding_usd": r[28],
+            "eval_scope_admitted": r[29], "eval_scope_refused": r[30], "test_identity": r[23],
+            "test_sample_hash": r[31], "eval_sample_hash": r[32], "eval_shared_context_hash": r[33],
+            "eval_binding": r[34], "eval_sample_verification": _gate_eval_sample_verification(r),
+            "eval_exempt_count": r[35], "eval_scope_bound_violation_count": r[36],
+            "eval_scope_bound_violations": json.loads(r[37]) if r[37] is not None else None, "reason": reason}
+
+
+def _match_gate_test_contract(r, contract, data_sig, contract_hash):
+    want_c = contract_hash(contract) if contract is not None else None
+    c_match = True if want_c is None else (want_c == (r[8] or ""))
+    d_match = True if not data_sig else (str(data_sig) == (r[9] or ""))
+    return c_match, d_match
+
+
+def _assess_gate_eval_binding(r, est_ok, test_ok, c_match, d_match, fresh_timestamp, require_eval):
+    eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok = _gate_eval_record_validity(r, fresh_timestamp)
+    from .billed_ceiling_scope import _gate_setting
+    config_error = False
+    try:
+        strict_binding = _gate_setting("require_verified_eval_binding", False,
+                                       lambda value: str(value).lower() not in ("0", "false", "off", "no"),
+                                       raise_on_error=True)
+    except Exception:
+        strict_binding, config_error = True, True
+    need_eval = require_eval() or strict_binding
+    binding_reason = ("eval_binding_not_explicit" if r[34] != "explicit_identity" else
+                      "eval_sample_not_verified" if _gate_eval_sample_verification(r) != "verified" else "")
+    if strict_binding and binding_reason:
+        eval_ok = False
+    fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
+    reason = _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
+                                       eval_fresh, eval_verdict, eval_bar, eval_bound)
+    if strict_binding and binding_reason and eval_fresh and eval_verdict and eval_bound:
+        reason = binding_reason
+    if config_error:
+        fresh, reason = False, "eval_binding_config_error"
+    return eval_fresh, eval_bar, eval_verdict, eval_ok, reason, fresh, need_eval
+
+
+def _gate_eval_sample_verification(r):
+    return "verified" if r[31] and r[31] == r[32] and r[23] and r[23] == r[24] else "recorded"
+
+
+def _gate_eval_record_validity(r, fresh_timestamp):
+    eval_fresh, eval_bar, eval_verdict = fresh_timestamp(r[14]), (r[15] or ""), bool(r[16])
+    eval_bound = bool(r[23]) and r[23] == r[24]
+    eval_ok = eval_fresh and eval_verdict and bool(eval_bar) and bool(r[20]) and eval_bound
+    return eval_fresh, eval_bar, eval_verdict, eval_bound, eval_ok
+
+
+def _gate_eval_binding_reason(r, fresh, est_ok, test_ok, c_match, d_match, need_eval,
+                              eval_fresh, eval_verdict, eval_bar, eval_bound):
+    reason = _gate_status_failure_reason(fresh, est_ok, test_ok, r[6], c_match, d_match, need_eval,
+                                         eval_fresh, eval_verdict, eval_bar)
+    if not fresh and need_eval and eval_fresh and eval_verdict and (not r[20] or not eval_bound):
+        reason = "eval method or test binding missing/mismatched — re-run the eval for the current test"
+    return reason
+
+def _eval_with_approved_billed_ceiling(sig, bar, sample, judge, approved, no_metered_fallback, meta,
+                                       calls_context, record, output_cap, shared_context, prompt_fits,
+                                       verdict_from_result, parse_object, call):
+    from decimal import Decimal
+    import json
+    import uuid
+    from .spend_refusal_error import SpendGateRefused
+    from .billed_ceiling_door import plan_actual_eval_billed
+    from .billed_ceiling_scope import (BilledBoundViolation, BilledCeilingRefused, BilledCeilingState, UnboundedBilledRequestRefused,
+                                       billed_request_ceiling, _EVAL_SCHEMA, _EVAL_SYS)
+    from .sample_judging import _prepare_eval_sample, _run_whole_sample_eval
+
+    approved = BilledCeilingState(approved).billed_ceiling_snapshot()["ceiling"]
+    sample, _ = _prepare_eval_sample(sample)
+    context_options = {"shared_context": shared_context} if shared_context else {}
+    plan = plan_actual_eval_billed(bar, sample, judge, **context_options)
+    strict, failure = plan.get("strict"), plan.get("reason")
+    if not failure and Decimal(str(strict)) > Decimal(str(approved)):
+        failure = "eval_plan_exceeds_ceiling"
+    captured = []
+    snapshot = {"settled": 0.0, "outstanding": 0.0, "admitted": 0, "refused": 0}
+    verdict = None
+    violation = None
+    scope_label = uuid.uuid4().hex
+    scope = None
+    if not failure:
+        try:
+            with billed_request_ceiling(approved, label=scope_label) as scope:
+                verdict = _run_whole_sample_eval(
+                    sig, bar, sample, judge, no_metered_fallback, meta, prompt_fits,
+                    _EVAL_SCHEMA, _EVAL_SYS, verdict_from_result, parse_object, call, calls_context,
+                    lambda *args, **kwargs: captured.append((args, kwargs)), SpendGateRefused, output_cap,
+                    approved_ceiling_mode=True, **context_options)
+        except BilledBoundViolation as exc:
+            violation = exc
+            failure = "billed_bound_violation"
+        except BilledCeilingRefused:
+            failure = "billed_ceiling_refused"
+        except UnboundedBilledRequestRefused as exc:
+            failure = exc.reason
+        finally:
+            if scope is not None:
+                snapshot = getattr(scope, "_close_snapshot", None) or scope.billed_ceiling_snapshot()
+    if failure:
+        calls = captured[-1][1].get("calls", 0) if captured else 0
+        method = captured[-1][1].get("method", "failed") if captured else "failed"
+        verdict = {"pass": False, "score": 0.0, "rationale": failure, "method": method,
+                   "calls": calls, "model": judge, "failure": failure}
+        captured = [((sig, bar, False), {"score": 0.0, "note": failure, "model": judge,
+                                        "method": method, "calls": calls, "failure": failure})]
+    metadata = (approved, strict, snapshot["settled"], snapshot["outstanding"],
+                snapshot["admitted"], snapshot["refused"], snapshot.get("bound_violation_count", 0),
+                json.dumps(snapshot.get("bound_violations", [])), scope_label, getattr(scope, "scope_id", None))
+    record(*captured[-1][0], **captured[-1][1], ceiling_metadata=metadata)
+    verdict.update(dict(zip(("eval_approved_billed_usd", "eval_planned_strict_usd", "eval_scope_settled_usd",
+                             "eval_scope_outstanding_usd", "eval_scope_admitted", "eval_scope_refused",
+                             "eval_scope_bound_violation_count", "eval_scope_bound_violations", "eval_scope_label", "eval_scope_id"), metadata)))
+    verdict["eval_scope_bound_violations"] = json.loads(verdict["eval_scope_bound_violations"])
+    if violation is not None:
+        raise violation
+    return verdict
+
+def assign_legacy_gate_test_identities(connection):
+    """Identify existing tests without retroactively binding their older eval verdicts."""
+    import uuid
+    rows = connection.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL")
+    for (signature,) in rows.fetchall():
+        connection.execute("UPDATE gate_ledger SET test_identity=? WHERE sig=? AND test_identity IS NULL",
+                           (uuid.uuid4().hex, signature))
+
+
+def spool_billed_delivery_failure_via_budget(failure):
+    from ... import ledger_deadletter
+    ledger_deadletter.spool_billed_delivery_failure(failure)
+
+
+_admission_accessors.set_spool_billed_delivery_failure_via_budget_resolver(spool_billed_delivery_failure_via_budget)

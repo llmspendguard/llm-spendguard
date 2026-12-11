@@ -14,6 +14,7 @@ import tempfile
 import time
 import subprocess
 import textwrap
+from unittest import mock
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -80,6 +81,28 @@ finally:
     if got is not None:
         got.release()
 ck("once the other process releases, the slot is free again (the OS drops the flock — no stale lock)", acquired)
+
+# A cancellation during flock must close the newly opened descriptor, even though
+# it is a BaseException rather than an ordinary Exception.
+opened = []
+real_open = os.open
+def record_slot_open(*args, **kwargs):
+    fd = real_open(*args, **kwargs)
+    opened.append(fd)
+    return fd
+
+with mock.patch.object(dispatch.os, "open", side_effect=record_slot_open), \
+        mock.patch.object(dispatch._fcntl, "flock", side_effect=KeyboardInterrupt):
+    try:
+        dispatch._acquire_xp(KEY, 1, 1)
+    except KeyboardInterrupt:
+        pass
+try:
+    os.fstat(opened[-1])
+    closed_after_cancel = False
+except OSError:
+    closed_after_cancel = True
+ck("cancellation while acquiring a slot closes its descriptor", closed_after_cancel)
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_dispatch_cross_process_lane_bound: {fails} failure(s)")
 sys.exit(1 if fails else 0)

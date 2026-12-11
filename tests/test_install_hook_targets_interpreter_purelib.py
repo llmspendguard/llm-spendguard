@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from io import StringIO
 from unittest.mock import patch
 
@@ -61,7 +61,7 @@ def _fake_run(active, startup=(True,), resolved=None,
         if "sysconfig.get_path('purelib')" in code:
             return _result(str(active) + "\n")
         if "sys.modules.get('spendguard')" in code:
-            return _result(("1" if next(answers) else "0") + "\n")
+            return _result(json.dumps({"active": next(answers)}) + "\n")
         if "inspect.getfile(sitecustomize)" in code:
             return _result(str(resolved or active / "sitecustomize.py") + "\n")
         if "sdk_gate_states[sdk_name] = 'patched' if sdk_patched else 'present_ungated'" in code:
@@ -165,6 +165,22 @@ def test_legacy_hook_on_actual_venv():
         assert setup._startup_gate_active(str(target))
 
 
+def test_unloaded_startup_probe_reports_child_evidence():
+    with tempfile.TemporaryDirectory() as root:
+        venv = Path(root) / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        target = str(venv / "bin" / "python")
+        output = StringIO()
+        with redirect_stderr(output):
+            assert not setup._startup_gate_active(target)
+        diagnostic = output.getvalue()
+        for field in ("argv=", "interpreter=", "exit code=", "stdout=", "stderr=",
+                      "sys.executable", "sys.prefix", "sys.flags.no_user_site", "sys.flags.isolated",
+                      "sys.flags.ignore_environment", "site.ENABLE_USER_SITE", "site.getusersitepackages()",
+                      "usercustomize", "exists", "mtime", "size", target):
+            assert field in diagnostic, field
+
+
 def test_uninstall_owns_both_hooks_and_refuses_foreign():
     venv, _, active = _venv()
     site_hook = active / "sitecustomize.py"
@@ -191,6 +207,7 @@ def test_coverage_uses_only_interpreter_purelib():
 
 
 test_legacy_hook_on_actual_venv()
+test_unloaded_startup_probe_reports_child_evidence()
 test_legacy_sitecustomize_is_adopted_and_pth_armed()
 test_targets_interpreter_reported_purelib()
 test_inactive_startup_fails_without_success_claim()

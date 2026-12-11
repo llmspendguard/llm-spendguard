@@ -1,6 +1,8 @@
 """Offline regressions: authoritative dollars, token observations, and contracts are independent."""
 import contextlib
 import io
+import json
+import tempfile
 import os
 import sys
 from types import SimpleNamespace
@@ -36,13 +38,16 @@ def test_authoritative_unknown_usage_survives_money_and_realtime_telemetry():
         event = ledger_factory.return_value.record_event.call_args.args[0]
     assert event["out_tok"] is None, event
     assert focus_export.focus_row(event)["PricingQuantity"] is None
-    with patch.object(_rtrec, "_rt_agg", {}), patch.object(gate, "_budget_record") as money_record, patch.object(gate, "_emit"):
+    with tempfile.NamedTemporaryFile() as log, patch.object(_rtrec, "RT_LOG", log.name), \
+            patch.object(_rtrec, "_rt_agg", {}), patch.object(gate, "_budget_record") as money_record, \
+            patch.object(gate, "_emit"):
         _rtrec._rt_record("openai", AXES_MODEL, cost, in_tok=AXES_INPUT, out_tok=None)
         assert money_record.call_args.kwargs["out_tok"] is None
         _rtrec._rt_record("openai", AXES_MODEL, cost, in_tok=AXES_INPUT, out_tok=AXES_INPUT)
-        telemetry = next(iter(_rtrec._rt_agg.values()))
-        assert telemetry[3] is None, telemetry
-        assert telemetry[1] == cost + cost
+        with open(log.name) as recorded:
+            telemetry = [json.loads(line) for line in recorded]
+        assert telemetry[0]["out_tok"] is None, telemetry
+        assert sum(row["cost"] for row in telemetry) == cost + cost
     with patch.object(budget, "_ledger") as ledger_factory:
         ledger = ledger_factory.return_value
         ledger._conn.execute.return_value.fetchall.return_value = [(AXES_INTENT,)]

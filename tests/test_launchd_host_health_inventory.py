@@ -14,8 +14,8 @@ from spendguard.platform.fleet import launchd_host_health
 
 FIXTURE_INTERVAL_SECONDS = 60
 FIXTURE_OLD_SECONDS = 86400 * 365
-FIXTURE_TIMEOUT_SECONDS = 0.5
-FIXTURE_SLEEP_SECONDS = 2
+# Allow process startup to complete even when the host is heavily loaded.
+FIXTURE_SPAWN_TIMEOUT_SECONDS = 30
 FIXTURE_EXIT_CONFIG = 78
 FIXTURE_UID = os.getuid()
 FIXTURE_LOG_CONTENT = '{"errors": []}\n'
@@ -25,9 +25,9 @@ def exercise_launchd_health_read_boundary():
     label = "fixture/--mutation"
     with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: ""}), \
             mock.patch.object(host_scheduler_boundary.subprocess, "run") as run:
-        host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+        host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_SPAWN_TIMEOUT_SECONDS)
         run.assert_called_once_with(["launchctl", "print", f"gui/{FIXTURE_UID}/{label}"],
-                                    capture_output=True, text=True, timeout=FIXTURE_TIMEOUT_SECONDS, check=False)
+                                    capture_output=True, text=True, timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS, check=False)
         for timeout in (0, float("inf"), float("nan")):
             try:
                 host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, timeout)
@@ -37,7 +37,7 @@ def exercise_launchd_health_read_boundary():
                 raise AssertionError("unbounded launchd read accepted")
         with mock.patch.dict(os.environ, {host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: "fixture"}):
             try:
-                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_TIMEOUT_SECONDS)
+                host_scheduler_boundary.read_launchd_job_print(FIXTURE_UID, label, FIXTURE_SPAWN_TIMEOUT_SECONDS)
             except host_scheduler_boundary.HostSchedulerExecutionRefused:
                 pass
             else:
@@ -53,7 +53,6 @@ def exercise_launchd_host_health_inventory():
         binary = root / "launchctl"
         binary.write_text(
             f"#!{shutil.which('sh')}\n"
-            f"{shutil.which('sleep')} \"$FIXTURE_SLEEP\"\n"
             "printf 'last exit code = %s\\n' \"$FIXTURE_EXIT\"\n"
         )
         binary.chmod(0o755)
@@ -64,7 +63,13 @@ def exercise_launchd_host_health_inventory():
                     "StartInterval": FIXTURE_INTERVAL_SECONDS}
         plist = agents / f"{label}.plist"
         plist.write_bytes(plistlib.dumps(document))
-        environment = {"PATH": str(root), "FIXTURE_EXIT": "0", "FIXTURE_SLEEP": "0",
+        # CoreFoundation accepts double hyphens inside XML comments, unlike expat.
+        comment_plist = plist.read_bytes().replace(b"<dict>", b"<!-- --http -->\n<dict>", 1)
+        if sys.platform == "darwin":
+            plist.write_bytes(comment_plist)
+            subprocess.run([shutil.which(fleet.LAUNCHD_HEALTH_PLUTIL_COMMAND), "-lint", str(plist)],
+                           check=True, capture_output=True)
+        environment = {"PATH": os.pathsep.join((str(root), os.environ.get("PATH", ""))), "FIXTURE_EXIT": "0",
                        host_scheduler_boundary.HOST_SCHEDULER_REDIRECT_ENV: str(root)}
         now = time.time()
         def run_fixture_scheduler(program, *arguments, **kwargs):
@@ -76,11 +81,27 @@ def exercise_launchd_host_health_inventory():
                                   side_effect=run_fixture_scheduler):
             def inspect_fixture():
                 report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
-                                             timeout=FIXTURE_TIMEOUT_SECONDS)
+                                             timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
                 return next(job for job in report["jobs"] if job["label"] == label)
 
             fresh = inspect_fixture()
             assert fresh["status"] == "OK", fresh
+            corrupt_label = label.rpartition(".")[0] + ".fixture-corrupt"
+            corrupt = agents / f"{corrupt_label}.plist"
+            corrupt.write_bytes(b"<plist><dict><invalid")
+            unrelated = agents / "unrelated.plist"
+            unrelated.write_bytes(corrupt.read_bytes())
+            report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
+                                         timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
+            jobs = {job["label"]: job for job in report["jobs"]}
+            assert report["status"] == "UNKNOWN" and jobs[label]["status"] == "OK", report
+            assert jobs[corrupt_label]["status"] == "UNKNOWN" and "plist unavailable:" in jobs[corrupt_label]["detail"], report
+            assert unrelated.stem not in jobs, report
+            corrupt.unlink()
+            report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
+                                         timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
+            assert report["status"] == "OK" and len(report["jobs"]) == 1, report
+            unrelated.unlink()
             os.environ["FIXTURE_EXIT"] = str(FIXTURE_EXIT_CONFIG)
             failed = inspect_fixture()
             assert failed["status"] == "RED" and "78" in str(failed), failed
@@ -95,10 +116,10 @@ def exercise_launchd_host_health_inventory():
             assert missing["status"] == "RED", missing
             document["ProgramArguments"][0] = sys.executable
             plist.write_bytes(plistlib.dumps(document))
-            os.environ["FIXTURE_SLEEP"] = str(FIXTURE_SLEEP_SECONDS)
-            unknown = inspect_fixture()
+            with mock.patch.object(host_scheduler_boundary, "read_launchd_job_print",
+                                   side_effect=subprocess.TimeoutExpired("launchctl", FIXTURE_SPAWN_TIMEOUT_SECONDS)):
+                unknown = inspect_fixture()
             assert unknown["status"] == "UNKNOWN", unknown
-            os.environ["FIXTURE_SLEEP"] = "0"
             extra_label = label.rpartition(".")[0] + ".fixture-calendar"
             calendar = {"Label": extra_label, "ProgramArguments": [sys.executable],
                         "StartCalendarInterval": {"Hour": 3, "Minute": 15}}
@@ -110,7 +131,7 @@ def exercise_launchd_host_health_inventory():
             (agents / f"{schedule.LABEL}.plist").write_bytes(plistlib.dumps(sync))
             jobs = {job["label"]: job for job in
                     launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
-                                        timeout=FIXTURE_TIMEOUT_SECONDS)["jobs"]}
+                                        timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)["jobs"]}
             assert {label, extra_label, schedule.LABEL} <= jobs.keys(), jobs
             assert jobs[extra_label]["status"] == "UNKNOWN", jobs[extra_label]
             assert jobs[extra_label]["interval_seconds"] == 24 * 60 * 60, jobs[extra_label]

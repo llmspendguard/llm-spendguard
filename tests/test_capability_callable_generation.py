@@ -71,4 +71,11 @@ for capability in CAPABILITIES:
     if next(surface for surface in capability.surfaces if surface.surface == 'MCP').present:
         assert mcp_server.CAPABILITY_MCP_COVERAGE[capability.id]
 
+ledger_variant = capabilities['C288'].variants[0]
+from spendguard.capability_registry import resolve_capability_callable
+ledger_limit = resolve_capability_callable(ledger_variant.reference)
+assert str(signature(ledger_limit)) == '() -> int'
+assert ledger_variant.returns == 'int'
+assert type(ledger_limit()) is int and ledger_limit() > 0
+
 print('generated callable contracts: bound cores, omissions, identity and transport verified')

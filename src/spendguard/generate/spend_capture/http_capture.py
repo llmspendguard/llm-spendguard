@@ -1,4 +1,4 @@
-"""Raw-HTTP capture — spend that bypasses the SDKs becomes VISIBLE (never blocked).
+"""Raw-HTTP capture — spend that bypasses the SDKs becomes visible.
 
 The gate patches SDK surfaces; a `curl`-style `httpx`/`requests`/stdlib-`urllib` call straight at a
 provider API in a gated venv used to be completely invisible (not estimated, not recorded, and — for
@@ -10,9 +10,31 @@ for KNOWN provider hosts and, capture-first and strictly FAIL-OPEN:
   • anything else to a provider host → a LOUD `raw_http_unmetered` audit event (feeds coverage/leak
     thinking: UNKNOWN spend stays visible, never $0-clean).
 
-It never blocks and never alters a request or response — enforcement stays at the SDK layer; this
+Outside a billed ceiling it never blocks or alters a request or response; this
 layer exists so raw calls can't be SILENT. Double-count safety: the SDKs run on httpx underneath, so
 every gated SDK wrapper sets a ContextVar while the real call runs and this layer skips those. The
+scoped containment wrappers install even when optional recording is disabled, without enabling recording. Each
+wrapper checks the destination before dispatch and preserves the original send method and response outside a scope.
+Already-installed capture wrappers perform the same check themselves; repeated arming leaves either wrapper intact.
+Future imports are also hooked, so importing an HTTP client after entering a scope cannot skip the pre-send check.
+Containment reads the destination from the request object before dispatch. For urllib it applies the existing POST
+selection used by capture, including Request instances and their explicit HTTP method. It does not consume a body,
+alter a request, or parse a response. SDK traffic is exempt from this transport check only while the SDK door's
+context marker is active, because the door has already performed its own reservation or refusal.
+
+The scope-only transport wrapper is distinct from the ordinary capture wrapper. It exists when HTTP recording is
+configured off, so entering a scope cannot accidentally turn recording on. Both synchronous and asynchronous
+httpx sends are wrapped, alongside requests and urllib. An installed marker makes repeated entry idempotent. The
+wrappers remain harmless after exit because the decision reads the current scope when a request is dispatched.
+
+Provider attribution uses the same known-host mapping as ordinary raw HTTP capture. Unrecognized destinations are
+outside this interception contract; a provider SDK that bypasses these transports has its own door or refusal path.
+Underlying clients keep their original signatures, and an intercepted request is refused before any send occurs.
+Bedrock uses botocore dispatch rather than these HTTP clients; its own operation predicate and containment wrapper
+handle that separate path. The common scope tracks refusals from both paths in the same request snapshot.
+The containment callback raises outside response capture's fail-open handler, so its refusal cannot be downgraded
+to a warning after the request has been sent. Client transport errors otherwise continue to propagate normally.
+Scope entry requires the gate's installer to be wired before these hooks are armed.
 stdlib `urllib` patch (the SDKs never use urllib) hooks OpenerDirector.open — the single chokepoint every
 `urlopen()` / `build_opener().open()` funnels through, so `from urllib.request import urlopen` callers are
 covered too — and captures raw provider POSTs only (token spend is always a POST; GET reads never bill).
@@ -30,6 +52,8 @@ import contextvars
 import json
 import os
 import sys
+
+from .urllib_capture_cleanup import capture_urllib_with_refusal_cleanup
 
 # set by the SDK gate wrappers around the real call — HTTP-level capture skips SDK-originated traffic
 in_sdk_call = contextvars.ContextVar("spendguard_in_sdk_call", default=False)
@@ -72,35 +96,13 @@ def _is_deliberate_stop(e):
 
 
 def _usage_from_json(body):
-    """(model, in_tok, out_tok) from a known provider response body, else None. Shapes: OpenAI chat
-    (usage.prompt/completion_tokens), Responses + Anthropic (usage.input/output_tokens), embeddings
-    (usage.prompt_tokens, out=0). Mechanical field reads — no meaning decided here."""
-    if not isinstance(body, dict):
-        return None
-    u = body.get("usage")
-    model = body.get("model") or ""
-    if not isinstance(u, dict):
-        return None
-    if "prompt_tokens" in u:
-        completion_count = u.get("completion_tokens")
-        if body.get("object") == "list":  # fixed embeddings response discriminator: no completion is generated
-            completion_count = 0
-        return model, int(u.get("prompt_tokens") or 0), int(completion_count) if completion_count is not None else None
-    if "input_tokens" in u or "output_tokens" in u:
-        response_output_count = u.get("output_tokens")
-        return model, int(u.get("input_tokens") or 0), int(response_output_count) if response_output_count is not None else None
-    return None
+    from .realtime_spend_recorder import extract_raw_http_usage
+    return extract_raw_http_usage(body)
 
 
 def _is_batch_control_path(path):
-    """True iff `path` is a batch/file CONTROL-PLANE endpoint — submission, upload, or status/results — which by
-    nature carries NO token usage (the generation it manages bills later and reconciles by batch_id). A mechanical
-    match on the FIXED provider URL shapes (parsing, not a meaning decision): any path with a `files` or `batches`
-    segment covers OpenAI /v1/files, /v1/batches[/<id>] and Anthropic /v1/messages/batches[/...]. A GENERATION
-    endpoint (/chat/completions, /responses, /messages, /embeddings) has no such segment, so a missing usage THERE
-    stays a loud leak signal — this narrows the benign case to the control plane only."""
-    segs = (path or "").rstrip("/").split("/")
-    return "files" in segs or "batches" in segs
+    from .realtime_spend_recorder import is_raw_http_batch_control_path
+    return is_raw_http_batch_control_path(path)
 
 
 def _capture(host, path, status, body_bytes):
@@ -146,11 +148,25 @@ def _capture(host, path, status, body_bytes):
         # a genuine malfunction is swallowed — capture must never affect the caller
 
 
+def _refuse_scoped_raw_provider(host):
+    """Refuse captured provider traffic before send when its cost cannot be reserved."""
+    if host not in PROVIDER_HOSTS or in_sdk_call.get():
+        return
+    refuse_scoped_captured_transport("raw_http_unreserved", "captured provider HTTP request cannot be reserved")
+
+
+def refuse_scoped_captured_transport(reason, detail):
+    """Route captured transport refusals through the admission-domain seam."""
+    from spendguard.manage.admission import admission_accessors
+    admission_accessors.resolve_refuse_unreserved_scoped_transport(reason, detail)
+
+
 def _wrap_httpx_send(orig, is_async):
     import functools
     if is_async:
         @functools.wraps(orig)
         async def w(self, request, **kw):
+            _refuse_scoped_raw_provider(request.url.host)
             r = await orig(self, request, **kw)
             if _enabled() and not in_sdk_call.get():
                 try:
@@ -164,6 +180,7 @@ def _wrap_httpx_send(orig, is_async):
     else:
         @functools.wraps(orig)
         def w(self, request, **kw):
+            _refuse_scoped_raw_provider(request.url.host)
             r = orig(self, request, **kw)
             if _enabled() and not in_sdk_call.get():
                 try:
@@ -183,6 +200,8 @@ def _wrap_requests_send(orig):
 
     @functools.wraps(orig)
     def w(self, request, **kw):
+        from urllib.parse import urlparse
+        _refuse_scoped_raw_provider(urlparse(request.url or "").hostname)
         r = orig(self, request, **kw)
         if _enabled() and not in_sdk_call.get():
             try:
@@ -199,20 +218,7 @@ def _wrap_requests_send(orig):
 
 
 def _urllib_target(fullurl, data):
-    """(url, is_post) from OpenerDirector.open's (fullurl, data). `fullurl` is a str OR a urllib.request.Request.
-    A token-billing call is ALWAYS a POST (a prompt is sent); GETs to a provider host are metadata/reconciliation
-    reads (list models/batches, read usage) that never bill — so capturing only POSTs keeps them out with no false
-    'unmetered' noise and needs no cooperation from those callers. Mechanical extraction — no meaning decided."""
-    if hasattr(fullurl, "get_full_url"):                 # a urllib.request.Request
-        url = fullurl.get_full_url()
-        try:
-            method = (fullurl.get_method() or "").upper()
-        except Exception:
-            method = "POST" if (getattr(fullurl, "data", None) is not None or data is not None) else "GET"
-    else:
-        url = fullurl or ""
-        method = "POST" if data is not None else "GET"
-    return url, (method == "POST")
+    return resolve_raw_urllib_target(fullurl, data)
 
 
 def _capture_urllib(fullurl, data, resp):
@@ -293,14 +299,13 @@ def _wrap_urllib_open(orig):
 
     @functools.wraps(orig)
     def w(self, fullurl, data=None, *args, **kw):
+        from urllib.parse import urlparse
+        url, is_post = _urllib_target(fullurl, data)
+        if is_post:
+            _refuse_scoped_raw_provider(urlparse(url).hostname)
         resp = orig(self, fullurl, data, *args, **kw)
         if _enabled() and not in_sdk_call.get():
-            try:
-                _capture_urllib(fullurl, data, resp)
-            except Exception as e:
-                if _is_deliberate_stop(e):               # a spend refusal must surface, never be swallowed here
-                    raise
-                # a malfunction in capture must never affect the caller's already-completed call
+            capture_urllib_with_refusal_cleanup(_capture_urllib, _is_deliberate_stop, fullurl, data, resp)
         return resp
     w._spend_gated = True
     return w
@@ -347,3 +352,75 @@ def install() -> bool:
     except Exception:
         pass
     return wired
+
+
+def _arm_billed_ceiling_bedrock(_module):
+    from .bedrock_adapter import _OPS, _STREAM_OPS
+    from .bedrock_adapter import is_captured_bedrock_invocation
+    from spendguard.manage.admission.admission_accessors import resolve_install_scoped_bedrock_containment
+    if not resolve_install_scoped_bedrock_containment(
+            _OPS | _STREAM_OPS, is_captured_bedrock_invocation, refuse_scoped_captured_transport):
+        raise RuntimeError("Bedrock interception could not be installed")
+
+
+
+
+def _arm_billed_ceiling_httpx(httpx):
+    from spendguard.manage.admission.admission_accessors import resolve_install_scoped_transport
+    resolve_install_scoped_transport(httpx.Client, "send", scoped_httpx_containment_host, _refuse_scoped_raw_provider)
+    resolve_install_scoped_transport(httpx.AsyncClient, "send", scoped_httpx_containment_host,
+                             _refuse_scoped_raw_provider, asynchronous=True)
+
+
+def _arm_billed_ceiling_requests(requests):
+    from spendguard.manage.admission.admission_accessors import resolve_install_scoped_transport
+    resolve_install_scoped_transport(requests.Session, "send", scoped_requests_containment_host, _refuse_scoped_raw_provider)
+
+
+def arm_billed_ceiling_transports():
+    """Install scope-only transport interception before the ceiling opens."""
+    import urllib.request
+    from spendguard.manage.admission.admission_accessors import resolve__register_gate_package_postimport
+    from functools import partial
+    from spendguard.manage.admission.admission_accessors import resolve_install_scoped_transport
+    from .spend_capture_accessors import set_refuse_scoped_captured_transport_resolver
+    set_refuse_scoped_captured_transport_resolver(refuse_scoped_captured_transport)
+    resolve_install_scoped_transport(urllib.request.OpenerDirector, "open",
+                             partial(scoped_urllib_containment_host, _urllib_target), _refuse_scoped_raw_provider)
+    resolve__register_gate_package_postimport("httpx", _arm_billed_ceiling_httpx)
+    resolve__register_gate_package_postimport("requests", _arm_billed_ceiling_requests)
+    resolve__register_gate_package_postimport("botocore.client", _arm_billed_ceiling_bedrock)
+
+
+
+def scoped_httpx_containment_host(request, **_kwargs):
+    return request.url.host
+
+
+def scoped_requests_containment_host(request, **_kwargs):
+    from urllib.parse import urlparse
+    return urlparse(request.url or "").hostname
+
+
+def scoped_urllib_containment_host(urllib_target, fullurl, data=None, *_args, **_kwargs):
+    from urllib.parse import urlparse
+    url, is_post = urllib_target(fullurl, data)
+    return urlparse(url).hostname if is_post else None
+
+
+
+def resolve_raw_urllib_target(fullurl, data):
+    """(url, is_post) from OpenerDirector.open's (fullurl, data). `fullurl` is a str OR a urllib.request.Request.
+    A token-billing call is ALWAYS a POST (a prompt is sent); GETs to a provider host are metadata/reconciliation
+    reads (list models/batches, read usage) that never bill — so capturing only POSTs keeps them out with no false
+    'unmetered' noise and needs no cooperation from those callers. Mechanical extraction — no meaning decided."""
+    if hasattr(fullurl, "get_full_url"):                 # a urllib.request.Request
+        url = fullurl.get_full_url()
+        try:
+            method = (fullurl.get_method() or "").upper()
+        except Exception:
+            method = "POST" if (getattr(fullurl, "data", None) is not None or data is not None) else "GET"
+    else:
+        url = fullurl or ""
+        method = "POST" if data is not None else "GET"
+    return url, (method == "POST")

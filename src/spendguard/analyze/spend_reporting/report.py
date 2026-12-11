@@ -210,11 +210,11 @@ def produce_periodic_spend_report(*, alert_threshold: float | None = None, email
     from types import SimpleNamespace
     a = SimpleNamespace(alert_threshold=alert_threshold, email=email, email_to=email_to, max_seconds=max_seconds)
 
-    import io, contextlib
+    import io; from ...interface import route_capability_thread_streams
     buf = io.StringIO()
     cancel_watchdog = _install_watchdog(a.max_seconds)
     try:
-        with contextlib.redirect_stdout(buf):
+        with route_capability_thread_streams(buf, None):
             rc = generate_report(a)
     except _WatchdogFired as w:
         print(buf.getvalue(), end="")                     # emit whatever completed before the abort
@@ -324,8 +324,7 @@ def generate_report(a):
     if pending:
         print(f"  ({pending:,} OpenAI requests in flight — not yet metered)")
     print("  NOTE: real-time = only calls made through the gate (this venv); other-host real-time still needs an Admin key.")
-    import spendguard.manage.admission.admission_accessors as budget
-    mt, mw, mm = (budget.resolve_meta_spent_since(tstr), budget.resolve_meta_spent_since(week_start), budget.resolve_meta_spent_since(month_start))
+    mt, mw, mm = (gate.resolve_meta_spent_since(tstr), gate.resolve_meta_spent_since(week_start), gate.resolve_meta_spent_since(month_start))
     if mt or mw or mm:
         print(f"{'spendguard meta (advisor)':<30}{'$%.2f' % mt:>11}{'$%.2f' % mw:>12}{'$%.2f' % mm:>12}   (own cap; not in TOTAL)")
     _v, _days, _stale = pricing.freshness()

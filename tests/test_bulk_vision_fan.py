@@ -97,5 +97,18 @@ record_script_check(fails, "a saturated vision fan → every task a 'dispatch_sa
    len(r_sat) == 2 and all(row.get("text") is None and row.get("reason") == "dispatch_saturated" for row in r_sat))
 dispatch.acquire = lambda *a, **k: 0.0
 
+with tempfile.TemporaryDirectory() as checkpoint_dir:
+    image_path = os.path.join(checkpoint_dir, 'image.png')
+    checkpoint_path = os.path.join(checkpoint_dir, 'checkpoint.jsonl')
+    with open(image_path, 'wb') as image_file:
+        image_file.write(b'first image')
+    _seen.clear()
+    for image_bytes in (b'first image', b'changed image'):
+        with open(image_path, 'wb') as image_file:
+            image_file.write(image_bytes)
+        lane_balance.bulk_delegate(['x'], 'vis:checkpoint', images_for=lambda task: [image_path],
+                                   vision_model=VMODEL, checkpoint=checkpoint_path)
+    assert len(_seen) == 2, 'changed image content must dispatch again'
+
 print(("[OK]" if not fails else "[FAIL]") + " bulk vision fan: %d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

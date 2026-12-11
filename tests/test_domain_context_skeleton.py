@@ -17,8 +17,8 @@ REGISTRY_PATH = PACKAGE_ROOT / "domain_context_registry.json"
 EXPECTED_CONTEXT_COUNT = 21
 EXPECTED_KIND_COUNT = 7
 EXPECTED_UNIQUE_PACKAGE_DIRECTORY_COUNT = 25
-EXPECTED_TAXONOMY_CORPUS_COUNT = 308
-EXPECTED_LIVE_CORPUS_COUNT = 310
+EXPECTED_TAXONOMY_CORPUS_COUNT = 356
+EXPECTED_LIVE_CORPUS_COUNT = 358
 FIXTURE_BACKING_MODULE_NAME = "domain_context_lazy_fixture_backing"
 FIXTURE_PUBLISHED_NAME = "public_value"
 FIXTURE_BACKING_ATTRIBUTE_NAME = "BACKING_VALUE"
@@ -28,9 +28,20 @@ FIXTURE_PRIVATE_PUBLISHED_NAME = "_private_value"
 SANCTIONED_INFRASTRUCTURE_GAPS = {"domain_context_surface", "domain_legacy_path_shim"}
 CORRECTED_CONFIGURATION_MODULE = "store.configuration.config"
 CORRECTED_TOKEN_OPERATIONS_MODULE = "manage.token_operations.execution_journal"
+ISOLATED_SQLITE_AUDIT_MODULE = "store.configuration.isolated_sqlite_audit"
+URLLIB_CAPTURE_CLEANUP_MODULE = "generate.spend_capture.urllib_capture_cleanup"
+LEDGER_THREAD_POOL_REAPER_MODULE = "store.configuration.ledger_thread_pool_reaper"
 DECLARED_METERED_CONFIGURATION_MODULE = "store.configuration.declared_metered_config"
 USAGE_BANK_MEASUREMENT_MODULE = "analyze.measurement.usage_bank"
 STORM_REALTIME_WAIT_MODULE = "manage.token_operations.storm_realtime_wait"
+REALTIME_APPEND_MODULE = "generate.spend_capture.realtime_log_append"
+REALTIME_FLOOR_MODULE = "analyze.reconciliation.realtime_log_floor"
+DEADLETTER_OUTCOMES_MODULE = "store.money_ledger.ledger_deadletter_outcomes"
+COST_KIND_REPAIR_MODULE = "manage.admission.budget_cost_kind_repair"
+SAMPLE_JUDGING_MODULE = "manage.admission.sample_judging"
+BILLED_CEILING_SCOPE_MODULE = "manage.admission.billed_ceiling_scope"
+BILLED_CEILING_DOOR_MODULE = "manage.admission.billed_ceiling_door"
+REQUEST_BILLED_BOUND_MODULE = "store.reference_data.request_billed_bound"
 
 
 def load_domain_context_registry():
@@ -171,9 +182,21 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert gaps.keys() == SANCTIONED_INFRASTRUCTURE_GAPS
     assert assignments[CORRECTED_CONFIGURATION_MODULE] == "configuration"
     assert assignments[CORRECTED_TOKEN_OPERATIONS_MODULE] == "token_operations"
+    assert assignments[ISOLATED_SQLITE_AUDIT_MODULE] == "configuration"
+    assert assignments[URLLIB_CAPTURE_CLEANUP_MODULE] == "spend_capture"
+    assert assignments[LEDGER_THREAD_POOL_REAPER_MODULE] == "configuration"
     assert assignments[DECLARED_METERED_CONFIGURATION_MODULE] == "configuration"
     assert assignments[USAGE_BANK_MEASUREMENT_MODULE] == "measurement"
     assert assignments[STORM_REALTIME_WAIT_MODULE] == "token_operations"
+    assert assignments[REALTIME_APPEND_MODULE] == "spend_capture"
+    assert assignments[REALTIME_FLOOR_MODULE] == "reconciliation"
+    assert assignments["analyze.reconciliation.trust_source_split"] == "reconciliation"
+    assert assignments[DEADLETTER_OUTCOMES_MODULE] == "money_ledger"
+    assert assignments[COST_KIND_REPAIR_MODULE] == "admission"
+    assert assignments[SAMPLE_JUDGING_MODULE] == "admission"
+    assert assignments[BILLED_CEILING_SCOPE_MODULE] == "admission"
+    assert assignments[BILLED_CEILING_DOOR_MODULE] == "admission"
+    assert assignments[REQUEST_BILLED_BOUND_MODULE] == "reference_data"
 
 
 def test_context_imports_leave_sdk_and_gate_state_unchanged():

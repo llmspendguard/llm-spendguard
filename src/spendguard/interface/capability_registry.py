@@ -12,7 +12,6 @@ from typing import Any, Literal
 
 from .capability_cli_projection_models import (
     load_capability_cli_argument_projections,
-    load_capability_cli_dispatch_bindings,
     load_capability_cli_grammars,
     load_capability_cli_manual_projections,
 )
@@ -24,7 +23,16 @@ CAPABILITY_MCP_CONTRACT_RESOURCE = "capability_mcp_contracts.json"
 CLI_ARGUMENT_PROJECTIONS = load_capability_cli_argument_projections()
 CLI_MANUAL_OPTION_PROJECTIONS = load_capability_cli_manual_projections()
 CLI_COMMAND_GRAMMARS = load_capability_cli_grammars()
-CLI_COMMAND_BINDINGS = load_capability_cli_dispatch_bindings()
+
+# Dispatch bindings live in the compiled catalogue. Resolve them only when a
+# caller requests the bindings so that importing the registry does not compile
+# the catalogue, touch its cache, or load the compiler. The catalogue connection
+# caches the immutable result for subsequent accesses in the same process.
+def __getattr__(name):
+    if name == "CLI_COMMAND_BINDINGS":
+        from .capability_catalog_connection import load_capability_cli_dispatch_bindings
+        return load_capability_cli_dispatch_bindings()
+    raise AttributeError(name)
 
 # Reviewed against adapters.call, output_budget, and vendor_call.call. These are
 # contract declarations consumed by generated documentation, not routing policy.

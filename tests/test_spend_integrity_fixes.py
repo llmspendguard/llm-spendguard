@@ -92,17 +92,32 @@ ck("...and an unknown cost adds nothing to the total (not called zero)", total =
 
 
 # ── 4. trust: a server drift elevates the overall level ──────────────────────────────────────────────────────
-trust.provider_truth = lambda since=None: {"total": 0.0}
-trust._ledger_llm_total = lambda since: {"total": 0.0}
+trust.provider_attested_batches = lambda since=None: {"openai": 0.0}
+trust.ledger_spend_kind = lambda since, kind: 0.0
+trust.realtime_capture_floor = lambda since: (0.0, None)
 trust.verdict = lambda truth, recorded: ("ok", "ledger fine")
 saas.crosscheck = lambda since=None: {"error": None, "in_sync": False, "value_drift": 3.0,
                                       "server_rows": 1, "server_only": 0, "local_only": 2}
 r = trust.trust_report(since="2026-08-01", with_server=True)
 ck("server drift (in_sync False) elevates the overall level to warn even when the ledger is ok",
    r.get("level") == "warn", str(r.get("level")))
+ck("server drift retains partial coverage", r.get("coverage", {}).get("status") == "partial" and bool(r.get("coverage", {}).get("gaps")))
 saas.crosscheck = lambda since=None: {"error": None, "in_sync": True, "value_drift": 0.0,
                                       "server_rows": 1, "server_only": 0, "local_only": 0}
-ck("an in-sync server keeps the overall level ok", trust.trust_report(since="2026-08-01", with_server=True).get("level") == "ok")
+r = trust.trust_report(since="2026-08-01", with_server=True)
+ck("an in-sync server and agreeing capture yield ok", r.get("level") == "ok")
+ck("coverage is partial with the provider realtime gap", r.get("coverage", {}).get("status") == "partial" and bool(r.get("coverage", {}).get("gaps")))
+saas.crosscheck = lambda since=None: {"error": "unavailable"}
+r = trust.trust_report(since="2026-08-01", with_server=True)
+ck("server error elevates the overall level", r.get("level") == "warn")
+ck("server error retains partial coverage", r.get("coverage", {}).get("status") == "partial" and bool(r.get("coverage", {}).get("gaps")))
+trust.realtime_capture_floor = lambda since: (1.0, None)
+r = trust.trust_report(since="2026-08-01", with_server=False)
+ck("capture disagreement elevates the overall level", r.get("level") == "warn")
+ck("capture disagreement retains partial coverage", r.get("coverage", {}).get("status") == "partial" and bool(r.get("coverage", {}).get("gaps")))
+trust.realtime_capture_floor = lambda since: (None, "unavailable")
+r = trust.trust_report(since="2026-08-01", with_server=False)
+ck("unavailable capture is unknown", r.get("level") == "unknown")
 
 
 # ── 5. estimate-divergence: UNJUDGED is not a clean pass ─────────────────────────────────────────────────────
