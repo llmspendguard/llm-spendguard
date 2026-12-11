@@ -1031,6 +1031,10 @@
             "max_cc": 2,
             "mi": 100.0
           },
+          "src/spendguard/store/money_ledger/ledger_rollup_capture.py": {
+            "max_cc": 4,
+            "mi": 56.0144180617657
+          },
           "src/spendguard/store/money_ledger/ledger_schema_migrations.py": {
             "max_cc": 2,
             "mi": 83.39741664222444
