@@ -42,6 +42,16 @@ logic (pricing/reconcile/estimate/gate) needs a direct test.
   add its prices to `pricing.py`.
 - **A new provider:** `adapters.register_provider(...)` (OpenAI-compatible) + prices.
 
+## Capability registry
+
+After changing the capability registry, run `python scripts/test/regenerate_capability_reference.py`
+from the repository root to regenerate its generated reference, scorecard and output digest pins.
+Run the same command with `--check` to list stale outputs without updating them. This is a
+contributor maintenance tool under `scripts/test`, rather than a product capability: it updates
+repository fixtures and documentation and has no runtime CLI, API or MCP surface.
+The command discovers hooked and hookless local virtual environments to regenerate both API
+pins; use `--hooked-python` and `--hookless-python` to specify them explicitly if needed.
+
 ## Commits & PRs
 - Conventional, imperative subject; body explains *why* + what was verified (tests run, audit clean).
 - Run `pytest` and `spendguard audit --ci` before pushing; CI runs both on 3.9–3.12.

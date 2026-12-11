@@ -1,8 +1,8 @@
 Capabilities: SINGLE 11/294
 Capabilities: ADAPTED 0/294
 Capabilities: DIVERGENT 21/294
-Capabilities: UNREVIEWED_PARTIAL 33/294
-Capabilities: UNREVIEWED_SPLIT 216/294
+Capabilities: UNREVIEWED_PARTIAL 32/294
+Capabilities: UNREVIEWED_SPLIT 217/294
 Capabilities: UNREVIEWED_NONE 13/294
 Surface cells: core 23/882
 Surface cells: adapter-of-core 0/882
@@ -10,7 +10,7 @@ Surface cells: distinct 55/882
 Surface cells: absent-deliberate 114/882
 Surface cells: absent-undeclared 0/882
 Surface cells: unreviewed 690/882
-Bindings: resolved 503/820
+Bindings: resolved 504/820
 Bindings: raw argv 221/820
 Export bindings: API 373/373
 Export bindings: CLI 252/252
@@ -65,5 +65,4 @@ Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submi
 Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning='minimal', max_out=None, cap_dollars=None, submit=True, intent=None, metadata=None, preflight=True, shard_size=None, force=False, avg_out_tokens=None); spendguard.submit.guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None, expected_cost=None, submit=True, request_cap=25000, overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint='/v1/chat/completions', intent=None, metadata=None, preflight=True, force=False, *, deadline_at 2/690
 Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None, cap_dollars=None, submit=True, request_cap=_ANTHROPIC_BATCH_REQUEST_CAP, intent=None, preflight=True, shard_size=None, force=False); governing inputs 2/690
 Unresolved cells: UNREVIEWED: source module unavailable: spendguard.vendor_call.call(vendor, model, prompt, *, deadline_s, purpose='', system=None, max_tokens=None, schema=None, attempts=IN_PROCESS_RETRY_ATTEMPTS, backoff_s=2.0, reasoning=None, no_metered_fallback=False); governing inputs 1/690
-Unresolved cells: UNREVIEWED: static export unavailable or dynamic: spendguard.store.reference_data.pricing:cross_check_openrouter 3/690
 Static proof cannot observe runtime rebinding from another module (monkeypatching).
