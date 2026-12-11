@@ -4,6 +4,7 @@ Decoupled from any host repo so the package is portable. Data (gate log, kill-sw
 flag, reconcile cache) lives under SPENDGUARD_HOME (default ~/.spendguard). API keys
 resolve from the environment first, then SPENDGUARD_ENV or ./.env.
 """
+
 from spendguard.store.configuration.config_store import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
     DEFAULT_SPENDGUARD_HOME as DEFAULT_SPENDGUARD_HOME,
     HOME as HOME,
@@ -417,3 +418,27 @@ def read_billed_scope_violations(scope_id, *, stats=None):
     if stats is not None:
         stats["unreadable_violation_rows"] = unreadable
     return sorted(events, key=lambda event: event.get("sequence") if isinstance(event.get("sequence"), int) else 0)
+
+
+def resolve_config_schema_lazy_export(name, base_settings, config):
+    """Resolve schema exports without importing catalogue settings during gate startup."""
+    from .capability_catalog_settings import CAPABILITY_CATALOG_SETTING
+
+    def resolved_settings():
+        if CAPABILITY_CATALOG_SETTING not in base_settings:
+            base_settings.append(CAPABILITY_CATALOG_SETTING)
+        return base_settings
+
+    def configured_agent_near_cap_threshold():
+        declared = next(item for item in resolved_settings()
+                        if item["section"] == "agent_spawn_gate" and item["key"] == "near_cap_remaining_pct")
+        return float(config._cfg_get("agent_spawn_gate", "near_cap_remaining_pct", declared["default"]))
+
+    def sections():
+        out = {}
+        for setting in resolved_settings():
+            out.setdefault(setting["section"], []).append(setting)
+        return out
+
+    return {"SETTINGS": resolved_settings, "configured_agent_near_cap_threshold": lambda: configured_agent_near_cap_threshold,
+            "sections": lambda: sections}[name]()

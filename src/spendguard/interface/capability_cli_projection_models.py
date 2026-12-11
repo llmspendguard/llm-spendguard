@@ -80,6 +80,12 @@ def capability_write_export_inventory(connection, capabilities, dispatch, contra
                                (capability_id, 'MCP', name, reference, 'legacy'))
 
 
+def capability_write_cli_dispatch_declarations(connection, dispatch):
+    """Retain the complete reviewed command transport in its declared order."""
+    connection.executemany('INSERT INTO capability_cli_dispatch_declaration VALUES (?, ?)',
+                           ((name, json.dumps(record)) for name, record in dispatch.items()))
+
+
 def capability_write_cli_export_bindings(connection, capability, dispatch, commands):
     """Honor dispatch precedence before falling back to generated commands."""
     # A declared command can be handled by the legacy dispatch table even
@@ -115,12 +121,6 @@ class CapabilityCliDispatchBinding:
     invocation_policy: Literal['rest', 'none', 'command_prefix', 'context']
     source_evidence: str
     legacy_argv_prefix: str | None = None
-
-
-def load_capability_cli_dispatch_bindings() -> Mapping[str, CapabilityCliDispatchBinding]:
-    """Load reviewed command routing without importing implementations."""
-    records = load_capability_cli_projection_resource(CAPABILITY_CLI_DISPATCH_RESOURCE)
-    return MappingProxyType({name: CapabilityCliDispatchBinding(**record) for name, record in records.items()})
 
 
 @dataclass(frozen=True)

@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix="spendguard-agent-catalog-atomic-") as t
             assert child.call_args.kwargs["timeout"] == compiler.CAPABILITY_COMPILER_TIMEOUT_SECONDS
         assert not destination.exists() and not list(Path(temporary).iterdir())
     environment = dict(os.environ, HOME=temporary, SPENDGUARD_HOME=temporary)
+    environment.pop("SPENDGUARD_CAPABILITY_CATALOG_DIR", None)
     children = [subprocess.Popen([sys.executable, "-c", CATALOG_CHILD_PROGRAM], env=environment)
                 for _ in range(CONCURRENT_CATALOG_PROCESS_COUNT)]
     assert all(child.wait() == 0 for child in children)

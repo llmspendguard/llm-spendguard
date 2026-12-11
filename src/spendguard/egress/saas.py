@@ -969,13 +969,13 @@ def run_commands(since=None):
     for c in cmds:
         kind = c.get("kind")
         res = {}
+        reconciliation_incomplete = False
         try:
             if kind in ("reconcile", "full"):
                 from .. import ledger_sync
                 rec = ledger_sync.reconcile_into_ledger(since=since)   # writes provider-truth gap into the ledger
-                res["coverage"] = rec["coverage"]
-                res["provider_total"] = rec["provider_total"]
-                res["leak_usd"] = rec["ungoverned"]                   # ungoverned = the gap surfaced
+                reconciliation_incomplete = not rec.get("complete", False)
+                res.update(_saas_reconciliation_command_result(rec))
             if kind in ("retag", "full"):
                 from .. import tag
                 res["retagged"] = tag.retag_deterministic()
@@ -990,13 +990,21 @@ def run_commands(since=None):
                     _set_state(chat_request_pending=True,
                                chat_requested_by=(c.get("params") or {}).get("by") or c.get("requested_by") or "")
                     res["status"] = "awaiting_consent"     # surfaced via `spendguard chat status`; consent = `chat accept`
-            if kind in ("reconcile", "retag", "full"):
+            if kind in ("reconcile", "retag", "full") and not reconciliation_incomplete:
                 push_rollup(since=since)                    # re-push the corrected/reconciled ledger
             complete_command(c["id"], res)
             ran.append({"id": c["id"], "kind": kind, "result": res})
         except Exception as e:
             ran.append({"id": c["id"], "kind": kind, "error": str(e)})
     return {"ran": ran} if ran else {"skipped": "no pending commands"}
+
+
+def _saas_reconciliation_command_result(rec):
+    if not rec.get("complete", False):
+        return {"complete": False, "errors": rec.get("errors", {}),
+                "audit_errors": {name: source["error"] for name, source in rec.get("audit", {}).items()
+                                 if isinstance(source, dict) and "error" in source}}
+    return {"coverage": rec["coverage"], "provider_total": rec["provider_total"], "leak_usd": rec["ungoverned"]}
 
 
 # ── cadence: how often we push (config saas.sync_interval), tracked in saas_state.json ──
@@ -1060,6 +1068,16 @@ def sync(if_due=False, since=None):
         admission_accessors._recovery_run.reset(token)
 
 
+def _saas_sync_reconciliation_failure(reconciliation):
+    if reconciliation.get("errors") or (not reconciliation.get("complete", False) and not reconciliation.get("skipped")):
+        return {"skipped": "reconciliation incomplete — push blocked", "reconciliation": reconciliation}
+    return None
+
+
+def _saas_sync_chat_result(chat, run_chat):
+    return run_chat() if chat._chat_enabled() else {"skipped": "chat not enabled"}
+
+
 def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
@@ -1108,10 +1126,13 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         return {"skipped": cwhy}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        reconciliation_failure = _saas_sync_reconciliation_failure(reconciliation)
+        if reconciliation_failure:
+            return reconciliation_failure
         timed_saas_sync_phase(SAAS_SYNC_PHASE.realtime_reconciliation, ledger_sync.reconcile_realtime, since=since)
-    except Exception:
-        pass
+    except Exception as e:
+        return {"skipped": "reconciliation failed — push blocked", "reconciliation": {"error": str(e)}}
     # work-done needs no gap-fill reconcile: it's re-derived from git + the call corpus (complete, idempotent push).
     try:                                                  # remote-compute (vast.ai GPU) → same org/project as LLM
         from .. import resources as _resources
@@ -1143,7 +1164,7 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         out["truth"] = {"skipped": f"truth push: {str(e)[:80]}"}
     try:                                                  # claude.ai chat attribution loop (only if opted in)
         from .. import chat as _chat
-        out["chat"] = timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _chat.loop, run=True, quiet=True) if _chat._chat_enabled() else {"skipped": "chat not enabled"}
+        out["chat"] = _saas_sync_chat_result(_chat, lambda: timed_saas_sync_phase(SAAS_SYNC_PHASE.chat, _chat.loop, run=True, quiet=True))
     except Exception as e:
         out["chat"] = {"skipped": f"chat loop: {str(e)[:80]}"}
     try:                                                  # ledger-valued lanes (gemini/zai) plan VALUE → the est-value
