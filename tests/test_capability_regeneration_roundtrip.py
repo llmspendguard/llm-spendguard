@@ -1,4 +1,4 @@
-"""A registry edit can be checked and regenerated without touching the checkout."""
+"""Check leaves tracked and non-ignored files untouched; startup-owned ignored caches are outside this claim."""
 import json
 import os
 from pathlib import Path
@@ -7,12 +7,15 @@ import shutil
 import subprocess
 import tempfile
 
+from test_capability_surface_output_pins import PIN_PATH as SURFACE_PIN_FIXTURE
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = Path('src/spendguard/interface/capability_registry_data.jsonl')
 COMMAND_PATH = Path('scripts/test/regenerate_capability_reference.py')
 PIN_TEST_PATH = Path('tests/test_capability_surface_output_pins.py')
 REFERENCE_PATH = Path('docs/CAPABILITY_REFERENCE.md')
 SCORECARD_PATH = Path('docs/CAPABILITY_SCORECARD.txt')
+EDITABLE_CATALOGUE_PATH = Path('src/spendguard/interface/capability_catalog_editable.sqlite3')
 VENV_PATHS = ('.venv.nosync', '.venv.prepush-ci')
 DESCRIPTION_SUFFIX = ' (roundtrip regression)'
 SNAPSHOT_PROGRAM = '''
@@ -35,9 +38,10 @@ def snapshot_regeneration_outputs(tree, environment, destination):
     return json.loads(destination.read_text(encoding='utf-8'))
 
 
-def copy_regeneration_checkout(tree):
+def copy_regeneration_checkout(tree, hook):
     tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=REPOSITORY_ROOT, check=True,
                              capture_output=True).stdout.split(b'\0')
+    copied = []
     for encoded in filter(None, tracked):
         relative = Path(os.fsdecode(encoded))
         source = REPOSITORY_ROOT / relative
@@ -46,7 +50,10 @@ def copy_regeneration_checkout(tree):
         destination = tree / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
-    hook = tree / 'temporary_gate_hook'
+        copied.append(encoded)
+    subprocess.run(['git', 'init', '-q'], cwd=tree, check=True, capture_output=True)
+    subprocess.run(['git', 'add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], cwd=tree,
+                   input=b'\0'.join(copied) + b'\0', check=True, capture_output=True)
     hook.mkdir()
     (hook / 'sitecustomize.py').write_text(HOOK_SOURCE, encoding='utf-8')
     for index, venv in enumerate(VENV_PATHS):
@@ -63,19 +70,30 @@ def copy_regeneration_checkout(tree):
 
 
 def snapshot_checkout_bytes(tree):
-    return {path.relative_to(tree): path.read_bytes() for path in tree.rglob('*')
-            if path.is_file() and not path.is_symlink()}
+    return {path.relative_to(tree): os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+            for path in tree.rglob('*') if path.is_file() or path.is_symlink()}
 
 
 def verify_regeneration_roundtrip():
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-regeneration-') as temporary:
         tree = Path(temporary) / 'checkout'
         tree.mkdir()
-        copy_regeneration_checkout(tree)
+        copy_regeneration_checkout(tree, Path(temporary) / 'temporary_gate_hook')
         environment = os.environ.copy()
+        inherited = Path(temporary) / 'inherited'
+        inherited.mkdir()
+        for variable in ('HOME', 'SPENDGUARD_HOME', 'SPENDGUARD_CAPABILITY_CATALOG_DIR'):
+            environment[variable] = str(inherited)
         environment['PYTHONPATH'] = str(tree / 'src')
-        environment['PYTHONDONTWRITEBYTECODE'] = '1'
+        environment.pop('PYTHONDONTWRITEBYTECODE', None)
+        environment.pop('PYTHONPYCACHEPREFIX', None)
         environment['SPENDGUARD_HOME'] = str(Path(temporary) / 'home')
+        environment['HOME'] = str(Path(temporary) / 'home')
+        environment['SPENDGUARD_CAPABILITY_CATALOG_DIR'] = str(Path(temporary) / 'catalogue')
+        for variable in ('TMPDIR', 'PYTHONUSERBASE', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME'):
+            location = Path(temporary) / variable
+            location.mkdir()
+            environment[variable] = str(location)
         before = snapshot_regeneration_outputs(tree, environment, Path(temporary) / 'before.json')
         registry = tree / REGISTRY_PATH
         rows = registry.read_text(encoding='utf-8').splitlines()
@@ -96,13 +114,30 @@ def verify_regeneration_roundtrip():
         command = [str(tree / VENV_PATHS[0] / 'bin/python'), str(tree / COMMAND_PATH),
                    '--hooked-python', str(tree / VENV_PATHS[0] / 'bin/python'),
                    '--hookless-python', str(tree / VENV_PATHS[1] / 'bin/python')]
-        files_before_check = snapshot_checkout_bytes(tree)
+        for cache in tree.rglob('__pycache__'):
+            shutil.rmtree(cache)
+        status_command = ['git', 'status', '--porcelain=v1', '--untracked-files=all', '-z']
+        outputs = (REFERENCE_PATH, SCORECARD_PATH, EDITABLE_CATALOGUE_PATH,
+                   SURFACE_PIN_FIXTURE.relative_to(REPOSITORY_ROOT))
+        status_before = subprocess.run(status_command, cwd=tree, check=True, capture_output=True).stdout
+        bytes_before = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
         checked = subprocess.run([*command, '--check'], cwd=tree, env=environment,
                                  capture_output=True, text=True)
         actual = {line.removeprefix('stale: ') for line in checked.stdout.splitlines()
                   if line.startswith('stale: ')}
         assert checked.returncode != 0 and actual == expected, (checked.returncode, actual, expected, checked.stderr)
-        assert snapshot_checkout_bytes(tree) == files_before_check, 'check mode wrote files'
+        status_after = subprocess.run(status_command, cwd=tree, check=True, capture_output=True).stdout
+        bytes_after = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
+        assert (status_before, bytes_before) == (status_after, bytes_after), 'check mode wrote files'
+        pin = tree / SURFACE_PIN_FIXTURE.relative_to(REPOSITORY_ROOT)
+        for broken in (None, '{malformed'):
+            if broken is None:
+                pin.unlink()
+            else:
+                pin.write_text(broken, encoding='utf-8')
+            result = subprocess.run([*command, '--check'], cwd=tree, env=environment, capture_output=True, text=True)
+            assert result.returncode != 0 and f'stale: {pin.relative_to(tree)}' in result.stdout, result.stderr
+            subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
         subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
         subprocess.run([str(tree / VENV_PATHS[0] / 'bin/python'), str(tree / PIN_TEST_PATH)], cwd=tree, env=environment,
                        check=True, capture_output=True, text=True)
@@ -117,6 +152,7 @@ def verify_regeneration_roundtrip():
         subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
         files_after = snapshot_checkout_bytes(tree)
         assert files_before == files_after, 'second regeneration changed files'
+        assert not any(inherited.iterdir()), 'used an inherited location'
         print(f'Temporary tree cleaned: {len(files_after)} files, {sum(map(len, files_after.values()))} bytes')
     print('Capability regeneration roundtrip: PASS')
 

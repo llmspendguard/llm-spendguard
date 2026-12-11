@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+
 REGEN_ROOT = Path(__file__).resolve().parents[2]
 REGEN_TESTS = REGEN_ROOT / 'tests'
 REGEN_REFERENCE = Path('docs/CAPABILITY_REFERENCE.md')
@@ -31,6 +33,7 @@ def find_regeneration_interpreters(overrides):
                       if (path / 'pyvenv.cfg').is_file())
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-interpreter-probe-') as userbase:
         env = os.environ.copy()
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
         env.pop('PYTHONNOUSERSITE', None)
         env['PYTHONUSERBASE'] = userbase
         for candidate in candidates:
@@ -55,6 +58,7 @@ def collect_regeneration_digests(outputs, interpreters):
     with tempfile.TemporaryDirectory(prefix='spendguard-agent-regeneration-') as userbase:
         for name, interpreter in interpreters.items():
             env = os.environ.copy()
+            env['PYTHONDONTWRITEBYTECODE'] = '1'
             if name == 'api_hookless':
                 env.pop('PYTHONNOUSERSITE', None)
                 env['PYTHONUSERBASE'] = userbase
@@ -82,8 +86,17 @@ def regenerate_registry_artifacts(check, interpreters):
     """Compare or publish generated texts, all surface pins, and the optional catalogue."""
     outputs = collect_capability_surface_output_pins()
     digests = collect_regeneration_digests(outputs, interpreters)
-    expected = json.loads(PIN_PATH.read_text())
+    try:
+        expected = json.loads(PIN_PATH.read_text(encoding='utf-8'))
+        if not isinstance(expected, dict) or not all(isinstance(value, str) for value in expected.values()):
+            raise ValueError('pin fixture must map names to digests')
+        pin_invalid = False
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        expected = {}
+        pin_invalid = True
     stale = {name for name in expected.keys() | digests.keys() if expected.get(name) != digests.get(name)}
+    if pin_invalid:
+        stale.add(str(PIN_PATH.relative_to(REGEN_ROOT)))
     texts = {REGEN_REFERENCE: outputs['reference'], REGEN_SCORECARD: outputs['scorecard']}
     for path, content in texts.items():
         target = REGEN_ROOT / path
@@ -97,7 +110,7 @@ def regenerate_registry_artifacts(check, interpreters):
             from spendguard.interface.capability_catalog_regeneration import regenerate_capability_sqlite
             from spendguard.interface.capability_sqlite_compiler import compile_capability_sqlite
             regenerate_capability_sqlite(compile_capability_sqlite, REGEN_ROOT / REGEN_EDITABLE)
-    if not check and expected != digests:
+    if not check and (pin_invalid or expected != digests):
         ordered = {key: digests[key] for key in expected if key in digests}
         ordered.update({key: value for key, value in digests.items() if key not in ordered})
         PIN_PATH.write_text(json.dumps(ordered, indent=2) + '\n', encoding='utf-8')
