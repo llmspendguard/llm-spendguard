@@ -554,6 +554,182 @@ def check_daily_rollup_rollup_is_orders_of_magnitude_smaller_than_heap():
         print(f"  rollup_rows={rolled}; heap_rows={heap}; ratio={rolled / heap}")
 
 
+# The differential grid is deliberately independent of the roll-up and _cat_dec.
+DAILY_GRID_SOURCE = "daily-grid"
+DAILY_GRID_PHASE = "grid-phase"
+DAILY_GRID_INTENT = "grid:intent"
+DAILY_GRID_OTHER_INTENT = "grid:other"
+DAILY_GRID_UNRELATED_INTENT = "unrelated:intent"
+DAILY_GRID_NANOS_PER_DOLLAR = 1000000000
+DAILY_GRID_WINDOW_SECONDS = 86400
+
+
+def daily_grid_raw_total(connection, since=None, where=None):
+    """Aggregate the complete committed heap without any ledger aggregation helper."""
+    rows = connection.execute(
+        "SELECT *, CAST(ROUND(batch_usd * ?) AS INTEGER) AS batch_fallback, "
+        "CAST(ROUND(realtime_usd * ?) AS INTEGER) AS realtime_fallback FROM spend_events",
+        (DAILY_GRID_NANOS_PER_DOLLAR, DAILY_GRID_NANOS_PER_DOLLAR)).fetchall()
+    total = 0
+    for row in rows:
+        if (since is not None and (row["day"] is None or row["day"] < since)):
+            continue
+        if any(row[key] != value for key, value in (where or {}).items()):
+            continue
+        if (row["is_meta"] or row["reconciled"] or row["status"] in ("void", "reversed")
+                or row["cost_basis"] == "reconstructed"):
+            continue
+        for column in ("batch", "realtime"):
+            amount = row[f"{column}_usd_nano"]
+            if amount is None and row["currency"] == DAILY_GUARD_CANONICAL_CURRENCY:
+                amount = row[f"{column}_fallback"]
+            total += amount or 0
+    return float(Decimal(total) / DAILY_GRID_NANOS_PER_DOLLAR)
+
+
+@contextlib.contextmanager
+def daily_grid_trace_request(work):
+    """Count SQLite trace callbacks on request and publication connections."""
+    from spendguard.store.spend_search import ledger_read_accessors
+    from spendguard.store.money_ledger import ledger_wal_maintenance
+    original_checkpoint = ledger_wal_maintenance.truncate_ledger_wal_bounded
+    original_reader = ledger_read_accessors.resolve__ledger_read_connection
+    original_writer = config.open_ledger_maintenance_connection
+
+    def daily_grid_trace_sql(statement):
+        work["trace_callbacks"] += 1
+        command = statement.lstrip().split(None, 1)[0].upper() if statement.strip() else ""
+        if command in {"INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER"}:
+            work["write_trace_callbacks"] += 1
+        if command == "PRAGMA" and "wal_checkpoint" in statement.lower():
+            work["checkpoint_trace_callbacks"] += 1
+
+    @contextlib.contextmanager
+    def daily_grid_trace_reader(*args, **kwargs):
+        with original_reader(*args, **kwargs) as connection:
+            connection.set_trace_callback(daily_grid_trace_sql)
+            try:
+                yield connection
+            finally:
+                connection.set_trace_callback(None)
+
+    def daily_grid_trace_writer(*args, **kwargs):
+        connection = original_writer(*args, **kwargs)
+        connection.set_trace_callback(daily_grid_trace_sql)
+        return connection
+
+    def daily_grid_observe_checkpoint(*args, **kwargs):
+        work["checkpoint_invocations"] += 1
+        return original_checkpoint(*args, **kwargs)
+
+    with patch.object(ledger_read_accessors, "resolve__ledger_read_connection", daily_grid_trace_reader), \
+            patch.object(config, "open_ledger_maintenance_connection", daily_grid_trace_writer), \
+            patch.object(ledger_wal_maintenance, "truncate_ledger_wal_bounded", daily_grid_observe_checkpoint):
+        yield
+
+
+def check_daily_rollup_request_differential_grid():
+    """Pin request answers against raw heap; print work, never impose work limits."""
+    from spendguard import ledger_daily_rollup
+    scenarios = (
+        "empty", "cold", "warm", "late_insert", "same_day_update", "move_day",
+        "delete", "delete_newest", "corrupt", "missing", "rollover", "uncommitted",
+        "phase", "intent_exact", "intent_prefix", "rolling_window",
+    )
+    for scenario in scenarios:
+        with daily_guard_fixture(0 if scenario == "empty" else DAILY_GUARD_REPRESENTATIVE_ROWS) as (writer, days):
+            if scenario not in ("empty", "cold"):
+                budget.spent_since(None)
+            identifier = None
+            if scenario in ("late_insert", "same_day_update", "move_day", "delete", "delete_newest",
+                            "uncommitted"):
+                identifier = writer.record_event({"source": DAILY_GRID_SOURCE, "day": days[-1],
+                                                  "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT,
+                                                  "intent": DAILY_GRID_INTENT, "phase": DAILY_GRID_PHASE})
+                if scenario not in ("late_insert", "uncommitted"):
+                    budget.spent_since(None)
+            if scenario == "same_day_update":
+                writer._conn.execute("UPDATE spend_events SET realtime_usd_nano=realtime_usd_nano+1 WHERE id=?", (identifier,))
+            elif scenario == "move_day":
+                writer._conn.execute("UPDATE spend_events SET day=? WHERE id=?", (days[-2], identifier))
+            elif scenario in ("delete", "delete_newest"):
+                if scenario == "delete":
+                    identifier = writer._conn.execute("SELECT id FROM spend_events WHERE id != ? AND COALESCE(is_meta,0)=0 AND COALESCE(reconciled,0)=0 AND status NOT IN ('void','reversed') AND cost_basis != 'reconstructed' ORDER BY rowid LIMIT 1", (identifier,)).fetchone()[0]
+                assert writer._conn.execute("DELETE FROM spend_events WHERE id=?", (identifier,)).rowcount == 1
+            elif scenario == "corrupt":
+                writer._conn.execute(f"UPDATE {DAILY_GUARD_ROLLUP_TABLE} SET realtime_usd_nano='NaN' WHERE day=?", (days[-1],))
+            elif scenario == "missing":
+                writer._conn.execute(f"DELETE FROM {DAILY_GUARD_ROLLUP_TABLE} WHERE day=?", (days[-1],))
+            writer._conn.commit()
+            if scenario == "uncommitted":
+                writer._conn.execute("BEGIN IMMEDIATE")
+                writer._conn.execute("UPDATE spend_events SET realtime_usd_nano=realtime_usd_nano+1 WHERE id=?", (identifier,))
+            since = days[-2] if scenario == "rolling_window" else None
+            scoped = scenario in ("phase", "intent_exact", "intent_prefix")
+            if scoped:
+                writer._conn.execute("CREATE TABLE IF NOT EXISTS calls (id TEXT, ts TEXT, intent TEXT, cost REAL, cost_nano INTEGER)")
+                now = datetime.datetime.now(datetime.timezone.utc)
+                for index, (intent, offset, cost) in enumerate((
+                        (DAILY_GRID_INTENT, 0, 1), (DAILY_GRID_OTHER_INTENT, 0, 2),
+                        (DAILY_GRID_UNRELATED_INTENT, 0, 8),
+                        (DAILY_GRID_INTENT, DAILY_GRID_WINDOW_SECONDS * 2, 4))):
+                    ts = (now - datetime.timedelta(seconds=offset)).isoformat(timespec="seconds")
+                    writer._conn.execute("INSERT INTO calls VALUES (?,?,?,?,?)",
+                                         (str(index), ts, intent, cost, cost * DAILY_GRID_NANOS_PER_DOLLAR))
+                writer._conn.commit()
+            where = None
+            # A second connection sees only the committed version during the writer case.
+            oracle_connection = sqlite3.connect(writer.db_path)
+            oracle_connection.row_factory = sqlite3.Row
+            try:
+                if scoped:
+                    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+                        seconds=DAILY_GRID_WINDOW_SECONDS)).isoformat(timespec="seconds")
+                    expected = sum(row["cost_nano"] for row in oracle_connection.execute("SELECT * FROM calls")
+                                   if row["ts"] >= cutoff and (
+                                       row["intent"] in (DAILY_GRID_INTENT, DAILY_GRID_OTHER_INTENT)
+                                       if scenario == "phase" else
+                                       row["intent"].startswith("grid:") if scenario == "intent_prefix" else
+                                       row["intent"] == DAILY_GRID_INTENT)) / DAILY_GRID_NANOS_PER_DOLLAR
+                else:
+                    expected = daily_grid_raw_total(oracle_connection, since, where)
+            finally:
+                oracle_connection.close()
+            work = {"trace_callbacks": 0, "write_trace_callbacks": 0,
+                    "checkpoint_trace_callbacks": 0, "checkpoint_invocations": 0,
+                    "recomputed_day_input_rows": 0, "rows_scanned": None, "vm_steps": None}
+            recomputed_days = []
+            original_recompute = ledger_daily_rollup.recompute_rollup_day
+
+            def daily_grid_observe_recompute(candidate, day, observed=recomputed_days, recompute=original_recompute):
+                observed.append(day)
+                return recompute(candidate, day)
+            boundary = ((datetime.date.fromisoformat(days[0]) + datetime.timedelta(days=1)).isoformat()
+                        if scenario == "rollover" else days[0])
+            with patch.object(ledger_daily_rollup, "reporting_rollup_open_day", return_value=boundary), \
+                    daily_grid_trace_request(work), \
+                    patch.object(ledger_daily_rollup, "recompute_rollup_day", daily_grid_observe_recompute):
+                if scoped:
+                    from spendguard.store.call_corpus import calls
+                    with budget.budget_projection_reader():
+                        if scenario == "phase":
+                            actual = sum(calls.intent_spend(label, DAILY_GRID_WINDOW_SECONDS)
+                                         for label in (DAILY_GRID_INTENT, DAILY_GRID_OTHER_INTENT))
+                        elif scenario == "intent_prefix":
+                            actual = calls.intent_spend("grid:", DAILY_GRID_WINDOW_SECONDS, family=True)
+                        else:
+                            actual = calls.intent_spend(DAILY_GRID_INTENT, DAILY_GRID_WINDOW_SECONDS)
+                else:
+                    actual = budget.spent_since(since)
+            if scenario == "uncommitted":
+                writer._conn.rollback()
+            work["recomputed_day_input_rows"] = sum(
+                writer._conn.execute("SELECT COUNT(*) FROM spend_events WHERE day=?", (day,)).fetchone()[0]
+                for day in recomputed_days)
+            print(f"  grid {scenario}: expected={expected}, actual={actual}, work={work}")
+            assert actual == expected, (scenario, actual, expected)
+    print(f"  differential grid rows={len(scenarios)}")
+
 def run_daily_rollup_guards():
     spendguard.require()
     failures = []
