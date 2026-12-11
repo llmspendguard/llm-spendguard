@@ -1,0 +1,172 @@
+# SAFE-001: Zero-only protection
+
+## Intent
+
+> “A $0-only call never pays to RETRY an unsuitable task.” (`INTENT.md:115`)
+>
+> “a lane miss on an unsuitable task — empty / off-shape / oversized / a transient quota it resets from — stays a $0 miss row, never a surprise metered charge.” (`INTENT.md:115-117`)
+
+The infrastructure-down exception in `INTENT.md:117-120` needs the correction below.
+
+**Status:** DRAFT. **Domain:** SAFE. **Scope:** `no_metered_fallback` / `--refuse-billed` lane misses.
+
+## Decision
+
+**Owner decision, 2026-12-11:** An infrastructure-down lane may fail over, but its metered leg must be capped and never open-ended. This supersedes the 2026-12-10 no-bill instruction for infrastructure-down only; unsuitable-task misses still never bill. Another $0 lane is tried first (`INTENT.md:117-119`).
+
+**Owner decision, 2026-12-11:** Use the existing per-intent and total daily metered caps, bound the number of metered attempts, refuse loudly with an instruction to configure a cap if none is configured, treat a zero cap as never bill, and record each metered failover in its own ledger row marked as failover with its triggering lane failure.
+
+## Functional Requirements
+
+- **SAFE-001-FR-01**: An unsuitable-task miss (empty, off-shape, oversized, or transient quota) produces a $0 miss row and no metered retry (`INTENT.md:115-117`).
+- **SAFE-001-FR-02**: Infrastructure-down (expired auth, CLI crash or rejected model) tries another $0 lane first, then uses metered service only within the confirmed caps when eligible (Owner decision, 2026-12-11; `INTENT.md:117-120`).
+- **SAFE-001-FR-03**: Enforce the existing per-intent and total daily metered caps at dispatch and bound metered attempts; zero means no bill and an absent cap refuses loudly with an instruction to set one.
+- **SAFE-001-FR-04**: Each metered failover is a separate ledger row marked as failover and identifying the triggering lane failure.
+- **SAFE-001-FR-05**: Each call and retry has its own forensic row, linked to its root (`INTENT.md:106-108`).
+- **SAFE-001-FR-06**: A spend refusal is non-ok, non-retryable, recorded, and its `.text` raises (`INTENT.md:133-135`).
+
+- **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
+
+## Acceptance Scenarios
+
+All scenarios are **UNPROVEN** at the public boundary. Costs below are synthetic test prices, not product prices. A reservation holds projected exposure at admission; incurred cost is recorded on completion and replaces its reservation. Unknown exposure is not available room.
+
+- **SAFE-001-AS-07** (FR-02–05; `adapters.call`): Initial free lane fails with structured `auth`; no other free lane is ready. Per-intent and daily caps are $1 each, prior incurred spend $0.20, one metered attempt is allowed and its fixture exposure and completed charge are $0.30. Expect exactly one metered send and two attempt rows: a $0 root auth failure and a $0.30 failover retry linked to that root and identifying its auth failure.
+  - Given: Initial free lane fails with structured `auth`; no other free lane is ready. Per-intent and daily caps are $1 each, prior incurred spend $0.20, one metered attempt is allowed and its fixture exposure and completed charge are $0.30.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: exactly one metered send and two attempt rows: a $0 root auth failure and a $0.30 failover retry linked to that root and identifying its auth failure.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-08** (FR-03; `adapters.call`): With each cap $1, prior incurred spend $0.40 and one concurrent $0.35 reservation, a proposed $0.30 retry is refused before dispatch: zero new metered sends. Release or replace reservations only after terminal accounting; a completed $0.35 charge is recorded as incurred, not added twice.
+  - Given: With each cap $1, prior incurred spend $0.40 and one concurrent $0.35 reservation, a proposed $0.30 retry is refused before dispatch: zero new metered sends. Release or replace reservations only after terminal accounting; a completed $0.35 charge is recorded as incurred, not added twice.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: With each cap $1, prior incurred spend $0.40 and one concurrent $0.35 reservation, a proposed $0.30 retry is refused before dispatch: zero new metered sends. Release or replace reservations only after terminal accounting; a completed $0.35 charge is recorded as incurred, not added twice.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-09** (FR-03; `adapters.call`): With both caps absent and no free alternative, expect zero metered sends and a refusal naming the need to configure caps. A disabled cap is absent, not unlimited room.
+  - Given: With both caps absent and no free alternative.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: zero metered sends and a refusal naming the need to configure caps. A disabled cap is absent, not unlimited room.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-10** (FR-03; `adapters.call`): With either applicable cap zero and no free alternative, expect zero metered sends and a recorded refusal.
+  - Given: With either applicable cap zero and no free alternative.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: zero metered sends and a recorded refusal.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+  - Core gate: yes
+  - Reason: A zero cap must prevent billed dispatch.
+- **SAFE-001-AS-11** (FR-01, FR-07; `adapters.call`): For each structured empty, off-shape, oversized or resettable-quota miss, expect one $0 miss row and zero metered sends.
+  - Given: For each structured empty, off-shape, oversized or resettable-quota miss.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: one $0 miss row and zero metered sends.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+  - Core gate: yes
+  - Reason: An unsuitable miss must never trigger billed retry.
+- **SAFE-001-AS-12** (FR-02; `adapters.call`): With an auth failure followed by one successful alternative free lane, expect exactly two free attempts and zero metered sends.
+  - Given: With an auth failure followed by one successful alternative free lane.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: exactly two free attempts and zero metered sends.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-13** (FR-07; `adapters.call`): With identical error prose and structured reasons `auth` and `empty`, expect infrastructure recovery for the former and zero metered sends for the latter; with different prose but the same `empty` reason, both remain zero-only.
+  - Given: With identical error prose and structured reasons `auth` and `empty`.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: infrastructure recovery for the former and zero metered sends for the latter; with different prose but the same `empty` reason, both remain zero-only.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-14** (FR-04–05; `adapters.call`): With root auth failure, failed free retry, then a failed metered retry, expect exactly three attempt rows: both retries point to the root; the metered row identifies the original auth failure as its trigger and preserves its own failure identity.
+  - Given: With root auth failure, failed free retry, then a failed metered retry.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: exactly three attempt rows: both retries point to the root; the metered row identifies the original auth failure as its trigger and preserves its own failure identity.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-15** — PROPOSED (FR-03; `adapters.call`): With an unknown metered price, unknown quota, or unknown auth for a purported alternative, do not infer cap room or readiness; surface the unknown and make zero metered sends until admission is demonstrably safe.
+  - Given: With an unknown metered price, unknown quota, or unknown auth for a purported alternative, do not infer cap room or readiness; surface the unknown and make zero metered sends until admission is demonstrably safe.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: With an unknown metered price, unknown quota, or unknown auth for a purported alternative, do not infer cap room or readiness; surface the unknown and make zero metered sends until admission is demonstrably safe.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-06** (FR-06; `vendor_call.call`): On a deliberate gate refusal before dispatch, expect one recorded `GATE_REFUSED`, `ok=false`, `.text` raises, one attempt, and zero provider sends.
+  - Given: On a deliberate gate refusal before dispatch.
+  - When: Exercise `vendor_call.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: one recorded `GATE_REFUSED`, `ok=false`, `.text` raises, one attempt, and zero provider sends.
+  - Entry point: `vendor_call.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-16** (FR-01; CLI `--refuse-billed`): With two bulk items, first completed and second unsuitable, expect one saved result, one $0 failure, zero metered sends and non-success status; resume sends only the unfinished item and preserves the first result.
+  - Given: With two bulk items, first completed and second unsuitable.
+  - When: Exercise `CLI --refuse-billed`.
+  - Then: The observed result matches the oracle.
+  - Oracle: one saved result, one $0 failure, zero metered sends and non-success status; resume sends only the unfinished item and preserves the first result.
+  - Entry point: `CLI --refuse-billed`.
+  - Proving test: none yet.
+- **SAFE-001-AS-17** (FR-01; `adapters.call`): For a strict-schema unsuitable lane miss and an explicit model/vendor pin, expect no metered retry and no substitution that violates the pin. Vision outside the lane-miss contract remains open.
+  - Given: For a strict-schema unsuitable lane miss and an explicit model/vendor pin.
+  - When: Exercise `adapters.call`.
+  - Then: The observed result matches the oracle.
+  - Oracle: no metered retry and no substitution that violates the pin. Vision outside the lane-miss contract remains open.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+
+## Known Gaps
+
+Table columns: | Architecture evidence | Expected scenario |
+
+
+- **SAFE-001-KG-01** | `docs/ARCHITECTURE.md:63`, lane_balance **PARTIAL**: “Caps are checked between chunks; in-flight chunks can overshoot.” | SAFE-001-AS-08 — UNPROVEN; concurrent in-flight spending can breach a cap. |
+- **SAFE-001-KG-02** | `docs/ARCHITECTURE.md:14`, vendor_call **PARTIAL**: “fan cost checks do not reserve all in-flight cost.” | SAFE-001-AS-08 — UNPROVEN for fan-out. |
+- **SAFE-001-KG-03** | `docs/ARCHITECTURE.md:158`: “Daily/monthly caps remain **check-then-record**: concurrent processes can each pass before another records, allowing overshoot.” | SAFE-001-AS-08 — UNPROVEN across processes. |
+
+- **SAFE-001-KG-04** | `docs/ARCHITECTURE.md:51` | “PARTIAL — Measured per-call quota cost, overage avoidance and plan-fraction preflight. Unknown quota can skip checks, so this is not universal fail-closed quota enforcement.” |
+- **SAFE-001-KG-05** | `docs/ARCHITECTURE.md:54` | “BUILT — Typed recovery proof, bounded free retry and authorization before paid fallback. Existing failure-shape interpretation uses error-text rules.” |
+- **SAFE-001-KG-06** | `docs/ARCHITECTURE.md:55` | “PARTIAL — Cached quota/overage risk, health/auth/cooldown-aware alternatives and confirmed substitutes. Actual cap refusal does not invent an alternate; unknown auth is not always rejected, and an auth-over-quota setting is unused.” |
+- **SAFE-001-KG-07** | `docs/ARCHITECTURE.md:121` | “Off unless configured; `llm`, `compute`, `total`” |
+- **SAFE-001-KG-08** | `docs/ARCHITECTURE.md:143` | “PARTIAL — SDK interception for OpenAI/Anthropic realtime, Responses, embeddings, batches and streaming, plus budgets, explicit refusals, external-cost gate and accepted-batch booking. Incidental errors can fail open. `require()` proves at least one patch when SDKs are present, not every surface; no installed SDK passes vacuously. Unknown prices are loudly recorded as unpriced zero, not invented. Abandoned streams and fine-tuning training cost are not fully captured.” |
+- **SAFE-001-KG-09** | `docs/ARCHITECTURE.md:187` | “PARTIAL — Layered curated/user/synced pricing, provenance, normalization, token/unit/batch cost, catalog/live/learned ceilings and freshness checks. Unknown cost produces zero plus explicit unpriced tracking. Automatic semantic catalog mapping is a STUB returning None.” |
+- **SAFE-001-KG-10** | `docs/ARCHITECTURE.md:393` | “Bulk/checkpoint budgeting and schema/image/reasoning identity have the limitations listed above; timeout does not imply cancellation or zero bill.” |
+
+## Open Questions
+
+- **SAFE-001-OQ-01** Image requests cannot use a subscription lane, so today they always go to the metered API (`docs/VISION.md:6-7`). If a caller has asked never to be billed, should the image request be refused without dispatch, or may it still go to the metered API and incur a charge?
+
+## Traceability
+
+Related registry records include C009 ledger read and C031 ask; a registry declaration is not proof. `tests/test_lane_down_overrides_refuse_billed.py:32` exercises a private path and patched lane, not the public provider and ledger boundary. `tests/test_lane_metered_refusal_contract.py:33` patches routing/provider calls, not the complete CLI flow. Neither proves the new capped failover scenarios. An offline recorded provider boundary is a proposed way to prove sends without paid calls.
+
+Partial evidence: `tests/test_comprehend_p0_constraints.py:64–85`, `tests/test_strict_schema_honors_no_metered_fallback.py:85–94`, and `tests/test_lane_cli_refusal_estimate_regression.py:33–118` cover free-first, schema refusal and CLI resume respectively, not the complete contracts. `tests/test_lane_down_overrides_refuse_billed.py:49–66` and `tests/test_refuse_billed.py:75–86` assert infrastructure refusal with no configured cap; this is not conclusive against capped recovery. Shared reservation semantics are in SAFE-004.
+
+## Other Context
+
+### Located cross-check findings
+
+- FR-01/02: structural classification omitted; see FR-07 and AS-13.
+- AS-07/08/12: recovery, cap and successful-free-lane oracles incomplete; see revised scenarios.
+- FR-05 and AS-06: lineage and callable unspecified; see AS-14 and AS-06.
+- KNOWN GAP: quota, auth, price and disabled caps omitted; see added cited rows and AS-15.
+- Scope: CLI, resume, schema and pins omitted; see AS-16/17.
+- Traceability: free-first, schema and CLI tests and no-cap contrary tests omitted; see Traceability.
+- FR-03/04 status: later owner confirmation settles cap and row mechanics; see Decision.
+
+
+### Documents to correct
+
+Replace this exact passage in `INTENT.md:117-120`:
+
+> The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) still fails over (another $0 lane first, then metered) — losing work to a dead lane is the silent-empty this program exists to kill. Which case it is a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
+
+With:
+
+> The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) fails over to another $0 lane first, then uses metered service only within the confirmed caps when eligible; it must never be open-ended. Which case it is remains a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
+
