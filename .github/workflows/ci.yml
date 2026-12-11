@@ -92,13 +92,12 @@ jobs:
         run: spendguard pricing
       - name: Price freshness (warns if stale; non-fatal here)
         run: spendguard check-prices || true
+      - name: Allocate a shared catalogue for this runner job
+        run: echo "SPENDGUARD_CAPABILITY_CATALOG_DIR=$(mktemp -d "${RUNNER_TEMP}/spendguard-ci-catalog-XXXXXXXX")" >> "$GITHUB_ENV"
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are
           # embarrassingly parallel (one live-billing hog once made the serial suite read as 24 min).
-          catalog_dir=$(mktemp -d -t spendguard-ci-catalog-XXXXXXXX)
-          trap 'rm -rf "${catalog_dir:?}"' EXIT
-          export SPENDGUARD_CAPABILITY_CATALOG_DIR="$catalog_dir"
           SPENDGUARD_GATE_TIMINGS="$CI_GATE_TIMINGS" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"
       - name: Snapshot every coverage input before transport
         run: python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"
