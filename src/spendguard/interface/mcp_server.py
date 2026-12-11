@@ -28,6 +28,7 @@ Transport: newline-delimited JSON-RPC 2.0 over stdio — stdlib only (no MCP SDK
 portable, self-contained surfaces (see serve.py). `handle(request)` is a pure function (request dict → response
 dict|None) so the protocol is unit-tested without a live pipe. Read-only tools do NOT spend, so this server does
 not require the gate; a spending tool (bakeoff) will `require()` before it runs.
+Private Python state remains accessible to a determined caller; ordinary registration is guarded.
 """
 import spendguard.manage.admission.spend_refusal_error as _admission_refusal_errors
 from spendguard.generate.execution import execution_accessors as _execution_accessors
@@ -811,12 +812,74 @@ _tool_dispatch_state = capability_dispatch_state_operation
 _tool_config = capability_config_operation
 
 
+from collections import UserDict as _MCPUserDict
+from types import MappingProxyType as _MCPMappingProxyType
+
+
+class MCPRegistrationInventory(_MCPUserDict):
+    """Require the registration door even for direct inventory assignment."""
+
+    def __init__(self):
+        from .capability_registry import CAPABILITIES
+        from functools import partial
+        from .capability_surface_generation import (capability_variant_export_name, capture_capability_tool_call)
+
+        self.__entries = {}
+        self.__frozen = False
+        self.__legacy = frozenset(
+            item["name"] for item in json.loads(
+                _mcp_resource_files(__package__).joinpath(MCP_LEGACY_ALLOWLIST_RESOURCE).read_text(encoding="utf-8")
+            )["tools"]
+        )
+        self.__generated = {
+            (capability.id, capability_variant_export_name(capability, variant)): partial(
+                capture_capability_tool_call, variant)
+            for capability in CAPABILITIES
+            if next(surface for surface in capability.surfaces if surface.surface == "MCP").absence_classification
+            != "DELIBERATE"
+            for variant in capability.variants
+            if not any(surface == "MCP" for surface, _ in variant.surface_restrictions)
+        }
+
+    def generated_mcp_binding(self, capability_id, name):
+        return self.__generated[(capability_id, name)]
+
+    @property
+    def data(self):
+        return _MCPMappingProxyType(self.__entries)
+
+    def register_declared_mcp_entry(self, name, entry, capability_id):
+        if self.__frozen:
+            raise ValueError("MCP dispatch is frozen")
+        permitted = name in self.__legacy if capability_id is None else (capability_id, name) in self.__generated
+        if not permitted:
+            raise ValueError(f"MCP tool {name!r} is not declared; declare its capability in the registry")
+        if capability_id is not None and entry[2] is not self.__generated[(capability_id, name)]:
+            raise ValueError(f"MCP tool {name!r} handler is not its generated registry binding")
+        if name in self.__entries:
+            raise ValueError(f"Duplicate MCP tool {name!r}")
+        self.__entries[name] = entry
+
+    def freeze_mcp_inventory(self):
+        self.__entries = _MCPMappingProxyType(dict(self.__entries))
+        self.__frozen = True
+        return self.__entries
+
+    def __setitem__(self, name, entry):
+        raise ValueError(f"MCP tool {name!r} must be declared in the registry and registered through the door")
+
+
+def register_mcp_tool(dispatch, name, entry, *, capability_id=None):
+    """Register only a declared capability variant or a named legacy contract."""
+    dispatch.register_declared_mcp_entry(name, entry, capability_id)
+
+
 def build_registry_mcp_tool_dispatch():
     """Use canonical legacy contracts and additive capability variants."""
     from .capability_registry import MCP_CONTRACTS, resolve_capability_callable
     from .capability_surface_generation import build_generated_capability_tools
 
-    dispatch, coverage = build_generated_capability_tools()
+    dispatch, coverage = build_generated_capability_tools(register_mcp_tool, MCPRegistrationInventory())
     for contract in MCP_CONTRACTS:
         def invoke_legacy_contract(arguments, reference=contract.reference):
             return resolve_capability_callable(reference)(arguments)
@@ -828,12 +891,29 @@ def build_registry_mcp_tool_dispatch():
         parameter_docs = "\n".join(
             f"{name}: {declaration['description']}" for name, declaration in schema["properties"].items())
         description = contract.description + ("\nArguments:\n" + parameter_docs if parameter_docs else "\nTakes no arguments.")
-        dispatch[contract.name] = (description, schema, invoke_legacy_contract)
+        register_mcp_tool(dispatch, contract.name, (description, schema, invoke_legacy_contract))
         for capability_id in contract.capability_ids:
             coverage.setdefault(capability_id, []).append(contract.name)
-    return dispatch, coverage
+    return dispatch.freeze_mcp_inventory(), coverage
 
 
+from importlib.resources import files as _mcp_resource_files
+from .capability_registry import CAPABILITIES as _MCP_CAPABILITIES
+from .capability_surface_generation import capability_variant_export_name as _mcp_variant_name
+
+MCP_LEGACY_ALLOWLIST_RESOURCE = "mcp_legacy_allowlist.json"
+MCP_LEGACY_NAMES = frozenset(
+    item["name"] for item in json.loads(
+        _mcp_resource_files(__package__).joinpath(MCP_LEGACY_ALLOWLIST_RESOURCE).read_text(encoding="utf-8")
+    )["tools"]
+)
+MCP_GENERATED_IDENTITIES = frozenset(
+    (capability.id, _mcp_variant_name(capability, variant))
+    for capability in _MCP_CAPABILITIES
+    if next(surface for surface in capability.surfaces if surface.surface == "MCP").absence_classification != "DELIBERATE"
+    for variant in capability.variants
+    if not any(surface == "MCP" for surface, _ in variant.surface_restrictions)
+)
 _TOOLS, CAPABILITY_MCP_COVERAGE = build_registry_mcp_tool_dispatch()
 CAPABILITY_MCP_TOOL_IDENTITIES = {
     name: (capability_id, name)
@@ -862,7 +942,7 @@ def _tool_result(payload, is_error=False):
             "isError": bool(is_error)}
 
 
-def handle(req):
+def _handle_mcp_request(req, tools):
     """One JSON-RPC request dict → its response dict, or None for a notification (no id → no reply). Pure and
     side-effect-free apart from the tool call itself, so the whole protocol is testable without a live pipe."""
     if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
@@ -930,17 +1010,14 @@ def handle(req):
     if method == "ping":
         return _ok(rid, {})
     if method == "tools/list":
-        return _ok(rid, {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (d, s, _fn) in _TOOLS.items()]})
+        return _ok(rid, {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (d, s, _fn) in tools.items()]})
     if method == "tools/call":
         params = req.get("params") or {}
         name = params.get("name")
-        entry = _TOOLS.get(name)
+        entry = tools.get(name)
         if not entry:
-            return _err(rid, -32602, f"unknown tool {name!r} — have: {', '.join(_TOOLS)}")
+            return _err(rid, -32602, f"unknown tool {name!r} — have: {', '.join(tools)}")
         _d, _s, fn = entry
-        identity = CAPABILITY_MCP_TOOL_IDENTITIES.get(name)
-        if identity is not None and name.startswith("capability_"):
-            fn = CAPABILITY_MCP_DISPATCH[identity]
         try:
             from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
             with ledger_request_scope():
@@ -953,6 +1030,15 @@ def handle(req):
     if is_notification:
         return None                                    # unknown notification → ignore, never reply
     return _err(rid, -32601, f"method not found: {method}")
+
+
+def _capture_mcp_request_handler(tools):
+    def handle_captured_mcp_request(req):
+        return _handle_mcp_request(req, tools)
+    return handle_captured_mcp_request
+
+
+handle = _capture_mcp_request_handler(_TOOLS)
 
 
 def _auto_respawn_enabled():

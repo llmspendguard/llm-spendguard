@@ -228,9 +228,8 @@ def invoke_capability_tool_variant(variant, arguments):
     return resolve_capability_callable(variant.reference)(*positional, **supplied)
 
 
-def build_generated_capability_tools():
+def build_generated_capability_tools(register_tool, tools):
     """Build additive tools and an exact capability-to-tool coverage inventory."""
-    tools = {}
     coverage = {}
     for capability in CAPABILITIES:
         exposure = next(surface for surface in capability.surfaces if surface.surface == "MCP")
@@ -241,12 +240,11 @@ def build_generated_capability_tools():
             if any(surface == "MCP" for surface, _ in variant.surface_restrictions):
                 continue
             name = capability_variant_export_name(capability, variant)
-            def invoke_declared_tool(arguments, bound_variant=variant):
-                return capture_capability_tool_call(bound_variant, arguments)
-            tools[name] = (
+            invoke_declared_tool = tools.generated_mcp_binding(capability.id, name)
+            register_tool(tools, name, (
                 capability_contract_documentation(capability, variant),
                 capability_variant_tool_schema(variant),
                 invoke_declared_tool,
-            )
+            ), capability_id=capability.id)
             coverage[capability.id].append(name)
     return tools, coverage

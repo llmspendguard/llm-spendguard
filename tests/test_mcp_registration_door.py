@@ -1,0 +1,224 @@
+"""The MCP construction door rejects undeclared tools and preserves the frozen public contracts."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DOOR_CHILD_ARG = "--mcp-door-owned-child"
+if DOOR_CHILD_ARG not in sys.argv:
+    owned_home = tempfile.mkdtemp(prefix="spendguard-agent-mcp-door-home-")
+    os.environ["SPENDGUARD_HOME"] = owned_home
+    try:
+        result = subprocess.run([sys.executable, __file__, DOOR_CHILD_ARG], check=False)
+    finally:
+        shutil.rmtree(owned_home)
+    raise SystemExit(result.returncode)
+
+from spendguard.interface import mcp_server
+from spendguard.interface.capability_registry import CAPABILITIES, MCP_CONTRACTS, resolve_capability_callable
+from spendguard.interface.capability_surface_generation import build_generated_capability_tools
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LEGACY_DATA = REPO_ROOT / "src" / "spendguard" / "interface" / "mcp_legacy_allowlist.json"
+CONTRACT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "mcp_contract_10a805bb.json"
+
+
+def verify_mcp_door_and_contracts():
+    legacy = json.loads(LEGACY_DATA.read_text())
+    legacy_names = [record["name"] for record in legacy["tools"]]
+    assert len(legacy_names) == len(set(legacy_names)) == legacy["ceiling"]
+    assert set(legacy_names) == {contract.name for contract in MCP_CONTRACTS}
+    contracts = {contract.name: contract for contract in MCP_CONTRACTS}
+    capabilities = {capability.id: capability for capability in CAPABILITIES}
+    for record in legacy["tools"]:
+        contract = contracts[record["name"]]
+        assert record["dispatch"] == contract.reference
+        assert record["capability_ids"] == list(contract.capability_ids)
+        references = list(dict.fromkeys(
+            variant.reference
+            for capability_id in contract.capability_ids
+            for variant in capabilities[capability_id].variants
+            if not any(surface == "MCP" for surface, _ in variant.surface_restrictions)
+        ))
+        assert record["core_bindings"] == references
+        if record["classification"] == "SAME":
+            dispatch_callable = resolve_capability_callable(contract.reference)
+            same_module = (reference for reference in references
+                           if reference.partition(":")[0] == contract.reference.partition(":")[0])
+            assert any(resolve_capability_callable(reference) is dispatch_callable
+                       for reference in same_module), record["name"]
+    generated, _ = build_generated_capability_tools(
+        mcp_server.register_mcp_tool, mcp_server.MCPRegistrationInventory())
+    assert set(generated) <= set(mcp_server._TOOLS)
+    assert set(legacy_names) <= set(mcp_server._TOOLS)
+    assert set(mcp_server._TOOLS) == set(generated) | set(legacy_names)
+
+    def unregistered_runtime_tool(arguments):
+        return arguments
+
+    try:
+        mcp_server.register_mcp_tool(mcp_server.MCPRegistrationInventory(), unregistered_runtime_tool.__name__,
+                                     ("runtime tool", {}, unregistered_runtime_tool))
+    except ValueError as error:
+        assert "registry" in str(error).lower(), str(error)
+    else:
+        raise AssertionError("Unregistered runtime tool entered MCP dispatch")
+
+    inventory = mcp_server.MCPRegistrationInventory()
+    try:
+        inventory.data[unregistered_runtime_tool.__name__] = unregistered_runtime_tool
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("Inventory storage bypassed the registry door")
+    for operation in (lambda: inventory.__setitem__(unregistered_runtime_tool.__name__, unregistered_runtime_tool),
+                      lambda: inventory.update({unregistered_runtime_tool.__name__: unregistered_runtime_tool})):
+        try:
+            operation()
+        except ValueError as error:
+            assert "registry" in str(error).lower(), str(error)
+        else:
+            raise AssertionError("Direct inventory mutation bypassed the registry door")
+
+    capability_id, _ = next(iter(mcp_server.MCP_GENERATED_IDENTITIES))
+    try:
+        mcp_server.register_mcp_tool(mcp_server.MCPRegistrationInventory(), unregistered_runtime_tool.__name__,
+                                     ("runtime tool", {}, unregistered_runtime_tool),
+                                     capability_id=capability_id)
+    except ValueError as error:
+        assert "registry" in str(error).lower(), str(error)
+    else:
+        raise AssertionError("An unrelated registry capability authorized an undeclared name")
+
+    frozen = mcp_server.MCPRegistrationInventory()
+    frozen_view = frozen.freeze_mcp_inventory()
+    entry = ("runtime tool", {}, unregistered_runtime_tool)
+    for operation in (
+        lambda: frozen_view.__setitem__(unregistered_runtime_tool.__name__, entry),
+        lambda: frozen.update({unregistered_runtime_tool.__name__: entry}),
+        lambda: frozen._MCPRegistrationInventory__entries.__setitem__(unregistered_runtime_tool.__name__, entry),
+        lambda: mcp_server.register_mcp_tool(frozen, next(iter(mcp_server.MCP_LEGACY_NAMES)), entry),
+        lambda: frozen.register_declared_mcp_entry(next(iter(mcp_server.MCP_LEGACY_NAMES)), entry, None),
+    ):
+        try:
+            operation()
+        except (AttributeError, TypeError, ValueError):
+            pass
+        else:
+            raise AssertionError("Frozen dispatch accepted mutation")
+    frozen._MCPRegistrationInventory__entries = {unregistered_runtime_tool.__name__: entry}
+    assert unregistered_runtime_tool.__name__ not in frozen_view
+    for operation in (
+        lambda: mcp_server._TOOLS.__setitem__(unregistered_runtime_tool.__name__, entry),
+        lambda: mcp_server._TOOLS.update({unregistered_runtime_tool.__name__: entry}),
+        lambda: mcp_server.register_mcp_tool(mcp_server._TOOLS, next(iter(mcp_server.MCP_LEGACY_NAMES)), entry),
+        lambda: build_generated_capability_tools(mcp_server.register_mcp_tool, mcp_server._TOOLS),
+    ):
+        try:
+            operation()
+        except (AttributeError, TypeError, ValueError):
+            pass
+        else:
+            raise AssertionError("Published dispatch accepted mutation")
+    assert unregistered_runtime_tool.__name__ not in mcp_server._TOOLS
+    original_legacy, original_generated = mcp_server.MCP_LEGACY_NAMES, mcp_server.MCP_GENERATED_IDENTITIES
+    try:
+        mcp_server.MCP_LEGACY_NAMES = frozenset({unregistered_runtime_tool.__name__})
+        mcp_server.MCP_GENERATED_IDENTITIES = frozenset({(capability_id, unregistered_runtime_tool.__name__)})
+        for candidate_id in (None, capability_id):
+            try:
+                mcp_server.register_mcp_tool(mcp_server.MCPRegistrationInventory(),
+                                             unregistered_runtime_tool.__name__, entry, capability_id=candidate_id)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Rebound module globals widened registration authority")
+    finally:
+        mcp_server.MCP_LEGACY_NAMES, mcp_server.MCP_GENERATED_IDENTITIES = original_legacy, original_generated
+
+    current = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    baseline = json.loads(CONTRACT_FIXTURE.read_text())
+    assert legacy["ceiling"] <= baseline["legacy_count"], "Legacy tool ceiling increased"
+    encode = lambda records: json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode()
+    assert encode(current) == encode(baseline["tools"]), "MCP names, descriptions, schemas, or order differ from fixture"
+    print(f"MCP door: undeclared tool refused; {len(generated)} generated and {len(legacy_names)} legacy; "
+          f"{len(current)} contracts byte-identical to {baseline['source_commit']}")
+
+
+def verify_mcp_registered_binding_identity():
+    inventory = mcp_server.MCPRegistrationInventory()
+    capability_id, name = next(iter(mcp_server.MCP_GENERATED_IDENTITIES))
+    entry = ("test", {}, lambda arguments: arguments)
+    try:
+        mcp_server.register_mcp_tool(inventory, name, entry, capability_id=capability_id)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A foreign handler was accepted for a declared capability")
+    binding = inventory.generated_mcp_binding(capability_id, name)
+    entry = ("test", {}, binding)
+    mcp_server.register_mcp_tool(inventory, name, entry, capability_id=capability_id)
+    try:
+        mcp_server.register_mcp_tool(inventory, name, entry, capability_id=capability_id)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("A duplicate registration was accepted")
+    print("MCP binding identity and duplicate rejection: PASS")
+
+
+def verify_mcp_transports_ignore_rebound_inventory():
+    import contextlib
+    import http.client
+    import io
+    import socket
+    import threading
+    from unittest.mock import patch
+    from spendguard.platform import platform_accessors
+
+    name = "new_tool"
+    original = mcp_server._TOOLS
+    requests = [{"jsonrpc": "2.0", "id": index, "method": method,
+                 "params": {"name": name}} for index, method in enumerate(("tools/list", "tools/call"))]
+    mcp_server._TOOLS = {**mcp_server._TOOLS, "new_tool": ("injected", {}, lambda args: args)}
+    try:
+        with patch.object(mcp_server, "_arm_and_verify_mcp_daemon_gate"), \
+             patch.object(platform_accessors, "resolve_register_consumer"), \
+             patch.object(mcp_server, "_mcp_http_request_ledger_lifetime", return_value=contextlib.nullcontext()), \
+             patch.object(mcp_server, "_auto_respawn_enabled", return_value=False):
+            output = io.StringIO()
+            mcp_server.serve_stdio(io.StringIO("".join(json.dumps(request) + "\n" for request in requests)), output)
+            stdio = [json.loads(line) for line in output.getvalue().splitlines() if '"id"' in line]
+            handler = mcp_server.build_mcp_http_handler()
+            http_responses = []
+            for request in requests:
+                payload = json.dumps(request).encode()
+                client, server = socket.socketpair()
+                try:
+                    client.sendall(b"POST /mcp HTTP/1.1\r\nHost: local\r\nContent-Length: "
+                                   + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+                    client.shutdown(socket.SHUT_WR)
+                    worker = threading.Thread(target=handler, args=(server, ("local", 0), object()))
+                    worker.start()
+                    response = http.client.HTTPResponse(client)
+                    response.begin()
+                    http_responses.append(json.loads(response.read()))
+                    worker.join()
+                finally:
+                    client.close()
+                    server.close()
+        for responses in (stdio, http_responses):
+            assert name not in {tool["name"] for tool in responses[0]["result"]["tools"]}
+            assert responses[1]["error"]["code"] == -32602
+    finally:
+        mcp_server._TOOLS = original
+    print("MCP stdio and HTTP ignore rebound inventory: PASS")
+
+
+if __name__ == "__main__":
+    verify_mcp_registered_binding_identity()
+    verify_mcp_transports_ignore_rebound_inventory()
+    verify_mcp_door_and_contracts()
