@@ -2,8 +2,10 @@
 import copy
 import datetime
 import math
+import sys
 
 from . import model_catalog
+from .catalog_seed_rendering import catalog_unsupported_model_fields
 
 CATALOG_AUTHOR_LOCK_SUFFIX = ".price-author.lock"
 CATALOG_AUTHOR_BACKUP_SUFFIX = "~"
@@ -110,8 +112,13 @@ for updates. Corrupt/missing catalogs and failed snapshots fail closed.
         price.update(source=source.strip(), verified=verified)
         price.pop("valid_until", None)
         price["valid_from"] = verified
+        if current_price is not None:
+            authorized = model_catalog.merge_curated_sourced_facts(
+                current_price, price, canonical, "price", upstream="price_author")
+            if any(authorized.get(field) != value for field, value in price.items()):
+                raise ValueError(f"price source ownership conflict for {canonical}")
         updates = _catalog_price_updates_for_verified_rate(record, current_price, price, verified)
-        model_catalog.merge_row_updates(record, updates, today=today)
+        model_catalog.merge_row_updates(record, updates, today=today, upstream="price_author")
         local_authors = _catalog_local_author_ids(document)
         document[CATALOG_LOCAL_AUTHOR_IDS_KEY] = sorted(local_authors | {canonical})
         authored_price_result.update({**price, "_source": price["source"], "_verified": verified,
@@ -154,6 +161,8 @@ def _resolve_catalog_update_json():
 
 def merge_synced_catalog_layer(models):
     """Refresh server records through the gateway, preserving local authored records."""
+    accepted, skipped = [], []
+
     def _apply_synced_catalog_records(document, snapshot):
         records = document.setdefault("models", {})
         if not isinstance(records, dict):
@@ -161,8 +170,21 @@ def merge_synced_catalog_layer(models):
         local_authors = _catalog_local_author_ids(document)
         if not local_authors.issubset(records):
             raise ValueError("GAP catalog_author_ownership_corrupt: an owned record is missing")
-        records.update({identifier: copy.deepcopy(record) for identifier, record in models.items()
-                        if identifier not in local_authors})
+        for identifier, record in models.items():
+            problem = catalog_unsupported_model_fields(identifier, record, "curated server response")
+            if problem:
+                print(f"  curated overlay skipped: {problem}", file=sys.stderr)
+                skipped.append(identifier)
+                continue
+            previous = records.get(identifier, snapshot.get(identifier, {}))
+            merged = model_catalog.merge_curated_sourced_facts(previous, record, identifier)
+            if previous != merged:
+                merged["as_of"] = record.get("as_of") or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            records[identifier] = merged
+            if previous != merged or identifier not in snapshot:
+                accepted.append(identifier)
+        model_catalog.isolate_unrenderable_catalog_records(
+            document, skipped, CATALOG_LOCAL_AUTHOR_IDS_KEY, local_authors)
 
     model_catalog.author_catalog_records(_apply_synced_catalog_records, reason=CATALOG_SYNC_AUTHOR_REASON)
-    return len(models)
+    return model_catalog.CatalogOverlaySyncCount(len(set(accepted) - set(skipped)), len(set(skipped)))
