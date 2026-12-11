@@ -65,8 +65,11 @@ def snapshot_tracked_regeneration_bytes(tree):
 
 
 def snapshot_checkout_bytes(tree):
-    return {path.relative_to(tree): os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
-            for path in tree.rglob('*') if path.is_file() or path.is_symlink()}
+    names = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                           cwd=tree, check=True, capture_output=True).stdout.split(b'\0')
+    paths = (tree / os.fsdecode(name) for name in names if name)
+    return {path.relative_to(tree): os.fsencode(os.readlink(path)) if path.is_symlink()
+            else path.read_bytes() if path.is_file() else None for path in paths}
 
 
 def verify_regeneration_roundtrip():
@@ -157,9 +160,11 @@ def verify_regeneration_roundtrip():
         assert subprocess.run([*command, '--check'], cwd=tree, env=environment,
                               capture_output=True, text=True).returncode == 0
         files_before = snapshot_checkout_bytes(tree)
+        outputs_before = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
         subprocess.run(command, cwd=tree, env=environment, check=True, capture_output=True, text=True)
         files_after = snapshot_checkout_bytes(tree)
-        assert files_before == files_after, 'second regeneration changed files'
+        outputs_after = {path: (tree / path).read_bytes() if (tree / path).is_file() else None for path in outputs}
+        assert (files_before, outputs_before) == (files_after, outputs_after), 'second regeneration changed files'
         assert not any(inherited.iterdir()), 'used an inherited location'
         print(f'Temporary tree cleaned: {len(files_after)} files, {sum(map(len, files_after.values()))} bytes')
     print('Capability regeneration roundtrip: PASS')
