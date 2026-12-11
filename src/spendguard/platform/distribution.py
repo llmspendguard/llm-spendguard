@@ -1523,7 +1523,8 @@ def parse_distribution_cli_arguments(argv=None):
 def distribute_command(argv=None):
     args = parse_distribution_cli_arguments(argv)
     if args.json:
-        with contextlib.redirect_stdout(sys.stderr):
+        from ..interface import route_capability_thread_streams
+        with route_capability_thread_streams(sys.stderr, None):
             result = distribute_fleet(check=args.check, roots=args.roots, dry_run=args.dry_run, version=args.version)
     else:
         result = distribute_fleet(check=args.check, roots=args.roots, dry_run=args.dry_run, version=args.version)

@@ -942,12 +942,15 @@
         "interface.capability_cli_dispatch_generation",
         "interface.capability_cli_help_generation",
         "interface.capability_surface_generation",
+        "interface.capability_thread_capture",
+        "interface.capability_capture_ownership",
+        "interface.capability_capture_fork_reset",
         "interface.capability_documentation",
         "interface.cli_arguments",
         "interface.ui",
         "__init__"
       ],
-      "published_names": []
+      "published_names": ["route_capability_thread_streams"]
     }
   ],
   "split_modules": {

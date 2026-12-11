@@ -530,12 +530,12 @@ def _print_lane_reprobe_results():
 
 def _run_lane_bulk_gate_cli(tasks, intent, system, lanes, tier, refuse, quality_bar, schema, eval_model, estimate=False):
     import json as _json
-    from contextlib import redirect_stdout
+    from ..interface import route_capability_thread_streams
     from ..manage.admission import admission_accessors as _admission
 
     from ..manage.routing import lane_balance
     try:
-        with redirect_stdout(sys.stderr):
+        with route_capability_thread_streams(sys.stderr, None):
             runner = lane_balance.lane_bulk_gate_plan if estimate else lane_balance.lane_bulk_gate_workflow
             result = runner(tasks, intent, system=system, lanes=lanes, tier=tier,
                             refuse_billed=refuse, quality_bar=quality_bar, schema=schema, eval_model=eval_model)
