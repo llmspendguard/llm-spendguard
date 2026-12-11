@@ -2,6 +2,8 @@
 
 import json
 
+CAPABILITY_SOURCE_SUFFIXES = frozenset((".py", ".json", ".jsonl", ".sql"))
+
 
 def capability_compiler_json(value):
     """Serialize declaration and signature values without runtime addresses."""

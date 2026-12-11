@@ -41,8 +41,8 @@ from pathlib import Path
 import sys
 extraction_path = compiler_path.with_name("capability_ast_source_extraction.py")
 extraction_bytes = extraction_path.read_bytes()
-extraction_tree = ast.parse(extraction_bytes, filename=str(extraction_path))
-suffix_assignment = next(node for node in extraction_tree.body if isinstance(node, ast.Assign)
+values_tree = ast.parse(compiler_path.with_name("capability_sqlite_values.py").read_bytes())
+suffix_assignment = next(node for node in values_tree.body if isinstance(node, ast.Assign)
                          and any(isinstance(target, ast.Name) and target.id == "CAPABILITY_SOURCE_SUFFIXES"
                                  for target in node.targets))
 suffixes = frozenset(ast.literal_eval(suffix_assignment.value.args[0]))
@@ -146,7 +146,7 @@ def capability_verify_compiled_disk_key(destination):
     """Reject a catalog whose captured sources no longer match the disk."""
     from .capability_ast_source_extraction import capability_catalog_source_key
     # Re-read the sources after the child exits, before the caller publishes.
-    with sqlite3.connect(destination) as connection:
+    with sqlite3.connect(f"{Path(destination).resolve().as_uri()}?mode=ro&immutable=1", uri=True) as connection:
         row = connection.execute("SELECT value FROM compile_meta WHERE key = ?", ("source_content_hash",)).fetchone()
     if row != (capability_catalog_source_key(),):
         Path(destination).unlink(missing_ok=True)

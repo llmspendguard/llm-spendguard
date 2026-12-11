@@ -193,12 +193,13 @@ def capability_classification_bindings(capability, dispatch, connection):
 def capability_write_compiled_catalog(connection, capabilities, registry_rows, digest, sources):
     """Write declarations, core classifications and surface binding facts."""
     import json
-    from .capability_ast_source_extraction import CAPABILITY_MCP_CONTRACT_RESOURCE
+    from .capability_ast_source_extraction import CAPABILITY_CLI_DISPATCH_RESOURCE, CAPABILITY_MCP_CONTRACT_RESOURCE
     from .capability_catalog_regeneration import capability_write_catalog_capabilities
-    from .capability_cli_projection_models import capability_write_export_inventory
+    from .capability_cli_projection_models import capability_write_cli_dispatch_declarations, capability_write_export_inventory
 
     capability_write_catalog_capabilities(connection, capabilities, registry_rows, digest)
-    dispatch = capability_catalog_dispatch(sources)
+    dispatch = json.loads(next(content for name, content in sources if name == CAPABILITY_CLI_DISPATCH_RESOURCE))
+    capability_write_cli_dispatch_declarations(connection, dispatch)
     contracts = json.loads(next(content for name, content in sources if name == CAPABILITY_MCP_CONTRACT_RESOURCE))
     capability_write_export_inventory(connection, capabilities, dispatch, contracts)
     capability_write_core_classifications(connection, capabilities, connection)
@@ -206,14 +207,6 @@ def capability_write_compiled_catalog(connection, capabilities, registry_rows, d
     connection.execute("UPDATE capability_core_classification SET unresolved_count = "
                        "(SELECT count(*) FROM capability_surface_binding s WHERE "
                        "s.capability_id = capability_core_classification.capability_id AND s.binding_kind = 'unreviewed')")
-
-
-def capability_catalog_dispatch(sources):
-    """Load the dispatch declarations already included in the catalog content key."""
-    import json
-    from .capability_ast_source_extraction import CAPABILITY_CLI_DISPATCH_RESOURCE
-
-    return json.loads(next(content for name, content in sources if name == CAPABILITY_CLI_DISPATCH_RESOURCE))
 
 
 def capability_write_surface_bindings(connection, capabilities, dispatch):

@@ -36,7 +36,7 @@ def capability_source_digest_and_rows(sources):
 
 
 
-CAPABILITY_SOURCE_SUFFIXES = frozenset((".py", ".json", ".jsonl", ".sql"))
+from .capability_sqlite_values import CAPABILITY_SOURCE_SUFFIXES
 
 def capability_catalog_source_key(sources=None, interpreter_identity=None):
     """Identify the source snapshot and interpreter that determine catalog contents.
