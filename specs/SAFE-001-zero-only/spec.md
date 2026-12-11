@@ -26,6 +26,7 @@ The infrastructure-down exception in `INTENT.md:117-120` needs the correction be
 - **SAFE-001-FR-06**: A spend refusal is non-ok, non-retryable, recorded, and its `.text` raises (`INTENT.md:133-135`).
 
 - **SAFE-001-FR-07**: Determine the split from the structured miss reason, never error prose (`INTENT.md:119–120`).
+- **SAFE-001-FR-08**: When a caller has requested never to be billed, refuse an image request that cannot use a subscription lane before any provider send, without a bill. The refusal explains why and tells the caller to allow billed service to proceed. This is the unsuitable-task rule, not infrastructure-down capped failover (Owner decision, 2026-12-11).
 
 ## Acceptance Scenarios
 
@@ -112,11 +113,18 @@ All scenarios are **UNPROVEN** at the public boundary. Costs below are synthetic
   - Oracle: one saved result, one $0 failure, zero metered sends and non-success status; resume sends only the unfinished item and preserves the first result.
   - Entry point: `CLI --refuse-billed`.
   - Proving test: none yet.
-- **SAFE-001-AS-17** (FR-01; `adapters.call`): For a strict-schema unsuitable lane miss and an explicit model/vendor pin, expect no metered retry and no substitution that violates the pin. Vision outside the lane-miss contract remains open.
+- **SAFE-001-AS-17** (FR-01; `adapters.call`): For a strict-schema unsuitable lane miss and an explicit model/vendor pin, expect no metered retry and no substitution that violates the pin.
   - Given: For a strict-schema unsuitable lane miss and an explicit model/vendor pin.
   - When: Exercise `adapters.call`.
   - Then: The observed result matches the oracle.
-  - Oracle: no metered retry and no substitution that violates the pin. Vision outside the lane-miss contract remains open.
+  - Oracle: no metered retry and no substitution that violates the pin.
+  - Entry point: `adapters.call`.
+  - Proving test: none yet.
+- **SAFE-001-AS-18** (FR-08; `adapters.call`): Refuse a zero-only image request before provider dispatch.
+  - Given: A caller requests never to be billed and submits an image request that cannot use a subscription lane.
+  - When: The caller invokes `adapters.call` with the image request.
+  - Then: The request is refused.
+  - Oracle: No provider send occurs and no bill is incurred; the refusal explains that the image cannot use a subscription lane and says to allow billed service to proceed.
   - Entry point: `adapters.call`.
   - Proving test: none yet.
 
@@ -139,7 +147,7 @@ Table columns: | Architecture evidence | Expected scenario |
 
 ## Open Questions
 
-- **SAFE-001-OQ-01** Image requests cannot use a subscription lane, so today they always go to the metered API (`docs/VISION.md:6-7`). If a caller has asked never to be billed, should the image request be refused without dispatch, or may it still go to the metered API and incur a charge?
+- **SAFE-001-OQ-01 — Owner decision, 2026-12-11:** Refuse a zero-only image request without dispatch or billing; see FR-08 and AS-18.
 
 ## Traceability
 
@@ -162,6 +170,8 @@ Partial evidence: `tests/test_comprehend_p0_constraints.py:64–85`, `tests/test
 
 ### Documents to correct
 
+`docs/VISION.md:7` says “A vision call MUST ride the metered API.” `docs/VISION.md:14-16` says “image-bearing work is capability-routed to a served metered vision model and estimate/cap checked before dispatch”. `docs/VISION.md:100` says “A vision call bills the metered API (`executor="api"`, `cost > 0`) — it is never `$0`-lane-served.” Qualify these statements to include refusal of zero-only image requests before dispatch.
+
 Replace this exact passage in `INTENT.md:117-120`:
 
 > The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) still fails over (another $0 lane first, then metered) — losing work to a dead lane is the silent-empty this program exists to kill. Which case it is a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
@@ -169,4 +179,3 @@ Replace this exact passage in `INTENT.md:117-120`:
 With:
 
 > The ONE deliberate exception: a lane that is infrastructure-DOWN (auth expired / CLI crash / rejected model) fails over to another $0 lane first, then uses metered service only within the confirmed caps when eligible; it must never be open-ended. Which case it is remains a STRUCTURAL split on the miss reason (`lane_error`/`auth` vs an unsuitable-task reason), never a parse of the error prose (that is the agentic remediation's job).
-
