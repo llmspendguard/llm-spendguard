@@ -1,4 +1,4 @@
-"""Lane model CATALOG — the single source of truth for what each subscription LANE can invoke.
+"""Declared lane base models and measured subscription-lane model observations.
 
 Per lane it knows: the PROVIDER (fixes vendor ambiguity in pricing), the BASE model(s), how that lane expresses
 REASONING EFFORT (each provider's quirk), and therefore the actual USE-NAMES the lane calls with (e.g. the Gemini
@@ -66,9 +66,7 @@ def configured_base(lane):
     m = (config._cfg_get("advisor", "lane_models", {}) or {}).get(lane)
     if isinstance(m, dict):
         m = m.get("strong") or m.get("default") or next(iter(m.values()), None)
-    if not m:
-        return None
-    base, _lv = parse_use_name(m, lane)
+    base, _lv = parse_use_name(m, lane) if m else (None, None)
     return base
 
 
@@ -98,9 +96,25 @@ def use_names(lane):
     if not base:
         return []
     q = quirk(lane)
-    if q["style"] == "suffix" and q["levels"]:
-        return [f"{base}-{lv}" for lv in q["levels"]]
-    return [base]
+    return [f"{base}-{lv}" for lv in q["levels"]] if q["style"] == "suffix" and q["levels"] else [base]
+
+
+def use_name_price_card(use_name, lane):
+    """Resolve the current catalog price card for a lane use-name."""
+    from .lane_stamp_pricing import resolve_lane_stamp_card
+    return resolve_lane_stamp_card(use_name, lane, parse_use_name, lane_provider)
+
+
+def use_name_card_cost(card, in_tok, out_tok):
+    """Price ordinary realtime lane usage from a resolved card."""
+    from .lane_stamp_pricing import lane_snapshot_card_cost
+    return lane_snapshot_card_cost(card, in_tok, out_tok)
+
+
+def price_lane_stamp_row(cards, model, lane, in_tok, out_tok):
+    """Resolve and price a row within its stamp-owned card snapshot."""
+    from .lane_stamp_pricing import stamp_cached_row_value
+    return stamp_cached_row_value(_reference_data_accessors, globals(), cards, model, lane, in_tok, out_tok)
 
 
 def use_name_cost(use_name, in_tok, out_tok, lane):
@@ -109,26 +123,29 @@ def use_name_cost(use_name, in_tok, out_tok, lane):
     unpriced/ambiguous; neither missing telemetry nor an unpriced model implies zero value."""
     if in_tok is None or out_tok is None:
         return None
-    from . import pricing
-    base, _lv = parse_use_name(use_name, lane)
-    prov = lane_provider(lane)
-    try:
-        return pricing.realtime_cost(base, int(in_tok), int(out_tok), provider=prov)
-    except Exception:
-        return None
+    from .lane_stamp_pricing import resolve_lane_realtime_cost
+    return resolve_lane_realtime_cost(use_name, in_tok, out_tok, lane, parse_use_name, lane_provider)
+
+
+_GENUINE_LANE_USE_NAME_COST = use_name_cost
 
 
 def catalog():
-    """The whole table: per lane → {provider, base, reasoning: {style, levels, default}, use_names, price_1m_1m}. This
-    is what `spendguard lanes --catalog` prints and what the bandit reads its ARMS from."""
+    """Per lane: provider, declared base, reasoning, use_names, price_1m_1m and measured served/rejected sets and asof.
+
+    The declared base is configuration, not an exhaustive list of the models the lane has served.
+    """
+    from ...analyze.measurement import observed_lane_models
+
     out = {}
     for lane in lanes():
         base = configured_base(lane)
         uns = use_names(lane)
         # a representative per-1M price (base rate; effort doesn't change it) — None if unpriced/ambiguous
         p1m = use_name_cost(uns[0], 1_000_000, 1_000_000, lane) if uns else None
+        measured = observed_lane_models(lane)
         out[lane] = {"provider": lane_provider(lane), "base": base, "reasoning": quirk(lane),
-                     "use_names": uns, "price_1m_1m": p1m}
+                     "use_names": uns, "price_1m_1m": p1m, "measured": measured}
     return out
 
 
@@ -137,13 +154,7 @@ def arms(lanes_filter=None):
     (e.g. advisor.delegate_lanes). Reasoning is a marked axis, so `-low`/`-high` are DISTINCT arms — the bandit can
     learn which effort wins. Skips lanes with no configured/priceable model."""
     keep = set(lanes_filter) if lanes_filter else None
-    out = []
-    for lane in lanes():
-        if keep is not None and lane not in keep:
-            continue
-        for un in use_names(lane):
-            out.append((lane, un))
-    return out
+    return [(lane, un) for lane in lanes() if keep is None or lane in keep for un in use_names(lane)]
 
 
 def audit_lane_fallback():
@@ -209,19 +220,8 @@ def format_lane_fallback():
 def main(argv=None):
     """`spendguard lanes --catalog` — print the lane model catalog (provider · base · reasoning quirk · use-names ·
     price). The source of truth the pricing, recording, and bandit all read."""
-    cat = catalog()
-    print("Lane model catalog — what each subscription lane can invoke (provider · reasoning quirk · use-names):\n")
-    print(f"  {'lane':<13}{'provider':<10}{'reasoning':<18}{'base':<19}{'$/1M+1M':>8}   use-names")
-    for lane, c in cat.items():
-        q = c["reasoning"]
-        lv = f"({q['levels'][0]}..{q['levels'][-1]})" if q["levels"] else ""
-        rz = f"{q['style']}{lv}"
-        pr = f"${c['price_1m_1m']:.2f}" if c["price_1m_1m"] is not None else "—"
-        print(f"  {lane:<13}{(c['provider'] or '?'):<10}{rz:<18}{(c['base'] or '(unset)'):<19}{pr:>8}   "
-              f"{', '.join(c['use_names']) or '(no model configured)'}")
-    print("\n  reasoning quirk: SUFFIX rides the use-name (gemini …-low/-high); PARAM/THINKING pass effort out-of-band"
-          " (use-name is the base). Prices are the BASE rate for the lane's provider — effort changes token count,"
-          " not $/token.")
+    from spendguard.platform import print_declared_lane_catalog
+    print_declared_lane_catalog(catalog())
     return 0
 
 
@@ -241,7 +241,15 @@ _reference_data_accessors.set_lanes_resolver(lambda *args, **kwargs: lanes(*args
 _reference_data_accessors.set_main_resolver(lambda *args, **kwargs: main(*args, **kwargs))
 _reference_data_accessors.set_parse_use_name_resolver(lambda *args, **kwargs: parse_use_name(*args, **kwargs))
 _reference_data_accessors.set_quirk_resolver(lambda *args, **kwargs: quirk(*args, **kwargs))
-_reference_data_accessors.set_use_name_cost_resolver(lambda *args, **kwargs: use_name_cost(*args, **kwargs))
+# Preserve the original late lookup: even a non-callable replacement must be
+# observed by the ordinary path. Record the wired objects for the stamp guard.
+_lane_cost_resolver = lambda *args, **kwargs: use_name_cost(*args, **kwargs)  # noqa: E731
+_GENUINE_LANE_COST_RESOLVER = _lane_cost_resolver
+_reference_data_accessors.set_use_name_cost_resolver(_lane_cost_resolver)
+_reference_data_accessors.set_price_lane_stamp_row_resolver(price_lane_stamp_row)
+_reference_data_accessors.set_use_name_price_card_resolver(lambda *args, **kwargs: use_name_price_card(*args, **kwargs))
+_reference_data_accessors.set_use_name_card_cost_resolver(lambda *args, **kwargs: use_name_card_cost(*args, **kwargs))
+
 
 
 if __name__ == "__main__":      # python -m spendguard.lane_catalog

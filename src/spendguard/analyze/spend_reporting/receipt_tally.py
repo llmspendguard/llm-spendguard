@@ -140,6 +140,7 @@ def _receipt_est_records():
     Numeric TEXT is cast per row before aggregation, independently of every real-dollar column.
     """
     import sqlite3
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_bind_ledger_time_bound as bind_ledger_time_bound, resolve_normalize_ledger_time_bound as normalize_ledger_time_bound
     from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility
     from ...sources import receipt_source_family
     from ...ledger import SpendLedger
@@ -163,7 +164,8 @@ def _receipt_est_records():
                 f"SUM(COALESCE(est_chat_usd_nano, 0))/{NANO_USD_PER_USD}.0 AS usd FROM spend_events "
                 "WHERE day >= ? AND est_chat_usd IS NOT NULL AND billed = 0 "
                 f"AND {SpendLedger._LIVE_FILTER} "
-                "GROUP BY source, day, org, team, project_primary", (min(week, month),)).fetchall()
+                "GROUP BY source, day, org, team, project_primary",
+                (bind_ledger_time_bound(normalize_ledger_time_bound(min(week, month), "since")),)).fetchall()
         for source, day, org, team, project, usd in rows:
             family = receipt_source_family(source)
             rec = ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})
@@ -234,9 +236,7 @@ def _est_tally(org=None, team=None, project=None, repo=None):
                         continue
                 for k in agg:
                     agg[k] += c.get(k, 0)
-            agg["asof"] = asof
-            agg["stale"] = stale
-            agg["stale_sources"] = names
+            agg.update(asof=asof, stale=stale, stale_sources=names)
             return agg
         data = json.loads(_receipt_aggregate_cache_path().read_text())
         d = data.get("est_value")                     # back-compat: older single-blob stamp (global only)
@@ -290,7 +290,8 @@ def _lane_activity(since=None):
     month start): {executor: {calls, in_tok, out_tok}}. This is the thing the user asked to see inline — a plan
     served these prompts ($0 billed), and now the receipt can name it instead of it being invisible. Cheap indexed
     read; {} on any error or on an older db written before the executor column existed (guarded, never raises)."""
-    since = since or _windows()[2]
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_bound_or_default as normalize_ledger_bound_or_default
+    since = normalize_ledger_bound_or_default(since, "since", lambda: _windows()[2])
     from spendguard.store.spend_search.ledger_read_accessors import resolve_read_receipt_lane_activity as read_receipt_lane_activity
     try:
         rows = read_receipt_lane_activity(since)
@@ -457,13 +458,12 @@ def truncation_remedy(c, model):
 
 
 def _truncation_rows(c):
-    from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE, LedgerReadRequest
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_ledger_count as read_ledger_count, resolve_read_receipt_truncation_groups as read_receipt_truncation_groups
+    from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_receipt_truncation_groups as read_receipt_truncation_groups
     try:
         since = _windows()[2]
         rows = read_receipt_truncation_groups(since)
-        allrows = (read_ledger_count(LedgerReadRequest(
-            table=LEDGER_CALLS_TABLE, columns=("id",), where_sql="ts>=?", parameters=(since,))),)
+        allrows = (read_filtered_ledger_count(table=LEDGER_CALLS_TABLE, since=since),)
     except Exception:
         return []
     rows = [r for r in rows if r[1]]

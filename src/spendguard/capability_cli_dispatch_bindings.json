@@ -1,4 +1,9 @@
 {
+  "collect-embed-batch": {
+    "handler_ref": "spendguard.interface.capability_cli_callable_generation:invoke_generated_cli_context",
+    "invocation_policy": "context",
+    "source_evidence": "src/spendguard/interface/capability_registry_data.jsonl:C292"
+  },
   "status": {
     "handler_ref": "spendguard.cli:cli_core_status",
     "invocation_policy": "context",

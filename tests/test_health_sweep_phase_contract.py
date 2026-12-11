@@ -1,11 +1,17 @@
 """Regression guards for health sweep scheduling and deadline metadata."""
 import time
+import queue
+import threading
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 
 from spendguard.analyze.measurement import reliability
 from spendguard.platform import lanes, platform_accessors
 from spendguard.interface import mcp_server
+
+HEALTH_SWEEP_TEST_NOW = 1000.0
+HEALTH_SWEEP_TEST_BUDGET = 0.05
 
 
 class HealthSweepPhaseContract(unittest.TestCase):
@@ -42,13 +48,18 @@ class HealthSweepPhaseContract(unittest.TestCase):
 
     def test_slow_warmup_is_bounded_and_named(self):
         plan = {"lanes": [], "metered": [("example", "model")]}
-        budget = 0.05
+        deadline = HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET
+        pending = mock.Mock()
+        pending.get.side_effect = queue.Empty
         with mock.patch.object(reliability, "plan", return_value=plan), \
              mock.patch.object(reliability, "sweep_estimate", return_value={}), \
-             mock.patch.object(platform_accessors, "resolve_register_consumer", side_effect=lambda: time.sleep(budget * 4)):
-            started = time.monotonic()
-            result = reliability.sweep(run=True, deadline=started + budget)
-        self.assertLess(time.monotonic() - started, budget * 3)
+             mock.patch.object(reliability, "time", SimpleNamespace(monotonic=lambda: HEALTH_SWEEP_TEST_NOW)), \
+             mock.patch.object(queue, "Queue", return_value=pending), \
+             mock.patch.object(threading, "Thread") as worker:
+            result = reliability.sweep(run=True, deadline=deadline)
+        worker.return_value.start.assert_called_once_with()
+        pending.get.assert_called_once_with(timeout=min(reliability.HEALTH_WARMUP_DEADLINE_S,
+                                                         deadline - HEALTH_SWEEP_TEST_NOW))
         self.assertTrue(result["partial"])
         self.assertIn("warm-up", result["partial_reason"])
 
@@ -64,10 +75,11 @@ class HealthSweepPhaseContract(unittest.TestCase):
 
     def test_lane_timeout_clipped_at_actual_start(self):
         with mock.patch.object(lanes.config, "_cfg_get", return_value={}), \
+             mock.patch.object(lanes, "time", SimpleNamespace(monotonic=lambda: HEALTH_SWEEP_TEST_NOW)), \
              mock.patch.object(lanes, "_run_lane_probe", return_value={}) as runner:
-            row = lanes._scheduled_lane_probe("gemini", object(), 20, time.monotonic() + 1)
+            row = lanes._scheduled_lane_probe("gemini", object(), 20, HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET)
         self.assertTrue(row["timeout_clipped"])
-        self.assertLessEqual(runner.call_args.args[2], 1)
+        self.assertEqual(runner.call_args.args[2], (HEALTH_SWEEP_TEST_NOW + HEALTH_SWEEP_TEST_BUDGET) - HEALTH_SWEEP_TEST_NOW)
 
 
 if __name__ == "__main__":

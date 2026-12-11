@@ -16,6 +16,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +32,32 @@ _PROBE_PROMPT = "Reply with exactly: OK"
 _PROBE_TIER = lane_registry.probe_tiers()   # {lane: probe tier} — derived from the ONE registry (None = lane default)
 _QUOTA_WARN_PCT = 25          # DISPLAY-ONLY: the headroom bar flags yellow below this. NOT a routing threshold (that is
 #                               config-driven + evidence-based, Phase 2) — this only colours a human-facing gauge.
+_PARTIAL_RESULTS_SUFFIX = ".partial-results"
+
+
+def _lane_fan_row_completed(result):
+    return bool(result.get('text') and not (result.get('fan_refused') or result.get('refusal_class') or result.get('error')))
+
+
+def _write_lane_fan_results_atomically(out_path, tasks, results, *, completed_only=False):
+    import json
+    target = Path(out_path)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False,
+                                         prefix=target.name + _PARTIAL_RESULTS_SUFFIX + "." if completed_only else None) as output:
+            temporary_path = output.name
+            for index, result in enumerate(results):
+                if completed_only and not _lane_fan_row_completed(result):
+                    continue
+                output.write(json.dumps({"i": index, "task": tasks[index], **result}) + "\n")
+        if completed_only:
+            partial_path, temporary_path = temporary_path, None
+            return partial_path
+        os.replace(temporary_path, target)
+    finally:
+        if temporary_path is not None and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
 
 
 def _probe_cache_path():
@@ -38,14 +65,18 @@ def _probe_cache_path():
     return config.HOME / "lanes_probe.json"
 
 
-def _last_probe_ok(lane):
+def _last_probe_ok(lane, *, strict=False):
     """(True, ISO timestamp) if the last recorded probe of this lane succeeded — the definitive auth evidence on
     macOS, where the claude CLI stores login in the keychain and no credentials file ever appears."""
     import json
     try:
         r = json.loads(_probe_cache_path().read_text()).get(lane) or {}
         return (bool(r.get("ok")), r.get("ts") or "")
+    except FileNotFoundError:
+        return (False, "")
     except Exception:
+        if strict:
+            raise
         return (False, "")
 
 
@@ -137,6 +168,12 @@ def lane_auth_status(lane, ttl=_AUTH_STATUS_TTL_S, use_cache=True):
         return {"authed": None, "cmd": ""}
 
 
+def _lane_cli_presence(spec):
+    mod = _import_executor_module(spec)
+    has_bin = hasattr(mod, "_bin")
+    return has_bin, mod._bin() if has_bin else None
+
+
 def lanes_status():
     """One dict per lane: is it enabled by advisor.executor, is its CLI on this host, does a login artifact exist,
     and the exact activation step if not. DATA-DRIVEN — one row per lane in lane_registry, NO per-lane code here
@@ -150,9 +187,7 @@ def lanes_status():
         # A lane is CLI-based (its exec exposes _bin → a host binary to find + a login artifact) or KEY-based (an
         # HTTP endpoint + key, no binary). The module DECLARES which by whether it defines _bin; readiness for both
         # is _lane_auth (login artifact / probe for CLI lanes, key presence for key lanes).
-        mod = _import_executor_module(spec)
-        has_bin = hasattr(mod, "_bin")
-        cli = mod._bin() if has_bin else None
+        has_bin, cli = _lane_cli_presence(spec)
         try:
             # CLI lane: auth is only meaningful once the binary exists (no CLI ⇒ nothing to be logged into).
             # Key lane: auth IS the key check, so always run it.
@@ -237,6 +272,7 @@ def _run_lane_probe(ln, mod, timeout_s):
 def probe(timeout_s=None, deadline=None, scheduling=None):
     """Probe enabled lanes concurrently, returning explicit timeout rows at the deadline."""
     from concurrent.futures import ThreadPoolExecutor, wait
+    import contextvars
     mods = _lane_mods()
     rows = []
     facts = _lane_probe_scheduling_facts()
@@ -253,7 +289,7 @@ def probe(timeout_s=None, deadline=None, scheduling=None):
                 rows.append(dict(lane=name, ok=False, error="no probe runner for this lane", latency_s=0.0, timed_out=False))
             else:
                 started = time.monotonic()
-                pending[pool.submit(_scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
+                pending[pool.submit(contextvars.copy_context().run, _scheduled_lane_probe, name, mods[name], timeout_s, deadline)] = (name, started)
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         done, unfinished = wait(pending, timeout=remaining)
         for future in done:
@@ -494,12 +530,12 @@ def _print_lane_reprobe_results():
 
 def _run_lane_bulk_gate_cli(tasks, intent, system, lanes, tier, refuse, quality_bar, schema, eval_model, estimate=False):
     import json as _json
-    from contextlib import redirect_stdout
+    from ..interface import route_capability_thread_streams
     from ..manage.admission import admission_accessors as _admission
 
     from ..manage.routing import lane_balance
     try:
-        with redirect_stdout(sys.stderr):
+        with route_capability_thread_streams(sys.stderr, None):
             runner = lane_balance.lane_bulk_gate_plan if estimate else lane_balance.lane_bulk_gate_workflow
             result = runner(tasks, intent, system=system, lanes=lanes, tier=tier,
                             refuse_billed=refuse, quality_bar=quality_bar, schema=schema, eval_model=eval_model)
@@ -628,7 +664,7 @@ def _run_lane_bulk_cli_inner(argv):
             if registered_cli_option_token('lanes/--gate') in rest:
                 return _run_lane_bulk_gate_cli(tasks, intent, system, _lanes, tier_p, refuse, quality_bar_p, schema, eval_model_p,
                                                estimate=registered_cli_option_token('lanes/--estimate') in rest)
-            if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the worst-case ceiling
+            if any(a == registered_cli_option_token('lanes/--estimate') for a in rest):     # ZERO-SPEND preview: where it lands + the most-expensive-arm estimate
                 e = lane_balance.estimate_fan(tasks, intent, system=system, lanes=_lanes, tier=tier_p)
                 if not e.get("viable"):
                     print(f"[bulk {intent}] estimate: NOT runnable as asked — {e.get('reason')} · {e.get('note')}")
@@ -650,18 +686,27 @@ def _run_lane_bulk_cli_inner(argv):
                     print(_json.dumps(record))
                 print(str(error), file=sys.stderr)
                 return code
-            if out_p:
-                with open(out_p, "w") as f:
-                    for i, r in enumerate(res):
-                        f.write(_json.dumps({"i": i, "task": tasks[i], **r}) + "\n")
-            failed = next((row for row in res if row.get('fan_refused') or row.get('refusal_class')), None)
+            failed = next((row for row in res if not row.get('text') or row.get('fan_refused') or row.get('refusal_class') or row.get('error')), None)
             if failed:
                 record, code = _lane_refusal_accessors.resolve_lane_failed_result_record(failed, intent=intent, count=len(tasks),
                                                         threshold=_admission.resolve_preview_max(), signature=gate_sig_p)
+                record['completed_rows'] = sum(_lane_fan_row_completed(row) for row in res)
+                record['partial_results_path'] = None
+                if out_p and record['completed_rows']:
+                    try:
+                        partial_path = _write_lane_fan_results_atomically(out_p, tasks, res, completed_only=True)
+                    except Exception as error:
+                        record['partial_results_write_error'] = f"{type(error).__name__}: {error}"
+                        print(f"  partial results write failed: {record['partial_results_write_error']}", file=sys.stderr)
+                    else:
+                        record['partial_results_path'] = partial_path
+                        print(f"  partial results → {partial_path}", file=sys.stderr)
                 if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                     print(_json.dumps(record))
                 print(record['message'], file=sys.stderr)
                 return code
+            if out_p:
+                _write_lane_fan_results_atomically(out_p, tasks, res)
             if _jsonl or registered_cli_option_token('lanes/--json') in rest:
                 for i, row in enumerate(res):
                     print(_json.dumps({"type": "task_result", "i": i, **row}))
@@ -681,6 +726,34 @@ def _run_lane_bulk_cli_inner(argv):
                 for r in res[:3]:
                     print(f"  {r.get('lane')} · {r.get('use_name')}: "
                           + ((r.get("text") or r.get("error") or "")[:120].replace("\n", " ")))
+
+
+def _print_lane_measurements(measured):
+    if measured.get("status") == "unavailable":
+        print(f"    evidence unavailable ({measured['error_class']})")
+    elif measured["detail"]:
+        print(f"    measured served: {', '.join(measured['served']) or '(none)'}; as of {measured['asof']}")
+        if measured["rejected"]:
+            print(f"    measured rejected: {', '.join(measured['rejected'])}")
+    else:
+        print("    no measured calls yet")
+
+
+def print_declared_lane_catalog(catalog_rows):
+    """Display declared base models and measured observations for each lane."""
+    print("Lane model catalog — declared base model per lane and measured models:\n")
+    print(f"  {'lane':<13}{'provider':<10}{'reasoning':<18}{'declared base model per lane':<29}{'$/1M+1M':>8}   use-names")
+    for lane, row in catalog_rows.items():
+        quirk = row["reasoning"]
+        levels = f"({quirk['levels'][0]}..{quirk['levels'][-1]})" if quirk["levels"] else ""
+        reasoning = f"{quirk['style']}{levels}"
+        price = f"${row['price_1m_1m']:.2f}" if row["price_1m_1m"] is not None else "—"
+        print(f"  {lane:<13}{(row['provider'] or '?'):<10}{reasoning:<18}{(row['base'] or '(unset)'):<29}{price:>8}   "
+              f"{', '.join(row['use_names']) or '(no model configured)'}")
+        _print_lane_measurements(row["measured"])
+    print("\n  reasoning quirk: SUFFIX rides the use-name (gemini …-low/-high); PARAM/THINKING pass effort out-of-band"
+          " (use-name is the base). Prices are the BASE rate for the lane's provider — effort changes token count,"
+          " not $/token.")
 
 
 def main(argv=None):

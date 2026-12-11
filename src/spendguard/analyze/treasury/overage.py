@@ -1,5 +1,4 @@
 """Shared paid-overage status used by both CLI and MCP surfaces."""
-import contextlib
 import io
 import json
 import os
@@ -67,7 +66,8 @@ def _compute_overage_status():
     """The real probe: parse the provider's own transcript signals into current windows + historical month overage.
     Read-only and ~10s on a large transcript history — callers should go through current_overage_status(), which
     caches this with a short TTL."""
-    with contextlib.redirect_stdout(io.StringIO()):
+    from ...interface import route_capability_thread_streams
+    with route_capability_thread_streams(io.StringIO(), None):
         windows, _anchor = claudecode._overage_windows(claudecode._overage_events())
     now = time.time()
     path = config.db_path()

@@ -13,14 +13,15 @@ import argparse
 from pathlib import Path
 from ... import config
 from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE
-from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_advisor_evidence as read_advisor_evidence
+from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_advisor_evidence as read_advisor_evidence, resolve_stream_advisor_evidence
 
 
-def _rows(as_of=None, intent=None):
+def _rows(as_of=None, intent=None, *, stream=False):
     if (not Path(config.db_path()).exists()
             or not ledger_read_table_exists(LEDGER_CALLS_TABLE)):
         return []
-    return read_advisor_evidence(as_of=as_of, intent=intent)
+    return (read_advisor_evidence, resolve_stream_advisor_evidence)[stream](as_of=as_of, intent=intent)
+
 
 
 # Weight given to a quality label from a row that never recorded a confidence at all (legacy rows, written
@@ -78,7 +79,7 @@ def evidence(as_of=None, intent=None, by_effort=False):
     per (vendor:model). The default (per-model, effort summed) is unchanged, so the advise CLI + recommend keep their
     shape; only a caller that asks for the effort split gets the finer rows."""
     agg = {}
-    for row in _rows(as_of, intent):
+    for row in _rows(as_of, intent, stream=True):
         prov, model, _intent, cost, intok, outtok, qual, qconf, effort = row.values
         # KEYED BY VENDOR AND MODEL. A bare model key merges two vendors' rows into one recommendation —
         # the same collision fixed in pricing.py, where 17 ids resolved to another vendor's rate. Here it

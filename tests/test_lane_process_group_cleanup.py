@@ -1,20 +1,26 @@
 """Lane timeouts must terminate descendants as well as their CLI leader."""
 import os
+import signal
 from pathlib import Path
 import subprocess
+import sys
 import time
+
+import psutil
 
 import pytest
 
 from spendguard import config
 from spendguard.generate.execution import antigravity_exec, grok_exec, kimi_exec, subscription_exec, zcode_exec
 from spendguard.manage.token_operations import execution_journal
+from spendguard.manage.token_operations import process_group_reaper
 from spendguard.manage.token_operations.process_group_reaper import run_owned_lane_subprocess
 
 
 LANE_TIMEOUT_S = 0.2
-CHILD_WAIT_S = 30
-EXIT_DEADLINE_S = 3
+LANE_CHILD_PROGRAM = "import signal; signal.pause()"
+LANE_CHILD_SHELL = '"$1" -c "$2" & echo "$!" > "$3"; wait'
+READINESS_DEADLINE_S = 60
 POLL_INTERVAL_S = 0.02
 
 
@@ -35,25 +41,51 @@ def test_lane_runner_uses_owned_process_group(lane, monkeypatch):
     assert calls
 
 
-def test_timeout_reaps_lane_child_group(tmp_path):
+def inject_timeout_after_lane_child_ready(monkeypatch, marker):
+    original_spawn = process_group_reaper.spawn_recorded_lane_process
+
+    def spawn_with_ready_timeout(*args, **kwargs):
+        child = original_spawn(*args, **kwargs)
+        def communicate_after_readiness(input=None, timeout=None):
+            deadline = time.monotonic() + READINESS_DEADLINE_S
+            while not marker.exists() or not marker.read_text().strip():
+                assert child.poll() is None, "lane exited before reporting its child"
+                assert time.monotonic() < deadline, "lane child readiness timed out"
+                time.sleep(POLL_INTERVAL_S)
+            raise subprocess.TimeoutExpired(child.args, timeout)
+        child.communicate = communicate_after_readiness
+        return child
+    monkeypatch.setattr(process_group_reaper, "spawn_recorded_lane_process", spawn_with_ready_timeout)
+
+
+def assert_lane_descendant_stopped(child_pid):
+    try:
+        psutil.Process(child_pid).wait(timeout=READINESS_DEADLINE_S)
+    except psutil.NoSuchProcess:
+        pass
+
+
+def terminate_marked_lane_descendant(marker):
+    if marker.exists():
+        marked_pid = marker.read_text().strip()
+        if marked_pid:
+            try:
+                os.kill(int(marked_pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_timeout_reaps_lane_child_group(tmp_path, monkeypatch):
     marker = tmp_path / "child.pid"
+    inject_timeout_after_lane_child_ready(monkeypatch, marker)
     shell = os.environ.get("SHELL", "/bin/sh")
-    script = 'sleep "$1" & echo "$!" > "$2"; wait'
-    with pytest.raises(subprocess.TimeoutExpired):
-        run_owned_lane_subprocess([shell, "-c", script, "lane", str(CHILD_WAIT_S), str(marker)],
-                                  timeout=LANE_TIMEOUT_S)
-    child_pid = int(marker.read_text())
-    deadline = time.monotonic() + EXIT_DEADLINE_S
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child_pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(POLL_INTERVAL_S)
-    else:
-        # On Linux, an exited orphan can remain a zombie until init collects it.
-        status = Path(f"/proc/{child_pid}/stat")
-        assert status.exists() and status.read_text().split()[2] == "Z"
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            run_owned_lane_subprocess([shell, "-c", LANE_CHILD_SHELL, "lane", sys.executable, LANE_CHILD_PROGRAM, str(marker)],
+                                      timeout=LANE_TIMEOUT_S)
+        assert_lane_descendant_stopped(int(marker.read_text()))
+    finally:
+        terminate_marked_lane_descendant(marker)
 
 
 def test_durable_delegate_uses_owned_process_group(tmp_path, monkeypatch):
@@ -65,18 +97,16 @@ def test_durable_delegate_uses_owned_process_group(tmp_path, monkeypatch):
     monkeypatch.setattr(execution_journal, "bind_durable_execution_child", lambda *_: None)
     monkeypatch.setattr(execution_journal, "persist_durable_execution_payload", lambda *_, **__: None)
     marker = tmp_path / "durable-child.pid"
+    inject_timeout_after_lane_child_ready(monkeypatch, marker)
     shell = os.environ.get("SHELL", "/bin/sh")
-    with pytest.raises(subprocess.TimeoutExpired):
-        execution_journal.run_durable_delegate_subprocess(
-            [shell, "-c", 'sleep "$1" & echo "$!" > "$2"; wait', "lane", str(CHILD_WAIT_S), str(marker)],
-            timeout=LANE_TIMEOUT_S)
-    child_pid = int(marker.read_text())
     try:
-        os.kill(child_pid, 0)
-    except ProcessLookupError:
-        return
-    status = Path(f"/proc/{child_pid}/stat")
-    assert status.exists() and status.read_text().split()[2] == "Z"
+        with pytest.raises(subprocess.TimeoutExpired):
+            execution_journal.run_durable_delegate_subprocess(
+                [shell, "-c", LANE_CHILD_SHELL, "lane", sys.executable, LANE_CHILD_PROGRAM, str(marker)],
+                timeout=LANE_TIMEOUT_S)
+        assert_lane_descendant_stopped(int(marker.read_text()))
+    finally:
+        terminate_marked_lane_descendant(marker)
 
 
 if __name__ == "__main__":
@@ -85,8 +115,8 @@ if __name__ == "__main__":
     for lane_module in (kimi_exec, antigravity_exec, subscription_exec, zcode_exec, grok_exec):
         with pytest.MonkeyPatch.context() as patcher:
             test_lane_runner_uses_owned_process_group(lane_module, patcher)
-    with tempfile.TemporaryDirectory() as directory:
-        test_timeout_reaps_lane_child_group(Path(directory))
+    with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patcher:
+        test_timeout_reaps_lane_child_group(Path(directory), patcher)
     with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as patcher:
         test_durable_delegate_uses_owned_process_group(Path(directory), patcher)
     print("OK test_lane_process_group_cleanup")

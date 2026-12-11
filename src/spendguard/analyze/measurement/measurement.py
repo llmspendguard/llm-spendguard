@@ -215,10 +215,8 @@ def reconstruct_reading(intent):
     candidates, good_rate, N and the date range — but the JUDGE is 'unknown': it was never stamped before receipts
     existed, and an unstamped judge is an absence of evidence, NEVER a guessed model. This is the RECONSTRUCT
     identity applied to a measurement; going forward, record_reading stamps the real judge so inspect shows it."""
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_bakeoff_measurements as read_bakeoff_measurements
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_bakeoff_measurements as read_bakeoff_measurements
     rows = read_bakeoff_measurements(intent)
-    if not rows:
-        return None
     per, tmin, tmax = {}, None, None
     for row in rows:
         model, quality, ts = row.values
@@ -229,6 +227,8 @@ def reconstruct_reading(intent):
         if ts is not None:
             tmin = ts if tmin is None else min(tmin, ts)
             tmax = ts if tmax is None else max(tmax, ts)
+    if not per:
+        return None
     values = {m: {"good": v["good"], "labeled": v["labeled"],
                   "good_rate": (v["good"] / v["labeled"] if v["labeled"] else None)} for m, v in per.items()}
     return {"intent": intent, "kind": "bakeoff", "reconstructed": True,

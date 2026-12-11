@@ -25,6 +25,7 @@ import json
 import os
 import random
 import concurrent.futures as cf
+import contextvars
 import threading
 import time
 
@@ -465,13 +466,17 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
         except Exception as e:                      # adapters says it never raises; believe it, verify anyway
             # A SpendGateRefused (budget/meta/RT/batch-1 cap) is a DELIBERATE spend stop, not a vendor fault. Ask the
             # ONE canonical authority (gate.resolve_is_deliberate_stop — the SSOT that owns which exceptions are refusals, so a
-            # new refusal subclass is covered without editing anything here) and MARK the result, so _classify →
-            # GATE_REFUSED (non-retryable, .text raises) instead of transport_error re-run against the same cap.
+            # new refusal subclass is covered without editing anything here). Carry the original exception back
+            # to the caller so no retry or fallback can mistake a refusal for a vendor failure.
             import spendguard.manage.admission.admission_accessors as _g
+            if _g.resolve_is_deliberate_stop(e):
+                box["stop"] = e
+                return
             box["r"] = {"error": f"{type(e).__name__}: {e}", "text": None,
-                        "error_type": type(e).__name__, "deliberate_stop": _g.resolve_is_deliberate_stop(e)}
+                        "error_type": type(e).__name__, "deliberate_stop": False}
 
-    t = threading.Thread(target=_run, daemon=True)   # daemon: an abandoned call must never hold the process
+    attempt_context = contextvars.copy_context()
+    t = threading.Thread(target=lambda: attempt_context.run(_run), daemon=True)
     t.start()
     t.join(timeout=budget_s)
     if t.is_alive():
@@ -479,6 +484,8 @@ def _attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None, r
         # returning. _classify maps it to DEADLINE_EXCEEDED, not transport_error, and call() does not retry it.
         return {"error": f"no response within {budget_s:.0f}s (abandoned)", "text": None,
                 "finish_reason": None, "deadline": True}
+    if "stop" in box:
+        raise box["stop"]
     return box.get("r") or {"error": "adapter returned nothing", "text": None}
 
 
@@ -1114,7 +1121,7 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
         return want, ("reasoning-floor" if reason_floor and want == reason_floor else "lane-floor")
     return None, "unknown"
 
-def _fan_budget_tracker(budget_usd, n_vendors):
+def _fan_budget_tracker(budget_usd):
     """A CUMULATIVE-spend ceiling for a cross-vendor fan. Each call is already governed per-call by the gate, but a
     hand-rolled pool over call() has no limit on the SUM across the fan — a per-call reasoning blow-up could run to N
     vendors unchecked. The ceiling is the caller's `budget_usd` when given, else config caps.fan_usd, else the
@@ -1158,7 +1165,7 @@ def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None
     # panel took over five minutes to do twenty seconds of parallel work, and the slowest vendor set the pace
     # for every question asked. Each vendor gets its own MEASURED budget: one global deadline is generous for
     # the fast vendor and marginal for the slow one at the same time.
-    allow, record = _fan_budget_tracker(budget_usd, len(vendors))
+    allow, record = _fan_budget_tracker(budget_usd)
 
     def _one(v, m):
         if not allow():                                   # cumulative fan ceiling reached → skip, do not spend
@@ -1170,12 +1177,15 @@ def fan_out(vendors, prompt, *, deadline_s, purpose="", system=None, schema=None
         return r
 
     with cf.ThreadPoolExecutor(max_workers=max(1, len(vendors))) as pool:
-        futs = {pool.submit(_one, v, m): (v, m) for v, m in vendors}
+        futs = {pool.submit(contextvars.copy_context().run, _one, v, m): (v, m) for v, m in vendors}
         results = []
         for fut in cf.as_completed(futs):
             try:
                 results.append(fut.result())
             except Exception as e:                     # a thread that died is a FAILED vendor, not a missing one
+                import spendguard.manage.admission.admission_accessors as gate
+                if gate.resolve_is_deliberate_stop(e):
+                    raise
                 v, m = futs[fut]
                 results.append(Result(TRANSPORT_ERROR, v, m, error=f"{type(e).__name__}: {e}", purpose=purpose))
     ok = [r for r in results if r.ok]
@@ -1198,7 +1208,7 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
     running to completion in the background so their latency and usage are still recorded: abandoning a call
     you already paid for teaches the estimator nothing."""
     got, results = [], []
-    allow, record = _fan_budget_tracker(budget_usd, len(vendors))
+    allow, record = _fan_budget_tracker(budget_usd)
 
     def _one(v, m):
         if not allow():                                   # cumulative fan ceiling reached → skip, do not spend
@@ -1210,13 +1220,16 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
         return r
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, len(vendors)))
-    futs = {pool.submit(_one, v, m): (v, m) for v, m in vendors}
+    futs = {pool.submit(contextvars.copy_context().run, _one, v, m): (v, m) for v, m in vendors}
     t0 = time.time()
     try:
         for fut in cf.as_completed(futs, timeout=deadline_s):
             try:
                 r = fut.result()
             except Exception as e:
+                import spendguard.manage.admission.admission_accessors as gate
+                if gate.resolve_is_deliberate_stop(e):
+                    raise
                 v, m = futs[fut]
                 r = Result(TRANSPORT_ERROR, v, m, error=f"{type(e).__name__}: {e}", purpose=purpose)
             results.append(r)

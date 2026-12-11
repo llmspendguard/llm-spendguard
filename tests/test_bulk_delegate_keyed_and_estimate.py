@@ -9,7 +9,7 @@ fanning and then zips by position crosses rows onto the wrong item. `return_keye
   · a task_key LIST of the wrong length RAISES at the door (before any fan work);
   · default (return_keyed=False) is the byte-for-byte task-ordered LIST — backward compatible;
   · estimate_fan: $0, counts DISTINCT calls (content-key dedup), resolves the SAME arms bulk_delegate would, and
-    prices the worst-case metered CEILING from pricing (never a literal), OUTPUT from the measured p99.
+    prices the most-expensive-arm metered estimate from pricing (never a literal), OUTPUT from the measured p99.
 Offline: arms/pricing are monkeypatched — no lanes, no network, no spend."""
 import os, sys, tempfile
 
@@ -65,7 +65,7 @@ print("-- empty tasks: keyed → {}, list → [] --")
 ck("empty + return_keyed → {}", lane_balance.bulk_delegate([], "t-intent", return_keyed=True) == {})
 ck("empty → []", lane_balance.bulk_delegate([], "t-intent") == [])
 
-print("-- estimate_fan: $0 preview, DISTINCT-call dedup, worst-case metered CEILING from pricing --")
+print("-- estimate_fan: $0 preview, DISTINCT-call dedup, most-expensive-arm metered estimate from pricing --")
 # Two arms; provider == lane name; nothing reserved; a measured p99; a fixed per-call realtime price.
 lane_balance._bulk_arms = lambda intent, lanes=None: [("codex", "gpt-x"), ("gemini", "gem-y")]
 lane_catalog.lane_provider = lambda ln: ln
@@ -77,19 +77,44 @@ est = lane_balance.estimate_fan(["a", "a", "b"], "t-intent", system="sys")   # 3
 ck("viable", est["viable"] is True)
 ck("counts tasks vs DISTINCT calls (identical collapse)", est["n_tasks"] == 3 and est["n_distinct"] == 2)
 ck("arms are the (provider:model) set the fan would use", est["arms"] == ["codex:gpt-x", "gemini:gem-y"])
-ck("worst-case ceiling = n_distinct × per-call price", abs(est["est_metered_usd_worst"] - 0.002) < 1e-9)
+ck("estimate = n_distinct × per-call price", abs(est["est_metered_usd_worst"] - 0.002) < 1e-9)
 ck("output basis is the MEASURED p99 (not a literal)", est["out_tok"] == 200 and "measured p99" in est["out_basis"])
 ck("each lane uses catalog-priced plan value", all(row["estimated_plan_value_usd"] == 0.001 for row in est["lane_plan_values"]))
-ck("plan value is separate from metered ceiling", "Plan value is estimated separately" in est["note"])
+ck("plan value is separate from metered estimate", "Plan value is estimated separately" in est["note"])
 
-print("-- estimate_fan: an unpriced model is counted + EXCLUDED from the ceiling, never $0-hidden --")
+_arm_costs = dict(zip(est["arms"], (est["est_metered_usd_worst"], est["est_metered_usd_worst"] * len(est["arms"]))))
+pricing.realtime_cost = lambda model, i, o, provider=None: _arm_costs[model]
+unequal = lane_balance.estimate_fan(["a", "b"], "t-intent")
+ck("basis names the selected model and estimated output", est["arms"][-1] in unequal["metered_most_expensive_arm_estimate_basis"] and "Output size is estimated" in unequal["metered_most_expensive_arm_estimate_basis"])
+ck("estimate prices every task at its most expensive arm", unequal["est_metered_usd_worst"] == len(tasks[:2]) * max(_arm_costs.values()))
+
+_tier_pool = [tuple(arm.split(":", 1)) for arm in est["arms"]]
+lane_economics.prompt_lane_reserved = lambda ln: ln == _tier_pool[-1][0]
+reserved = lane_balance.estimate_fan(["a"], "t-intent")
+ck("signed reserved arm remains in estimate", reserved["est_metered_usd_worst"] == max(_arm_costs.values()))
+lane_economics.prompt_lane_reserved = lambda ln: False
+lane_balance._lane_gate_effective_pool = lambda lanes: [lane for lane, _ in _tier_pool]
+lane_balance._reference_data_accessors.resolve_lane_model_for_tier = lambda lane, tier: dict(_tier_pool)[lane]
+lane_balance._execution_accessors.resolve__lane_cooling = lambda lane: lane == _tier_pool[-1][0]
+cooling = lane_balance.estimate_fan(["a"], "t-intent", tier=__name__)
+ck("signed cooling tier arm remains in estimate", cooling["est_metered_usd_worst"] == max(_arm_costs.values()))
+
+def reject_one_estimate_price(model, i, o, provider=None):
+    if model == est["arms"][-1]:
+        raise KeyError(model)
+    return _arm_costs[model]
+pricing.realtime_cost = reject_one_estimate_price
+mixed = lane_balance.estimate_fan(["x"], "t-intent")
+ck("one unpriced arm makes estimate unknown and identifies it", mixed["est_metered_usd_worst"] is None and mixed.get("unpriced_models") == [est["arms"][-1]])
+
+print("-- estimate_fan: an unpriced model is counted + included in the unknown estimate, never $0-hidden --")
 def reject_all_estimate_prices(model, i, o, provider=None):
     raise KeyError(model)
 pricing.realtime_cost = reject_all_estimate_prices
 est2 = lane_balance.estimate_fan(["x", "y"], "t-intent")
 ck("unpriced models counted", est2["n_unpriced"] == 2)
 ck("unpriced lane values remain unknown", all(row["estimated_plan_value_usd"] is None and row["basis"] == "unknown" for row in est2["lane_plan_values"]))
-ck("ceiling excludes unpriced (stays 0, with a note)", est2["est_metered_usd_worst"] == 0.0 and "unpriced" in est2["note"])
+ck("unpriced arms make ceiling unknown", est2["est_metered_usd_worst"] is None and set(est2.get("unpriced_models", [])) == set(est["arms"]))
 
 print("-- estimate_fan: no viable lane → viable=False, $0, a reason (never an error) --")
 lane_balance._bulk_arms = lambda intent, lanes=None: []

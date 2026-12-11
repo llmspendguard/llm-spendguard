@@ -1,4 +1,17 @@
-"""Realtime spend recording owned by the Spend Capture context."""
+"""Realtime spend recording owned by the Spend Capture context.
+
+Provider HTTP response parsing is kept alongside recording: the returned model and token fields become inputs to
+the same realtime accounting path. A missing output count is preserved as unknown rather than interpreted as zero;
+the fixed embeddings response shape is the exception because that operation does not generate completion tokens.
+Batch and file control endpoints are distinguished from generation endpoints because they do not themselves report
+generation usage. These parsers inspect documented structural fields and do not infer usage from arbitrary text.
+An unknown or malformed response shape returns no usage rather than fabricating a count. Control-plane paths are
+identified by their fixed path segments; generation usage is reconciled when its batch is actually processed.
+The response parser accepts both prompt/completion and input/output token field conventions and leaves output
+unknown if a provider omitted it. This matters to conservative settlement, where unknown cannot mean free.
+Provider usage extraction does not read or replace a stream; it accepts a decoded response body supplied by capture.
+An absent usage object returns no parsed result, allowing the caller to record the lack of coverage explicitly.
+"""
 
 import atexit as _atexit
 import datetime
@@ -485,3 +498,35 @@ _admission_accessors.set__act_transcription_resolver(_act_transcription)
 _admission_accessors.set__act_speech_resolver(_act_speech)
 _admission_accessors.set__act_finetune_resolver(_act_finetune)
 _admission_accessors.set_realtime_spend_total_resolver(realtime_spend_total)
+
+
+def extract_raw_http_usage(body):
+    """(model, in_tok, out_tok) from a known provider response body, else None. Shapes: OpenAI chat
+    (usage.prompt/completion_tokens), Responses + Anthropic (usage.input/output_tokens), embeddings
+    (usage.prompt_tokens, out=0). Mechanical field reads — no meaning decided here."""
+    if not isinstance(body, dict):
+        return None
+    u = body.get("usage")
+    model = body.get("model") or ""
+    if not isinstance(u, dict):
+        return None
+    if "prompt_tokens" in u:
+        completion_count = u.get("completion_tokens")
+        if body.get("object") == "list":  # fixed embeddings response discriminator: no completion is generated
+            completion_count = 0
+        return model, int(u.get("prompt_tokens") or 0), int(completion_count) if completion_count is not None else None
+    if "input_tokens" in u or "output_tokens" in u:
+        response_output_count = u.get("output_tokens")
+        return model, int(u.get("input_tokens") or 0), int(response_output_count) if response_output_count is not None else None
+    return None
+
+
+def is_raw_http_batch_control_path(path):
+    """True iff `path` is a batch/file CONTROL-PLANE endpoint — submission, upload, or status/results — which by
+    nature carries NO token usage (the generation it manages bills later and reconciles by batch_id). A mechanical
+    match on the FIXED provider URL shapes (parsing, not a meaning decision): any path with a `files` or `batches`
+    segment covers OpenAI /v1/files, /v1/batches[/<id>] and Anthropic /v1/messages/batches[/...]. A GENERATION
+    endpoint (/chat/completions, /responses, /messages, /embeddings) has no such segment, so a missing usage THERE
+    stays a loud leak signal — this narrows the benign case to the control plane only."""
+    segs = (path or "").rstrip("/").split("/")
+    return "files" in segs or "batches" in segs

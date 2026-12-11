@@ -325,7 +325,7 @@ def _fleet_db(read_only=False):
     return c
 
 
-def register_enforcing_interpreter():
+def register_enforcing_interpreter(*, diagnostic_stream=None):
     """Persist THIS enforcing interpreter as a managed deployment; cheap, network-free, and fail-observable."""
     global _registration_failure
     try:
@@ -352,6 +352,8 @@ def register_enforcing_interpreter():
         return True
     except Exception as exc:
         _registration_failure = "%s: %s" % (type(exc).__name__, str(exc))
+        if diagnostic_stream is not None:
+            print(_registration_failure, file=diagnostic_stream)
         return False
 
 

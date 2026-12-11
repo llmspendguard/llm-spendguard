@@ -23,7 +23,6 @@ DEFAULT_REPOS = {}
 
 
 def _repos():
-    from ... import config
     try:
         m = (config.saas_config().get("workdone") or {}).get("repos")
     except Exception:
@@ -57,6 +56,8 @@ def _git_commits(repo, since):
 
 def _batch_intents(since):
     """{(day, project): {intent: count}} from the local call corpus — what LLM work actually ran each day."""
+    from spendguard.store.call_corpus.call_corpus_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
+    bound = normalize_ledger_time_bound(since, "since")
     out = defaultdict(lambda: defaultdict(int))
     try:
         from ... import conv
@@ -65,7 +66,7 @@ def _batch_intents(since):
         with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
             for day, intent, batch, n in ledger_read_handle.execute(
                 "SELECT substr(ts,1,10) d, COALESCE(NULLIF(intent,''),'(unlabeled)'), COALESCE(batch,''), COUNT(*) "
-                "FROM call_io WHERE ts >= ? GROUP BY d, intent, batch", (since,)):
+                "FROM call_io WHERE ts >= ? GROUP BY d, intent, batch", (bind_ledger_time_bound(bound),)):
                 proj = (bmap.get(batch, {}).get("project") or "")
                 out[(day, proj)][intent] += n
     except Exception:
@@ -74,8 +75,9 @@ def _batch_intents(since):
 
 
 def build_workdone(since=None):
-    """Per (day, project) work-done record: git commit subjects + batch intents + counts. Deterministic, free."""
-    since = since or config.month_start_utc()
+    """Per (day, project) work done; commit days retain legacy text ordering, identical for numbers and equivalent ISO-second strings."""
+    from spendguard.store.call_corpus.call_corpus_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since")) or config.month_start_utc()
     by = defaultdict(lambda: {"commits": [], "intents": defaultdict(int)})
     for repo, proj in _repos().items():
         for day, subj in _git_commits(repo, since):
@@ -84,11 +86,9 @@ def build_workdone(since=None):
     for (day, proj), intents in _batch_intents(since).items():
         for intent, n in intents.items():
             by[(day, proj or "")]["intents"][intent] += n
-    rows = []
-    for (day, proj), a in sorted(by.items()):
-        rows.append({"day": day, "project": proj, "commits": a["commits"], "n_commits": len(a["commits"]),
-                     "intents": dict(a["intents"]), "n_batch_calls": sum(a["intents"].values())})
-    return rows
+    return [{"day": day, "project": proj, "commits": a["commits"], "n_commits": len(a["commits"]),
+             "intents": dict(a["intents"]), "n_batch_calls": sum(a["intents"].values())}
+            for (day, proj), a in sorted(by.items())]
 
 
 def _period(day, by):
@@ -156,7 +156,6 @@ def _aggregate_by_project(since=None):
 
 
 def _summaries_path():
-    from ... import config
     config.HOME.mkdir(parents=True, exist_ok=True)
     return config.HOME / "work_summaries.json"
 

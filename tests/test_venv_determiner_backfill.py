@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import sqlite3
+import shutil
 from contextlib import closing
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -11,7 +12,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-venv-determiner-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from spendguard import budget, tag
+from spendguard import budget, conv, tag
+
+# Attribution consults conversation segments independently of SPENDGUARD_HOME.
+conv._DEFAULT_TDIR = tempfile.mkdtemp(prefix="spendguard-venv-transcripts-")
 
 
 def check_venv_determiner_backfill_condition(name, condition):
@@ -71,4 +75,5 @@ with closing(config.open_ledger_connection()) as venv_fixture_connection:
 
     print(("[OK]" if not failures else "[FAIL]")
           + " venv determiner backfill: %d failure(s)" % failures)
+    shutil.rmtree(conv._DEFAULT_TDIR)
     sys.exit(1 if failures else 0)

@@ -1,9 +1,11 @@
 """Offline reproduction of immutable terminals and recovery after an owner dies."""
 import os
+import json
+import select
 from pathlib import Path
 import subprocess
 import sys
-import time
+import psutil
 from _runner_budget_calibration import effective_runner_budget_scale
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -12,9 +14,9 @@ os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from spendguard import delegate_jobs  # noqa: E402
+from spendguard import execution_journal  # noqa: E402
 
 JOB_DURABILITY_WAIT_S = 10
-JOB_DURABILITY_POLL_S = 0.01
 JOB_DURABILITY_CHILD_CODE = "import sys; sys.stdout.write('ready\\n'); sys.stdout.flush(); sys.stdin.read()"
 
 
@@ -32,20 +34,26 @@ def reproduce_delegate_job_dead_owner_terminal(journal_completed=False):
     with subprocess.Popen([sys.executable, "-c", JOB_DURABILITY_CHILD_CODE],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as owner:
         try:
+            ready, _, _ = select.select([owner.stdout], [], [], JOB_DURABILITY_WAIT_S * effective_runner_budget_scale())
+            assert ready, "owner did not signal readiness"
+            assert owner.stdout.readline().strip() == "ready"
             killed_job = delegate_jobs.create_delegate_job(
                 kind="agentic", task_fingerprint="dead-owner", cwd=os.getcwd(), provider=None,
                 intent=None, dirty_before=set(), owner_pid=owner.pid)
+            execution_id = delegate_jobs._delegate_job_row(killed_job)["execution_id"]
+            state_path = execution_journal._durable_execution_directory(execution_id) / execution_journal.EXECUTION_STATE_FILENAME
+            observer_state = json.loads(state_path.read_text())
+            observer = psutil.Process(observer_state["observer_pid"])
+            assert observer.create_time() == observer_state["observer_birth"]
             if journal_completed:
                 from spendguard.execution_journal import terminalize_durable_execution
-                terminalize_durable_execution(delegate_jobs._delegate_job_row(killed_job)["execution_id"],
+                terminalize_durable_execution(execution_id,
                                              "success", result="completed before owner died", exit_code=0)
         finally:
             owner.kill()
             owner.wait(timeout=JOB_DURABILITY_WAIT_S)
-    terminal_deadline = time.monotonic() + JOB_DURABILITY_WAIT_S * effective_runner_budget_scale()
-    while delegate_jobs._delegate_job_row(killed_job)["state"] == "running":
-        assert time.monotonic() < terminal_deadline, "watchdog left an orphan running job"
-        time.sleep(JOB_DURABILITY_POLL_S)
+    observer.wait(timeout=JOB_DURABILITY_WAIT_S * effective_runner_budget_scale())
+    assert delegate_jobs._delegate_job_row(killed_job)["state"] != "running", "watchdog left an orphan running job"
     recovered_job = delegate_jobs.recover_delegate_job_execution(killed_job)
     expected_state = "done" if journal_completed else "lost"
     assert recovered_job["state"] == expected_state

@@ -657,9 +657,10 @@ def start_delegate_job(task, files=None, intent=None, provider="auto", cwd=None,
                                               error=str(error))
             raise
         return {"job_id": job_id, "state": "running"}
+    import contextvars
     worker = threading.Thread(
-        target=_run_delegate_job_to_completion,
-        args=worker_args,
+        target=contextvars.copy_context().run,
+        args=(_run_delegate_job_to_completion, *worker_args),
         kwargs=worker_kwargs,
         name=f"spendguard-delegate-{job_id}", daemon=True)
     worker.start()

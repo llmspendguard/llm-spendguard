@@ -94,13 +94,13 @@ def _servability_provider_lanes():
         return {}
 
 
-def observed_lane_models(lane, window_hours=None):
+def observed_lane_models(lane, window_hours=None, *, explicit_subscription=False):
     """The MEASURED verdict for one lane: {"served": [...], "rejected": [...], "shifted": [...], "asof": iso,
     "detail": {model: {...}}}. A model is SERVED if it has ≥1 success in the recent window; REJECTED if it has zero
     recent successes and ≥min_fail recent failures; SHIFTED (a subset of rejected, the loud case) if it ALSO has
     ≥min_prior_ok successes across all history — i.e. it used to work and stopped. Pure read; writes nothing. {}-ish
-    safe default on any error."""
-    out = {"served": [], "rejected": [], "shifted": [], "asof": None, "detail": {}}
+    default with status unavailable and error class on a read error; governance stops propagate."""
+    out = {"served": [], "rejected": [], "shifted": [], "asof": None, "detail": {}, "status": "measured"}
     if not lane:
         return out
     try:
@@ -108,15 +108,17 @@ def observed_lane_models(lane, window_hours=None):
         wh = int(window_hours if window_hours is not None else _window_hours())
         min_fail = _int_cfg("min_fail", _MIN_FAIL_DEFAULT, "SPENDGUARD_LANE_SERVABILITY_MIN_FAIL")
         min_prior_ok = _int_cfg("min_prior_ok", _MIN_PRIOR_OK_DEFAULT, "SPENDGUARD_LANE_SERVABILITY_MIN_PRIOR_OK")
-        recent = _call_corpus_accessors.resolve_calls_lane_model_outcomes(lane, since=_since_iso(wh))
-        alltime = _call_corpus_accessors.resolve_calls_lane_model_outcomes(lane, since=None)
+        options = {"explicit_subscription": True, "strict": True} if explicit_subscription else {}
+        recent = _call_corpus_accessors.resolve_calls_lane_model_outcomes(lane, since=_since_iso(wh), **options)
+        alltime = _call_corpus_accessors.resolve_calls_lane_model_outcomes(lane, since=None, **options)
         import datetime as _dt
         out["asof"] = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
         for model in sorted(set(recent) | set(alltime)):
             r = recent.get(model, {"ok": 0, "fail": 0})
             a = alltime.get(model, {"ok": 0, "fail": 0})
             rec = {"recent_ok": r.get("ok", 0), "recent_fail": r.get("fail", 0),
-                   "total_ok": a.get("ok", 0), "last_ok": r.get("last_ok") or a.get("last_ok"),
+                   "total_ok": a.get("ok", 0), "total_fail": a.get("fail", 0),
+                   "last_ok": r.get("last_ok") or a.get("last_ok"),
                    "last_fail": r.get("last_fail") or a.get("last_fail")}
             out["detail"][model] = rec
             if rec["recent_ok"] > 0:
@@ -127,8 +129,12 @@ def observed_lane_models(lane, window_hours=None):
                     rec["shift"] = True
                     out["shifted"].append(model)
             # else: too little evidence either way — neither served nor rejected (never a guess)
-    except Exception:
-        pass
+    except Exception as exc:
+        from spendguard.analyze.cost_estimation import stop_or_locked
+        if stop_or_locked(exc):
+            raise
+        out = {"served": [], "rejected": [], "shifted": [], "asof": None, "detail": {},
+               "status": "unavailable", "error_class": type(exc).__name__}
     return out
 
 

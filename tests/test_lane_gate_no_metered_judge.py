@@ -8,6 +8,7 @@ from spendguard.generate.execution import adapters  # noqa: E402
 from spendguard.manage.admission import bulkgate  # noqa: E402
 from spendguard.manage.admission.spend_refusal_error import SpendGateRefused  # noqa: E402
 
+bulkgate._eval_prompt_fits = lambda model, prompt, schema: True
 judge_model = "openai:gpt-5.5"
 adapters._LANES.pop("openai", None)
 adapters._lane_for = lambda provider: None

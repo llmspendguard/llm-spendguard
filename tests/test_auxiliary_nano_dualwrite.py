@@ -148,7 +148,7 @@ class AuxiliaryNanoDualwriteChecks(unittest.TestCase):
         with patch.object(guard, '_savings_db', return_value=database):
             guard.record_saving.__wrapped__(AUXILIARY_NANO_SOURCE, 0.1234567891, project=AUXILIARY_NANO_ENTITY)
         source_rows = [{'source': source, 'amount': amount} for source, amount in database.execute("SELECT source,SUM(amount) FROM savings GROUP BY source")]
-        with patch.object(guard.Path, 'exists', return_value=True), patch.object(ledger_read, 'ledger_read_table_exists', return_value=True), patch.object(ledger_read, 'read_ledger_sql', return_value=source_rows):
+        with patch.object(guard.Path, 'exists', return_value=True), patch.object(ledger_read, 'ledger_read_table_exists', return_value=True), patch.object(ledger_read, 'stream_ledger_sql', return_value=iter(source_rows)):
             self.assertEqual(guard.saved_since()['by_source'][AUXILIARY_NANO_SOURCE], round(0.1234567891, 4))
 
 

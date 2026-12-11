@@ -43,7 +43,7 @@ class LeakProviderFetchError(RuntimeError):
     """A provider pull failed, so no complete leak verdict exists."""
 
 
-def _provider_batch_by_day(since, strict=False):
+def _provider_batch_by_day(since):
     from ..spend_reporting import spend_reporting_accessors
     from . import reconcile_anthropic as anth
     prov = {}
@@ -51,25 +51,18 @@ def _provider_batch_by_day(since, strict=False):
         oai, pending = spend_reporting_accessors.resolve_openai_by_day(
             since=since)                                  # page-bound the pull to the window (was all-history)
     except Exception as e:
-        if strict:
-            raise LeakProviderFetchError(f"openai provider fetch failed: {e}") from e
-        oai, pending = {}, 0
-        _warn_fetch("openai", e)
+        raise LeakProviderFetchError(f"openai provider fetch failed: {e}") from e
     try:
-        an, _models = (anth.cost_by_day(since=since, strict_fetch=True) if strict
-                       else anth.cost_by_day(since=since))
+        an, _models = anth.cost_by_day(since=since, strict_fetch=True)
     except Exception as e:
-        if strict:
-            raise LeakProviderFetchError(f"anthropic provider fetch failed: {e}") from e
-        an = {}
-        _warn_fetch("anthropic", e)
+        raise LeakProviderFetchError(f"anthropic provider fetch failed: {e}") from e
     for d, v in list(oai.items()) + list(an.items()):
         if d >= since:
             prov[d] = prov.get(d, 0.0) + v
     return prov, pending
 
 
-def _compute(since=None, strict_provider_fetch=False):
+def _compute(since=None):
     """Local-vs-provider batch reconciliation WITHOUT printing. Answers TWO questions that must NOT be conflated:
       • LEAK = provider batch truth that is NOT in the ledger AT ALL (neither gate-recorded NOR already reconciled/
         backfilled). This is the alarm — genuinely ungoverned spend — so it is measured vs local INCLUDING the
@@ -82,8 +75,7 @@ def _compute(since=None, strict_provider_fetch=False):
     history and mislabel it as a leak. Provider batch before the batch cutoff is pre-ledger (expected)."""
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
-    prov, pending = (_provider_batch_by_day(since, strict=True) if strict_provider_fetch
-                     else _provider_batch_by_day(since))
+    prov, pending = _provider_batch_by_day(since)
     accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + backfill = what the ledger accounts for
     gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate signal)
     cutoff = budget.resolve_ledger_start("batch") or budget.resolve_ledger_start() or since
@@ -113,7 +105,7 @@ def audit_completeness():
     """Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
     the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
     completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
-    iff there are no unaccounted batches."""
+    iff every source succeeded and there are no unaccounted batches."""
     from ... import pricing
     audit = {}
     try:
@@ -135,7 +127,7 @@ def audit_completeness():
         audit["openai"] = dict(total=total, by_status=dict(by_status), counted=counted,
                                counted_usd=round(counted_usd, 2), zero_cost=zero, unaccounted=unaccounted)
     except Exception as e:
-        audit["openai"] = {"error": str(e)[:140]}
+        audit["openai"] = {"error": str(e)}
     try:
         import json
         import os
@@ -146,8 +138,8 @@ def audit_completeness():
                 cache = json.load(_fh)
         audit["anthropic"] = dict(batches=len(cache), counted_usd=round(sum(r.get("cost", 0) for r in cache.values()), 2))
     except Exception as e:
-        audit["anthropic"] = {"error": str(e)[:140]}
-    audit["complete"] = not audit.get("openai", {}).get("unaccounted")
+        audit["anthropic"] = {"error": str(e)}
+    audit["complete"] = all("error" not in audit[source] for source in ("openai", "anthropic")) and not audit["openai"].get("unaccounted")
     return audit
 
 
@@ -327,14 +319,14 @@ def reconcile_into_ledger(since=None):
             errors.setdefault(_prov_name, str(e)[:140])
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
-        return dict(since=since, true_down=td,
+        return _mask_incomplete_reconciliation_totals(dict(since=since, true_down=td,
                     errors={**errors, "unpriced_estimates": td["unpriced_incomplete"]},
-                    complete=False, gap_rebuild_refused="unpriced estimate rows; existing gap rows preserved")
+                    complete=False, gap_rebuild_refused="unpriced estimate rows; existing gap rows preserved"))
     partial_provider_truth = bool(td.get("read_gaps")) or any(rows is None for rows in _billed_rows.values())
     if partial_provider_truth and ownership["unowned"]:
-        return dict(since=since, true_down=td, errors={**errors, "ledger_read": td["read_gaps"]},
+        return _mask_incomplete_reconciliation_totals(dict(since=since, true_down=td, errors={**errors, "ledger_read": td["read_gaps"]},
                     ownership_migration=ownership, complete=False,
-                    gap_rebuild_refused="unowned reconciliation gap rows; existing gap rows preserved")
+                    gap_rebuild_refused="unowned reconciliation gap rows; existing gap rows preserved"))
     readable_providers = tuple(provider for provider, rows in _billed_rows.items()
                                if rows is not None and provider not in td.get("read_gaps", {}))
     if td.get("read_gaps"):
@@ -416,14 +408,27 @@ def reconcile_into_ledger(since=None):
         by_project[proj] = round(by_project.get(proj, 0.0) + gap, RECONCILE_GAP_REPORT_PRECISION)
     gap_rows = len(by_project)  # Historical summary counts projects, not physical provider/day rows.
     audit = audit_completeness()                  # triple-check: every batch accounted, nothing silently dropped
-    return dict(since=since, provider_total=provider_total, gate_attributed=local_total,
+    complete = audit.get("complete", False) and not errors
+    result = dict(since=since, provider_total=provider_total, gate_attributed=local_total,
                 true_down=td, ownership_migration=ownership, excluded_billed_rows=excluded_billed_rows,
                 ungoverned=round(gap_usd, 2), gap_rows=gap_rows, gap_by_project=by_project,
                 coverage=round(local_total / provider_total * 100, 1) if provider_total else 100.0,
                 errors=errors, providers_ok=[p for p in ("openai", "anthropic") if p not in errors],
-                complete=audit.get("complete", False) and not errors,
-                unaccounted=audit.get("openai", {}).get("unaccounted", []),
+                complete=complete,
+                unaccounted=audit.get("openai", {}).get("unaccounted"),
                 audit=audit)
+    return _mask_incomplete_reconciliation_totals(result)
+
+
+def _mask_incomplete_reconciliation_totals(result):
+    if not result["complete"]:
+        for container, fields in ((result, ("provider_total", "gate_attributed", "ungoverned", "gap_rows",
+                                            "gap_by_project", "coverage")),
+                                  (result.get("true_down", {}), ("trued_down", "by_model")),
+                                  (result.setdefault("excluded_billed_rows", {}), ("out_of_window",))):
+            for field in fields:
+                container[field] = None
+    return result
 
 
 _RT_MARKER = "(realtime-history)"   # marker model for realtime backfilled from the gate's realtime_log
@@ -702,11 +707,11 @@ def leak_line(since=None, strict_provider_fetch=False):
     Every SUCCESSFUL computation (including a 'nothing to compare' None — that too is knowledge) persists to
     leak_line.json for cached_leak_line() readers; a failed compute is NOT cached (failure isn't knowledge)."""
     try:
-        c = (_compute(since, strict_provider_fetch=True) if strict_provider_fetch else _compute(since))
-    except Exception:
+        c = _compute(since)
+    except Exception as e:
         if strict_provider_fetch:
             raise
-        return None
+        return f"ledger batch: could not determine reconciliation status ({type(e).__name__}: {e})"
     line = _render_leak_line(c)
     from ...ledger_writer import ledger_bulk_scope_matches
     if ledger_bulk_scope_matches(config.db_path()):
@@ -725,7 +730,12 @@ def leak_line(since=None, strict_provider_fetch=False):
 def sync(since=None):
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
-    prov, pending = _provider_batch_by_day(since)
+    try:
+        prov, pending = _provider_batch_by_day(since)
+    except Exception as e:
+        error = f"could not determine provider totals or reconciliation status ({type(e).__name__}: {e})"
+        print(error)
+        return {"error": error}
     accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + reconciled backfill = ACCOUNTED
     gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate)
     local_rt = budget.resolve_by_day(kind="realtime", since=since)

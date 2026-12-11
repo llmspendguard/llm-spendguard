@@ -22,6 +22,8 @@ import hashlib
 import sqlite3
 import threading
 import contextlib
+import uuid
+from functools import partial
 from ... import config
 from ...ledger_fork_locks import new_fork_reset_ledger_state
 from decimal import Decimal, localcontext
@@ -32,9 +34,11 @@ from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_to
 GATE_ESTIMATE_NANO_COLUMNS = {column: f"{column}_nano" for column in ("est_usd",)}
 
 
+
 def _gate_estimate_nano_amounts(est_usd):
     # Fixed-signature writers accept only raw amounts; nano mirrors are derived.
     return (None if est_usd is None else real_usd_to_nano_usd(float(est_usd)),)
+
 
 
 def _backfill_gate_estimate_nano_columns(connection, missing_columns):
@@ -83,6 +87,9 @@ BULK_MIN_USD_DEFAULT = 0.25       # $-primary trigger DEFAULT (tunable: gate.bul
                                   # no enforcement (trivial / a single small call). At/above it AND multi-unit (count >
                                   # preview_max, so there IS a sample to test+eval) the lifecycle gate engages.
 FRESHNESS_HOURS_DEFAULT = 24      # flags expire — a stale test can't authorize a much-later run on changed data
+EVAL_JUDGES_WHOLE_SAMPLE = True
+EVAL_FAILURE_BAR = "Evaluation could not start without a stated bar"
+_CURRENT_TEST_BINDING = object()
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 
@@ -122,6 +129,15 @@ def _initialize_gate_schema(c):
                       ("test_failed", "INTEGER"), ("test_failure", "TEXT"),
                       ("eval_at", "REAL"), ("eval_bar", "TEXT"), ("eval_verdict", "INTEGER"),
                       ("eval_score", "REAL"), ("eval_note", "TEXT"), ("eval_model", "TEXT"),
+                      ("eval_method", "TEXT"), ("eval_calls", "INTEGER"), ("eval_failure", "TEXT"),
+                      ("test_identity", "TEXT"), ("eval_test_identity", "TEXT"),
+                      ("test_sample_hash", "TEXT"), ("eval_sample_hash", "TEXT"), ("eval_shared_context_hash", "TEXT"),
+                      ("eval_binding", "TEXT"), ("eval_exempt_count", "INTEGER"),
+                      ("eval_scope_bound_violation_count", "INTEGER"), ("eval_scope_bound_violations", "TEXT"),
+                      ("eval_scope_label", "TEXT"), ("eval_scope_id", "TEXT"),
+                      ("eval_approved_billed_usd", "REAL"), ("eval_planned_strict_usd", "REAL"),
+                      ("eval_scope_settled_usd", "REAL"), ("eval_scope_outstanding_usd", "REAL"),
+                      ("eval_scope_admitted", "INTEGER"), ("eval_scope_refused", "INTEGER"),
                       *((column, "INTEGER") for column in GATE_ESTIMATE_NANO_COLUMNS.values())):
         if col in gate_existing_columns:
             continue
@@ -130,6 +146,9 @@ def _initialize_gate_schema(c):
         except sqlite3.OperationalError:
             pass                                  # already present
     _ensure_gate_response_schema(c)
+    if c.execute("SELECT sig FROM gate_ledger WHERE tested_at IS NOT NULL AND test_identity IS NULL").fetchone():
+        from .budget import assign_legacy_gate_test_identities
+        assign_legacy_gate_test_identities(c)
     if missing_nano_columns:
         _backfill_gate_estimate_nano_columns(c, missing_nano_columns)
 
@@ -142,28 +161,20 @@ def _gate_db():
 
 
 # ── config (env > config.json gate.<name> > default) ──
-def _gate_setting(name, default, cast):
-    v = os.getenv("SPENDGUARD_" + name.upper())
-    if v is None:
-        try:
-            v = config._cfg_get("gate", name, None)
-        except Exception:
-            v = None
-    try:
-        return cast(v) if v is not None else default
-    except (TypeError, ValueError):
-        return default
 
 
 def preview_max():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("preview_max", PREVIEW_MAX_DEFAULT, int)
 
 
 def bulk_min_usd():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("bulk_min_usd", BULK_MIN_USD_DEFAULT, float)
 
 
 def freshness_hours():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("freshness_hours", FRESHNESS_HOURS_DEFAULT, float)
 
 
@@ -213,6 +224,7 @@ def _fresh(ts):
 def record_estimate(sig, model, est_usd, est_count):
     """Record a ZERO-SPEND worst-case estimate for this call-class (sets estimated_at). WORST-CASE incl. any
     escalation path — not the cheap path (the nano-only estimate that hid the $5.61 opus run is the cautionary tale)."""
+    est_usd = None if est_usd is None else float(est_usd)
     now = time.time()
     with _lock:
         _gate_db().execute(
@@ -239,7 +251,7 @@ def record_estimate(sig, model, est_usd, est_count):
 
 
 @serialize_ledger_function
-def record_tested(sig, test_n, verified=True, contract=None, result=None, data_sig=None):
+def record_tested(sig, test_n, verified=True, contract=None, result=None, data_sig=None, sample_hash=None):
     """Record a small-sample test AND what it proved: which output CONTRACT the sample was checked against, on
     which data (`data_sig`), and how the sample actually did (`result` from output_contract.check).
 
@@ -253,85 +265,83 @@ def record_tested(sig, test_n, verified=True, contract=None, result=None, data_s
     with _lock:
         _gate_db().execute(
             "INSERT INTO gate_ledger (sig,tested_at,test_n,verified,contract,contract_hash,data_sig,"
-            " test_parsed,test_salvaged,test_failed,test_failure,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            " test_parsed,test_salvaged,test_failed,test_failure,updated_at,test_identity,test_sample_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(sig) DO UPDATE SET tested_at=excluded.tested_at, test_n=excluded.test_n, "
             "verified=excluded.verified, contract=excluded.contract, contract_hash=excluded.contract_hash, "
             "data_sig=excluded.data_sig, test_parsed=excluded.test_parsed, test_salvaged=excluded.test_salvaged, "
-            "test_failed=excluded.test_failed, test_failure=excluded.test_failure, updated_at=excluded.updated_at",
+            "test_failed=excluded.test_failed, test_failure=excluded.test_failure, updated_at=excluded.updated_at, "
+            "test_identity=excluded.test_identity, test_sample_hash=excluded.test_sample_hash",
             (sig, now, int(test_n), int(bool(verified)), desc, chash, data_sig or "",
-             int(r["parsed"]), int(r["salvaged"]), int(r["failed"]), str(r["first_failure"])[:300], now))
+             int(r["parsed"]), int(r["salvaged"]), int(r["failed"]), str(r["first_failure"])[:300], now, uuid.uuid4().hex, sample_hash))
         _gate_db().commit()
     return now
 
 
-@serialize_ledger_function
-def record_eval(sig, bar, verdict, score=None, note=None, model=None):
+def record_eval(sig, bar, verdict, score=None, note=None, model=None, method=None, calls=None, failure=None, test_identity=None):
     """Record the EVAL checkpoint for this call-class: a verdict on the test sample against a STATED bar. A bar is
     REQUIRED — an eval with no criterion is an empty rubber-stamp, so an empty bar is REFUSED rather than recorded as
     a meaningless pass. `verdict` is the pass/fail an LLM judge returned (see eval_job — the verdict is a JUDGEMENT,
     made agentically, never by keyword here); score/note carry its graded reasoning; `model` records WHO judged
-    (honesty). Same sig as estimate+test — one intent, one row."""
+    (honesty). Same sig as estimate+test — one intent, one row. Direct caller verdicts default to the
+    `caller_supplied` method and bind to the current test, if one exists, when recorded."""
+    return _record_eval_for_test(sig, bar, verdict, score, note, model, method or "caller_supplied", calls, failure,
+                                 test_identity=_CURRENT_TEST_BINDING if test_identity is None else test_identity,
+                                 reject_mismatch=test_identity is not None)
+
+
+@serialize_ledger_function
+def _record_eval_for_test(sig, bar, verdict, score=None, note=None, model=None, method=None, calls=None, failure=None,
+                          *, test_identity, ceiling_metadata=None, reject_mismatch=False, sample_hash=None,
+                          shared_context_hash=None, exempt_count=None):
     bar = (bar or "").strip()
     if not bar:
         raise ValueError("eval needs a STATED bar (what a passing output looks like) — an eval without a bar is an "
                          "empty rubber-stamp and cannot authorize a run. Pass bar='...'.")
     now = time.time()
     with _lock:
+        binding = "implicit_current_test" if test_identity is _CURRENT_TEST_BINDING else "explicit_identity"
+        if test_identity is _CURRENT_TEST_BINDING:
+            test_identity = _gate_test_identity(sig)
+        elif reject_mismatch and test_identity != _gate_test_identity(sig):
+            raise ValueError("test identity no longer current")
         _gate_db().execute(
-            "INSERT INTO gate_ledger (sig,eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
+            "INSERT INTO gate_ledger (sig,eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,updated_at,"
+            "eval_method,eval_calls,eval_failure,eval_test_identity,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sig) DO UPDATE SET eval_at=excluded.eval_at, "
             "eval_bar=excluded.eval_bar, eval_verdict=excluded.eval_verdict, eval_score=excluded.eval_score, "
-            "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at",
+            "eval_note=excluded.eval_note, eval_model=excluded.eval_model, updated_at=excluded.updated_at, "
+            "eval_method=excluded.eval_method, eval_calls=excluded.eval_calls, eval_failure=excluded.eval_failure, "
+            "eval_test_identity=excluded.eval_test_identity, eval_sample_hash=excluded.eval_sample_hash, "
+            "eval_shared_context_hash=excluded.eval_shared_context_hash, eval_binding=excluded.eval_binding, "
+            "eval_exempt_count=excluded.eval_exempt_count, eval_approved_billed_usd=NULL, "
+            "eval_planned_strict_usd=NULL, eval_scope_settled_usd=NULL, eval_scope_outstanding_usd=NULL, "
+            "eval_scope_admitted=NULL, eval_scope_refused=NULL, eval_scope_bound_violation_count=NULL, "
+            "eval_scope_bound_violations=NULL, eval_scope_label=NULL, eval_scope_id=NULL",
             (sig, now, bar, int(bool(verdict)), (float(score) if score is not None else None),
-             (str(note)[:500] if note else ""), (model or ""), now))
+             (str(note)[:500] if note else ""), (model or ""), now, method, calls, failure, test_identity, sample_hash,
+             shared_context_hash, binding, exempt_count))
+        if ceiling_metadata is not None:
+            _gate_db().execute(
+                "UPDATE gate_ledger SET eval_approved_billed_usd=?,eval_planned_strict_usd=?,"
+                "eval_scope_settled_usd=?,eval_scope_outstanding_usd=?,eval_scope_admitted=?,eval_scope_refused=?,"
+                "eval_scope_bound_violation_count=?,eval_scope_bound_violations=?,eval_scope_label=?,eval_scope_id=? "
+                "WHERE sig=?", (*ceiling_metadata, sig))
         _gate_db().commit()
     return now
 
 
-def gate_status(sig, contract=None, data_sig=None):
-    """{estimated, tested, verified, fresh, contract, …} for this sig — freshness-aware.
+def _gate_test_identity(sig):
+    with _lock:
+        row = _gate_db().execute("SELECT test_identity FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+        return row[0] if row else None
 
-    Pass the CURRENT `contract` / `data_sig` and freshness additionally requires that they MATCH what was
-    tested. A test proves something about a shape and a data distribution; carrying it over to a different
-    shape or a different corpus is the "tested v1, ran v2" hole the sig already closes for the prompt."""
+
+def gate_status(sig, contract=None, data_sig=None):
+    """Return the freshness and test-binding status for the bulk gate."""
     from ... import output_contract
-    with config.ledger_op("bulkgate", _ensure_gate_schema) as db, _lock:
-        r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
-                          "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
-                          "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model "
-                          "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
-    if not r:
-        return {"sig": sig, "estimated": False, "tested": False, "verified": False, "eval_ok": False,
-                "eval_required": require_eval(), "fresh": False,
-                "contract": "", "contract_match": False, "data_match": False,
-                "reason": "never estimated or tested"}
-    est_ok, test_ok = _fresh(r[1]), _fresh(r[4])
-    want_c = output_contract.contract_hash(contract) if contract is not None else None
-    c_match = True if want_c is None else (want_c == (r[8] or ""))
-    d_match = True if not data_sig else (str(data_sig) == (r[9] or ""))
-    # EVAL: a fresh, PASSING verdict against a STATED bar. Folded into `fresh` only when require_eval() is on, so a
-    # repo still on the estimate+test gate is unaffected; eval_ok is reported either way so the caller can see it.
-    eval_fresh, eval_bar, eval_verdict = _fresh(r[14]), (r[15] or ""), bool(r[16])
-    eval_ok = eval_fresh and eval_verdict and bool(eval_bar)
-    need_eval = require_eval()
-    fresh = est_ok and test_ok and bool(r[6]) and c_match and d_match and (eval_ok or not need_eval)
-    reason = ("" if fresh else
-              "estimate stale/missing" if not est_ok else
-              "test stale/missing" if not test_ok else
-              "the sample output did NOT match the declared contract" if not r[6] else
-              "the output contract CHANGED since the test" if not c_match else
-              "the test ran on DIFFERENT data" if not d_match else
-              "no eval yet — a STATED bar + an agentic verdict on the sample is required" if need_eval and not eval_fresh else
-              "the eval FAILED its stated bar (a failing eval keeps scale blocked until a passing one exists)"
-              if need_eval and not eval_verdict else
-              "the eval has no STATED bar" if need_eval and not eval_bar else "")
-    return {"sig": sig, "model": r[0], "estimated": est_ok, "est_usd": r[2], "est_count": r[3],
-            "tested": test_ok, "test_n": r[5], "verified": bool(r[6]), "fresh": fresh,
-            "contract": r[7] or "", "contract_match": c_match, "data_match": d_match, "data_sig": r[9] or "",
-            "parsed": r[10] or 0, "salvaged": r[11] or 0, "failed": r[12] or 0, "failure": r[13] or "",
-            "eval_ok": eval_ok, "eval_required": need_eval, "eval_bar": eval_bar, "eval_verdict": eval_verdict,
-            "eval_score": r[17], "eval_note": r[18] or "", "eval_model": r[19], "eval_fresh": eval_fresh,
-            "reason": reason}
+    from .budget import resolve_gate_ledger_status
+    return resolve_gate_ledger_status(sig, contract, data_sig, config, _ensure_gate_schema, _lock, _fresh,
+                                      require_eval, output_contract.contract_hash)
 
 
 def _log_block(sig, model, count, est_usd, decision):
@@ -1009,8 +1019,11 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
     something. The run is still allowed under `warn`/`off` and via GATE_FORCE — but the gate no longer claims a
     verification that never happened."""
     from ... import output_contract
+    from collections.abc import Iterator
     n = min(int(n or preview_max()), preview_max())
     out = run_fn(n)
+    if isinstance(out, Iterator):
+        out = list(out)
     res = output_contract.check_items_against_contract(out if contract is not None else [], contract) if contract is not None else None
     if contract is not None:
         ok = res.clean
@@ -1030,8 +1043,9 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
         import sys                                        # caught structurally by the same gate)
         print("[bulkgate] test for %s TRUNCATED → recording verified=FALSE. Raise max_tokens "
               "(`spendguard maxtokens %s`) and re-test." % (sig, sig), file=sys.stderr)
+    sample_hash = output_contract.data_signature([out])
     record_tested(sig, n, verified=ok, contract=contract, result=res,
-                  data_sig=output_contract.data_signature(items) if items else None)
+                  data_sig=output_contract.data_signature(items) if items else None, sample_hash=sample_hash)
     return out
 
 
@@ -1039,16 +1053,6 @@ def test_job(sig, run_fn, n=None, verify_fn=None, contract=None, items=None):
 #    eval_job asks "is the sample GOOD ENOUGH against a STATED bar". The verdict is a JUDGEMENT, so an LLM decides it
 #    (agentic — never a keyword/threshold rubber-stamp, per CLAUDE.md); the gate's later check ("does a passing eval
 #    exist?") is the only mechanical part. Mirrors advisor.reconstruct_advisor_history (config.advisor_judge_model, caged as meta). ──
-_EVAL_SYS = ("You are a strict, honest evaluator. You are given a STATED BAR (the quality criterion a task's output "
-             "must meet) and a SAMPLE of that task's actual outputs from a small test run. Decide whether the SAMPLE "
-             "AS A WHOLE meets the bar. Be specific and unforgiving: a sample that only partly meets the bar, or that "
-             "matches the shape but not the intent, FAILS. Do not invent leniency the bar does not state.")
-_EVAL_SCHEMA = {"type": "object", "additionalProperties": False,
-                "properties": {"pass": {"type": "boolean"},
-                               "score": {"type": "number"},            # 0..1 — how well the sample meets the bar
-                               "rationale": {"type": "string"}},
-                "required": ["pass", "score", "rationale"], "nonempty": ["rationale"]}
-_EVAL_SAMPLE_CHARS = 12000       # how much of the sample the judge sees; over this, a WHOLE prefix + an HONEST note
 _EVAL_OUT_CEILING = 1500         # OUTPUT budget for the verdict — a structured {pass,score,rationale} needs room, and
                                  # a reasoning judge model must not have it eaten by hidden thinking (mirrors advisor._MINE_OUT)
 
@@ -1056,21 +1060,38 @@ _EVAL_OUT_CEILING = 1500         # OUTPUT budget for the verdict — a structure
 def _eval_verdict_from_result(r):
     """Parse the judge's structured verdict. FAIL-SAFE: an unparseable or empty judge reply is NOT a pass — an eval
     that did not clearly clear the bar cannot authorize scale, so ambiguity blocks rather than waves work through."""
-    from ... import output_contract
-    txt = (r or {}).get("text") or ""
-    obj, _ = output_contract.as_obj_lenient(txt)   # lenient: unparseable → (None, False), NEVER raises (fail-safe below)
+    obj = _eval_parse_object(r)
     if not isinstance(obj, dict):
         return {"pass": False, "score": 0.0, "rationale": "judge returned no parseable verdict — treated as FAIL"}
     return {"pass": bool(obj.get("pass")), "score": float(obj.get("score") or 0.0),
             "rationale": str(obj.get("rationale") or "")[:500]}
 
 
-def gate_eval_model(model=None):
-    """Resolve the judge once using the gate's configured precedence."""
-    return model or _gate_setting("eval_model", None, str) or config.advisor_judge_model()
 
 
-def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
+def __getattr__(name):
+    """Expose the judge schemas without loading the judging module at package import."""
+    if name in {"_EVAL_CHUNK_SCHEMA"}:
+        from . import sample_judging
+        return getattr(sample_judging, name)
+    if name in {"_gate_setting", "gate_eval_model", "_eval_prompt_fits", "_EVAL_SCHEMA", "_EVAL_SYS"}:
+        from . import billed_ceiling_scope
+        return getattr(billed_ceiling_scope, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _eval_parse_object(result):
+    from ... import output_contract
+    obj, _ = output_contract.as_obj_lenient((result or {}).get("text") or "")
+    return obj if isinstance(obj, dict) else None
+
+
+
+
+
+
+
+def eval_job(sig, bar, sample, model=None, no_metered_fallback=False, approved_eval_billed_usd=None, shared_context=""):
     """Step 2.5 of estimate → test → EVAL → run: an AGENTIC judge scores the TEST SAMPLE against a STATED bar and
     records pass/fail, so a later scale run is authorized only when a fresh PASSING eval exists.
 
@@ -1080,24 +1101,63 @@ def eval_job(sig, bar, sample, model=None, no_metered_fallback=False):
     `bar` is REQUIRED (an eval with no criterion is an empty rubber-stamp — refused). `sample` is the test outputs
     (a list, or already-joined text). The judge is a CHEAP configured model (gate.eval_model, else
     config.advisor_judge_model), run under the meta intent so its own tiny spend is attributed and it never recurses
-    into this gate. The verdict is the LLM's — never decided here by keyword. Returns {pass, score, rationale}."""
-    bar = (bar or "").strip()
-    if not bar:
-        raise ValueError("eval_job needs a STATED bar (what a passing output looks like) — pass bar='...'.")
-    from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-    from ...advisor import META                                    # ONE source of the meta-intent prefix
-    judge = gate_eval_model(model)
-    body = sample if isinstance(sample, str) else "\n---\n".join(str(x) for x in sample)
-    prompt = ("STATED BAR (a passing sample must meet this):\n" + bar +
-              "\n\nSAMPLE OUTPUTS from the small test run:\n" + body +
-              "\n\nDoes the SAMPLE meet the BAR? Return {pass, score 0..1, rationale}.")
-    with _call_corpus_accessors.resolve_calls_context(intent=f"{META}:eval"):
-        r = _execution_accessors.resolve_call(judge, prompt, system=_EVAL_SYS, schema=_EVAL_SCHEMA, max_tokens=_EVAL_OUT_CEILING,
-                                             no_metered_fallback=no_metered_fallback,
-                                             no_substitution=no_metered_fallback)
-    v = _eval_verdict_from_result(r)
-    record_eval(sig, bar, v["pass"], score=v.get("score"), note=v.get("rationale"), model=judge)
-    return v
+    into this gate. A sample exceeding one call can pass only if its bar is decidable from per-item findings;
+    otherwise use a judge with a larger input limit or a smaller sample. Returns {pass, score, rationale}."""
+    bound_record = partial(_record_eval_for_test, test_identity=None)
+    recorded = False
+    try:
+        test_identity = _gate_test_identity(sig)
+        bound_record = partial(_record_eval_for_test, test_identity=test_identity)
+        bar = (bar or "").strip()
+        if not bar:
+            raise ValueError("eval_job needs a STATED bar (what a passing output looks like) — pass bar='...'.")
+        from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+        from ...advisor import META                                    # ONE source of the meta-intent prefix
+        from .sample_judging import _prepare_eval_sample, _run_whole_sample_eval
+        from .billed_ceiling_scope import (gate_eval_model, _eval_prompt_fits as default_prompt_fits,
+                                           _EVAL_SCHEMA, _EVAL_SYS)
+        sample, _ = _prepare_eval_sample(sample)
+        from ... import output_contract
+        sample_hash = output_contract.data_signature([sample])
+        context_hash = hashlib.sha256(shared_context.encode()).hexdigest() if shared_context else None
+        bound_record = partial(_record_eval_for_test, test_identity=test_identity, sample_hash=sample_hash,
+                               shared_context_hash=context_hash)
+        def record_eval_once(*args, **kwargs):
+            nonlocal recorded
+            result = bound_record(*args, **kwargs)
+            recorded = True
+            return result
+        with _lock:
+            row = _gate_db().execute("SELECT test_sample_hash FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+        if row and row[0] and row[0] != sample_hash:
+            failure = "eval_sample_mismatch"
+            bound_record(sig, bar, False, note=failure, method="failed", calls=0, failure=failure)
+            return {"pass": False, "score": 0.0, "rationale": failure, "method": "failed", "calls": 0,
+                    "model": model, "failure": failure}
+        _eval_prompt_fits = globals().get("_eval_prompt_fits", default_prompt_fits)
+        judge = gate_eval_model(model)
+        output_cap = _execution_accessors.resolve_output_budget(judge)
+        if approved_eval_billed_usd is not None:
+            from .budget import _eval_with_approved_billed_ceiling
+            return _eval_with_approved_billed_ceiling(
+                sig, bar, sample, judge, approved_eval_billed_usd, no_metered_fallback, META,
+                _call_corpus_accessors.resolve_calls_context, record_eval_once, output_cap, shared_context,
+                _eval_prompt_fits, _eval_verdict_from_result, _eval_parse_object, _execution_accessors.resolve_call)
+        context_options = {"shared_context": shared_context} if shared_context else {}
+        return _run_whole_sample_eval(sig, bar, sample, judge, no_metered_fallback, META, _eval_prompt_fits,
+                                      _EVAL_SCHEMA, _EVAL_SYS, _eval_verdict_from_result, _eval_parse_object,
+                                      _execution_accessors.resolve_call, _call_corpus_accessors.resolve_calls_context,
+                                      record_eval_once, SpendGateRefused, output_cap, **context_options)
+    except Exception as exc:
+        if isinstance(exc, SpendGateRefused) and recorded:
+            raise
+        failure = f"eval setup error: {exc}"
+        bound_record(sig, bar if isinstance(bar, str) and bar.strip() else EVAL_FAILURE_BAR,
+                     False, note=failure, method="failed", failure=failure)
+        if isinstance(exc, SpendGateRefused) or not isinstance(bar, str) or not bar.strip():
+            raise
+        return {"pass": False, "score": 0.0, "rationale": failure, "method": "failed", "calls": 0,
+                "model": model, "failure": failure}
 
 
 _rt_window = {}    # sig -> [recent call timestamps] — in-process burst tracking for the realtime gate
@@ -1105,6 +1165,7 @@ _rt_warned = {}    # sig -> last warn ts — warn-mode log dedup (a big un-adopt
 
 
 def rt_window_sec():
+    from .billed_ceiling_scope import _gate_setting
     return _gate_setting("rt_window_sec", 600.0, float)   # rolling window (default 10 min) for "a burst of same-sig calls"
 
 
@@ -1171,10 +1232,15 @@ def gated_batch(sig, model):
             self._sample = test_job(sig, run_fn, n=n, verify_fn=verify_fn, contract=contract, items=items)
             return self._sample                                   # remembered so .eval() can judge it without re-running
 
-        def eval(self, bar, sample=None, model=None, no_metered_fallback=False):
+        def eval(self, bar, sample=None, model=None, no_metered_fallback=False, approved_eval_billed_usd=None,
+                 shared_context=""):
             """AGENTIC eval of the test sample against a STATED bar. Defaults to the sample .test() just produced."""
-            return eval_job(sig, bar, sample if sample is not None else self._sample, model=model,
-                            no_metered_fallback=no_metered_fallback)
+            kwargs = {"model": model, "no_metered_fallback": no_metered_fallback}
+            if approved_eval_billed_usd is not None:
+                kwargs["approved_eval_billed_usd"] = approved_eval_billed_usd
+            if shared_context:
+                kwargs["shared_context"] = shared_context
+            return eval_job(sig, bar, sample if sample is not None else self._sample, **kwargs)
 
         def gated_submit(self, count, est_usd, submit_fn, force=False):
             from ... import output_contract
@@ -1225,4 +1291,9 @@ _admission_accessors.set_sig_resolver(lambda *a, **k: sig(*a, **k))
 _admission_accessors.set_test_job_resolver(lambda *a, **k: test_job(*a, **k))
 _admission_accessors.set_unhonored_efforts_resolver(lambda *a, **k: unhonored_efforts(*a, **k))
 
-_admission_accessors.set_gate_eval_model_resolver(gate_eval_model)
+def _lazy_gate_eval_model(*args, **kwargs):
+    from .billed_ceiling_scope import gate_eval_model
+    return gate_eval_model(*args, **kwargs)
+
+
+_admission_accessors.set_gate_eval_model_resolver(_lazy_gate_eval_model)

@@ -559,7 +559,14 @@ def price(model: str, provider: str = None, *, as_of=None) -> dict:
 
 
 def _cost(model, in_tok, out_tok, cached_in_tok, batch, provider=None, cache_creation_tok=0):
-    p = price(model, provider)
+    return price_card_token_cost(price(model, provider), in_tok, out_tok, cached_in_tok, batch, cache_creation_tok)
+
+
+_GENUINE_PRICING_COST = _cost
+
+
+def price_card_token_cost(p, in_tok, out_tok, cached_in_tok, batch, cache_creation_tok=0):
+    """Apply the canonical token cost formula to a resolved price card."""
     if batch:
         pin, pout = p["batch_in"], p["batch_out"]
         # THE SECOND COPY OF AN INVENTED RATE, and the more consequential one: this function prices ACTUAL
@@ -653,6 +660,9 @@ def realtime_cost(model: str, in_tok: int, out_tok: int = 0, cached_in_tok: int 
     billed ~1.25x input) is a separate class — pass it when you have it, else it's 0 and unchanged."""
     return _cost(model, in_tok, out_tok, cached_in_tok, batch=False, provider=provider,
                  cache_creation_tok=cache_creation_tok)
+
+
+_GENUINE_REALTIME_COST = realtime_cost
 
 
 def estimate(model: str, n: int, avg_in: int, avg_out: int, batch: bool = True) -> float:

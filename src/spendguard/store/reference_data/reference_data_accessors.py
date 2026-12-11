@@ -65,8 +65,14 @@ def __getattr__(attribute_name):
 
         resolve_inbound_reference_data_symbol.__name__ = attribute_name
         globals()[attribute_name] = resolve_inbound_reference_data_symbol
+        if symbol_name == "use_name_cost":
+            globals()["_GENUINE_USE_NAME_COST_ACCESSOR"] = resolve_inbound_reference_data_symbol
         return resolve_inbound_reference_data_symbol
     raise AttributeError(attribute_name)
+
+
+# Materialize this dispatch link before another module can replace its attribute.
+__getattr__("resolve_use_name_cost")
 
 
 def set_model_ceiling_resolver(model_ceiling_resolver):

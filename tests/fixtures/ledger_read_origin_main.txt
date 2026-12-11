@@ -1,0 +1,1985 @@
+"""Bounded, admission-counted, read-only ledger requests shared by every skin."""
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from decimal import Decimal
+import re
+import sqlite3
+import time
+import weakref
+import logging
+import traceback
+import threading
+import math
+import datetime
+import functools
+import inspect
+
+from ... import config
+from spendguard.store.call_corpus.call_corpus_accessors import CALL_OBSERVATION_NANO_COLUMNS
+from .ledger_deadline_polling import LedgerDeadlinePolling
+from .ledger_read_accessors import set_ledger_read_accessors
+from .ledger_read_contracts import (
+    LEDGER_CALLS_TABLE, LEDGER_EVENTS_TABLE, LEDGER_INSIGHTS_TABLE,
+    LEDGER_READ_DECIMAL_ARITY, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK,
+    SPEND_EVENT_READ_COLUMNS, LedgerQueryDeadline, LedgerReadError,
+    LedgerReadOpenError, LedgerReadRequest, LedgerReadSchemaError,
+    LedgerReadTableAbsent, LedgerReadTimeout, LedgerReadTooLarge,
+    LedgerRequestAbandoned, LedgerSQLReadRequest, LedgerSettlementIncomplete,
+    set_ledger_read_request_default_resolvers,
+)
+from ...money_scale import NANO_USD_PER_USD
+
+CC_RESIDENCY_SOURCE = "claude-code"
+CC_RESIDENCY_LATEST_SQL = "SELECT conv_id FROM spend_events WHERE source=? ORDER BY occurred_at DESC,conv_id DESC LIMIT 1"
+CC_RESIDENCY_STREAM_SQL = "SELECT rowid,model,cache_read_tok FROM spend_events WHERE source=? AND conv_id=? ORDER BY occurred_at,rowid"
+CC_RESIDENCY_TOKEN_SCALE = 1000000
+_cc_residency_logger = logging.getLogger(__name__)
+
+# A complete result must fit ordinary interactive consumers; larger consumers must
+# narrow their window or use count/aggregates, never silently consume a head.
+# Long enough for local reporting, bounded independently of connection lock waits.
+
+
+SETTLEMENT_GUARDED_EVIDENCE_TABLES = (LEDGER_CALLS_TABLE, "decisions")
+DEFAULT_LEDGER_READ_ROW_CAP = config.LEDGER_READ_ROW_CAP
+LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT = 1
+
+
+DEFAULT_LEDGER_READ_TIME_BUDGET_S = config.LEDGER_READ_TIME_BUDGET_S
+DEFAULT_LEDGER_READ_CONNECTION_OPENER = config.open_ledger_connection
+# sqlite3.set_progress_handler fires the callback every N SQLite virtual-machine instructions
+# (opcodes), NOT N "progress steps" — this is that instruction interval, the wall-clock budget's
+# polling granularity. Smaller = more frequent timeout checks at a small per-instruction cost.
+DEFAULT_LEDGER_READ_PROGRESS_VM_INSTRUCTIONS = config.LEDGER_READ_PROGRESS_VM_INSTRUCTIONS
+LEDGER_READ_DISABLE_PROGRESS_VM_INSTRUCTIONS = 0
+# SQLite extended result codes retain their primary result in the low byte.
+LEDGER_READ_COUNT_EXPRESSION = "COUNT(*)"
+LEDGER_EVIDENCE_SNAPSHOT_SAVEPOINT = "ledger_evidence_snapshot"
+_CONSUMER_EMPTY_SPEND_COMPATIBILITY = ContextVar("consumer_empty_spend_compatibility", default=False)
+CONSUMER_EMPTY_LEDGER_MEMORY_PATH = ":memory:"
+
+
+@contextmanager
+def consumer_empty_spend_compatibility():
+    """Preserve empty pre-initialization budget totals without creating a write ledger."""
+    compatibility_token = _CONSUMER_EMPTY_SPEND_COMPATIBILITY.set(True)
+    try:
+        yield
+    finally:
+        _CONSUMER_EMPTY_SPEND_COMPATIBILITY.reset(compatibility_token)
+
+
+def _provide_consumer_empty_spend_view(connection):
+    """Only an absent table gets an empty connection-local view; existing schemas stay authoritative."""
+    from ...ledger import SPEND_EVENT_NANO_COLUMNS
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (LEDGER_EVENTS_TABLE,)).fetchone():
+        return
+    empty_spend_columns = (*SPEND_EVENT_READ_COLUMNS, *SPEND_EVENT_NANO_COLUMNS.values())
+    empty_spend_projection = ",".join(f'NULL AS "{column}"' for column in empty_spend_columns)
+    connection.execute(f"CREATE TEMP VIEW {LEDGER_EVENTS_TABLE} AS SELECT {empty_spend_projection} WHERE 0")
+
+
+def _consumer_ledger_read_target(ledger_path):
+    """Resolve an empty-installation stand-in only inside the consumer compatibility scope."""
+    if _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get() and not ledger_path.exists():
+        return CONSUMER_EMPTY_LEDGER_MEMORY_PATH
+    return ledger_path.as_uri() + "?mode=ro"
+
+
+RECENT_CALL_READ_COLUMNS = tuple("id ts chain intent caller provider model kind in_tok out_tok cost latency finish quality executor project effort outcome disposition".split())
+LEDGER_READ_ALLOWED_TABLES = (LEDGER_EVENTS_TABLE, LEDGER_CALLS_TABLE, LEDGER_INSIGHTS_TABLE)
+LEDGER_READ_AGGREGATE_DIMENSIONS = (("provider", "day"), ("intent",), ("model",))
+ADVISOR_EVIDENCE_COLUMNS = tuple("provider model intent cost in_tok out_tok quality quality_conf effort".split())
+ADVISOR_INTERNAL_INTENT_PATTERN = "spendguard:%"
+INVOICE_OVERAGE_SOURCE = "anthropic-invoice"
+INVOICE_OVERAGE_INTENT_PATTERN = "anthropic-invoice:cc-overage%"
+
+
+CALL_COST_NANO_COLUMN = CALL_OBSERVATION_NANO_COLUMNS["cost"]
+CALL_COST_COLUMN = next(
+    legacy_column for legacy_column, nano_column in CALL_OBSERVATION_NANO_COLUMNS.items()
+    if nano_column == CALL_COST_NANO_COLUMN)
+CALL_INPUT_COST_FLOOR_NANO_COLUMN = CALL_OBSERVATION_NANO_COLUMNS["input_cost_floor"]
+CALL_INPUT_COST_FLOOR_COLUMN = next(
+    legacy_column for legacy_column, nano_column in CALL_OBSERVATION_NANO_COLUMNS.items()
+    if nano_column == CALL_INPUT_COST_FLOOR_NANO_COLUMN)
+_DELEGATE_INVOICED_MONTHS_SQL_TEMPLATE = """SELECT substr(occurred_at,1,7) AS month,
+SUM({realtime_nano})/{nano}.0 AS dollars FROM spend_events
+WHERE source=? AND intent LIKE ? GROUP BY month"""
+DELEGATE_PLAN_SOURCE = "claude-code"
+_INVOICE_OVERAGE_MONTH_SQL_TEMPLATE = """SELECT substr(occurred_at,1,7) AS mo,
+ROUND(SUM({realtime_nano})/{nano}.0,2) AS amount FROM spend_events
+WHERE source=? AND intent LIKE ? GROUP BY mo ORDER BY mo DESC"""
+COST_INTEGRITY_CACHE_COLUMNS = ("cache_read_tok", "cache_write_tok")
+COST_INTEGRITY_RATE_COLUMNS = ("rate_in", "rate_out", "cache_read_rate", "cache_write_rate")
+COST_INTEGRITY_SCHEMA_SQL = "SELECT name FROM pragma_table_info(?)"
+COST_INTEGRITY_BUCKET_SQL = """SELECT model,date(ts) AS d,kind,COUNT(*) AS n,
+SUM(cost) AS c,{input_projection} AS i,
+CASE WHEN COUNT(out_tok)=COUNT(*) THEN SUM(out_tok) END AS o,
+{cache_read_projection} AS cache_read_tok,
+{cache_write_projection} AS cache_write_tok,
+{rate_in_projection} AS rate_in,{rate_out_projection} AS rate_out,
+{cache_read_rate_projection} AS cache_read_rate,{cache_write_rate_projection} AS cache_write_rate FROM calls
+WHERE ts>=? AND kind IN ('realtime','batch')
+AND cost IS NOT NULL AND suspect IS NULL GROUP BY model,date(ts),kind{cache_completeness_group}"""
+RECEIPT_LANE_ACTIVITY_SQL = """SELECT executor,COUNT(*) AS n,
+CASE WHEN COUNT(in_tok)=COUNT(*) THEN COALESCE(SUM(in_tok),0) END AS in_tok,
+CASE WHEN COUNT(out_tok)=COUNT(*) THEN COALESCE(SUM(out_tok),0) END AS out_tok
+FROM calls WHERE kind='subscription' AND ts>=? GROUP BY executor ORDER BY n DESC"""
+RECEIPT_TRUNCATION_GROUPS_SQL = """SELECT model,COUNT(*) AS n,
+COALESCE(SUM({cost_nano}),0)/{nano}.0 AS cost FROM calls WHERE finish IN ('max_tokens','length')
+AND ts>=? GROUP BY model ORDER BY SUM({cost_nano}) DESC""".format(
+    cost_nano=CALL_COST_NANO_COLUMN, nano=NANO_USD_PER_USD)
+_CC_SPEND_OVERVIEW_SQL_TEMPLATE = """SELECT
+COALESCE(SUM(CASE WHEN source='claude-code' THEN {est_value} ELSE 0 END),0) AS est,
+COALESCE(SUM(CASE WHEN source='anthropic-invoice' AND intent LIKE 'anthropic-invoice:cc-overage%' THEN {realtime_nano} ELSE 0 END),0)/{nano}.0 AS over,
+COALESCE(SUM(CASE WHEN source='anthropic-invoice' THEN {subscription_nano} ELSE 0 END),0)/{nano}.0 AS sub,
+COALESCE(SUM(CASE WHEN source='anthropic-invoice-api' THEN {realtime_nano} ELSE 0 END),0)/{nano}.0 AS api
+FROM spend_events"""
+_CC_TOP_CONVERSATIONS_SQL_TEMPLATE = """SELECT conv_id,ROUND(SUM({est_nano})/{nano}.0,2) AS v,COUNT(*) AS n,
+MAX(COALESCE(in_tok,0)+COALESCE(cache_read_tok,0)+COALESCE(cache_write_tok,0)) AS mx
+FROM spend_events WHERE source='claude-code' GROUP BY conv_id ORDER BY SUM({est_nano}) DESC"""
+_CC_CONVERSATION_COST_SQL_TEMPLATE = """SELECT
+COALESCE(SUM(CASE WHEN source='claude-code' THEN {est_nano} ELSE 0 END),0)/{nano}.0 AS est,
+COUNT(CASE WHEN source='claude-code' THEN 1 END) AS n,
+COALESCE(SUM(CASE WHEN source='claude-code-overflow' THEN {realtime_nano} ELSE 0 END),0)/{nano}.0 AS over
+FROM spend_events WHERE conv_id=?"""
+CALL_INTENTS_SQL = "SELECT intent,COUNT(*) AS c FROM calls WHERE intent IS NOT NULL AND intent!='' GROUP BY intent HAVING c>=? ORDER BY c DESC"
+CALL_MAX_ROWID_SQL = "SELECT COALESCE(MAX(rowid),0) AS maximum FROM calls"
+CALL_FLOW_COLUMNS = ("COUNT(*) AS n", "CASE WHEN COUNT(in_tok)=COUNT(*) THEN COALESCE(SUM(in_tok),0) END AS in_tok", "CASE WHEN COUNT(out_tok)=COUNT(*) THEN COALESCE(SUM(out_tok),0) END AS out_tok", f"COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS cost", "MAX(caller) AS caller")
+CALL_COST_COLUMNS = ("COALESCE(intent,'(none)') AS intent", "COALESCE(model,'?') AS model", "COUNT(*) AS n", f"COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS cost", "SUM(CASE WHEN quality='good' THEN 1 ELSE 0 END) AS good", "SUM(CASE WHEN quality='bad' THEN 1 ELSE 0 END) AS bad")
+CALL_EXECUTOR_EXPRESSION = "COALESCE(NULLIF(NULLIF(executor,''),'api'), provider)"
+CALL_MODEL_EXPRESSION = "COALESCE(model,'?')"
+CALL_OUTCOME_EXPRESSION = "COALESCE(outcome,'')"
+CALL_METERED_COLUMNS = ("COALESCE(intent,'(none)') AS intent", "COALESCE(model,'?') AS model", "COUNT(*) AS n", f"COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS cost", "CASE WHEN COUNT(in_tok)=COUNT(*) THEN COALESCE(SUM(in_tok),0) END AS in_tok", "CASE WHEN COUNT(in_tok)=COUNT(*) THEN COALESCE(AVG(in_tok),0) END AS avg_in")
+LANE_SUBSCRIPTION_READ_COLUMNS = ("executor", "ts", "provider", "model", "in_tok", "out_tok", "project")
+CALL_KNOWN_INTENT_COLUMN = ("DISTINCT intent",)
+LANE_TOKEN_METRIC_COLUMNS = ("COUNT(*) AS n", "CASE WHEN COUNT(in_tok+out_tok)=COUNT(*) THEN SUM(in_tok+out_tok) END AS total", "CASE WHEN COUNT(in_tok)=COUNT(*) THEN SUM(in_tok) END AS input", "CASE WHEN COUNT(out_tok)=COUNT(*) THEN SUM(out_tok) END AS output")
+PROMPT_LINT_READ_COLUMNS = ("intent", "model", "in_tok", "out_tok", "cost", "finish", "prompt_snip", "kind")
+LEDGER_ROUTING_METERED_SQL = "cost > 0 AND COALESCE(NULLIF(executor,''),'') IN ('','api')"
+LEDGER_ROUTING_EXECUTOR_SQL = "COALESCE(NULLIF(executor,''),'unknown')"
+LEDGER_ROUTING_LANE_SQL = "COALESCE(NULLIF(resolved_lane,''),'unknown')"
+LEDGER_ROUTING_SERVED_SQL = "COALESCE(NULLIF(served_model,''),'unknown')"
+CALIBRATION_CALL_COLUMNS = ("intent", "model", "kind", "in_tok", "out_tok", "cost", "ts")
+CALIBRATION_ACTUAL_COLUMNS = ("in_tok", "out_tok", "cost", "ts", "model")
+CALIBRATION_CORPUS_PREDICATE = "cost > 0 AND in_tok > 0 AND out_tok > 0 AND model IS NOT NULL"
+_CC_OVERFLOW_COLUMNS_TEMPLATE = ("conv_id", "SUM({realtime_nano})/{nano}.0 AS billed")
+_CC_ATTRIBUTION_MONTH_COLUMNS_TEMPLATE = ("substr(occurred_at,1,7) AS mo", "SUM({realtime_nano})/{nano}.0 AS billed")
+_CC_ATTRIBUTION_WINDOW_COLUMNS_TEMPLATE = ("substr(occurred_at,1,7) AS mo", "conv_id",
+                                           "SUM({est_nano})/{nano}.0 AS est")
+_CC_ATTRIBUTION_FALLBACK_COLUMNS_TEMPLATE = ("substr(occurred_at,1,7) AS mo", "conv_id", "SUM({est_nano})/{nano}.0 AS est")
+CC_CONVERSATION_TURN_COLUMNS = ("conv_id", "occurred_at", "model", "COALESCE(in_tok,0)", "COALESCE(cache_read_tok,0)", "COALESCE(cache_write_tok,0)")
+CC_ESTIMATE_PREDICATE = "source='claude-code' AND est_chat_usd IS NOT NULL"
+READ_CALL_INTENT_COST_COLUMNS = (f"COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS cost",)
+COUNT_RECENT_CALL_TESTS_COLUMNS = ("id",)
+READ_LANE_RECENT_COUNTS_COLUMNS = ("executor", "COUNT(*) AS n")
+READ_INTENT_MODEL_USAGE_COLUMNS = ("model", "COUNT(*) AS n")
+READ_BAKEOFF_MEASUREMENTS_COLUMNS = ("model", "quality", "ts")
+READ_LANE_FALLBACK_COSTS_COLUMNS = ("fell_from", "COUNT(*) AS n", f"COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS cost")
+READ_LANE_CUMULATIVE_TOKENS_COLUMNS = ("executor", "CASE WHEN COUNT(in_tok+out_tok)=COUNT(*) THEN SUM(in_tok+out_tok) END AS tokens")
+_READ_DELEGATE_OVERAGE_EVIDENCE_COLUMNS_TEMPLATE = ("SUM({est_nano})/{nano}.0 AS value",)
+READ_REALIZED_ADOPTIONS_COLUMNS = ("intent", "MIN(ts) AS adopted_ts")
+READ_REALIZED_CALL_RATES_COLUMNS = ("AVG(CASE WHEN ts < ? THEN cost END) AS before_rate", "SUM(ts < ?) AS before_n",
+         "AVG(CASE WHEN ts >= ? THEN cost END) AS after_rate", "SUM(ts >= ?) AS after_n")
+READ_RECORDING_GAP_CELLS_COLUMNS = ("intent", "provider", "model", "date(ts) AS day", f"SUM({CALL_COST_NANO_COLUMN})/{NANO_USD_PER_USD}.0 AS calls_billed")
+READ_CALIBRATION_SUMMARY_COLUMNS = ("intent", "model", "kind", "COUNT(*) AS n", f"SUM({CALL_COST_NANO_COLUMN})/{NANO_USD_PER_USD}.0 AS cost")
+RECORDED_CALL_NANO_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_NANO_COLUMN}),0)/{NANO_USD_PER_USD}.0 AS recorded_call_total FROM calls"
+RECORDED_CALL_LEGACY_TOTAL_SQL = f"SELECT COALESCE(SUM({CALL_COST_COLUMN}),0) AS recorded_call_total FROM calls"
+INCOMPLETE_CALL_REQUIRED_SCHEMA_COLUMNS = ("settlement_complete",)
+INCOMPLETE_CALL_NANO_TOTALS_SQL = """SELECT COUNT(*) AS n,
+SUM(COALESCE({input_floor_nano},0))/{nano}.0 AS input_cost_floor FROM calls WHERE settlement_complete=0""".format(
+    input_floor_nano=CALL_INPUT_COST_FLOOR_NANO_COLUMN, nano=NANO_USD_PER_USD)
+INCOMPLETE_CALL_LEGACY_TOTALS_SQL = """SELECT COUNT(*) AS n,
+SUM({input_floor}) AS input_cost_floor FROM calls WHERE settlement_complete=0""".format(
+    input_floor=CALL_INPUT_COST_FLOOR_COLUMN)
+
+
+@dataclass
+class _LedgerReadProcessMetrics:
+    """Own the synchronized, process-local ledger reader accounting state."""
+
+    _read_attempt_lock: object = field(default_factory=threading.Lock)
+    _read_attempt_count: int = 0
+    _read_elapsed_seconds: float = 0.0
+
+    @contextmanager
+    def observe_ledger_read_attempt(self):
+        observation_started = time.monotonic()
+        with self._read_attempt_lock:
+            self._read_attempt_count += 1
+        try:
+            yield
+        finally:
+            with self._read_attempt_lock:
+                self._read_elapsed_seconds += time.monotonic() - observation_started
+
+    def snapshot_ledger_read_process_metrics(self):
+        with self._read_attempt_lock:
+            return {"open_connections": config.ledger_connection_count(),
+                    "read_calls_issued": self._read_attempt_count,
+                    "cumulative_read_seconds": self._read_elapsed_seconds}
+
+
+_LEDGER_READ_PROCESS_METRICS = _LedgerReadProcessMetrics()
+
+
+def _reset_ledger_read_metrics_in_child():
+    global _LEDGER_READ_PROCESS_METRICS
+    _LEDGER_READ_PROCESS_METRICS = _LedgerReadProcessMetrics()
+
+
+if hasattr(config.os, "register_at_fork"):
+    config.os.register_at_fork(after_in_child=_reset_ledger_read_metrics_in_child)
+
+
+@contextmanager
+def _ledger_read_observation():
+    """Account for one issued read, including setup, failure and cleanup time."""
+    with _LEDGER_READ_PROCESS_METRICS.observe_ledger_read_attempt():
+        yield
+
+
+def ledger_read_metrics():
+    """Return process-local read attempts, elapsed seconds and managed connections."""
+    return _LEDGER_READ_PROCESS_METRICS.snapshot_ledger_read_process_metrics()
+
+
+def read_cc_residency_totals(conv_id=None, path=None):
+    """Fold every selected ledger row with constant row memory; expose corrupt units."""
+    from ... import pricing
+
+    residency_turns = 0
+    residency_measured = 0.0
+    residency_model = None
+    residency_gaps = []
+    residency_rates = {}
+    try:
+        with _ledger_read_connection(path) as residency_connection:
+            if conv_id is None:
+                residency_latest = residency_connection.execute(
+                    CC_RESIDENCY_LATEST_SQL, (CC_RESIDENCY_SOURCE,)).fetchone()
+                conv_id = residency_latest[0] if residency_latest else None
+            if conv_id is not None:
+                for residency_rowid, residency_model, residency_tokens in residency_connection.execute(
+                        CC_RESIDENCY_STREAM_SQL, (CC_RESIDENCY_SOURCE, conv_id)):
+                    residency_turns += 1
+                    try:
+                        residency_count = int(residency_tokens or 0)
+                        if residency_model not in residency_rates:
+                            residency_rates[residency_model] = pricing.price(residency_model)["cached_in"]
+                        residency_rate = residency_rates[residency_model]
+                        residency_measured += residency_count * residency_rate / CC_RESIDENCY_TOKEN_SCALE
+                    except (ValueError, TypeError, KeyError) as residency_error:
+                        _cc_residency_logger.exception("Unreadable residency ledger unit %s", residency_rowid)
+                        residency_gaps.append({"unit": f"spend_events:{residency_rowid}",
+                                               "error": repr(residency_error),
+                                               "traceback": traceback.format_exc()})
+    except LedgerReadError:
+        # Expected containment refusals retain their type for optional status surfaces.
+        raise
+    except Exception as residency_failure:
+        _cc_residency_logger.exception("Residency ledger scan refused")
+        raise LedgerReadError(
+            f"Residency ledger scan refused: {residency_failure!r}\n{traceback.format_exc()}") from residency_failure
+    return {"conv_id": conv_id, "turns": residency_turns, "model": residency_model,
+            "measured_recurring_usd": residency_measured, "gaps": residency_gaps}
+
+
+class LedgerRequestReadScope:
+    """Share transport cancellation and distinguish ledger work from request age.
+
+    SQLite interrupt is safe from a watcher thread. The query-owning thread
+    always disposes its connection in the bounded reader's finally block.
+    Only operation scopes enforce their absolute expiry; ambient scopes supply
+    a fresh duration when ledger work starts after unrelated request work.
+    """
+
+    def __init__(self, deadline_s, *, parent_scope=None, ledger_operation_budget=False):
+        if not math.isfinite(deadline_s) or deadline_s <= 0:
+            raise LedgerQueryDeadline(deadline_s)
+        self.deadline_at = time.monotonic() + deadline_s
+        self.deadline_s = deadline_s
+        self.ledger_operation_budget = ledger_operation_budget
+        self._parent_read_scope = parent_scope
+        self._request_cancelled = threading.Event()
+        self._request_connection_lock = threading.Lock()
+        self._request_connections = set()
+        self._request_cursors = weakref.WeakSet()
+
+    def cancel_ledger_request(self):
+        self._request_cancelled.set()
+        with self._request_connection_lock:
+            for request_connection in self._request_connections:
+                request_connection.interrupt()
+            pending_cursors = tuple(self._request_cursors)
+        for pending_cursor in pending_cursors:
+            pending_cursor._release_request_cursor_if_idle()
+
+    def register_request_read_cursor(self, cursor):
+        if self._parent_read_scope is not None:
+            self._parent_read_scope.register_request_read_cursor(cursor)
+        with self._request_connection_lock:
+            self.require_ledger_request_live()
+            self._request_cursors.add(cursor)
+
+    def release_request_read_cursor(self, cursor):
+        if self._parent_read_scope is not None:
+            self._parent_read_scope.release_request_read_cursor(cursor)
+        with self._request_connection_lock:
+            self._request_cursors.discard(cursor)
+
+    def require_ledger_request_live(self):
+        if self._parent_read_scope is not None:
+            self._parent_read_scope.require_ledger_request_live()
+        if self._request_cancelled.is_set():
+            raise LedgerRequestAbandoned("Ledger request transport abandoned the read")
+
+    def register_request_read_connection(self, connection):
+        if self._parent_read_scope is not None:
+            self._parent_read_scope.register_request_read_connection(connection)
+        with self._request_connection_lock:
+            self.require_ledger_request_live()
+            self._request_connections.add(connection)
+
+    def release_request_read_connection(self, connection):
+        if self._parent_read_scope is not None:
+            self._parent_read_scope.release_request_read_connection(connection)
+        with self._request_connection_lock:
+            self._request_connections.discard(connection)
+
+
+_LEDGER_ACTIVE_REQUEST_SCOPE = ContextVar("spendguard_ledger_request_scope", default=None)
+_LEDGER_ACTIVE_QUERY_SCOPE = ContextVar("spendguard_ledger_query_scope", default=None)
+
+
+def current_ledger_request_scope():
+    """Return the serving request's cancellation owner for managed SQL reads."""
+    return _LEDGER_ACTIVE_REQUEST_SCOPE.get()
+
+
+@contextmanager
+def ledger_query_work_scope(*, deadline_s=None):
+    """Budget ledger work freshly while retaining transport cancellation.
+
+    Request age includes classification, queueing and other non-ledger work.
+    A query inherits cancellation, never that consumed wall-clock budget.
+    Nested reads retain the outer query expiry rather than renewing it.
+    """
+    active_query = _LEDGER_ACTIVE_QUERY_SCOPE.get()
+    if active_query is not None:
+        active_query.require_ledger_request_live()
+        with ledger_request_scope(deadline_s=deadline_s) as nested_query:
+            yield nested_query
+        return
+    query_budget = config.LEDGER_QUERY_DEADLINE_S if deadline_s is None else deadline_s
+    if query_budget is None:
+        query_budget = DEFAULT_LEDGER_READ_TIME_BUDGET_S
+    query_scope = LedgerRequestReadScope(query_budget, parent_scope=current_ledger_request_scope(),
+                                        ledger_operation_budget=True)
+    query_scope.require_ledger_request_live()
+    request_token = _LEDGER_ACTIVE_REQUEST_SCOPE.set(query_scope)
+    query_token = _LEDGER_ACTIVE_QUERY_SCOPE.set(query_scope)
+    try:
+        yield query_scope
+    finally:
+        query_scope.cancel_ledger_request()
+        _LEDGER_ACTIVE_QUERY_SCOPE.reset(query_token)
+        _LEDGER_ACTIVE_REQUEST_SCOPE.reset(request_token)
+
+
+def intersect_ledger_operation_deadlines(deadline_at, *scopes):
+    """Retain operation expiries without charging ledger work for request age."""
+    return min((deadline_at, *(scope.deadline_at for scope in scopes
+                              if scope is not None and scope.ledger_operation_budget)))
+
+
+def effective_ledger_admission_deadline(deadline_at=None):
+    """Bound admission by ledger operation time while inheriting cancellation.
+
+    This reads context only and takes no locks, so admission keeps its lock order.
+    The no-scope, no-deadline result stays ``None`` on purpose: ``open_ledger_connection``
+    reads ``deadline_at is None`` as the signal to join connection reclamation
+    (``gc.collect``) before refusing a full ceiling, rather than bypass it. Bounding a
+    truly unbounded acquire belongs at the acquiring call site, not here.
+    """
+    scope = current_ledger_request_scope()
+    if scope is not None:
+        scope.require_ledger_request_live()
+        scope_deadline = (scope.deadline_at if scope.ledger_operation_budget
+                          else time.monotonic() + scope.deadline_s)
+        deadline_at = scope_deadline if deadline_at is None else min(deadline_at, scope_deadline)
+        if time.monotonic() >= deadline_at:
+            raise LedgerQueryDeadline(scope.deadline_s)
+    elif deadline_at is not None and time.monotonic() >= deadline_at:
+        raise LedgerQueryDeadline(0)
+    return deadline_at
+
+
+@contextmanager
+def ledger_evidence_persistence_scope(*, parent_scope=None, deadline_s=None):
+    """Give mandatory charge recovery its own bounded, uncancelled lifetime.
+
+    Recovery defaults to detaching from an expired/abandoned request. Ordinary
+    serialized writes supply a cancellation parent and their operation budget;
+    they inherit abandonment, never the parent's consumed wall-clock time.
+    """
+    persistence_scope = LedgerRequestReadScope(
+        config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S if deadline_s is None else deadline_s,
+        parent_scope=parent_scope, ledger_operation_budget=True)
+    persistence_scope.require_ledger_request_live()
+    persistence_token = _LEDGER_ACTIVE_REQUEST_SCOPE.set(persistence_scope)
+    try:
+        yield persistence_scope
+    finally:
+        persistence_scope.cancel_ledger_request()
+        _LEDGER_ACTIVE_REQUEST_SCOPE.reset(persistence_token)
+
+
+_ledger_active_write_scope = ContextVar("ledger_active_write_scope", default=None)
+
+
+@contextmanager
+def ledger_serialized_write_scope(*, deadline_at=None):
+    """Start a write budget once, preserving cancellation and nested expiry."""
+    active_write = _ledger_active_write_scope.get()
+    if active_write is not None:
+        if deadline_at is not None:
+            active_write.deadline_at = min(active_write.deadline_at, deadline_at)
+        yield active_write
+        return
+    parent = current_ledger_request_scope()
+    budget_s = config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S
+    if parent is not None:
+        parent.require_ledger_request_live()
+        budget_s = min(budget_s, parent.deadline_s)
+    with ledger_evidence_persistence_scope(parent_scope=parent, deadline_s=budget_s) as scope:
+        if deadline_at is not None:
+            scope.deadline_at = min(scope.deadline_at, deadline_at)
+        token = _ledger_active_write_scope.set(scope)
+        try:
+            yield scope
+        finally:
+            _ledger_active_write_scope.reset(token)
+
+
+@contextmanager
+def ledger_request_scope(*, deadline_s=None):
+    """Bind transport cancellation and the duration available to ledger work.
+
+    Nested dispatch retains its caller's scope; worker dispatch must propagate
+    contextvars.copy_context() so cancellation crosses thread boundaries.
+    """
+    existing_scope = _LEDGER_ACTIVE_REQUEST_SCOPE.get()
+    if existing_scope is not None:
+        existing_scope.require_ledger_request_live()
+        if deadline_s is None:
+            yield existing_scope
+            return
+        if not math.isfinite(deadline_s) or deadline_s <= 0:
+            raise LedgerQueryDeadline(deadline_s)
+        if time.monotonic() + deadline_s >= existing_scope.deadline_at:
+            yield existing_scope
+            return
+    scope_budget = config.LEDGER_QUERY_DEADLINE_S if deadline_s is None else deadline_s
+    if scope_budget is None:
+        scope_budget = config.LEDGER_READ_TIME_BUDGET_S
+    request_scope = LedgerRequestReadScope(scope_budget, parent_scope=existing_scope,
+        ledger_operation_budget=existing_scope is not None and existing_scope.ledger_operation_budget)
+    request_token = _LEDGER_ACTIVE_REQUEST_SCOPE.set(request_scope)
+    try:
+        yield request_scope
+    finally:
+        request_scope.cancel_ledger_request()
+        _LEDGER_ACTIVE_REQUEST_SCOPE.reset(request_token)
+
+
+def bind_ledger_query_deadline(function):
+    """Start a fresh ledger-work budget and preserve tighter nested reads."""
+    query_signature = inspect.signature(function)
+    query_has_deadline = "deadline_s" in query_signature.parameters
+    query_deadline_default = query_signature.parameters["deadline_s"].default if query_has_deadline else None
+
+    @functools.wraps(function)
+    def invoke_deadline_bound_ledger_query(*args, **kwargs):
+        query_arguments = query_signature.bind(*args, **kwargs)
+        query_duration = query_arguments.arguments.get("deadline_s", query_deadline_default)
+        with ledger_query_work_scope(deadline_s=query_duration) as query_scope:
+            query_remaining = query_scope.deadline_at - time.monotonic()
+            if query_remaining <= 0:
+                raise LedgerQueryDeadline(query_duration)
+            if query_has_deadline and query_duration is not None:
+                query_arguments.arguments["deadline_s"] = query_remaining
+            query_result = function(*query_arguments.args, **query_arguments.kwargs)
+            query_scope.require_ledger_request_live()
+            if time.monotonic() >= query_scope.deadline_at:
+                raise LedgerQueryDeadline(query_duration)
+            return query_result
+
+    return invoke_deadline_bound_ledger_query
+
+
+@dataclass(frozen=True)
+class LedgerReadRow(Mapping):
+    """Immutable named values; SQLite cursor/Row objects never escape."""
+
+    columns: tuple[str, ...]
+    values: tuple[object, ...]
+
+    def __getitem__(self, key):
+        return self.values[key] if isinstance(key, int) else self.values[self.columns.index(key)]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.columns)
+
+    def __len__(self):
+        return len(self.columns)
+
+
+@contextmanager
+def _ledger_read_connection(path=None, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S, *, bulk_chunked=False):
+    from contextlib import nullcontext
+    if not math.isfinite(time_budget) or time_budget <= 0:
+        raise ValueError("Ledger read time budget must be finite and positive")
+    ambient_scope = current_ledger_request_scope()
+    # Offline chunks retain boundary polling without a request owner. An expired
+    # ambient request cannot donate its consumed non-ledger wall-clock budget.
+    if bulk_chunked and ambient_scope is not None:
+        ambient_scope.require_ledger_request_live()
+        if time.monotonic() < ambient_scope.deadline_at:
+            raise LedgerReadError("Offline chunked reads cannot borrow a request scope")
+    with (_ledger_read_observation(),
+          nullcontext() if bulk_chunked and ambient_scope is None
+          else ledger_query_work_scope(deadline_s=time_budget)):
+        with _ledger_bounded_read_handle(path, time_budget, bulk_chunked=bulk_chunked) as connection:
+            yield connection
+
+
+@contextmanager
+def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
+    from ..configuration import ledger_connection
+    if not math.isfinite(time_budget) or time_budget <= 0:
+        raise ValueError("Ledger read time budget must be finite and positive")
+    if DEFAULT_LEDGER_READ_PROGRESS_VM_INSTRUCTIONS <= 0:
+        raise LedgerReadError("Ledger read progress instruction interval must be positive")
+    started = time.monotonic()
+    deadline_at = effective_ledger_admission_deadline(started + time_budget)
+    request_scope = _LEDGER_ACTIVE_REQUEST_SCOPE.get()
+    if request_scope is not None:
+        request_scope.require_ledger_request_live()
+    try:
+        ledger_path = Path(path if path is not None else config.db_path()).expanduser().resolve()
+        remaining = deadline_at - time.monotonic()
+        if remaining <= 0:
+            raise LedgerReadTimeout(time_budget)
+        empty_spend_compatibility = _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get()
+        read_path = _consumer_ledger_read_target(ledger_path)
+        # Bounded consumer reads own an independent read-only WAL snapshot.
+        # They must not queue behind legacy pooled writer handles: hook
+        # processes need their first read even while another owner is writing.
+        read_open_options = {
+            "uri": True,
+            "tune": False,
+            "timeout": min(config.LEDGER_CONNECT_TIMEOUT_S, remaining),
+            "deadline_at": deadline_at,
+        }
+        if config.open_ledger_connection is not DEFAULT_LEDGER_READ_CONNECTION_OPENER:
+            read_owner = closing(config.open_ledger_connection(read_path, **read_open_options))
+        else:
+            read_owner = closing(ledger_connection.open_ledger_connection(read_path, **read_open_options))
+        connection = read_owner.__enter__()
+    except TimeoutError as exc:
+        raise LedgerReadTimeout(time_budget) from exc
+    except (sqlite3.Error, OSError) as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+                in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_INTERRUPT)):
+            raise LedgerQueryDeadline(time_budget) from exc
+        # SQLite's busy timeout uses integer milliseconds and can exhaust just
+        # before the monotonic deadline. Its BUSY result is already a bounded
+        # lock-wait refusal; a second clock sample must not change its type.
+        # SQLITE_LOCKED is a different condition and keeps the ordinary error.
+        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
+                or time.monotonic() - started >= time_budget):
+            raise LedgerReadTimeout(time_budget) from exc
+        raise LedgerReadOpenError(f"Ledger read cannot open existing database: {exc}") from exc
+    expired = False
+
+    def require_ledger_bulk_chunk_live():
+        """Refuse expired offline chunks before any fetched rows are consumed."""
+        if time.monotonic() >= deadline_at:
+            raise LedgerReadTimeout(time_budget)
+
+    def ledger_read_progress():
+        nonlocal expired
+        progress_now = time.monotonic()
+        expired = progress_now >= deadline_at
+        if request_scope is not None and request_scope._request_cancelled.is_set():
+            return 1
+        if expired:
+            return int(expired)
+        previous_progress_interval = read_deadline_polling.interval
+        next_progress_interval = read_deadline_polling.advance_ledger_deadline_poll(progress_now)
+        if next_progress_interval != previous_progress_interval:
+            connection.set_progress_handler(ledger_read_progress, next_progress_interval)
+        return int(expired)
+
+    try:
+        # This disposable read-only owner already supplies a whole-read deadline
+        # and teardown. Shared pooled-cursor cleanup must not race its owner.
+        connection._ledger_owned_read_deadline = True
+        if request_scope is not None:
+            request_scope.register_request_read_connection(connection)
+        from ...ledger import _DecSum
+        connection.create_aggregate("dec_sum", LEDGER_READ_DECIMAL_ARITY, _DecSum)
+        if empty_spend_compatibility:
+            _provide_consumer_empty_spend_view(connection)
+        if request_scope is not None:
+            request_scope.require_ledger_request_live()
+        polling_started = time.monotonic()
+        if polling_started >= deadline_at:
+            raise LedgerReadTimeout(time_budget)
+        if bulk_chunked:
+            # Offline reconciliation checks natural fetch boundaries. Request
+            # owners retain fine VM polling for latency and abandonment safety.
+            connection._ledger_bulk_chunk_live = require_ledger_bulk_chunk_live
+        else:
+            read_deadline_polling = LedgerDeadlinePolling(deadline_at, polling_started)
+            connection.set_progress_handler(ledger_read_progress, read_deadline_polling.interval)
+        yield connection
+        if request_scope is not None:
+            request_scope.require_ledger_request_live()
+        if time.monotonic() >= deadline_at:
+            raise LedgerReadTimeout(time_budget)
+    except sqlite3.Error as exc:
+        if request_scope is not None:
+            request_scope.require_ledger_request_live()
+        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_INTERRUPT):
+            raise LedgerQueryDeadline(time_budget) from exc
+        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
+                or expired or time.monotonic() - started >= time_budget):
+            raise LedgerReadTimeout(time_budget) from exc
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_ERROR:
+            raise LedgerReadSchemaError(f"Ledger read schema unavailable: {exc}") from exc
+        raise LedgerReadError(f"Ledger read could not obtain a complete answer: {exc}") from exc
+    finally:
+        if request_scope is not None:
+            request_scope.release_request_read_connection(connection)
+        try:
+            # SQLite close can defer native disposal while a failed statement's
+            # cursor survives in an exception traceback. Explicitly end this
+            # exclusively read-only owner's transaction before deferred close.
+            connection.set_progress_handler(None, LEDGER_READ_DISABLE_PROGRESS_VM_INSTRUCTIONS)
+            connection.rollback()
+        finally:
+            read_owner.__exit__(None, None, None)
+
+
+def _prefer_nano_else_legacy_column(available_columns, nano_column, legacy_column):
+    """Select the exact nano column when present, otherwise its legacy twin."""
+    if nano_column in available_columns:
+        return nano_column
+    if legacy_column in available_columns:
+        return legacy_column
+    return None
+
+
+def _read_incomplete_settlement_totals(connection, since=None, project=None, intent=None):
+    """Read explicit completeness metadata, retaining unknown historical state.
+
+    This is the one raw calls read: it reports the gap rather than consuming an
+    incomplete settlement as monetary or token evidence. Old schemas have no
+    recoverable completeness information and are never backfilled here.
+    """
+    available = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+    input_cost_floor_column = _prefer_nano_else_legacy_column(
+        available, CALL_INPUT_COST_FLOOR_NANO_COLUMN, CALL_INPUT_COST_FLOOR_COLUMN)
+    if (not all(column in available for column in INCOMPLETE_CALL_REQUIRED_SCHEMA_COLUMNS)
+            or input_cost_floor_column is None):
+        return {"n": 0, "input_cost_floor": None}
+    if input_cost_floor_column == CALL_INPUT_COST_FLOOR_NANO_COLUMN:
+        incomplete_sql = INCOMPLETE_CALL_NANO_TOTALS_SQL
+    else:
+        incomplete_sql = INCOMPLETE_CALL_LEGACY_TOTALS_SQL
+    incomplete_parameters = []
+    if since is not None:
+        incomplete_sql += " AND ts>=?"
+        incomplete_parameters.append(since)
+    if project is not None:
+        from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
+        incomplete_sql += " AND project=?"
+        incomplete_parameters.append(normalize_ledger_project_id(project))
+    if intent is not None:
+        incomplete_sql += " AND intent=?"
+        incomplete_parameters.append(intent)
+    incomplete_row = connection.execute(incomplete_sql, tuple(incomplete_parameters)).fetchone()
+    return {"n": int(incomplete_row[0]), "input_cost_floor": incomplete_row[1]}
+
+
+def read_incomplete_call_settlements(since=None, project=None, path=None, *,
+                                    time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S):
+    """Expose selected settlement gaps and their known input-cost floor to receipts."""
+    with _ledger_read_connection(path, time_budget=time_budget) as incomplete_connection:
+        return _read_incomplete_settlement_totals(incomplete_connection, since, project)
+
+
+@contextmanager
+def _reserved_ledger_evidence_read_owner(connection):
+    """Own a whole reserved report so statement cleanup cannot end its snapshot."""
+    from ...ledger_writer import require_ledger_writer_request_live
+    evidence_scope = current_ledger_request_scope()
+    prior_evidence_owner = getattr(connection, "_ledger_owned_read_deadline", False)
+    prior_evidence_progress, prior_evidence_interval = getattr(connection, "_ledger_progress", (None, 0))
+    evidence_polling = LedgerDeadlinePolling(evidence_scope.deadline_at, time.monotonic())
+    evidence_interval = evidence_polling.interval
+    if prior_evidence_progress is not None and prior_evidence_interval > 0:
+        evidence_interval = min(evidence_interval, prior_evidence_interval)
+
+    def poll_reserved_evidence_deadline():
+        try:
+            require_ledger_writer_request_live()
+        except LedgerReadError:
+            return True
+        return prior_evidence_progress() if prior_evidence_progress is not None else False
+
+    evidence_scope.register_request_read_connection(connection)
+    try:
+        connection._ledger_owned_read_deadline = True
+        connection.set_progress_handler(poll_reserved_evidence_deadline, evidence_interval)
+        try:
+            require_ledger_writer_request_live()
+            yield
+            require_ledger_writer_request_live()
+        except sqlite3.Error:
+            require_ledger_writer_request_live()
+            raise
+    finally:
+        connection.set_progress_handler(prior_evidence_progress, prior_evidence_interval)
+        connection._ledger_owned_read_deadline = prior_evidence_owner
+        evidence_scope.release_request_read_connection(connection)
+
+
+@contextmanager
+def _ledger_sql_evidence_snapshot(connection):
+    """Isolate evidence and temporary views without owning a reserved writer's transaction."""
+    from ...ledger_writer import execute_ledger_savepoint_cleanup
+    owns_evidence_transaction = not connection.in_transaction
+    connection.execute("BEGIN" if owns_evidence_transaction else
+                       f"SAVEPOINT {LEDGER_EVIDENCE_SNAPSHOT_SAVEPOINT}")
+    try:
+        yield
+    finally:
+        # Cleanup must work after request expiry and must never commit or roll
+        # back the reserved owner's writes. SQLite rolls back TEMP DDL too.
+        if connection.in_transaction:
+            if owns_evidence_transaction:
+                sqlite3.Connection.rollback(connection)
+            else:
+                execute_ledger_savepoint_cleanup(
+                    connection, f"ROLLBACK TO SAVEPOINT {LEDGER_EVIDENCE_SNAPSHOT_SAVEPOINT}")
+                execute_ledger_savepoint_cleanup(
+                    connection, f"RELEASE SAVEPOINT {LEDGER_EVIDENCE_SNAPSHOT_SAVEPOINT}")
+
+
+def read_ledger_sql(request: LedgerSQLReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
+    """Execute one complete bounded projected report, or raise without returning rows."""
+    return tuple(_iterate_ledger_sql(request, path, streaming=False))
+
+
+def stream_ledger_sql(request: LedgerSQLReadRequest, path=None):
+    """Stream all projected rows from one protected snapshot, in bounded pages."""
+    yield from _iterate_ledger_sql(request, path, streaming=True)
+
+
+def _iterate_ledger_sql(request, path, *, streaming):
+    """Share the SQL reader's validation and evidence protections across read modes."""
+    from ...ledger_writer import reserved_ledger_bulk_read_connection
+    resolved_path = path or config.db_path()
+    if request.row_cap <= 0:
+        raise ValueError("Ledger read row cap must be positive")
+    # SQL lexical validation is parsing, not a semantic/meaning classification.
+    tokens = request.sql.upper().split()
+    if not tokens or tokens[0] not in ("SELECT", "WITH"):
+        raise ValueError("Ledger read requests require SELECT")
+    projection_tokens = "".join(request.sql.upper().split()).replace(LEDGER_READ_COUNT_EXPRESSION, "")
+    # A column times an integer scale is arithmetic, not a wildcard projection.
+    projection_tokens = re.sub(r"\b[A-Z_][A-Z_0-9]*\*[0-9]+\b", "", projection_tokens)
+    if "*" in projection_tokens:
+        raise ValueError("Ledger reads require explicit column projections")
+    from contextlib import nullcontext
+    reserved = reserved_ledger_bulk_read_connection(resolved_path)
+    native_reserved = getattr(reserved, "_native_reconcile_connection", reserved)
+    maintenance_live = getattr(reserved, "require_reconcile_maintenance_live", None)
+    if maintenance_live is not None:
+        maintenance_live()
+    with (
+        ledger_query_work_scope(deadline_s=request.time_budget) if reserved is not None else nullcontext(),
+        (nullcontext(native_reserved) if reserved is not None
+         else _ledger_read_connection(path, request.time_budget)) as connection,
+        (_reserved_ledger_evidence_read_owner(connection) if reserved is not None else nullcontext()),
+        _ledger_sql_evidence_snapshot(connection),
+    ):
+        # Completeness and consumer evidence must share one SQLite snapshot;
+        # a concurrent writer cannot insert an incomplete row between them.
+        for required_table in request.required_tables:
+            if connection.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                    (required_table,)).fetchone()[0] == 0:
+                raise LedgerReadTableAbsent(f"Ledger read table absent: {required_table}")
+        incomplete_totals = _read_incomplete_settlement_totals(connection)
+        # Normalize explicit telemetry gaps once, before ANY consumer's SQL.
+        # A TEMP view shadows only this disposable reader's calls table; it
+        # neither migrates nor changes the monetary settlement axis. Legacy
+        # schemas without the flag keep their existing NULL markers.
+        telemetry_columns = [column[1] for column in connection.execute("PRAGMA main.table_info(calls)")]
+        if "token_usage_complete" in telemetry_columns and "out_tok" in telemetry_columns:
+            telemetry_projection = ["rowid AS rowid"]
+            for telemetry_column in telemetry_columns:
+                telemetry_identifier = '"' + telemetry_column.replace('"', '""') + '"'
+                telemetry_projection.append(
+                    f"CASE WHEN token_usage_complete=0 THEN NULL ELSE {telemetry_identifier} END AS {telemetry_identifier}"
+                    if telemetry_column == "out_tok" else telemetry_identifier)
+            connection.execute("CREATE TEMP VIEW calls AS SELECT " + ",".join(telemetry_projection) + " FROM main.calls")
+        refused_incomplete_calls = False
+
+        def authorize_complete_call_evidence(action, table, column, database, trigger):
+            """Let SQLite resolve resources; never guess SQL meaning from text.
+
+            Refuse even predicates such as cost>0 that would hide unknown costs
+            before aggregation. Scope is deliberately ledger-wide: arbitrary
+            SQL predicates cannot establish a safe subset without interpreting
+            or rewriting the consumer's SQL contract.
+            """
+            nonlocal refused_incomplete_calls
+            if (action == sqlite3.SQLITE_READ and table in SETTLEMENT_GUARDED_EVIDENCE_TABLES
+                    and incomplete_totals["n"]):
+                refused_incomplete_calls = True
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        if reserved is None:
+            connection.execute("PRAGMA query_only=ON")
+        connection.set_authorizer(authorize_complete_call_evidence)
+        try:
+            cursor = connection.execute(request.sql, request.parameters)
+        except sqlite3.Error as incomplete_read_failure:
+            if refused_incomplete_calls:
+                raise LedgerSettlementIncomplete(
+                    incomplete_totals["n"], incomplete_totals["input_cost_floor"]
+                ) from incomplete_read_failure
+            raise
+        finally:
+            connection.set_authorizer(None)
+        columns = tuple(item[0] for item in cursor.description)
+        yield from _consume_ledger_sql_cursor(cursor, columns, request, streaming)
+
+    if maintenance_live is not None:
+        maintenance_live()
+
+
+def _consume_ledger_sql_cursor(cursor, columns, request, streaming):
+    """Consume all streaming pages or enforce the bounded reader's overflow probe."""
+    try:
+        if streaming:
+            while page := cursor.fetchmany(request.row_cap):
+                yield from (LedgerReadRow(columns, tuple(row)) for row in page)
+        else:
+            rows = cursor.fetchmany(request.row_cap + LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT)
+            if request.discard_overflow_probe and len(rows) > request.row_cap:
+                rows = rows[:-LEDGER_READ_OVERFLOW_PROBE_ROW_COUNT]
+            if len(rows) > request.row_cap:
+                raise LedgerReadTooLarge(request.row_cap, len(rows))
+            yield from (LedgerReadRow(columns, tuple(row)) for row in rows)
+    finally:
+        cursor.close()
+
+
+def read_recorded_call_total(path=None, *, time_budget=DEFAULT_LEDGER_READ_TIME_BUDGET_S,
+                             allow_unsettled=False):
+    """Return raw SUM(calls.cost), never countable billed spend or an unknown zero.
+
+    Missing/unreadable/locked/corrupt ledgers and missing schema raise
+    LedgerReadError. Consumers may explicitly catch that and choose zero or None.
+    By default unsettled calls raise LedgerSettlementIncomplete; allow_unsettled
+    returns the raw sum while leaving that settlement state to the consumer.
+    """
+    try:
+        with _ledger_read_connection(path, time_budget=time_budget) as recorded_connection:
+            available = {column[1] for column in recorded_connection.execute("PRAGMA table_info(calls)")}
+            incomplete_totals = _read_incomplete_settlement_totals(recorded_connection)
+            if incomplete_totals["n"] and not allow_unsettled:
+                raise LedgerSettlementIncomplete(
+                    incomplete_totals["n"], incomplete_totals["input_cost_floor"])
+            recorded_cost_column = _prefer_nano_else_legacy_column(
+                available, CALL_COST_NANO_COLUMN, CALL_COST_COLUMN)
+            recorded_total_sql = (RECORDED_CALL_NANO_TOTAL_SQL
+                                  if recorded_cost_column == CALL_COST_NANO_COLUMN
+                                  else RECORDED_CALL_LEGACY_TOTAL_SQL)
+            recorded_total = recorded_connection.execute(recorded_total_sql).fetchone()[0]
+    except config.LedgerConnectionLimitError as exc:
+        raise LedgerReadOpenError(f"Recorded-call total connection admission refused: {exc}") from exc
+    return float(recorded_total)
+
+
+INTENT_STAGED_RUN_ROW_LIMIT = 20
+INTENT_STAGED_REALTIME_KIND = "realtime"
+INTENT_ROUTING_CALL_COLUMNS = (
+    "intent", "executor", "cost", "in_tok", "out_tok", "latency", "finish", "kind",
+    "disposition", "fell_from", "redirect_reason", "requested_model", "served_model",
+    "prompt_hash", "resolved_lane",
+)
+
+
+def _consumer_calls_columns(connection):
+    """Probe the actual snapshot schema before projecting optional call measures."""
+    return {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
+
+
+def _consumer_call_measure_sum(column, available, *, predicate=None):
+    if column not in available:
+        return "NULL"
+    expression = f"SUM(COALESCE({column},0))"
+    return expression if predicate is None else f"SUM(CASE WHEN {predicate} THEN {column} END)"
+
+
+def _consumer_read_rows(connection, sql, parameters):
+    cursor = connection.execute(sql, parameters)
+    columns = tuple(description[0] for description in cursor.description)
+    return tuple(LedgerReadRow(columns, tuple(row)) for row in cursor)
+
+
+def read_intent_day_token_costs(intent_prefix, since_day, path=None):
+    """Read daily intent call tokens and cost, retaining unknown measures as NULL."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        measures = {name: _consumer_call_measure_sum(column, available)
+                    for name, column in (("in_tok", "in_tok"), ("out_tok", "out_tok"),
+                                         ("cost", "cost"))}
+        measures["cost"] = "SUM(cost)" if "cost" in available else "NULL"
+        priced = "COUNT(cost)=COUNT(*)" if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT substr(ts,1,10) AS day, intent, COUNT(*) AS n,
+                   {measures['in_tok']} AS in_tok, {measures['out_tok']} AS out_tok,
+                   {measures['cost']} AS cost, {priced} AS priced, {status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ?
+            GROUP BY substr(ts,1,10), intent ORDER BY day, intent
+        """, (since_day, intent_prefix))
+
+
+def read_intent_routing_calls(intent_prefix, since, path=None):
+    """Read routing evidence for every matching call with NULL for absent columns."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        projections = ", ".join(f'{column if column in available else "NULL"} AS {column}'
+                                for column in INTENT_ROUTING_CALL_COLUMNS)
+        cost_status = "CASE WHEN cost IS NULL THEN 'unknown' ELSE 'priced' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT {projections}, {cost_status} AS cost_status
+            FROM calls WHERE ts>=? AND intent LIKE ? ORDER BY ts, rowid
+        """, (since, intent_prefix))
+
+
+def read_intent_day_model_billed_split(intent_prefix, since, path=None):
+    """Read billed calls and zero-cost token delivery by intent, day and model."""
+    with _ledger_read_connection(path) as connection:
+        available = _consumer_calls_columns(connection)
+        cost = "SUM(cost)" if "cost" in available else "NULL"
+        billed = "SUM(CASE WHEN cost>0 THEN 1 ELSE 0 END)" if "cost" in available else "NULL"
+        free_in = _consumer_call_measure_sum("in_tok", available,
+                                             predicate="cost=0") if "cost" in available else "NULL"
+        free_out = _consumer_call_measure_sum("out_tok", available,
+                                              predicate="cost=0") if "cost" in available else "NULL"
+        status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
+            if "cost" in available else "'unknown'"
+        return _consumer_read_rows(connection, f"""
+            SELECT intent, substr(ts,1,10) AS day, model, COUNT(*) AS n,
+                   {cost} AS cost, {billed} AS billed_count,
+                   {free_in} AS free_in_tok, {free_out} AS free_out_tok,
+                   {status} AS cost_status
+            FROM calls WHERE intent LIKE ? AND ts>=?
+            GROUP BY intent, substr(ts,1,10), model ORDER BY intent, day, model
+        """, (intent_prefix, since))
+
+
+def read_intent_staged_run_evidence(intent, cap, path=None):
+    """Read bounded staged batches and realtime calls for one literal intent."""
+    with _ledger_read_connection(path) as connection:
+        connection.execute("BEGIN")
+        batch_rows = _consumer_read_rows(connection, """
+            SELECT n_rows, submitted_ts FROM batch_jobs
+            WHERE intent=? AND n_rows>0 AND n_rows<=?
+            ORDER BY submitted_ts DESC LIMIT ?
+        """, (intent, cap, INTENT_STAGED_RUN_ROW_LIMIT))
+        realtime_count, realtime_last_ts = connection.execute("""
+            SELECT COUNT(*), MAX(ts) FROM calls WHERE intent=? AND kind=?
+        """, (intent, INTENT_STAGED_REALTIME_KIND)).fetchone()
+    return {"batch_rows": batch_rows, "realtime_count": realtime_count,
+            "realtime_last_ts": realtime_last_ts}
+
+
+def read_spend_since(since, project=None, conv=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
+    """Return complete countable workload spend from a bounded read-only snapshot.
+
+    Optional project and conversation scopes retain budget.resolve_spent_since semantics;
+    no write-ledger initialization or migration is performed.
+    """
+    import spendguard.manage.admission.admission_accessors as budget
+    try:
+        return budget.resolve_spent_since(since, project=project, conv=conv,
+                                  deadline_s=deadline_s, read_only=True)
+    except config.LedgerConnectionLimitError as exc:
+        raise LedgerReadOpenError(f"Spend snapshot connection admission refused: {exc}") from exc
+
+
+def read_conversation_spend_since(since, conv, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
+    """Thin in-process name for the existing countable conversation aggregate."""
+    import spendguard.manage.admission.admission_accessors as budget
+    try:
+        return budget.resolve_spent_since(since, conv=conv, deadline_s=deadline_s)
+    except config.LedgerConnectionLimitError as exc:
+        raise LedgerReadOpenError(f"Conversation spend connection admission refused: {exc}") from exc
+
+
+def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None, where=None, path=None):
+    """Count every matching record without materializing it or applying a row cap."""
+    if table not in LEDGER_READ_ALLOWED_TABLES:
+        raise ValueError(f"Unsupported ledger table {table!r}")
+    columns = SPEND_EVENT_READ_COLUMNS if table == LEDGER_EVENTS_TABLE else RECENT_CALL_READ_COLUMNS
+    time_column = "day" if table == LEDGER_EVENTS_TABLE else "ts"
+    predicates, parameters = [], []
+    for operator, value in ((">=", since), ("<=", until)):
+        if value is not None:
+            predicates.append(f"{time_column} {operator} ?")
+            parameters.append(value)
+    for column, value in (where or {}).items():
+        if column not in columns:
+            raise ValueError(f"Unknown ledger count filter {column!r}")
+        predicates.append(f"{column} = ?")
+        parameters.append(value)
+    return read_ledger_count(LedgerReadRequest(table=table, columns=columns,
+        where_sql=" AND ".join(predicates), parameters=tuple(parameters)), path)
+
+
+def _ledger_request_sql(request):
+    if request.table not in LEDGER_READ_ALLOWED_TABLES:
+        raise ValueError(f"Unsupported ledger table {request.table!r}")
+    sql = f"SELECT {', '.join(request.columns)} FROM {request.table}"
+    if request.where_sql:
+        sql += " WHERE " + request.where_sql
+    if request.group_by:
+        sql += " GROUP BY " + ", ".join(request.group_by)
+    if request.order_by:
+        sql += " ORDER BY " + ", ".join(request.order_by)
+    return sql
+
+
+def read_ledger_rows(request: LedgerReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
+    return read_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                             request.row_cap, request.time_budget), path)
+
+
+def stream_ledger_rows(request: LedgerReadRequest, path=None):
+    """Stream a structured ledger request without materializing its complete result."""
+    yield from stream_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                                       request.row_cap, request.time_budget), path)
+
+
+def stream_decision_aggregate_records(columns, since=None):
+    """Read the complete decision evidence, or no rows for an absent ledger/table."""
+    if not Path(config.db_path()).exists() or not ledger_read_table_exists("decisions"):
+        return
+    where = "WHERE day >= ?" if since else ""
+    parameters = (since,) if since else ()
+    request = LedgerSQLReadRequest(
+        sql=f"SELECT {','.join(columns)} FROM decisions {where} ORDER BY ts DESC",
+        parameters=parameters, required_tables=("decisions",))
+    yield from stream_ledger_sql(request)
+
+
+def stream_decision_aggregate_dicts(since=None, *, columns):
+    """Expose decision evidence as dictionaries to aggregate consumers."""
+    for row in stream_decision_aggregate_records(columns, since):
+        yield dict(zip(columns, row.values))
+
+
+def read_ledger_count(request: LedgerReadRequest | None = None, path=None) -> int:
+    request = request if request is not None else LedgerReadRequest()
+    sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
+    result = read_ledger_sql(LedgerSQLReadRequest(sql, request.parameters,
+                                               time_budget=request.time_budget), path)
+    return int(result[0]["total"])
+
+
+def read_spend_events(since=None, until=None, where=None, category_column=None, limit=None, path=None):
+    from ...ledger import USD_COLS, validate_ledger_date_bounds
+    validate_ledger_date_bounds(since, until)
+    predicates, parameters = [], []
+    for column, operator, value in (("day", ">=", since), ("day", "<=", until)):
+        if value is not None:
+            predicates.append(f"{column} {operator} ?")
+            parameters.append(value)
+    for column, value in (where or {}).items():
+        if column not in SPEND_EVENT_READ_COLUMNS:
+            raise ValueError(f"Unknown ledger filter column {column!r}")
+        predicates.append(f"{column} = ?")
+        parameters.append(value)
+    if category_column is not None:
+        if category_column not in USD_COLS:
+            raise ValueError(f"Unknown ledger category column {category_column!r}")
+        predicates.append(f"{category_column} IS NOT NULL")
+    request = LedgerReadRequest(where_sql=" AND ".join(predicates), parameters=tuple(parameters),
+                                order_by=("day", "id"),
+                                row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP)
+    return read_ledger_rows(request, path)
+
+
+def read_ledger_event(event_id, path=None):
+    rows = read_ledger_rows(LedgerReadRequest(where_sql="id = ?", parameters=(event_id,)), path)
+    return rows[0] if rows else None
+
+
+def read_recent_calls(since=None, until=None, where=None, limit=None, path=None):
+    predicates, parameters = [], []
+    for operator, value in ((">=", since), ("<=", until)):
+        if value is not None:
+            predicates.append(f"ts {operator} ?")
+            parameters.append(value)
+    for column, value in (where or {}).items():
+        if column not in RECENT_CALL_READ_COLUMNS:
+            raise ValueError(f"Unknown call filter column {column!r}")
+        predicates.append(f"{column} = ?")
+        parameters.append(value)
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
+        " AND ".join(predicates), tuple(parameters), ("ts DESC", "id"),
+        row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP), path)
+
+
+def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, path=None):
+    from ...ledger import NON_BILLED_FAILURE_KIND, SPEND_EVENT_NANO_COLUMNS, USD_COLS, spend_event_nano_sum_to_decimal
+    dimensions = tuple(group_by)
+    if dimensions not in LEDGER_READ_AGGREGATE_DIMENSIONS:
+        raise ValueError(f"Unsupported ledger aggregate dimensions {dimensions!r}")
+    predicates, parameters = [], []
+    for operator, value in ((">=", since), ("<=", until)):
+        if value is not None:
+            predicates.append(f"day {operator} ?")
+            parameters.append(value)
+    schema_rows = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_EVENTS_TABLE,)), path)
+    available = {row["name"] for row in schema_rows}
+    expressions = []
+    for column in USD_COLS:
+        nano_column = SPEND_EVENT_NANO_COLUMNS[column]
+        selected = _prefer_nano_else_legacy_column(available, nano_column, column)
+        legacy_nano = f"{column}*{NANO_USD_PER_USD}"
+        expression = f"COALESCE({selected},{legacy_nano})" if selected == nano_column else legacy_nano
+        expressions.append(f"SUM({expression}) AS {column}")
+    charge_event_count = ("SUM(CASE WHEN "
+                          f"COALESCE(cost_type,'') != '{NON_BILLED_FAILURE_KIND}' THEN 1 ELSE 0 END) AS n")
+    projections = dimensions + tuple(expressions) + (charge_event_count,)
+    rows = read_ledger_rows(LedgerReadRequest(columns=projections, where_sql=" AND ".join(predicates),
+        parameters=tuple(parameters), group_by=dimensions, order_by=dimensions), path)
+    money_start = len(dimensions)
+    return tuple(LedgerReadRow(row.columns, row.values[:money_start] + tuple(
+        (Decimal(str(value)) / NANO_USD_PER_USD if isinstance(value, float)
+         else spend_event_nano_sum_to_decimal(value))
+        for value in row.values[money_start:money_start + len(USD_COLS)]) + row.values[-1:]) for row in rows)
+
+
+def read_advisor_evidence(as_of=None, intent=None, path=None, *, _stream=False):
+    predicates = ["(intent IS NULL OR intent NOT LIKE ?)"]
+    parameters = [ADVISOR_INTERNAL_INTENT_PATTERN]
+    if as_of is not None:
+        predicates.append("substr(ts,1,10)<=?")
+        parameters.append(as_of)
+    if intent is not None:
+        predicates.append("intent=?")
+        parameters.append(intent)
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
+        " AND ".join(predicates), tuple(parameters)), path)
+
+
+def stream_advisor_evidence(as_of=None, intent=None, path=None):
+    return read_advisor_evidence(as_of=as_of, intent=intent, path=path, _stream=True)
+
+
+def read_invoice_overage_months(path=None):
+    return read_ledger_sql(LedgerSQLReadRequest(INVOICE_OVERAGE_MONTH_SQL,
+        (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN)), path)
+
+
+def read_cost_integrity_buckets(since_days, path=None):
+    """Expose disjoint fresh-input/read/write axes; incomplete legacy buckets retain NULL, never zero.
+
+    Reads do not migrate old ledgers. COUNT(column) prevents SUM from hiding partially missing cache evidence.
+    """
+    schema = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_CALLS_TABLE,)), path)
+    available = {row["name"] for row in schema}
+    projections = tuple(
+        f"CASE WHEN COUNT({column})=COUNT(*) THEN SUM({column}) END" if column in available else "NULL"
+        for column in COST_INTEGRITY_CACHE_COLUMNS)
+    rate_projections = tuple(
+        f"CASE WHEN COUNT({column})=COUNT(*) THEN MIN({column}) END" if column in available else "NULL"
+        for column in COST_INTEGRITY_RATE_COLUMNS)
+    # Split calls.in_tok follows pricing's API: reads are included, writes are separate.
+    # Preserve total input for incomplete legacy buckets so their best-effort ceiling stays unchanged.
+    read_column = COST_INTEGRITY_CACHE_COLUMNS[0]
+    complete_split = " AND ".join(f"COUNT({column})=COUNT(*)" for column in COST_INTEGRITY_CACHE_COLUMNS)
+    input_projection = (f"CASE WHEN COUNT(in_tok)<>COUNT(*) THEN NULL WHEN {complete_split} "
+                        f"THEN SUM(in_tok-{read_column}) ELSE SUM(in_tok) END"
+                        if all(column in available for column in COST_INTEGRITY_CACHE_COLUMNS) else "SUM(in_tok)")
+    completeness_group = (",(" + " AND ".join(f"{column} IS NOT NULL" for column in COST_INTEGRITY_CACHE_COLUMNS)
+                          + ")" if all(column in available for column in COST_INTEGRITY_CACHE_COLUMNS) else "")
+    if all(column in available for column in COST_INTEGRITY_RATE_COLUMNS):
+        completeness_group += "," + ",".join(COST_INTEGRITY_RATE_COLUMNS)
+    sql = COST_INTEGRITY_BUCKET_SQL.format(input_projection=input_projection, cache_read_projection=projections[0],
+                                          cache_write_projection=projections[1],
+                                          rate_in_projection=rate_projections[0],
+                                          rate_out_projection=rate_projections[1],
+                                          cache_read_rate_projection=rate_projections[2],
+                                          cache_write_rate_projection=rate_projections[3],
+                                          cache_completeness_group=completeness_group)
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(since_days))
+    return read_ledger_sql(LedgerSQLReadRequest(sql, (cutoff.isoformat(timespec="seconds"),)), path)
+
+
+def read_receipt_lane_activity(since, path=None):
+    return read_ledger_sql(LedgerSQLReadRequest(RECEIPT_LANE_ACTIVITY_SQL, (since,)), path)
+
+
+def read_receipt_truncation_groups(since, path=None):
+    return read_ledger_sql(LedgerSQLReadRequest(RECEIPT_TRUNCATION_GROUPS_SQL, (since,)), path)
+
+
+def read_cc_spend_overview(path=None):
+    schema_rows = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_EVENTS_TABLE,)), path)
+    overview_available_columns = {row["name"] for row in schema_rows}
+    overview_est_column = _prefer_nano_else_legacy_column(
+        overview_available_columns, CC_ESTIMATE_NANO_COLUMN, CC_ESTIMATE_LEGACY_COLUMN)
+    overview_est_value = overview_est_column
+    if overview_est_column == CC_ESTIMATE_NANO_COLUMN:
+        overview_est_value = f"{overview_est_column}/{NANO_USD_PER_USD}.0"
+        if CC_ESTIMATE_LEGACY_COLUMN in overview_available_columns:
+            overview_est_value = f"COALESCE({overview_est_value},{CC_ESTIMATE_LEGACY_COLUMN})"
+    overview_substitutions = dict(_SPEND_EVENT_SQL_SUBSTITUTIONS, est_value=overview_est_value)
+    overview_sql = _CC_SPEND_OVERVIEW_SQL_TEMPLATE.format(**overview_substitutions)
+    return read_ledger_sql(LedgerSQLReadRequest(overview_sql), path)[0]
+
+
+def read_cc_top_conversations(limit=None, path=None):
+    row_cap = limit if limit is not None else config.LEDGER_READ_ROW_CAP
+    return read_ledger_sql(LedgerSQLReadRequest(
+        CC_TOP_CONVERSATIONS_SQL, row_cap=row_cap, discard_overflow_probe=True), path)
+
+
+def read_cc_conversation_cost(conv, path=None):
+    return read_ledger_sql(LedgerSQLReadRequest(CC_CONVERSATION_COST_SQL, (conv,)), path)[0]
+
+
+def read_recorded_call_intents(min_calls, limit, path=None):
+    return read_ledger_sql(LedgerSQLReadRequest(CALL_INTENTS_SQL, (int(min_calls),), row_cap=int(limit)), path)
+
+
+def read_call_max_rowid(path=None):
+    return int(read_ledger_sql(LedgerSQLReadRequest(CALL_MAX_ROWID_SQL), path)[0][0])
+
+
+def read_call_flow(since_rowid=0, chain=None, path=None):
+    where = "rowid > ?" + (" AND chain=?" if chain else "")
+    parameters = (int(since_rowid or 0),) + ((chain,) if chain else ())
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_FLOW_COLUMNS, where, parameters), path)[0]
+
+
+def read_call_intent_cost(intent, since, path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_CALL_INTENT_COST_COLUMNS,
+        "intent=? AND ts>=?", (intent, since)), path)[0][0]
+
+
+def read_call_cost_summary(intent=None, path=None):
+    where = "(intent IS NULL OR intent NOT LIKE ?)" + (" AND intent=?" if intent else "")
+    parameters = (ADVISOR_INTERNAL_INTENT_PATTERN,) + ((intent,) if intent else ())
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_COST_COLUMNS, where, parameters,
+        (f"SUM({CALL_COST_NANO_COLUMN}) DESC",), ("intent", "model")), path)
+
+
+def read_call_output_means(intent, call_class=None, origin_session=None, path=None):
+    predicates = ["intent=?", "out_tok IS NOT NULL", "out_tok > 0", "suspect IS NULL"]
+    parameters = [intent]
+    for column, value in (("call_class", call_class), ("origin_session", origin_session)):
+        if value is not None:
+            predicates.append(f"{column}=?")
+            parameters.append(value)
+    columns = (CALL_EXECUTOR_EXPRESSION + " AS executor", CALL_MODEL_EXPRESSION + " AS model",
+               "COALESCE(AVG(out_tok),0) AS avg_out", "COUNT(*) AS n")
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, " AND ".join(predicates),
+        tuple(parameters), group_by=(CALL_EXECUTOR_EXPRESSION, "model")), path)
+
+
+def read_call_lane_outcomes(executor, since=None, call_class=None, path=None):
+    predicates, parameters = ["COALESCE(NULLIF(executor,''), provider)=?"], [executor]
+    for column, operator, value in (("ts", ">=", since), ("call_class", "=", call_class)):
+        if value is not None:
+            predicates.append(f"{column}{operator}?")
+            parameters.append(value)
+    columns = (CALL_MODEL_EXPRESSION + " AS model", CALL_OUTCOME_EXPRESSION + " AS outcome", "COUNT(*) AS n", "MAX(ts) AS last_ts")
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, " AND ".join(predicates),
+        tuple(parameters), group_by=(CALL_MODEL_EXPRESSION, CALL_OUTCOME_EXPRESSION)), path)
+
+
+def read_call_metered_intents(since, path=None):
+    where = "cost > 0 AND ts >= ? AND COALESCE(NULLIF(executor,''),'') IN ('','api') AND kind='realtime' AND (intent IS NULL OR intent NOT LIKE ?)"
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_METERED_COLUMNS, where,
+        (since, ADVISOR_INTERNAL_INTENT_PATTERN), (f"SUM({CALL_COST_NANO_COLUMN}) DESC",), ("intent", "model")), path)
+
+
+def count_recent_call_tests(intent, since, kinds, model=None, path=None):
+    where = "intent=? AND ts>=? AND kind IN (" + ",".join("?" for _ in kinds) + ")"
+    parameters = (intent, since, *kinds)
+    if model:
+        where += " AND model=?"
+        parameters += (model,)
+    return read_ledger_count(LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS, where, parameters), path)
+
+
+def read_known_call_intents(include_internal=False, path=None, include_empty=False):
+    where = "intent IS NOT NULL" + (" AND intent != ''" if not include_empty else "")
+    parameters = ()
+    if not include_internal:
+        where += " AND intent NOT LIKE ?"
+        parameters = (ADVISOR_INTERNAL_INTENT_PATTERN,)
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_KNOWN_INTENT_COLUMN,
+        where, parameters), path)
+
+
+def read_lane_subscription_calls(since, valued, path=None, *, _stream=False):
+    if not valued:
+        return ()
+    where = "kind='subscription' AND executor IN (" + ",".join("?" for _ in valued) + ") AND ts >= ?"
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_SUBSCRIPTION_READ_COLUMNS,
+        where, (*sorted(valued), since)), path)
+
+
+def stream_lane_subscription_calls(since, valued, path=None):
+    return read_lane_subscription_calls(since=since, valued=valued, path=path, _stream=True)
+
+
+def read_lane_recent_counts(hours, path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_LANE_RECENT_COUNTS_COLUMNS,
+        "executor IS NOT NULL AND executor NOT IN ('', 'api') AND ts >= datetime('now', ?)",
+        (f"-{int(hours)} hours",), group_by=("executor",)), path)
+
+
+def read_intent_model_usage(intent, path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_INTENT_MODEL_USAGE_COLUMNS,
+        "intent=? AND model IS NOT NULL", (intent,), order_by=("n DESC",), group_by=("model",)), path)
+
+
+def read_bakeoff_measurements(intent, path=None, *, _stream=False):
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_BAKEOFF_MEASUREMENTS_COLUMNS,
+        "caller='bakeoff' AND intent IS ? AND quality IS NOT NULL", (intent,)), path)
+
+
+def stream_bakeoff_measurements(intent, path=None):
+    return read_bakeoff_measurements(intent=intent, path=path, _stream=True)
+
+
+def read_lane_fallback_costs(since=None, path=None):
+    where = "fell_from IS NOT NULL AND fell_from != ''" + (" AND ts >= ?" if since else "")
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        READ_LANE_FALLBACK_COSTS_COLUMNS, where,
+        (str(since),) if since else (), order_by=("cost DESC",), group_by=("fell_from",)), path)
+
+
+def read_lane_token_metrics(lane, path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_TOKEN_METRIC_COLUMNS,
+        "executor=?", (lane,)), path)[0]
+
+
+def read_lane_cumulative_tokens(path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        READ_LANE_CUMULATIVE_TOKENS_COLUMNS,
+        "executor IS NOT NULL AND executor NOT IN ('','api')", group_by=("executor",)), path)
+
+
+def count_lane_prompts(lane, window_days, path=None):
+    return read_ledger_count(LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS,
+        "executor=? AND ts>=datetime('now',?)", (lane, f"-{float(window_days)} days")), path)
+
+
+def read_prompt_lint_evidence(intent=None, since=None, path=None, *, _stream=False):
+    predicates, parameters = ["intent IS NOT NULL"], []
+    for column, operator, value in (("intent", "=", intent), ("ts", ">=", since)):
+        if value:
+            predicates.append(f"{column}{operator}?")
+            parameters.append(value)
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, PROMPT_LINT_READ_COLUMNS,
+        " AND ".join(predicates), tuple(parameters)), path)
+
+
+def stream_prompt_lint_evidence(intent=None, since=None, path=None):
+    return read_prompt_lint_evidence(intent=intent, since=since, path=path, _stream=True)
+
+
+def read_delegate_overage_evidence(path=None):
+    invoices = read_ledger_sql(LedgerSQLReadRequest(DELEGATE_INVOICED_MONTHS_SQL,
+        (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN)), path)
+    months = tuple(row["month"] for row in invoices if float(row["dollars"] or 0) > 0)
+    if not months:
+        return invoices, None
+    placeholders = ",".join("?" for _ in months)
+    value = read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE,
+        READ_DELEGATE_OVERAGE_EVIDENCE_COLUMNS,
+        f"source=? AND substr(occurred_at,1,7) IN ({placeholders})",
+        (DELEGATE_PLAN_SOURCE, *months)), path)[0]["value"]
+    return invoices, value
+
+
+
+
+def _route_realized_where_clause(intent, since=None, as_of=None):
+    predicates = ["intent=?"]
+    args = [intent]
+    if since is not None:
+        predicates.append("ts>=?")
+        args.append(since)
+    if as_of is not None:
+        predicates.append("ts<=?")
+        args.append(as_of)
+    return " AND ".join(predicates), args
+
+
+def _fetch_route_realized_rows(sql, args):
+    return tuple(row.values for row in read_ledger_sql(LedgerSQLReadRequest(sql, tuple(args))))
+
+
+def read_realized_adoptions(intent=None, path=None):
+    predicates = "intent IS NOT NULL AND (status IS NULL OR status != 'refuted')"
+    if intent:
+        predicates += " AND intent=?"
+    return read_ledger_rows(LedgerReadRequest(LEDGER_INSIGHTS_TABLE, READ_REALIZED_ADOPTIONS_COLUMNS,
+        predicates, (intent,) if intent else (), group_by=("intent",)), path)
+
+
+def read_realized_call_rates(intent, adopted_ts, path=None):
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        READ_REALIZED_CALL_RATES_COLUMNS,
+        "intent=? AND cost>0", (adopted_ts, adopted_ts, adopted_ts, adopted_ts, intent)), path)[0]
+
+
+def ledger_read_table_exists(table, path=None):
+    return bool(read_ledger_sql(LedgerSQLReadRequest(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)), path))
+
+
+def read_recording_gap_cells(intent_like=None, path=None):
+    where = ("intent IS NOT NULL AND cost>0 AND suspect IS NULL "
+             "AND (COALESCE(in_tok,0)+COALESCE(out_tok,0))>0")
+    if intent_like:
+        where += " AND intent LIKE ?"
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        READ_RECORDING_GAP_CELLS_COLUMNS,
+        where, (f"%{intent_like}%",) if intent_like else (),
+        group_by=("intent", "provider", "model", "date(ts)")), path)
+
+
+def read_represented_call_cell(intent, model, day, path=None):
+    from ...ledger import LLM_USD_COLS, SPEND_EVENT_NANO_COLUMNS, SpendLedger
+    schema_rows = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_EVENTS_TABLE,)), path)
+    available = {row["name"] for row in schema_rows}
+    expressions = []
+    for column in LLM_USD_COLS:
+        nano_column = SPEND_EVENT_NANO_COLUMNS[column]
+        selected = _prefer_nano_else_legacy_column(available, nano_column, column)
+        legacy_nano = f"{column}*{NANO_USD_PER_USD}"
+        expression = f"COALESCE({selected},{legacy_nano},0)" if selected == nano_column else f"COALESCE({legacy_nano},0)"
+        expressions.append(expression)
+    represented = (f"COALESCE(SUM(CASE WHEN {SpendLedger._COUNTABLE} THEN "
+                   + "+".join(expressions)
+                   + f" ELSE 0 END),0)/{NANO_USD_PER_USD}.0 AS represented")
+    return read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, (represented,),
+        "intent=? AND model=? AND day=?", (intent, model, day)), path)[0][0]
+
+
+def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
+    """Aggregate exact stored routing outcomes for one intent and optional ``ts`` window."""
+    where, args = _route_realized_where_clause(intent, since, as_of)
+    limit = max(0, int(limit))
+    totals_row = _fetch_route_realized_rows(
+        f"""SELECT COUNT(*),
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN COALESCE(cost,0)<=0 THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_EXECUTOR_SQL}='unknown' OR {LEDGER_ROUTING_LANE_SQL}='unknown' THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN cost>0 THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN cost>0 THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
+                   COALESCE(SUM(CASE WHEN COALESCE(cost,0)<=0
+                                     AND {LEDGER_ROUTING_EXECUTOR_SQL} NOT IN ('unknown','api') THEN 1 ELSE 0 END),0)
+            FROM calls WHERE {where}""", args)[0]
+    (jobs, billed_cost, billed_jobs, zero_jobs, unknown_jobs, positive_cost_jobs,
+     positive_cost, zero_lane_jobs) = totals_row
+    totals = {"jobs": int(jobs), "billed_cost": float(billed_cost or 0),
+              "billed_jobs": int(billed_jobs), "zero_cost_jobs": int(zero_jobs),
+              "unknown_routing_jobs": int(unknown_jobs)}
+    if int(positive_cost_jobs) != int(billed_jobs):
+        totals["positive_cost_jobs"] = int(positive_cost_jobs)
+        totals["positive_cost"] = float(positive_cost)
+
+    grouped = _fetch_route_realized_rows(
+        f"""SELECT {LEDGER_ROUTING_EXECUTOR_SQL}, {LEDGER_ROUTING_LANE_SQL}, COUNT(*),
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN COALESCE(cost,0)<=0 THEN 1 ELSE 0 END),0),
+                   GROUP_CONCAT(DISTINCT NULLIF(served_model,'')),
+                   GROUP_CONCAT(DISTINCT NULLIF(requested_model,''))
+            FROM calls WHERE {where}
+            GROUP BY {LEDGER_ROUTING_EXECUTOR_SQL}, {LEDGER_ROUTING_LANE_SQL}
+            ORDER BY COUNT(*) DESC, {LEDGER_ROUTING_EXECUTOR_SQL}, {LEDGER_ROUTING_LANE_SQL}""", args)
+    by_executor_lane = [
+        {"executor": ex, "resolved_lane": lane, "jobs": int(n), "billed_cost": float(cost or 0),
+         "billed_jobs": int(billed), "zero_cost_jobs": int(zero),
+         "served_models": sorted(models.split(",")) if models else [],
+         "requested_models": sorted(requested.split(",")) if requested else []}
+        for ex, lane, n, cost, billed, zero, models, requested in grouped
+    ]
+
+    model_rows = _fetch_route_realized_rows(
+        f"""SELECT {LEDGER_ROUTING_SERVED_SQL}, COUNT(*),
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN COALESCE(cost,0)<=0 THEN 1 ELSE 0 END),0)
+            FROM calls WHERE {where} GROUP BY {LEDGER_ROUTING_SERVED_SQL}
+            ORDER BY COUNT(*) DESC, {LEDGER_ROUTING_SERVED_SQL}""", args)
+    by_served_model = [
+        {"served_model": model, "jobs": int(n), "billed_cost": float(cost or 0),
+         "billed_jobs": int(billed), "zero_cost_jobs": int(zero)}
+        for model, n, cost, billed, zero in model_rows
+    ]
+
+    drift_rows = _fetch_route_realized_rows(
+        f"""SELECT requested_model, served_model, COUNT(*) FROM calls WHERE {where}
+            AND NULLIF(requested_model,'') IS NOT NULL AND NULLIF(served_model,'') IS NOT NULL
+            AND requested_model != served_model
+            GROUP BY requested_model, served_model ORDER BY COUNT(*) DESC, requested_model, served_model""", args)
+    model_drift = [{"requested_model": req, "served_model": served, "jobs": int(n)}
+                   for req, served, n in drift_rows]
+
+    fell_where = f"{where} AND (NULLIF(fell_from,'') IS NOT NULL OR NULLIF(fell_reason,'') IS NOT NULL)"
+    total_fell = _fetch_route_realized_rows(f"SELECT COUNT(*) FROM calls WHERE {fell_where}", args)[0][0]
+    fell_reason_rows = _fetch_route_realized_rows(
+        f"""SELECT COALESCE(NULLIF(fell_reason,''),'unknown'), COUNT(*),
+                   COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0
+            FROM calls WHERE {fell_where}
+            GROUP BY COALESCE(NULLIF(fell_reason,''),'unknown') ORDER BY COUNT(*) DESC, 1""", args)
+    fell_from_rows = _fetch_route_realized_rows(
+        f"""SELECT COALESCE(NULLIF(fell_from,''),'unknown'), COUNT(*) FROM calls WHERE {fell_where}
+            GROUP BY COALESCE(NULLIF(fell_from,''),'unknown') ORDER BY COUNT(*) DESC, 1""", args)
+    redirect_rows = _fetch_route_realized_rows(
+        f"""SELECT COALESCE(NULLIF(redirect_reason,''),'unknown'), COUNT(*) FROM calls WHERE {fell_where}
+            GROUP BY COALESCE(NULLIF(redirect_reason,''),'unknown') ORDER BY COUNT(*) DESC, 1""", args)
+    fell = {
+        "total_fell_jobs": int(total_fell),
+        "by_fell_reason": [{"fell_reason": reason, "jobs": int(n), "billed_cost": float(cost or 0)}
+                           for reason, n, cost in fell_reason_rows],
+        "by_fell_from": [{"fell_from": lane, "jobs": int(n)} for lane, n in fell_from_rows],
+        "by_redirect_reason": [{"redirect_reason": reason, "jobs": int(n)} for reason, n in redirect_rows],
+    }
+
+    # The bounded reader sees the complete projection before the report selects
+    # its explicitly labelled display samples; SQL never hides an oversized set.
+    sample_rows = _fetch_route_realized_rows(
+        f"""SELECT ts, {LEDGER_ROUTING_EXECUTOR_SQL}, {LEDGER_ROUTING_LANE_SQL}, requested_model, served_model, cost,
+                   redirect_reason, fell_reason FROM calls WHERE {where}
+            ORDER BY ts DESC""", args) if limit else ()
+    samples = [dict(zip(("ts", "executor", "resolved_lane", "requested_model", "served_model", "cost",
+                         "redirect_reason", "fell_reason"), row)) for row in sample_rows[:limit]]
+
+    caveats = []
+    if unknown_jobs:
+        caveats.append(f"{int(unknown_jobs)} rows have NULL/empty executor or resolved_lane (legacy) → bucketed as 'unknown'")
+    if not jobs:
+        caveats.append("no calls found for this intent in the requested ts window")
+    if int(positive_cost_jobs) != int(billed_jobs):
+        caveats.append("positive-cost rows outside the metered executor predicate are counted separately as positive_cost_jobs")
+    shares = {"metered_share_jobs": (int(billed_jobs) / int(jobs)) if jobs else None,
+              "metered_share_cost": (float(billed_cost) / float(positive_cost)) if positive_cost else (0.0 if jobs else None),
+              "zero_lane_share_jobs": (int(zero_lane_jobs) / int(jobs)) if jobs else None,
+              "unknown_share_jobs": (int(unknown_jobs) / int(jobs)) if jobs else None}
+    return {"intent": intent, "window": {"since": since, "as_of": as_of, "field": "ts"}, "totals": totals,
+            "by_executor_lane": by_executor_lane, "by_served_model": by_served_model,
+            "model_drift": model_drift, "fell": fell, "shares": shares, "samples": samples, "caveats": caveats}
+
+
+
+def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None, *, _stream=False):
+    where = CALIBRATION_CORPUS_PREDICATE
+    where += " AND intent IS NOT NULL AND intent NOT LIKE ?" if backtest or distinct_cells else " AND (intent IS NULL OR intent NOT LIKE ?)"
+    parameters = (meta_pattern,)
+    if backtest:
+        where += " AND kind IN ('batch','realtime')"
+    if as_of:
+        where += " AND ts<=?"
+        parameters += (as_of,)
+    columns = ("DISTINCT intent", "model", "kind") if distinct_cells else CALIBRATION_CALL_COLUMNS
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters), path)
+
+
+def stream_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None):
+    return read_calibration_calls(meta_pattern=meta_pattern, as_of=as_of, backtest=backtest, distinct_cells=distinct_cells, path=path, _stream=True)
+
+
+def read_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None, *, _stream=False):
+    if chain is not None:
+        where, parameters = "chain=?", (chain,)
+    else:
+        where, parameters = "intent=? AND ts>=? AND ts<=?", (intent, since, until)
+    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters), path)
+
+
+def stream_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None):
+    return read_calibration_actuals(chain=chain, intent=intent, since=since, until=until, path=path, _stream=True)
+
+
+def read_calibration_summary(meta_pattern, label=None, path=None):
+    where = CALIBRATION_CORPUS_PREDICATE + " AND intent IS NOT NULL AND intent NOT LIKE ?"
+    parameters = (meta_pattern,)
+    if label:
+        where += " AND intent=?"
+        parameters += (label,)
+    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        READ_CALIBRATION_SUMMARY_COLUMNS, where,
+        parameters, order_by=("cost DESC",), group_by=("intent", "model", "kind")), path)
+
+
+
+
+def _read_complete_grouped_report(sql, parameters=(), path=None):
+    """Consume bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = DEFAULT_LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Grouped report page size must be positive")
+    result = []
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(sql, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                result.extend(LedgerReadRow(columns, tuple(row)) for row in page)
+        finally:
+            cursor.close()
+    return tuple(result)
+
+
+def read_untyped_money_axis_candidates(model=None, path=None):
+    """Read every unambiguous legacy money-axis candidate in bounded pages."""
+    from ...ledger import USD_COLS
+    other_columns = (column for column in USD_COLS if column not in ("realtime_usd", "batch_usd"))
+    predicates = ["cost_type IS NULL", *(f"{column} IS NULL" for column in other_columns),
+                  "((realtime_usd IS NOT NULL AND batch_usd IS NULL AND "
+                  "(batch_id IS NULL OR batch_id = '')) OR "
+                  "(batch_usd IS NOT NULL AND realtime_usd IS NULL))"]
+    parameters = ()
+    if model is not None:
+        predicates.append("model = ?")
+        parameters = (model,)
+    sql = "SELECT * FROM spend_events WHERE " + " AND ".join(predicates) + " ORDER BY day, id"
+    return _read_complete_grouped_report(sql, parameters, path)
+
+
+def read_cc_overage_tally_rows(path=None):
+    """Aggregate invoice and billed overflow rows by their reporting dimensions."""
+    return _read_complete_grouped_report(
+        "SELECT source,provider,substr(occurred_at,1,7) AS month,intent,"
+        "SUM(realtime_usd) AS amount FROM spend_events "
+        "WHERE (source LIKE ? OR (source LIKE ? AND COALESCE(billed,1)=1)) "
+        "AND COALESCE(status,'') NOT IN ('void','reversed') "
+        "GROUP BY source,provider,month,intent ORDER BY source,provider,month,intent",
+        ("%-invoice", "%-overflow"), path)
+
+
+def read_cc_overflow_conversations(path=None):
+    return _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_OVERFLOW_COLUMNS) + " FROM spend_events "
+        "WHERE source=? GROUP BY conv_id ORDER BY conv_id",
+        ("claude-code-overflow",), path)
+
+
+def read_cc_attribution_evidence(windows=(), path=None):
+    real = _read_complete_grouped_report(
+        "SELECT " + ",".join(CC_ATTRIBUTION_MONTH_COLUMNS) + " "
+        "FROM spend_events WHERE source=? AND intent LIKE ? GROUP BY mo ORDER BY mo",
+        (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN), path)
+    window_predicates = []
+    window_parameters = []
+    for window_start, window_end in windows:
+        window_predicates.append("(occurred_at>=? AND occurred_at<?)")
+        window_parameters.extend((datetime.datetime.fromtimestamp(window_start, datetime.timezone.utc).isoformat(),
+                                  datetime.datetime.fromtimestamp(window_end, datetime.timezone.utc).isoformat()))
+    projection = ("SELECT " + ",".join(CC_ATTRIBUTION_WINDOW_COLUMNS) + " "
+                  "FROM spend_events WHERE " + CC_ESTIMATE_PREDICATE)
+    grouping = " GROUP BY mo,conv_id ORDER BY mo,conv_id"
+    evidence = ()
+    if window_predicates:
+        evidence = _read_complete_grouped_report(projection + " AND (" + " OR ".join(window_predicates) + ")" + grouping,
+            tuple(window_parameters), path)
+    fallback = _read_complete_grouped_report(projection + grouping, (), path)
+    return real, evidence, fallback
+
+
+CC_CONTEXT_EXPRESSION = "COALESCE(in_tok,0)+COALESCE(cache_read_tok,0)+COALESCE(cache_write_tok,0)"
+CC_CONTEXT_TRAJECTORY_SQL = f"""WITH turns AS (
+ SELECT {CC_CONTEXT_EXPRESSION} AS ctx, COALESCE(cache_read_tok,0) AS cache_read,
+ COALESCE(model,'?') AS model, ROW_NUMBER() OVER (ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND COALESCE(conv_id,'')=? )
+ SELECT COUNT(*) AS turns, COALESCE(MAX(ctx),0) AS maximum, COALESCE(AVG(ctx),0) AS mean,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns"""
+CC_CONTEXT_AGGREGATE_CTE = f"""WITH turns AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, {CC_CONTEXT_EXPRESSION} AS ctx,
+ COALESCE(cache_read_tok,0) AS cache_read, COALESCE(model,'?') AS model,
+ ROW_NUMBER() OVER (PARTITION BY COALESCE(conv_id,'') ORDER BY occurred_at DESC,rowid DESC) AS rn
+ FROM spend_events WHERE source=? AND (? IS NULL OR occurred_at>=?) ),
+ grouped AS (SELECT conv_id, COUNT(*) AS turns, MAX(ctx) AS maximum, AVG(ctx) AS mean,
+ MIN(CASE WHEN rn<=? THEN ctx END) AS recent_min,
+ MAX(CASE WHEN rn=1 THEN ctx END) AS current,
+ MAX(CASE WHEN rn=1 THEN cache_read END) AS cache_read,
+ MAX(CASE WHEN rn=1 THEN model END) AS model FROM turns GROUP BY conv_id) """
+CC_CONTEXT_PAGED_SCAN_SQL = CC_CONTEXT_AGGREGATE_CTE + """, scan AS (
+ SELECT COUNT(*) AS examined,
+ COALESCE(SUM(CASE WHEN turns<? THEN 1 ELSE 0 END),0) AS too_few_turns,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min<? THEN 1 ELSE 0 END),0) AS below_threshold,
+ COALESCE(SUM(CASE WHEN turns>=? AND recent_min>=? THEN 1 ELSE 0 END),0) AS flagged FROM grouped)
+ SELECT grouped.conv_id,grouped.turns,grouped.maximum,grouped.mean,grouped.current,
+ grouped.cache_read,grouped.model,scan.examined,scan.too_few_turns,scan.below_threshold,scan.flagged
+ FROM scan LEFT JOIN grouped ON grouped.turns>=? AND grouped.recent_min>=?
+ ORDER BY grouped.conv_id"""
+CC_COMPACTION_MEDIAN_SQL = f"""WITH positive AS (
+ SELECT COALESCE(conv_id,'') AS conv_id, occurred_at, rowid AS event_id, {CC_CONTEXT_EXPRESSION} AS ctx
+ FROM spend_events WHERE source=? AND ({CC_CONTEXT_EXPRESSION})>0),
+ previous AS (SELECT ctx,LAG(ctx) OVER (PARTITION BY conv_id ORDER BY occurred_at,event_id) AS prev FROM positive),
+ ratios AS (SELECT CAST(prev AS REAL)/ctx AS ratio FROM previous WHERE CAST(prev AS REAL)/ctx>=?),
+ ranked AS (SELECT ratio,ROW_NUMBER() OVER (ORDER BY ratio) AS rn,COUNT(*) OVER () AS n FROM ratios)
+ SELECT AVG(ratio) AS median,COALESCE(MAX(n),0) AS events FROM ranked
+ WHERE rn IN ((n+1)/2,(n+2)/2)"""
+
+
+def read_cc_context_trajectory(conv_id, path=None):
+    """Aggregate one complete conversation without materializing its turns."""
+    return read_ledger_sql(LedgerSQLReadRequest(CC_CONTEXT_TRAJECTORY_SQL, (CC_RESIDENCY_SOURCE, conv_id)), path)[0]
+
+
+def read_cc_compaction_scan(min_context, min_turns, min_day=None, limit=None, path=None):
+    """Yield bounded pages from one cursor and one SQLite evidence snapshot."""
+    cap = limit if limit is not None else config.LEDGER_READ_ROW_CAP
+    if cap <= 0:
+        raise ValueError("Compaction scan page size must be positive")
+    parameters = (CC_RESIDENCY_SOURCE, min_day, min_day, min_turns, min_turns,
+                  min_turns, min_context, min_turns, min_context, min_turns, min_context)
+    with _ledger_read_connection(path) as connection, _ledger_sql_evidence_snapshot(connection):
+        if not connection.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+                (LEDGER_EVENTS_TABLE,)).fetchone()[0]:
+            raise LedgerReadTableAbsent(f"Ledger read table absent: {LEDGER_EVENTS_TABLE}")
+        connection.execute("PRAGMA query_only=ON")
+        cursor = connection.execute(CC_CONTEXT_PAGED_SCAN_SQL, parameters)
+        columns = tuple(item[0] for item in cursor.description)
+        try:
+            while page := cursor.fetchmany(cap):
+                stats = {name: page[0][columns.index(name)] for name in
+                         ("examined", "too_few_turns", "below_threshold", "flagged")}
+                rows = tuple(LedgerReadRow(columns, tuple(row)) for row in page if row[0] is not None)
+                yield rows, stats
+        finally:
+            cursor.close()
+
+
+def read_cc_compaction_median(min_drop, path=None):
+    """Median of drops from the previous nonzero context, entirely in SQL."""
+    row = read_ledger_sql(LedgerSQLReadRequest(CC_COMPACTION_MEDIAN_SQL, (CC_RESIDENCY_SOURCE, min_drop)), path)[0]
+    return row['median'], row['events']
+
+
+def read_cc_conversation_turns(min_day=None, path=None):
+    where, parameters = "source='claude-code'", ()
+    if min_day:
+        where += " AND occurred_at>=?"
+        parameters = (min_day,)
+    return read_ledger_rows(LedgerReadRequest(LEDGER_EVENTS_TABLE, CC_CONVERSATION_TURN_COLUMNS,
+        where, parameters, order_by=("conv_id", "occurred_at")), path)
+
+
+# Expose ledger_read's table probe + routing-history read + calls-table name to modules that must not import ledger_read — breaks the route_realized→ledger_read cycle.
+set_ledger_read_accessors(ledger_read_table_exists, read_routing_history_report, LEDGER_CALLS_TABLE,
+                          read_cost_integrity_buckets, LedgerReadSchemaError,
+                          effective_ledger_admission_deadline, LedgerReadError)
+set_ledger_read_request_default_resolvers(
+    lambda: DEFAULT_LEDGER_READ_ROW_CAP,
+    lambda: DEFAULT_LEDGER_READ_TIME_BUDGET_S,
+)
+
+from . import ledger_read_accessors as _ledger_read_accessors
+
+_ledger_read_accessors.set_default_ledger_read_row_cap_resolver(lambda: DEFAULT_LEDGER_READ_ROW_CAP)
+_ledger_read_accessors.set_default_ledger_read_time_budget_s_resolver(lambda: DEFAULT_LEDGER_READ_TIME_BUDGET_S)
+_ledger_read_accessors.set__consumer_ledger_read_target_resolver(lambda *a, **k: _consumer_ledger_read_target(*a, **k))
+_ledger_read_accessors.set__ledger_read_connection_resolver(lambda *a, **k: _ledger_read_connection(*a, **k))
+_ledger_read_accessors.set__prefer_nano_else_legacy_column_resolver(lambda *a, **k: _prefer_nano_else_legacy_column(*a, **k))
+_ledger_read_accessors.set__read_incomplete_settlement_totals_resolver(lambda *a, **k: _read_incomplete_settlement_totals(*a, **k))
+_ledger_read_accessors.set_bind_ledger_query_deadline_resolver(lambda *a, **k: bind_ledger_query_deadline(*a, **k))
+_ledger_read_accessors.set_consumer_empty_spend_compatibility_resolver(lambda *a, **k: consumer_empty_spend_compatibility(*a, **k))
+_ledger_read_accessors.set_count_lane_prompts_resolver(lambda *a, **k: count_lane_prompts(*a, **k))
+_ledger_read_accessors.set_count_recent_call_tests_resolver(lambda *a, **k: count_recent_call_tests(*a, **k))
+_ledger_read_accessors.set_current_ledger_request_scope_resolver(lambda *a, **k: current_ledger_request_scope(*a, **k))
+_ledger_read_accessors.set_effective_ledger_admission_deadline_resolver(lambda *a, **k: effective_ledger_admission_deadline(*a, **k))
+_ledger_read_accessors.set_ledger_evidence_persistence_scope_resolver(lambda *a, **k: ledger_evidence_persistence_scope(*a, **k))
+_ledger_read_accessors.set_ledger_read_metrics_resolver(lambda *a, **k: ledger_read_metrics(*a, **k))
+_ledger_read_accessors.set_ledger_read_table_exists_resolver(lambda *a, **k: ledger_read_table_exists(*a, **k))
+_ledger_read_accessors.set_ledger_request_scope_resolver(lambda *a, **k: ledger_request_scope(*a, **k))
+_ledger_read_accessors.set_ledger_serialized_write_scope_resolver(lambda *a, **k: ledger_serialized_write_scope(*a, **k))
+_ledger_read_accessors.set_read_advisor_evidence_resolver(lambda *a, **k: read_advisor_evidence(*a, **k))
+_ledger_read_accessors.set_read_bakeoff_measurements_resolver(lambda *a, **k: read_bakeoff_measurements(*a, **k))
+_ledger_read_accessors.set_read_calibration_actuals_resolver(lambda *a, **k: read_calibration_actuals(*a, **k))
+_ledger_read_accessors.set_read_calibration_calls_resolver(lambda *a, **k: read_calibration_calls(*a, **k))
+_ledger_read_accessors.set_read_calibration_summary_resolver(lambda *a, **k: read_calibration_summary(*a, **k))
+_ledger_read_accessors.set_read_call_cost_summary_resolver(lambda *a, **k: read_call_cost_summary(*a, **k))
+_ledger_read_accessors.set_read_call_flow_resolver(lambda *a, **k: read_call_flow(*a, **k))
+_ledger_read_accessors.set_read_call_lane_outcomes_resolver(lambda *a, **k: read_call_lane_outcomes(*a, **k))
+_ledger_read_accessors.set_read_call_max_rowid_resolver(lambda *a, **k: read_call_max_rowid(*a, **k))
+_ledger_read_accessors.set_read_call_metered_intents_resolver(lambda *a, **k: read_call_metered_intents(*a, **k))
+_ledger_read_accessors.set_read_call_output_means_resolver(lambda *a, **k: read_call_output_means(*a, **k))
+_ledger_read_accessors.set_read_cc_attribution_evidence_resolver(lambda *a, **k: read_cc_attribution_evidence(*a, **k))
+_ledger_read_accessors.set_read_cc_conversation_cost_resolver(lambda *a, **k: read_cc_conversation_cost(*a, **k))
+_ledger_read_accessors.set_read_cc_context_trajectory_resolver(lambda *a, **k: read_cc_context_trajectory(*a, **k))
+_ledger_read_accessors.set_read_untyped_money_axis_candidates_resolver(read_untyped_money_axis_candidates)
+_ledger_read_accessors.set_read_cc_compaction_scan_resolver(lambda *a, **k: read_cc_compaction_scan(*a, **k))
+_ledger_read_accessors.set_read_cc_compaction_median_resolver(lambda *a, **k: read_cc_compaction_median(*a, **k))
+_ledger_read_accessors.set_read_cc_conversation_turns_resolver(lambda *a, **k: read_cc_conversation_turns(*a, **k))
+_ledger_read_accessors.set_read_cc_overage_tally_rows_resolver(lambda *a, **k: read_cc_overage_tally_rows(*a, **k))
+_ledger_read_accessors.set_read_cc_overflow_conversations_resolver(lambda *a, **k: read_cc_overflow_conversations(*a, **k))
+_ledger_read_accessors.set_read_cc_residency_totals_resolver(lambda *a, **k: read_cc_residency_totals(*a, **k))
+_ledger_read_accessors.set_read_cc_spend_overview_resolver(lambda *a, **k: read_cc_spend_overview(*a, **k))
+_ledger_read_accessors.set_read_cc_top_conversations_resolver(lambda *a, **k: read_cc_top_conversations(*a, **k))
+_ledger_read_accessors.set_read_conversation_spend_since_resolver(lambda *a, **k: read_conversation_spend_since(*a, **k))
+_ledger_read_accessors.set_read_delegate_overage_evidence_resolver(lambda *a, **k: read_delegate_overage_evidence(*a, **k))
+_ledger_read_accessors.set_read_filtered_ledger_count_resolver(lambda *a, **k: read_filtered_ledger_count(*a, **k))
+_ledger_read_accessors.set_read_incomplete_call_settlements_resolver(lambda *a, **k: read_incomplete_call_settlements(*a, **k))
+_ledger_read_accessors.set_read_intent_day_model_billed_split_resolver(lambda *a, **k: read_intent_day_model_billed_split(*a, **k))
+_ledger_read_accessors.set_read_intent_day_token_costs_resolver(lambda *a, **k: read_intent_day_token_costs(*a, **k))
+_ledger_read_accessors.set_read_intent_routing_calls_resolver(lambda *a, **k: read_intent_routing_calls(*a, **k))
+_ledger_read_accessors.set_read_intent_staged_run_evidence_resolver(lambda *a, **k: read_intent_staged_run_evidence(*a, **k))
+_ledger_read_accessors.set_read_invoice_overage_months_resolver(lambda *a, **k: read_invoice_overage_months(*a, **k))
+_ledger_read_accessors.set_read_known_call_intents_resolver(lambda *a, **k: read_known_call_intents(*a, **k))
+_ledger_read_accessors.set_read_lane_cumulative_tokens_resolver(lambda *a, **k: read_lane_cumulative_tokens(*a, **k))
+_ledger_read_accessors.set_read_lane_fallback_costs_resolver(lambda *a, **k: read_lane_fallback_costs(*a, **k))
+_ledger_read_accessors.set_read_lane_recent_counts_resolver(lambda *a, **k: read_lane_recent_counts(*a, **k))
+_ledger_read_accessors.set_read_lane_subscription_calls_resolver(lambda *a, **k: read_lane_subscription_calls(*a, **k))
+_ledger_read_accessors.set_read_lane_token_metrics_resolver(lambda *a, **k: read_lane_token_metrics(*a, **k))
+_ledger_read_accessors.set_read_ledger_count_resolver(lambda *a, **k: read_ledger_count(*a, **k))
+_ledger_read_accessors.set_read_ledger_event_resolver(lambda *a, **k: read_ledger_event(*a, **k))
+_ledger_read_accessors.set_read_ledger_rows_resolver(lambda *a, **k: read_ledger_rows(*a, **k))
+_ledger_read_accessors.set_read_ledger_sql_resolver(lambda *a, **k: read_ledger_sql(*a, **k))
+_ledger_read_accessors.set_stream_ledger_sql_resolver(lambda *a, **k: stream_ledger_sql(*a, **k))
+_ledger_read_accessors.set_stream_decision_aggregate_records_resolver(lambda *a, **k: stream_decision_aggregate_records(*a, **k))
+_ledger_read_accessors.set_stream_decision_aggregate_dicts_resolver(lambda *a, **k: stream_decision_aggregate_dicts(*a, **k))
+_ledger_read_accessors.set_read_prompt_lint_evidence_resolver(lambda *a, **k: read_prompt_lint_evidence(*a, **k))
+_ledger_read_accessors.set_read_realized_adoptions_resolver(lambda *a, **k: read_realized_adoptions(*a, **k))
+_ledger_read_accessors.set_read_realized_call_rates_resolver(lambda *a, **k: read_realized_call_rates(*a, **k))
+_ledger_read_accessors.set_read_receipt_lane_activity_resolver(lambda *a, **k: read_receipt_lane_activity(*a, **k))
+_ledger_read_accessors.set_read_receipt_truncation_groups_resolver(lambda *a, **k: read_receipt_truncation_groups(*a, **k))
+_ledger_read_accessors.set_read_recent_calls_resolver(lambda *a, **k: read_recent_calls(*a, **k))
+_ledger_read_accessors.set_read_recorded_call_intents_resolver(lambda *a, **k: read_recorded_call_intents(*a, **k))
+_ledger_read_accessors.set_read_recorded_call_total_resolver(lambda *a, **k: read_recorded_call_total(*a, **k))
+_ledger_read_accessors.set_read_spend_aggregates_resolver(lambda *a, **k: read_spend_aggregates(*a, **k))
+_ledger_read_accessors.set_read_spend_events_resolver(lambda *a, **k: read_spend_events(*a, **k))
+
+from ...ledger import SPEND_EVENT_NANO_COLUMNS
+
+_SPEND_EVENT_SQL_SUBSTITUTIONS = {
+    "realtime_nano": SPEND_EVENT_NANO_COLUMNS["realtime_usd"],
+    "est_nano": SPEND_EVENT_NANO_COLUMNS["est_chat_usd"],
+    "subscription_nano": SPEND_EVENT_NANO_COLUMNS["subscription_usd"],
+    "nano": NANO_USD_PER_USD,
+}
+CC_ESTIMATE_NANO_COLUMN = _SPEND_EVENT_SQL_SUBSTITUTIONS["est_nano"]
+CC_ESTIMATE_LEGACY_COLUMN = next(legacy_column for legacy_column, nano_column in SPEND_EVENT_NANO_COLUMNS.items()
+                                 if nano_column == CC_ESTIMATE_NANO_COLUMN)
+_SPEND_EVENT_SQL_SUBSTITUTIONS["est_value"] = f"{CC_ESTIMATE_NANO_COLUMN}/{NANO_USD_PER_USD}.0"
+DELEGATE_INVOICED_MONTHS_SQL = _DELEGATE_INVOICED_MONTHS_SQL_TEMPLATE.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+INVOICE_OVERAGE_MONTH_SQL = _INVOICE_OVERAGE_MONTH_SQL_TEMPLATE.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+CC_SPEND_OVERVIEW_SQL = _CC_SPEND_OVERVIEW_SQL_TEMPLATE.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+CC_TOP_CONVERSATIONS_SQL = _CC_TOP_CONVERSATIONS_SQL_TEMPLATE.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+CC_CONVERSATION_COST_SQL = _CC_CONVERSATION_COST_SQL_TEMPLATE.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+CC_OVERFLOW_COLUMNS = tuple(value.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+                            for value in _CC_OVERFLOW_COLUMNS_TEMPLATE)
+CC_ATTRIBUTION_MONTH_COLUMNS = tuple(value.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+                                     for value in _CC_ATTRIBUTION_MONTH_COLUMNS_TEMPLATE)
+CC_ATTRIBUTION_WINDOW_COLUMNS = tuple(value.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+                                      for value in _CC_ATTRIBUTION_WINDOW_COLUMNS_TEMPLATE)
+CC_ATTRIBUTION_FALLBACK_COLUMNS = tuple(value.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+                                        for value in _CC_ATTRIBUTION_FALLBACK_COLUMNS_TEMPLATE)
+READ_DELEGATE_OVERAGE_EVIDENCE_COLUMNS = tuple(
+    value.format(**_SPEND_EVENT_SQL_SUBSTITUTIONS)
+    for value in _READ_DELEGATE_OVERAGE_EVIDENCE_COLUMNS_TEMPLATE)
+
+
+# Expose ledger_read's table probe + routing-history read + calls-table name to modules that must not import ledger_read — breaks the route_realized→ledger_read cycle.
+set_ledger_read_accessors(ledger_read_table_exists, read_routing_history_report, LEDGER_CALLS_TABLE,
+                          read_cost_integrity_buckets, LedgerReadSchemaError,
+                          effective_ledger_admission_deadline, LedgerReadError)
+
+from ..reference_data import models as _reference_data_models  # noqa: F401,E402
+
+
+LANE_REFUSAL_LOOKBACK_HOURS = 24
+LANE_REFUSAL_BASIS = "lane_refusal"
+
+
+def lane_failure_visibility_lines():
+    """Return red diagnostics with the recorded fix and the registered reprobe option."""
+    import datetime
+    from pathlib import Path
+    from ... import config
+    from ...store.reference_data import LANE_REPROBE_COMMAND, all_lanes, resolve_lane_unserved_ids
+    from ...store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists, resolve_read_ledger_sql
+    from ...store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
+
+    lines = []
+    for lane in all_lanes():
+        for model in resolve_lane_unserved_ids(lane) or []:
+            lines.append(f"🔴 lane {lane} model {model} marked unserved; fix: {LANE_REPROBE_COMMAND}")
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=LANE_REFUSAL_LOOKBACK_HOURS)
+    if Path(config.db_path()).exists() and resolve_ledger_read_table_exists("decisions"):
+        request = LedgerSQLReadRequest(
+            "SELECT requested_model, why, COUNT(*) FROM decisions WHERE basis=? AND ts>=? "
+            "GROUP BY requested_model, why ORDER BY requested_model, why",
+            (LANE_REFUSAL_BASIS, cutoff.isoformat(timespec="seconds")))
+        for row in resolve_read_ledger_sql(request):
+            model, why, count = row.values
+            lines.append(f"🔴 lane refusal {model} ({count}): {why}")
+    return lines
+
+
+def print_lane_failure_visibility(indent=""):
+    """Print lane failure diagnostics on operator surfaces."""
+    for line in lane_failure_visibility_lines():
+        print(indent + line)
+
+_ledger_read_accessors.set_stream_advisor_evidence_resolver(lambda *a, **k: stream_advisor_evidence(*a, **k))
+
+_ledger_read_accessors.set_stream_bakeoff_measurements_resolver(lambda *a, **k: stream_bakeoff_measurements(*a, **k))
+
+_ledger_read_accessors.set_stream_lane_subscription_calls_resolver(lambda *a, **k: stream_lane_subscription_calls(*a, **k))
+
+_ledger_read_accessors.set_stream_calibration_calls_resolver(lambda *a, **k: stream_calibration_calls(*a, **k))
+
+_ledger_read_accessors.set_stream_calibration_actuals_resolver(lambda *a, **k: stream_calibration_actuals(*a, **k))
+
+_ledger_read_accessors.set_stream_prompt_lint_evidence_resolver(lambda *a, **k: stream_prompt_lint_evidence(*a, **k))

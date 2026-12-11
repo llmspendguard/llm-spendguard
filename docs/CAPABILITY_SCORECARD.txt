@@ -1,0 +1,69 @@
+Capabilities: SINGLE 11/294
+Capabilities: ADAPTED 0/294
+Capabilities: DIVERGENT 21/294
+Capabilities: UNREVIEWED_PARTIAL 33/294
+Capabilities: UNREVIEWED_SPLIT 216/294
+Capabilities: UNREVIEWED_NONE 13/294
+Surface cells: core 23/882
+Surface cells: adapter-of-core 0/882
+Surface cells: distinct 55/882
+Surface cells: absent-deliberate 114/882
+Surface cells: absent-undeclared 0/882
+Surface cells: unreviewed 690/882
+Bindings: resolved 503/820
+Bindings: raw argv 221/820
+Export bindings: API 373/373
+Export bindings: CLI 252/252
+Export bindings: MCP 313/313
+Legacy MCP tools: mapped 25/25
+Legacy MCP tools: unmapped 0/25
+Unresolved cells: UNREVIEWED: Invalid star expression (<unknown>, line 1) 33/690
+Unresolved cells: UNREVIEWED: call expression requires runtime resolution 497/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: _consumer_aggregate_snapshot 6/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: _protect_durable_execution_io 3/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: _returns_callresult 11/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: bind_ledger_query_deadline, budget_projection_snapshot 3/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: contextlib.contextmanager 1/690
+Unresolved cells: UNREVIEWED: decorated callable requires review: serialize_ledger_function 15/690
+Unresolved cells: UNREVIEWED: dynamic_namespace 44/690
+Unresolved cells: UNREVIEWED: invalid character '…' (U+2026) (<unknown>, line 1) 2/690
+Unresolved cells: UNREVIEWED: invalid syntax (<unknown>, line 1) 54/690
+Unresolved cells: UNREVIEWED: raw-argv CLI handler 33/690
+Unresolved cells: UNREVIEWED: source module prefix unavailable 84/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.ItemLedger; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None, sig=None, intent=None, retries=2, files=None, _no_guard=False, no_metered_fallback=False, images=None, no_substitution=False, measurement=False, metered_only=False, base_fallback=None, _probe=False, _route=True, _internal_pin=False, _coalesce_eligible=True, temperature=None, top_p=None, seed=None, soft_deadline_s=None, auth_over_quota=False, decomposition=None, **aliases); governing inputs 6/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=None, timeout_s=None, sig=None, intent=None, retries=2, files=None, _no_guard=False, no_metered_fallback=False, images=None, no_substitution=False, measurement=False, metered_only=False, base_fallback=None, _probe=False, _route=True, _internal_pin=False, _coalesce_eligible=True, temperature=None, top_p=None, seed=None, soft_deadline_s=None, auth_over_quota=False, decomposition=None, **aliases); spendguard.adapters.generation_support_details(provider, model); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.embed(texts, model=None, *, dimensions=None, max_batch=None, timeout_s=None, checkpoint=None); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.embed_batch(texts, model=None, *, dimensions=None, jsonl_path=None, cap_dollars=None, submit=True, preflight=True); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.embed_compare(texts, models=None, *, sample=None); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.gc_embed_checkpoints(max_age_days=None, max_total_gb=None, apply=False, keep_path=None, include_legacy_top_level=True); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.generation(temperature=None, top_p=None, seed=None); governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.json_schema_request(kind, schema, name='result'); spendguard.adapters.schema_capability(provider); governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.register_provider(name, base_url, key_env, prefixes, kind='openai', sdk_import=None); spendguard.adapters.provider_for(model); spendguard.adapters.provider_base_model(provider); governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, chars_per_token=3.0); spendguard.adapters.deadline_for(model, intent=None, in_chars=None, default_s=None); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.adapters.served_by(result); spendguard.adapters.was_substituted(result); spendguard.adapters.panel_providers(results); governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.batch_cost; spendguard.realtime_cost; governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.callio.collect_chat_tasks(batch_ids, intent, model, require_ready=True, record_io=False); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.callio.collect_message_batch(batch_ids, intent, model, require_ready=True, record_io=False); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.compute_job_fingerprint; spendguard.read_fingerprint; spendguard.write_fingerprint; spendguard.compare_fingerprints; spendguard.guard_resume; spendguard.relative_escalation_gate; spendguard.cancel_on_zero_billable; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.context; spendguard.set_context; spendguard.feedback; spendguard.on_event; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.estimate_cost; governing inputs 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.estimate_job; spendguard.test_job; spendguard.check_bulk; spendguard.check_realtime; spendguard.check_compute; spendguard.gated_batch; spendguard.record_estimate; spendguard.record_tested; spendguard.note_response; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.install; spendguard.require; spendguard.register; spendguard.install_litellm(); spendguard.install_bedrock(); spendguard.install_vertex(); spendguard.gate_external; spendguard.refuse_metered; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.is_truncated; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.lane_balance.bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None, deadline_s=120.0, checkpoint=None, chunk_size=100, refuse_billed=False, stats=None, force=False, tier=None, schema=None, expect_ids=None, gate_sig=None, lanes=None, images_for=None, vision_model=None, model_for=None, prompt_for=None, task_key=None, return_keyed=False, on_miss=None, batch_submit=None, batch_model=None, batch_cap=None, hedge_ms=None, strategy=None, metered_only=False, sla_class=None, record_route=True, budget_usd=None, auth_over_quota=False); governing inputs 4/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.lane_value.stamp_from_ledger(window_days 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.maxtokens; governing inputs 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.normalize; governing inputs 1/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.price; spendguard.pricing.price(model 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.receipt.render_line(t 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.remote.onstart_snippet(home 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.remote.sync(ssh 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.remote.sync_all(dry=False, home 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.remote.verify_remote_enforcement(ssh 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning='minimal', max_out=None, cap_dollars=None, submit=True, intent=None, metadata=None, preflight=True, shard_size=None, force=False, avg_out_tokens=None); governing inputs 3/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning='minimal', max_out=None, cap_dollars=None, submit=True, intent=None, metadata=None, preflight=True, shard_size=None, force=False, avg_out_tokens=None); spendguard.submit.guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=None, expected_cost=None, submit=True, request_cap=25000, overrun_tolerance=DEFAULT_OVERRUN_TOLERANCE, endpoint='/v1/chat/completions', intent=None, metadata=None, preflight=True, force=False, *, deadline_at 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.submit.submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None, expected_out_tokens=None, cap_dollars=None, submit=True, request_cap=_ANTHROPIC_BATCH_REQUEST_CAP, intent=None, preflight=True, shard_size=None, force=False); governing inputs 2/690
+Unresolved cells: UNREVIEWED: source module unavailable: spendguard.vendor_call.call(vendor, model, prompt, *, deadline_s, purpose='', system=None, max_tokens=None, schema=None, attempts=IN_PROCESS_RETRY_ATTEMPTS, backoff_s=2.0, reasoning=None, no_metered_fallback=False); governing inputs 1/690
+Unresolved cells: UNREVIEWED: static export unavailable or dynamic: spendguard.store.reference_data.pricing:cross_check_openrouter 3/690
+Static proof cannot observe runtime rebinding from another module (monkeypatching).

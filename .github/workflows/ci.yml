@@ -94,6 +94,8 @@ jobs:
         run: spendguard pricing
       - name: Price freshness (warns if stale; non-fatal here)
         run: spendguard check-prices || true
+      - name: Allocate a shared catalogue for this runner job
+        run: echo "SPENDGUARD_CAPABILITY_CATALOG_DIR=$(mktemp -d "${RUNNER_TEMP}/spendguard-ci-catalog-XXXXXXXX")" >> "$GITHUB_ENV"
       - name: Test suite + coverage (offline — ENFORCED by the runner's dead proxy + stripped keys)
         run: |
           # -n auto: every test file is an isolated subprocess with its own temp home, so they are

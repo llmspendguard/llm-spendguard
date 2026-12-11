@@ -1,5 +1,4 @@
 """Resolve model ids and provider registry operations, assemble SDK clients and timeouts, crosswalk metered and served ids, transform Gemini reasoning-tier ids, report result provenance, and apply the prompt-cache threshold."""
-import os
 
 from ... import config
 from spendguard.store.configuration import provider_key_env_registry as _pkenv
@@ -101,17 +100,8 @@ def safe_input_chars(model, intent=None, reply_tokens=8000, prompt_tokens=1500, 
 
 
 def _sdk_client_max_retries(timeout_s):
-    # TEST/OPS knob makes offline tests fail-fast against the dead proxy; unset = production identical.
-    retry_override = os.getenv("SPENDGUARD_SDK_MAX_RETRIES")
-    if retry_override is not None:
-        try:
-            retry_count = int(retry_override)
-        except ValueError:
-            raise ValueError("SPENDGUARD_SDK_MAX_RETRIES must be a non-negative integer") from None
-        if retry_count < 0:
-            raise ValueError("SPENDGUARD_SDK_MAX_RETRIES must be a non-negative integer")
-        return retry_count
-    return 0 if timeout_s else None
+    from spendguard.manage.admission import scoped_sdk_retry_count
+    return scoped_sdk_retry_count(timeout_s)
 
 
 def _oai_compat_client(provider, timeout_s=None):

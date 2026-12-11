@@ -94,8 +94,8 @@ with tempfile.TemporaryDirectory() as affinity_directory:
         fleet.deregister_interpreter(affinity_executable)
 
 
-def emit_and_fail_install_registration():
-    print("registration dependency warning", file=sys.stderr)
+def emit_and_fail_install_registration(*, diagnostic_stream=None):
+    print("registration dependency warning", file=diagnostic_stream)
     raise RuntimeError("registration persistence failed")
 
 

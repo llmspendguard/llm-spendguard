@@ -12,6 +12,12 @@ fan**; the `model` argument to `gated_batch` is only the estimate's label. Open 
 estimate→test→eval, then hand the **same** sig to `bulk_delegate(gate_sig=…)` — whose own bulk gate then reads
 `gate_status(sig).fresh` and lets the fan run instead of printing `WOULD-BLOCK`.
 
+The automatic lane gate signature binds the intent, shared system instruction, effective lane and model pool,
+routing options, schema, reasoning, image and model settings, and template identity and version. It does not bind
+individual task contents: different task files in the same work class share the signature during
+`gate.freshness_hours`, allowing chunked and resumed fans. The gate preview JSON reports this scope. A gated image
+fan is refused with `image_fan_text_judge_unsupported`: the text judge cannot see its image evidence.
+
 ```python
 from spendguard import bulkgate, lane_balance
 
@@ -25,11 +31,12 @@ SCHEMA = {"type": "object", "required": ["results"], "properties": {"results": {
 sig = bulkgate.sig("lane-fan", template_id=intent)
 
 with bulkgate.gated_batch(sig, "lane-fan") as job:
-    job.note_estimate(worst_case_usd, len(tasks))
+    job.note_estimate(estimated_fallback_usd, len(tasks))
     # TEST runs a SMALL REAL fan on the SAME lanes+schema path, so the shape is proven where it will actually run.
     # force=True skips bulk_delegate's OWN bulk gate on the sample itself (the sample IS the test).
     job.test(n=8,
-             run_fn=lambda: lane_balance.bulk_delegate(tasks[:8], intent, schema=SCHEMA, tier="cheap", force=True),
+             run_fn=lambda n: [row["parsed"] for row in lane_balance.bulk_delegate(
+                 tasks[:n], intent, schema=SCHEMA, tier="cheap", force=True)],
              contract=SCHEMA, items=tasks[:8])
     job.eval(bar="a valid {results:[{id,label}]} envelope, one object per card id")
 
@@ -47,6 +54,21 @@ Answers to the four seam questions:
   lambda: bulk_delegate(..., force=True))` also works, but then `bulk_delegate` must `force=True` or it double-gates.
 - **`job.test` run_fn — a fan or a single call?** A SMALL REAL FAN (`bulk_delegate(tasks[:n], …, force=True)`), so the
   test exercises the lanes+schema path the real run will take.
+
+`gate_status` reports `eval_binding` as `explicit_identity` or `implicit_current_test` and
+`eval_sample_verification` as `verified` or `recorded`. A `record_eval` call without an identity binds the current
+test implicitly; a test recorded without a sample hash cannot verify the judged sample. Set
+`gate.require_verified_eval_binding` (or `SPENDGUARD_REQUIRE_VERIFIED_EVAL_BINDING=1`) to require explicit identity
+and a verified sample hash before the gate passes. With implicit binding, a test replaced between judging and
+recording can receive the old verdict; an unverified sample may differ from the tested sample. The setting closes
+both gaps and defaults off. A configuration-read error fails the gate with `eval_binding_config_error`.
+
+For `spendguard lanes --bulk --out PATH`, a fully successful fan atomically replaces `PATH`. If any row fails or is
+refused, the existing output is left untouched. If at least one row completed, those rows are written to a newly
+created unique sibling `PATH.partial-results.*`, identified in the refusal JSON and stderr. If no rows completed,
+no sibling is created and the refusal record reports `partial_results_path: null`. If writing it fails, the original refusal
+is preserved and `partial_results_write_error` reports the failure in the refusal JSON and stderr. A checkpoint retains
+completed work for resume.
 
 ## 2. Degrade a lane miss to BATCH, not per-task realtime
 
@@ -73,7 +95,7 @@ Omit `batch_submit` and the misses come back `reason="batch_eligible"` instead �
 into your own batch path (the split, done for you). A **deliberate** stop from `batch_submit` (a spend refusal)
 HALTS the fan; any other submit failure leaves the misses `batch_eligible` with a loud notice, never a false
 "queued". Before fanning, `estimate_fan(tasks, intent, tier="cheap")` previews the whole thing for **$0** —
-distinct-call count, the lanes it would use, and the worst-case metered $ ceiling if every task fell to the API —
+distinct-call count, the lanes it would use, and the estimated metered cost pricing each distinct task at its most expensive arm if every task fell to the API, using estimated output size —
 so the batch-vs-lane decision is made against a number, not discovered on an invoice.
 
 ## 3. Dispatch tuning — dynamic least-loaded (default) + optional tail-hedging
@@ -183,3 +205,44 @@ When you pass `schema=`, each row (and `adapters.call`'s result) carries `parsed
 it did not decode — alongside `text`. Scatter `parsed` to your demux; never re-`json.loads` `text` and reinvent a
 salvage (an un-decoded body reaching a demux scatters nothing and reads as "the model had little to say", not as a
 decode failure). `text` stays for provenance.
+## Billed ceiling governance
+
+**S1. Selection.** Every open scope in a request's context governs it, from inner to outer. If the context contains
+no open scope, the sole process-wide scope governs; multiple open scopes refuse with `ambiguous_active_scopes`, and
+no open scope leaves it ungoverned.
+
+**S2. Atomic admission.** Every governing scope must accept the strict bound before any reservation is made.
+
+**S3. Admission-time coverage.** Work admitted before a scope opens is not covered, while work admitted while open
+remains covered after close. Open the scope before starting the work it must cover.
+
+**S4. Closed settlement.** Closed snapshots retain outstanding reservations and receive later settlements.
+
+**S5. Refusal identification.** Refusals name the refusing scope; unrelated requests facing multiple open scopes
+receive `ambiguous_active_scopes`.
+
+**S6. Violation accounting.** An actual charge above its bound is accounted normally and marks every reserving scope
+violated; further admissions are refused. Each violation is announced and a durable event is attempted. Accounting
+failures do not replace a successful provider response. `violation_event_write_failures` in the snapshot records
+the errors and violations; reachable scope gate status exposes `eval_scope_violation_event_write_failures`. Failures
+are handed to the existing dead-letter spool and reported on stderr. A spooled violation becomes visible in gate status after dead-letter replay commits it to the event table. The supervised MCP HTTP server schedules
+replay at startup and during its service loop at the configured drain interval; callers can also invoke the drain
+explicitly. If both a late event write and its spool write fail, the record survives only in the in-memory snapshot
+and on stderr. Event identity is a digest of the complete canonical record: replaying the same record does not
+create a second row, while distinct records remain separate even if their scope and sequence match. Ledger upgrades
+retain existing rows without assigning them an event key.
+
+**S7. Exit and late reporting.** An open scope raises `BilledBoundViolation` at exit, or attaches it to a propagating
+exception. An in-scope violation fails an eval. A late violation cannot retroactively change an already returned
+verdict; the closed snapshot and gate status report it when reachable or durably recorded.
+
+**S8. Lifecycle.** `billed_request_ceiling` is a context manager only, not a decorator. Scope managers are single-use:
+re-entry raises `billed_scope_already_entered` and repeated close raises `billed_scope_not_open`.
+
+**S9. Locking.** Opening, closing, and admission share one registry lock. Only in-memory state changes occur under
+registry or scope locks. Each violation receives a per-scope monotonic `sequence` under that lock; delivery occurs
+after release and can arrive out of order across threads. Sequence controls presentation, not event identity; a
+fork can inherit both the scope ID and sequence counter. Readers present violation and delivery-failure records in
+sequence order; durable violation readers use the event table, with the spool serving only as replay input. A thread
+death or propagating `BaseException` before delivery can lose the pending write; the in-memory snapshot is the last resort
+while its scope remains reachable. Scope state currently uses the registry lock without a separate per-scope lock.

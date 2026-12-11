@@ -1,0 +1,312 @@
+{
+  "ceiling": 25,
+  "tools": [
+    {
+      "name": "spendguard_ledger_read",
+      "capability_ids": [
+        "C009"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_ledger_read",
+      "core_bindings": [
+        "spendguard.ledger_read:read_spend_events",
+        "spendguard.ledger_read:read_spend_aggregates",
+        "spendguard.ledger_read:read_recent_calls",
+        "spendguard.ledger_read:read_filtered_ledger_count",
+        "spendguard.ledger_read:read_recorded_call_total",
+        "spendguard.ledger_read:read_ledger_event",
+        "spendguard.ledger_read:read_conversation_spend_since",
+        "spendguard.ledger_read:ledger_read_metrics",
+        "spendguard.budget:spent_since",
+        "spendguard.ledger_read:read_spend_since",
+        "spendguard.ledger_read:read_intent_day_token_costs",
+        "spendguard.ledger_read:read_intent_routing_calls",
+        "spendguard.ledger_read:read_intent_day_model_billed_split",
+        "spendguard.ledger_read:read_intent_staged_run_evidence"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_delegate",
+      "capability_ids": [
+        "C157"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_delegate",
+      "core_bindings": [
+        "spendguard.delegate_router:delegate_task",
+        "spendguard.delegate_router:start_delegate_job",
+        "spendguard.delegate_router:wait_for_delegate_job_handoff"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_delegate_status",
+      "capability_ids": [
+        "C158"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_delegate_status",
+      "core_bindings": [
+        "spendguard.delegate_jobs:read_delegate_job"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_delegate_result",
+      "capability_ids": [
+        "C159"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_delegate_result",
+      "core_bindings": [
+        "spendguard.delegate_jobs:read_delegate_job_result"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_version",
+      "capability_ids": [
+        "C239"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_version",
+      "core_bindings": [
+        "spendguard.release:release_status"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_health",
+      "capability_ids": [
+        "C108",
+        "C248"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_health",
+      "core_bindings": [
+        "spendguard.reliability:sweep",
+        "spendguard.reliability:remediate"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_savings",
+      "capability_ids": [
+        "C093"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_savings",
+      "core_bindings": [
+        "spendguard.guard:saved_since",
+        "spendguard.guard:decisions_summary",
+        "spendguard.guard:shed_summary"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_route_cost",
+      "capability_ids": [
+        "C017"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_route_cost",
+      "core_bindings": [
+        "spendguard.route_economics:route_report"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_route_realized",
+      "capability_ids": [
+        "C018"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_route_realized",
+      "core_bindings": [
+        "spendguard.route_realized:route_realized_report"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_route_horizon",
+      "capability_ids": [
+        "C019",
+        "C249"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_route_horizon",
+      "core_bindings": [
+        "spendguard.route_horizon:horizon_report"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_plan_queue",
+      "capability_ids": [
+        "C224"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_plan_queue",
+      "core_bindings": [
+        "spendguard.queue_planner:tick",
+        "spendguard.batch_tracker:status"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_run_jobs",
+      "capability_ids": [
+        "C237"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_run_jobs",
+      "core_bindings": [
+        "spendguard.whole_job:run_jobs",
+        "spendguard.whole_job:plan_jobs"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_advise",
+      "capability_ids": [
+        "C062"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_advise",
+      "core_bindings": [
+        "spendguard.advise:ranked"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_models",
+      "capability_ids": [
+        "C241",
+        "C271"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_models",
+      "core_bindings": [
+        "spendguard.model_catalog:all_records",
+        "spendguard.pricing:price",
+        "spendguard:price"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_recommend",
+      "capability_ids": [
+        "C066",
+        "C247"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_recommend",
+      "core_bindings": [
+        "spendguard.advisor:recommend_models"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_bakeoff",
+      "capability_ids": [
+        "C037",
+        "C250"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_bakeoff",
+      "core_bindings": [
+        "spendguard.bakeoff:bakeoff"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_stability",
+      "capability_ids": [
+        "C038"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_stability",
+      "core_bindings": [
+        "spendguard.stability:measure_stability"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_vision",
+      "capability_ids": [
+        "C242",
+        "C246"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_vision",
+      "core_bindings": [
+        "spendguard.adapters:vision",
+        "spendguard.mcp_server:capability_vision_operation"
+      ],
+      "classification": "SAME"
+    },
+    {
+      "name": "spendguard_spend_overview",
+      "capability_ids": [
+        "C243"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_spend_overview",
+      "core_bindings": [
+        "spendguard.mcp_server:capability_spend_overview_operation"
+      ],
+      "classification": "SAME"
+    },
+    {
+      "name": "spendguard_overage_status",
+      "capability_ids": [
+        "C015"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_overage_status",
+      "core_bindings": [
+        "spendguard.overage:current_overage_status"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_top_conversations",
+      "capability_ids": [
+        "C173"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_top_conversations",
+      "core_bindings": [
+        "spendguard.ledger_read:read_cc_top_conversations",
+        "spendguard.claudecode:attribute_overage"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_conversation_cost",
+      "capability_ids": [
+        "C244"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_conversation_cost",
+      "core_bindings": [
+        "spendguard.ledger_read:read_cc_conversation_cost"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_compaction_candidates",
+      "capability_ids": [
+        "C245"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_compaction_candidates",
+      "core_bindings": [
+        "spendguard.claudecode:compaction_candidates",
+        "spendguard.compaction:compact_snippet"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_dispatch_state",
+      "capability_ids": [
+        "C223"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_dispatch_state",
+      "core_bindings": [
+        "spendguard.dispatch:admission_state",
+        "spendguard.lane_queue:queue_row_status"
+      ],
+      "classification": "DIFFERENT"
+    },
+    {
+      "name": "spendguard_config",
+      "capability_ids": [
+        "C147"
+      ],
+      "dispatch": "spendguard.mcp_server:_tool_config",
+      "core_bindings": [
+        "spendguard.setup:show_declared_configuration"
+      ],
+      "classification": "DIFFERENT"
+    }
+  ]
+}

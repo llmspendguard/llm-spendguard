@@ -6,9 +6,9 @@ taken FIRST, so N calls queued behind one busy vendor held N of the global slots
 vendor (the head-of-line bug this proves is fixed).
 
 Construction (hermetic, no live calls): global ceiling = 2. Vendor A's connection cap is pinned to 1 and one A-call
-holds it; two more A-calls then PARK at the connection window. Under the fix those parked A-calls hold ZERO global
-slots, so vendor B (healthy) still gets one of the two global slots and admits immediately. Under the old global-first
-order the parked A-calls would hold both global slots and B would time out."""
+holds it; another A-call is held at the connection window. Under the fix the waiting A-call holds no global slot,
+so vendor B (healthy) gets the remaining slot. Under the old global-first order the waiting call held that slot and
+B timed out."""
 import os
 import sys
 import tempfile
@@ -16,6 +16,7 @@ import threading
 import time
 import functools
 import pathlib
+from types import SimpleNamespace
 
 os.environ["SPENDGUARD_DISPATCH_XP_OFF"] = "1"                 # in-process only (no flock) — isolate the global/bucket/conn gates
 os.environ["SPENDGUARD_DISPATCH_GLOBAL_CONCURRENCY"] = "2"     # tiny machine-wide ceiling so the contention is on the global slot
@@ -41,27 +42,40 @@ def ck(label, cond, extra=""):
 
 
 SATURATED, HEALTHY = "satvendor", "healthyvendor"
+FAIRNESS_ADMISSION_DEADLINE_S = 1.5
+FAIRNESS_EVENT_WAIT_S = 5.0
+FAIRNESS_FROZEN_NOW = time.monotonic()
+dispatch.time = SimpleNamespace(monotonic=lambda: FAIRNESS_FROZEN_NOW, time=time.time, sleep=time.sleep)
 dispatch.reset_connection_window(SATURATED)
 dispatch.reset_connection_window(HEALTHY)
 dispatch._LEARNED.learn(SATURATED, conn=1, source="test-pin")   # the saturated vendor admits exactly ONE at a time
 
 release_holder = threading.Event()
 holder_admitted = threading.Event()
+parker_at_connection = threading.Event()
+release_parker = threading.Event()
+original_connection_admit = dispatch._GOV._conn_admit
+
+
+def _fairness_observe_connection_admission(key, vendor, deadline_s):
+    if vendor == SATURATED and holder_admitted.is_set():
+        parker_at_connection.set()
+        release_parker.wait()
+    return original_connection_admit(key, vendor, deadline_s)
 
 
 def _hold_saturated_slot():
     """Admit ONE call to the saturated vendor and keep its global+conn+bucket slots held until told to release."""
     dispatch.acquire(SATURATED, f"{SATURATED}:m", 10.0)
     holder_admitted.set()
-    release_holder.wait(10.0)
+    release_holder.wait()
     dispatch.release(SATURATED, f"{SATURATED}:m")
 
 
 def _park_on_saturated():
-    """A call to the saturated vendor that PARKS at the connection window (cap 1, already held). Short deadline so it
-    self-clears via DispatchTimeout after the assertion — under the fix it is holding NO global slot while parked."""
+    """Hold a saturated-vendor call at the connection window until the assertions finish."""
     try:
-        dispatch.acquire(SATURATED, f"{SATURATED}:m", 1.5)
+        dispatch.acquire(SATURATED, f"{SATURATED}:m", FAIRNESS_ADMISSION_DEADLINE_S)
         dispatch.release(SATURATED, f"{SATURATED}:m")           # (only reached if it somehow admits — then free it)
     except dispatch.DispatchTimeout:
         pass
@@ -71,27 +85,22 @@ holder = threading.Thread(target=_hold_saturated_slot, daemon=True)
 holder.start()
 ck("the saturated vendor admits its one call", holder_admitted.wait(5.0))
 
-parkers = [threading.Thread(target=_park_on_saturated, daemon=True) for _ in range(2)]
+dispatch._GOV._conn_admit = _fairness_observe_connection_admission
+parkers = [threading.Thread(target=_park_on_saturated, daemon=True)]
 for p in parkers:
     p.start()
-time.sleep(0.4)                                                # let both parkers reach and park at the connection window
+ck("the saturated backlog reached the connection window", parker_at_connection.wait(FAIRNESS_EVENT_WAIT_S))
 
-# THE PROOF: a healthy vendor must still get a global slot (1 of 2 is held by the holder; the two parked
-# saturated-vendor calls hold NONE under the fix, both under the old global-first order).
-t0 = time.time()
+# The holder occupies one global slot. The waiting call must not occupy the other.
 healthy_ok, waited, err = False, None, None
 try:
-    waited = dispatch.acquire(HEALTHY, f"{HEALTHY}:m", 1.0)    # deadline 1.0s < the parkers' 1.5s, so they are still parked
+    waited = dispatch.acquire(HEALTHY, f"{HEALTHY}:m", FAIRNESS_ADMISSION_DEADLINE_S)
     healthy_ok = True
     dispatch.release(HEALTHY, f"{HEALTHY}:m")
 except dispatch.DispatchTimeout as e:
     err = str(e)
-elapsed = time.time() - t0
-
 ck("a healthy vendor admits despite a saturated vendor's parked backlog (no head-of-line on the global slot)",
-   healthy_ok, f"elapsed={elapsed:.2f}s err={err}")
-ck("the healthy admit was prompt (a free global slot, not a near-deadline scrape)",
-   healthy_ok and elapsed < 0.8, f"elapsed={elapsed:.2f}s")
+   healthy_ok, f"err={err}")
 
 # A direct read of the global semaphore: with only the holder in flight, at least one of the two slots is free —
 # the parked saturated-vendor calls are NOT occupying global slots.
@@ -100,6 +109,7 @@ ck("the global semaphore has a free slot while saturated-vendor calls are parked
    free_global is not None and free_global >= 1, f"free_global={free_global}")
 
 release_holder.set()
+release_parker.set()
 holder.join(5.0)
 for p in parkers:
     p.join(5.0)

@@ -32,13 +32,7 @@ from spendguard.platform import (
 )
 
 
-def configured_agent_near_cap_threshold():
-    """Resolve the shared hosting-plan route threshold from its declared schema default."""
-    declared = next(item for item in SETTINGS
-                    if item["section"] == "agent_spawn_gate" and item["key"] == "near_cap_remaining_pct")
-    return float(config._cfg_get("agent_spawn_gate", "near_cap_remaining_pct", declared["default"]))
-
-SETTINGS = [
+_CONFIG_SCHEMA_BASE_SETTINGS = [
     # Operator declarations overlay shipped metered-workload defaults.
     # Validation rejects placeholders before a declaration can be persisted.
     dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",
@@ -954,6 +948,13 @@ SETTINGS = [
 ]
 
 
+
+def __getattr__(name):
+    if name in ("SETTINGS", "configured_agent_near_cap_threshold", "sections"):
+        return config.resolve_config_schema_lazy_export(name, _CONFIG_SCHEMA_BASE_SETTINGS, config)
+    raise AttributeError(name)
+
+
 # Where to GET each provider / compute key — public console URLs. STABLE REFERENCE DATA (the same for every user, not
 # a per-environment value), kept as a named table next to the key SETTINGS above rather than inline in setup logic —
 # `spendguard init`'s key pre-flight reads it to point a first-timer straight at the key page for anything not yet set.
@@ -974,8 +975,3 @@ KEY_HELP_URLS = {
 }
 
 
-def sections():
-    out = {}
-    for s in SETTINGS:
-        out.setdefault(s["section"], []).append(s)
-    return out

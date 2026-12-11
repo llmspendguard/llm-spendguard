@@ -1,6 +1,11 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "BILLED_VIOLATION_REQUIRED_FIELDS": "spendguard.store.configuration.config:BILLED_VIOLATION_REQUIRED_FIELDS",
+    "billed_audit_rendering_fallbacks": "spendguard.store.configuration.config:billed_audit_rendering_fallbacks",
+    "billed_violation_fields_complete": "spendguard.store.configuration.config:billed_violation_fields_complete",
+    "coerce_billed_audit_primitive": "spendguard.store.configuration.config:coerce_billed_audit_primitive",
+    "encode_audit_json": "spendguard.store.configuration.config:encode_audit_json",
     "get_config_value": "spendguard.store.configuration.config_accessors:get_config_value",
     "ConfigurationReadError": "spendguard.store.configuration.config:ConfigurationReadError",
     "IsolatedCliLaunchError": "spendguard.store.configuration.config:IsolatedCliLaunchError",
@@ -28,6 +33,8 @@ install_domain_context_surface(globals(), {
     "codex_daemon_worker_home_stale_age_s": "spendguard.store.configuration.config:codex_daemon_worker_home_stale_age_s",
     "codex_session_reap_settings": "spendguard.store.configuration.config:codex_session_reap_settings",
     "configured_agent_near_cap_threshold": "spendguard.store.configuration.config_schema:configured_agent_near_cap_threshold",
+    "configured_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:configured_capability_catalog_directory",
+    "resolved_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:resolved_capability_catalog_directory",
     "consumer_audit_settings": "spendguard.store.configuration.config:consumer_audit_settings",
     "consumer_declaration_for": "spendguard.store.configuration.config:consumer_declaration_for",
     "content_hash": "spendguard.store.configuration.config:content_hash",
@@ -86,6 +93,7 @@ install_domain_context_surface(globals(), {
     "read_json_cache_entry": "spendguard.store.configuration.config:read_json_cache_entry",
     "recall_model": "spendguard.store.configuration.config:recall_model",
     "reclaim_config_value": "spendguard.store.configuration.config:_cfg_get",
+    "record_billed_scope_violation": "spendguard.store.configuration.config:record_billed_scope_violation",
     "recycle_idle_ledger_connections": "spendguard.store.configuration.config:recycle_idle_ledger_connections",
     "refuse_isolated_cli_launch": "spendguard.store.configuration.config:refuse_isolated_cli_launch",
     "require_ledger_home_alignment": "spendguard.store.configuration.config:require_ledger_home_alignment",

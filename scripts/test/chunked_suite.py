@@ -61,6 +61,7 @@ from _runner_budget_calibration import (  # noqa: E402
 from defined_case_reachability_guard import defined_case_reachability_failures  # noqa: E402
 from spendguard.config import CLI_TEST_OFFLINE_ENVIRONMENT_KEY, CLI_TEST_OFFLINE_ENABLED_VALUE  # noqa: E402
 from spendguard.platform.host_scheduler_boundary import HOST_SCHEDULER_REDIRECT_ENV  # noqa: E402
+from spendguard.store.configuration.capability_catalog_settings import CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY  # noqa: E402
 
 DEFAULT_MAX_PARALLEL = max(1, (os.cpu_count() or 2) - 2)
 LOCAL_DURATION_CACHE = os.path.join(REPO, ".test_durations.local.json")
@@ -69,6 +70,7 @@ SLOWEST_FILE_COUNT = 10
 CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
 CHUNKED_CHAOS_DIRECTORY = os.path.join(TESTS, "chaos")
+CHUNKED_CATALOG_DIRECTORY_PREFIX = "spendguard-suite-catalog-"
 
 
 def run_chunked_chaos_stage(runner_budget_scale):
@@ -365,6 +367,27 @@ def _run_one(path, runner_budget_scale):
         # measured 2026-09-14: 7,794 dirs / 29.9GB in $TMPDIR with the disk at 100%.
 
 
+def chunked_catalog_directory_scope(run_suite):
+    """Share a disposable catalogue among every child of one suite run."""
+    from functools import wraps
+
+    @wraps(run_suite)
+    def wrapped_chunked_catalog_scope(argv=None):
+        prior = os.environ.get(CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY)
+        with tempfile.TemporaryDirectory(prefix=CHUNKED_CATALOG_DIRECTORY_PREFIX, dir=GATE_SHORT_TMPDIR_BASE) as catalog:
+            os.environ[CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY] = catalog
+            try:
+                return run_suite(argv)
+            finally:
+                if prior is None:
+                    os.environ.pop(CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY, None)
+                else:
+                    os.environ[CAPABILITY_CATALOG_DIRECTORY_ENVIRONMENT_KEY] = prior
+
+    return wrapped_chunked_catalog_scope
+
+
+@chunked_catalog_directory_scope
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--chunks", type=int, default=DEFAULT_CHUNK_COUNT, help="how many chunks to split the suite into")
@@ -491,6 +514,7 @@ def main(argv=None):
     print(f"\n{'FAIL' if total_fail else 'OK'}: {total_run - len(total_fail)}/{total_run} files passed"
           f"{' — ' + ', '.join(f[0] for f in total_fail) if total_fail else ''}")
     return 1 if total_fail else 0
+
 
 
 if __name__ == "__main__":

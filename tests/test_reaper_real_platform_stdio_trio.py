@@ -6,39 +6,31 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 
 from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
 
-STDIO_POLL_SECONDS = 0.1
-STDIO_DEADLINE_SECONDS = 15
-STDIO_HOLDER_SECONDS = 120
-STDIO_SERVER_EOF_SECONDS = 120
-STDIO_SERVER_CODE = f"import sys, time; sys.stdin.read(); time.sleep({STDIO_SERVER_EOF_SECONDS})"
+STDIO_SERVER_CODE = "import signal,sys; print('ready', flush=True); sys.stdin.read(); signal.pause()"
+STDIO_HOLDER_CODE = "import signal; print('ready', flush=True); signal.pause()"
 STDIO_OWNER_CODE = '''import os,subprocess,sys
 r,w=os.pipe()
-server=subprocess.Popen([sys.executable,"-c",sys.argv[1]],stdin=r,start_new_session=True)
+server=subprocess.Popen([sys.executable,"-c",sys.argv[1]],stdin=r,stdout=subprocess.PIPE,start_new_session=True,text=True)
 os.close(r)
+assert server.stdout.readline().strip() == "ready"
 print(server.pid,flush=True)
 if sys.argv[2] == "third":
- holder=subprocess.Popen([sys.executable,"-c","import sys,time; time.sleep(float(sys.argv[1]))",sys.argv[3]],pass_fds=(w,))
+ holder=subprocess.Popen([sys.executable,"-c",sys.argv[3]],pass_fds=(w,),stdout=subprocess.PIPE,text=True)
+ assert holder.stdout.readline().strip() == "ready"
  print(holder.pid,flush=True)
- sys.stdin.readline()
-else:
- sys.stdin.readline()
+sys.stdin.readline()
 os.close(w)
 '''
 
 
-def stdio_wait_for_verdict(scan, pid, expected):
-    deadline = time.monotonic() + STDIO_DEADLINE_SECONDS
-    while time.monotonic() < deadline:
-        candidates = scan()
-        found = next((item for item in candidates if item["root_pid"] == pid), None)
-        if found and found["verdict"] == expected:
-            return found
-        time.sleep(STDIO_POLL_SECONDS)
-    raise AssertionError(f"{pid}: expected {expected}, got {found}")
+def stdio_assert_verdict(scan, pid, expected):
+    candidates = scan()
+    found = next((item for item in candidates if item["root_pid"] == pid), None)
+    assert found and found["verdict"] == expected, f"{pid}: expected {expected}, got {found}"
+    return found
 
 
 def stdio_sandbox_denial(error):
@@ -57,7 +49,7 @@ def test_real_platform_stdio_controls():
         try:
             servers = []
             for kind in ("live", "leaked", "third"):
-                owner = subprocess.Popen([sys.executable, "-c", STDIO_OWNER_CODE, STDIO_SERVER_CODE, kind, str(STDIO_HOLDER_SECONDS)],
+                owner = subprocess.Popen([sys.executable, "-c", STDIO_OWNER_CODE, STDIO_SERVER_CODE, kind, STDIO_HOLDER_CODE],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 owners.append(owner)
                 spawned.add(owner.pid)
@@ -78,9 +70,9 @@ def test_real_platform_stdio_controls():
                 return scan_configured_mcp_orphans(execute=execute, protected_reader=lambda: set(),
                                                     candidate_guard=allowed_spawned_pid)
             try:
-                stdio_wait_for_verdict(scan, servers[0], "LIVE")
-                stdio_wait_for_verdict(scan, servers[1], "LEAKED")
-                stdio_wait_for_verdict(scan, servers[2], "LIVE")
+                stdio_assert_verdict(scan, servers[0], "LIVE")
+                stdio_assert_verdict(scan, servers[1], "LEAKED")
+                stdio_assert_verdict(scan, servers[2], "LIVE")
                 os.kill(servers[1], 0)
                 result = scan(execute=True)
             except PermissionError as error:

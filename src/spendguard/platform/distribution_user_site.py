@@ -44,6 +44,7 @@ USER_SITE_CONFLICT_DIFF_BYTES = 1024 * 1024
 USER_SITE_RUNTIME_SETTING = 'user_site_runtime_root'
 USER_SITE_BACKUP_RETENTION_SETTING = 'user_site_backup_retention_count'
 USER_SITE_RESTORE_TEMP_PREFIX = '.spendguard-restore-'
+COLLECTION_STAGE_PREFIX = '.spendguard-collection-'
 USER_SITE_RESTORE_PAYLOAD_NAME = 'payload'
 USER_SITE_OWNERSHIP_MARKER = '.spendguard-ownership.json'
 USER_SITE_ROOT_MARKER = '.spendguard-quarantine-root.json'
@@ -866,7 +867,7 @@ def stage_distribution_restore_payload(source, destination, state, audit):
     return payload, entry
 
 
-def publish_distribution_restore_exclusive(source, destination):
+def publish_distribution_restore_exclusive(source, destination, *, allow_hardlink=True):
     """Atomically publish only when the destination does not exist, including directories."""
     libc = ctypes.CDLL(None, use_errno=True)
     source_bytes, destination_bytes = os.fsencode(source), os.fsencode(destination)
@@ -875,7 +876,7 @@ def publish_distribution_restore_exclusive(source, destination):
     elif hasattr(libc, 'renameat2'):
         result = libc.renameat2(USER_SITE_AT_FDCWD, source_bytes, USER_SITE_AT_FDCWD,
                                 destination_bytes, USER_SITE_RENAME_NOREPLACE)
-    elif not source.is_dir() or source.is_symlink():
+    elif allow_hardlink and (not source.is_dir() or source.is_symlink()):
         try:
             os.link(source, destination, follow_symlinks=False)
         except FileExistsError as exc:
@@ -889,6 +890,121 @@ def publish_distribution_restore_exclusive(source, destination):
         if error == errno.EEXIST:
             raise RuntimeError(f'user-site publication destination conflict gap: {destination}')
         raise OSError(error, os.strerror(error), str(destination))
+
+
+def _write_distribution_collection_group(output, item, on_write_failure, *, group_start=None, failed=None, gap=False):
+    """Write one complete group or roll it back to its starting offset."""
+    custom_id, line = item if on_write_failure else (None, item)
+    start = os.lseek(output.fileno(), 0, os.SEEK_CUR) if group_start is None else group_start
+    if line is None:
+        return 0
+    try:
+        payload = line.encode('utf-8')
+        if output.write(payload) != len(payload):
+            raise OSError('short collection staging write')
+    except (MemoryError, RecursionError, OverflowError, OSError) as error:
+        os.ftruncate(output.fileno(), start)
+        os.lseek(output.fileno(), start, os.SEEK_SET)
+        if on_write_failure is None or (isinstance(error, OSError) and not gap):
+            raise
+        if failed is not None:
+            failed.append(True)
+        line = on_write_failure(custom_id, error, True) if gap else on_write_failure(custom_id, error)
+        if line is None:
+            return 0
+        try:
+            payload = line.encode('utf-8')
+            if output.write(payload) != len(payload):
+                raise OSError('short collection gap staging write')
+        except (MemoryError, RecursionError, OverflowError, OSError) as gap_error:
+            os.ftruncate(output.fileno(), start)
+            os.lseek(output.fileno(), start, os.SEEK_SET)
+            on_write_failure(custom_id, gap_error, True)
+            return 0
+    return line.count('\n')
+
+
+def _stream_distribution_collection_rows(output, lines, on_write_failure):
+    """Stream records and roll back the current ID when its output fails."""
+    rows = 0
+    previous_id = object()
+    group_start = 0
+    group_rows = 0
+    group_failed = False
+    for line in lines:
+        if on_write_failure is None:
+            rows += _write_distribution_collection_group(output, line, None)
+            continue
+        custom_id, text, serialization_failed = line
+        if custom_id != previous_id:
+            previous_id = custom_id
+            group_start = os.lseek(output.fileno(), 0, os.SEEK_CUR)
+            group_rows = 0
+            group_failed = False
+        if group_failed:
+            continue
+        if serialization_failed:
+            os.ftruncate(output.fileno(), group_start)
+            os.lseek(output.fileno(), group_start, os.SEEK_SET)
+            rows -= group_rows
+            group_rows = 0
+        failed = []
+        count = _write_distribution_collection_group(output, (custom_id, text), on_write_failure,
+                                                       group_start=group_start, failed=failed, gap=serialization_failed)
+        if failed:
+            rows -= group_rows
+            group_rows = 0
+        rows += count
+        group_rows += count
+        group_failed = serialization_failed or bool(failed)
+    return rows
+
+
+def publish_distribution_stream_exclusive(destination, lines, partial, partial_name_pattern, *, on_write_failure=None):
+    """Stage complete lines and retain paid data if writing or publication fails."""
+    destination = Path(destination)
+    prefix = COLLECTION_STAGE_PREFIX + hashlib.sha256(os.fsencode(destination.name)).hexdigest() + '-'
+    directory_fd = os.open(destination.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        try:
+            descriptor, temporary = tempfile.mkstemp(dir=destination.parent, prefix=prefix)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            stage_lock = os.dup(descriptor)
+        finally:
+            fcntl.flock(directory_fd, fcntl.LOCK_UN)
+    except BaseException:
+        os.close(directory_fd)
+        raise
+    rows = 0
+    published = False
+    try:
+        with os.fdopen(descriptor, 'wb', buffering=0) as output:
+            rows = _stream_distribution_collection_rows(output, lines, on_write_failure)
+            output.flush()
+            os.fsync(output.fileno())
+        os.fsync(directory_fd)
+        if any(reason.get('code') == 'INDEX_FAILURE' for reason in partial.get('reasons', [])):
+            os.unlink(temporary)
+            return None, rows
+        if partial.get('state') not in ('COMPLETE', 'INCOMPLETE'):
+            raise RuntimeError('Collection verdict missing or invalid; publication refused')
+        if partial.get('state') == 'INCOMPLETE':
+            destination = destination.with_name(partial_name_pattern.format(name=destination.name, state=partial['state']))
+        publish_distribution_restore_exclusive(Path(temporary), destination, allow_hardlink=False)
+        published = True
+        os.fsync(stage_lock)
+        os.fsync(directory_fd)
+    except Exception as error:
+        if published:
+            raise RuntimeError(f'Collection published at {destination}; durability unconfirmed: {error}') from error
+        if Path(temporary).exists():
+            raise RuntimeError(f'Collection failed; staging file retained at {temporary}: {error}') from error
+        raise
+    finally:
+        os.close(stage_lock)
+        os.close(directory_fd)
+    return destination, rows
 
 
 def finish_distribution_restore_temporary(payload, destination, entry, state, audit):

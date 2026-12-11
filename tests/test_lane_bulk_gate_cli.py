@@ -53,10 +53,10 @@ adapters.call = fake_lane_call
 expected_schema = None
 judge_identity = "test-judge"
 
-def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False):
+def fake_lane_eval(signature, bar, sample, model=None, no_metered_fallback=False, shared_context=None):
     assert no_metered_fallback and sample and bar
     assert model == judge_identity
-    bulkgate.record_eval(signature, bar, True, model=model)
+    bulkgate.record_eval(signature, bar, True, model=model, method="whole")
     return {"pass": True}
 bulkgate.eval_job = fake_lane_eval
 
@@ -110,8 +110,10 @@ code, output, error = invoke_lane_cli(schema_args + ["--gate", "--quality-bar", 
 assert code == 0, (code, output, error)
 schema_signature = json.loads(output)["signature"]
 assert schema_signature != signature
-code, output, error = invoke_lane_cli(schema_args + ["--checkpoint", str(base / "schema-checkpoint.jsonl"), "--gate-sig", schema_signature])
+before_schema_resume = len(calls)
+code, output, error = invoke_lane_cli(schema_args + ["--checkpoint", str(checkpoint), "--gate-sig", schema_signature])
 assert code in (None, 0), (code, output, error)
+assert len(calls) - before_schema_resume == len(task_file.read_text().splitlines()), "changed schema reused stale checkpoint results"
 code, output, error = invoke_lane_cli(common + ["--checkpoint", str(base / "mismatch.jsonl"), "--gate-sig", schema_signature])
 assert json.loads(output)["reason_class"] == "gate_not_satisfied", (code, output, error)
 print("[OK] lane bulk CLI gate, work binding, structured refusal, and resume")
@@ -136,3 +138,21 @@ assert {large_tasks[index] for index in selected} == {reordered[index] for index
 changed = large_tasks + ["new-task"]
 assert {large_tasks[index] for index in selected} != {changed[index] for index in lane_balance._lane_gate_sample_indexes(changed, signature, bulkgate.preview_max())}
 assert lane_balance._lane_gate_sample_indexes(large_tasks[:bulkgate.preview_max()], signature, bulkgate.preview_max()) == list(range(bulkgate.preview_max()))
+
+# Checkpoint work identity tracks template and reasoning changes even with the gate bypassed.
+expected_schema = None
+identity_checkpoint = base / "identity-checkpoint.jsonl"
+identity_task = ["identity-task"]
+identity_options = {"checkpoint": str(identity_checkpoint), "force": True, "refuse_billed": True,
+                    "template_id": "identity-template", "template_version": "initial"}
+identity_count = len(calls)
+lane_balance.bulk_delegate(identity_task, "identity-intent", **identity_options)
+assert len(calls) == identity_count + len(identity_task)
+lane_balance.bulk_delegate(identity_task, "identity-intent", **identity_options)
+assert len(calls) == identity_count + len(identity_task)
+identity_options["template_version"] = "changed"
+lane_balance.bulk_delegate(identity_task, "identity-intent", **identity_options)
+assert len(calls) == identity_count + 2 * len(identity_task), "changed template reused checkpoint"
+identity_options["reasoning"] = "high"
+lane_balance.bulk_delegate(identity_task, "identity-intent", **identity_options)
+assert len(calls) == identity_count + 3 * len(identity_task), "changed reasoning reused checkpoint"

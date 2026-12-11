@@ -25,13 +25,11 @@ def persist_spend_deadletter_outcome(append_spend_deadletter_event, retry_path, 
         try:
             payload = json.loads(item) if isinstance(item, str) else item
             event = payload.get("event", payload)
-            amount = event.get("usd", payload.get("cost"))
-            if amount is None:
-                unknown_amount_count += 1
-            elif event.get("billed", 1):
-                billed_usd += Decimal(str(amount))
+            amount = Decimal(str(event.get("usd", payload.get("cost"))))
+            if event.get("billed", 1):
+                billed_usd += amount
             else:
-                est_sub_value_usd += Decimal(str(amount))
+                est_sub_value_usd += amount
         except (ValueError, TypeError, AttributeError, ArithmeticError):
             unknown_amount_count += 1
     outcome_path = retry_path.with_name(retry_path.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)

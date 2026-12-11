@@ -14,6 +14,7 @@ from spendguard.manage.admission import plan_admission  # noqa: E402
 from spendguard.manage.admission import bulkgate  # noqa: E402
 from spendguard.manage.routing import lane_balance, routing_accessors  # noqa: E402
 from spendguard.platform import lanes  # noqa: E402
+from spendguard.store import configuration  # noqa: E402
 
 class PreviewJob:
     def __enter__(self):
@@ -68,13 +69,13 @@ assert code != 0 and record["judge_model"] == judge
 assert not preview_calls
 print("[OK] registered judge option refuses API-only model before preview")
 
-with (patch.object(bulkgate.config, "_cfg_get", return_value="config-judge"),
-      patch.object(bulkgate.config, "advisor_judge_model", return_value="default-judge"),
+with (patch.object(configuration, "reclaim_config_value", return_value="config-judge"),
+      patch.object(configuration, "advisor_judge_model", return_value="default-judge"),
       patch.dict(os.environ, {"SPENDGUARD_EVAL_MODEL": "environment-judge"})):
     assert bulkgate.gate_eval_model("option-judge") == "option-judge"
     assert bulkgate.gate_eval_model() == "environment-judge"
     del os.environ["SPENDGUARD_EVAL_MODEL"]
     assert bulkgate.gate_eval_model() == "config-judge"
-    with patch.object(bulkgate.config, "_cfg_get", return_value=None):
+    with patch.object(configuration, "reclaim_config_value", return_value=None):
         assert bulkgate.gate_eval_model() == "default-judge"
 print("[OK] judge precedence: option > environment > config > default")
