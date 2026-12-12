@@ -93,6 +93,7 @@ DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_RUN_STATE = None
 DEPENDENCY_RUN_LOCK = threading.Lock()
 DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
+DEPENDENCY_RECORD_DIRECTORY_PREFIX = "test-dependency-records-"
 
 
 def dependency_dynamic_code_scope(source_root):
@@ -572,6 +573,37 @@ def chunked_catalog_directory_scope(run_suite):
     return wrapped_chunked_catalog_scope
 
 
+def chunked_recording_survivors(test_directories):
+    """Treat unreadable START records and uncertain process probes as live."""
+    from test_dependency_recording import DEPENDENCY_EXIT_SUFFIX, DEPENDENCY_START_SUFFIX
+
+    survivors = []
+    for test_name, directory in sorted(test_directories.items()):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            survivors.append(test_name)
+            continue
+        for name in names:
+            if not name.endswith(DEPENDENCY_START_SUFFIX):
+                continue
+            exit_name = name.removesuffix(DEPENDENCY_START_SUFFIX) + DEPENDENCY_EXIT_SUFFIX
+            if exit_name in names:
+                continue
+            try:
+                with open(os.path.join(directory, name)) as stream:
+                    pid = json.load(stream)['pid']
+                if type(pid) is not int or pid <= 0:
+                    raise ValueError('invalid process id')
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                pass
+            survivors.append(test_name)
+    return survivors
+
+
 def chunked_dependency_recording_scope(run_suite):
     """Collect one map after the run, without changing ordinary child startup."""
     from functools import wraps
@@ -582,6 +614,11 @@ def chunked_dependency_recording_scope(run_suite):
         output = os.environ.get(DEPENDENCY_MAP_ENV)
         if not output:
             return run_suite(argv)
+        if os.environ.get("SPENDGUARD_COVERAGE") == "1":
+            raise ValueError("dependency recording cannot run with SPENDGUARD_COVERAGE=1")
+        from test_runner import _enable_startup_coverage
+        if _enable_startup_coverage() is None:
+            raise RuntimeError("dependency recording requires the coverage startup hook")
         from test_dependency_recording import DEPENDENCY_SHIM_NAME, DEPENDENCY_START_SUFFIX, merge_dependency_process_records
         if (os.path.isdir(output)
                 and os.path.isfile(os.path.join(output, DEPENDENCY_SHIM_NAME))
@@ -591,8 +628,10 @@ def chunked_dependency_recording_scope(run_suite):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
         dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
         previous = DEPENDENCY_RUN_STATE
-        with tempfile.TemporaryDirectory(prefix="test-dependency-records-") as directory:
-            DEPENDENCY_RUN_STATE = {"directory": directory, "tests": {}, "roots": {}}
+        directory = tempfile.mkdtemp(prefix=DEPENDENCY_RECORD_DIRECTORY_PREFIX)
+        test_directories = {}
+        try:
+            DEPENDENCY_RUN_STATE = {"directory": directory, "tests": test_directories, "roots": {}}
             try:
                 return run_suite(argv)
             finally:
@@ -613,6 +652,12 @@ def chunked_dependency_recording_scope(run_suite):
                     })
                 finally:
                     DEPENDENCY_RUN_STATE = previous
+        finally:
+            survivors = chunked_recording_survivors(test_directories)
+            if survivors:
+                print(f"Dependency recording kept {directory}: {len(survivors)} live or unknown process(es); tests: {', '.join(sorted(set(survivors)))}")
+            else:
+                shutil.rmtree(directory)
 
     return wrapped_dependency_recording_scope
 

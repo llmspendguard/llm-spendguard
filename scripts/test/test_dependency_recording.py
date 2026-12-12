@@ -1,11 +1,11 @@
 """Record test-process dependencies and conservatively account for Python descendants."""
 import atexit
-import configparser
 import importlib.machinery
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import uuid
@@ -17,8 +17,13 @@ DEPENDENCY_START_SUFFIX = ".start.json"
 DEPENDENCY_EXIT_SUFFIX = ".exit.json"
 DEPENDENCY_SHIM_NAME = "sitecustomize.py"
 DEPENDENCY_MODULE_NAME = "spendguard_test_dependency_startup"
-DEPENDENCY_COVERAGE_CONFIG_NAME = "coverage.ini"
+DEPENDENCY_COVERAGE_CONFIG_NAME = "dependency_execution_coverage.ini"
+DEPENDENCY_COVERAGE_ROOT_ENV = "SPENDGUARD_DEPENDENCY_COVERAGE_ROOT"
+DEPENDENCY_COVERAGE_DATA_ENV = "SPENDGUARD_DEPENDENCY_COVERAGE_DATA"
+DEPENDENCY_COVERAGE_CONFIG_ENV = "SPENDGUARD_TEST_DEPENDENCY_COVERAGE_CONFIG"
 DEPENDENCY_COVERAGE_DATA_NAME = ".coverage"
+DEPENDENCY_STARTUP_ERROR_SUFFIX = ".startup-error.json"
+DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
 
 
 def dependency_recording_environment(env, record_dir):
@@ -27,26 +32,43 @@ def dependency_recording_environment(env, record_dir):
     directory.mkdir(parents=True, exist_ok=True)
     shim = directory / DEPENDENCY_SHIM_NAME
     shim.write_text(
-        "import importlib.util\n"
-        f"_spec = importlib.util.spec_from_file_location({DEPENDENCY_MODULE_NAME!r}, {__file__!r})\n"
-        "_recorder = importlib.util.module_from_spec(_spec)\n"
-        "_spec.loader.exec_module(_recorder)\n"
-        "_recorder.start_dependency_process_record()\n"
-        "_recorder.chain_dependency_sitecustomize(__file__)\n"
+        "import importlib.util, importlib.machinery, os, sys\n"
+        "try:\n"
+        f" if os.environ.get({DEPENDENCY_RECORD_ENV!r}):\n"
+        "  import coverage\n"
+        "  _tracer = coverage.Coverage.current()\n"
+        "  _startup_gap = _tracer is None or __name__ != 'sitecustomize'\n"
+        f"  _spec = importlib.util.spec_from_file_location({DEPENDENCY_MODULE_NAME!r}, {__file__!r})\n"
+        "  _recorder = importlib.util.module_from_spec(_spec)\n"
+        "  _spec.loader.exec_module(_recorder)\n"
+        "  _recorder.start_dependency_process_record(_tracer, _startup_gap)\n"
+        "except BaseException as _error:\n"
+        " try:\n"
+        "  import json\n"
+        f"  open(os.path.join(os.path.dirname(__file__), str(os.getpid()) + {DEPENDENCY_STARTUP_ERROR_SUFFIX!r}), 'w').write(json.dumps(str(_error)))\n"
+        " except BaseException: pass\n"
+        "finally:\n"
+        " _dir = os.path.realpath(os.path.dirname(__file__))\n"
+        " _paths = [p for p in sys.path if os.path.realpath(p or os.curdir) != _dir]\n"
+        " _original = importlib.machinery.PathFinder.find_spec('sitecustomize', _paths)\n"
+        " if _original is not None and _original.loader is not None:\n"
+        "  _module = importlib.util.module_from_spec(_original)\n"
+        "  sys.modules['sitecustomize'] = _module\n"
+        "  _original.loader.exec_module(_module)\n"
     )
-    config = configparser.ConfigParser()
-    config["run"] = {"parallel": "true", "source": str(DEPENDENCY_REPO_ROOT),
-                     "data_file": str((Path(env.get("TMPDIR") or directory) / DEPENDENCY_COVERAGE_DATA_NAME).resolve())}
-    coverage_config = directory / DEPENDENCY_COVERAGE_CONFIG_NAME
-    with coverage_config.open("w") as stream:
-        config.write(stream)
     child_env = dict(env)
     child_env.pop("COVERAGE_FILE", None)
     child_env.pop("COVERAGE_PROCESS_CONFIG", None)
-    child_env["COVERAGE_PROCESS_START"] = str(coverage_config.resolve())
+    coverage_config = Path(__file__).with_name(DEPENDENCY_COVERAGE_CONFIG_NAME)
+    child_env["COVERAGE_PROCESS_START"] = str(coverage_config)
+    child_env[DEPENDENCY_COVERAGE_ROOT_ENV] = str(DEPENDENCY_REPO_ROOT)
+    child_env[DEPENDENCY_COVERAGE_DATA_ENV] = str((directory / DEPENDENCY_COVERAGE_DATA_NAME).resolve())
+    child_env[DEPENDENCY_COVERAGE_CONFIG_ENV] = str(coverage_config)
     child_env[DEPENDENCY_RECORD_ENV] = str(directory.resolve())
     existing = child_env.get("PYTHONPATH")
-    child_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(directory.resolve()), existing)))
+    child_env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (str(directory.resolve()), existing))
+    )
     return child_env
 
 
@@ -76,7 +98,7 @@ def dependency_repository_path(value):
 
 
 def dependency_is_python_executable(executable):
-    """Identify this interpreter image; different Python images are not identified."""
+    """Identify interpreter images and conventionally named Python executables."""
     if not isinstance(executable, (str, bytes, os.PathLike)):
         return False
     candidate = os.fsdecode(executable)
@@ -84,30 +106,36 @@ def dependency_is_python_executable(executable):
     if resolved is None:
         return False
     try:
-        return os.path.samefile(resolved, sys.executable)
+        real = os.path.realpath(resolved)
+        return (bool(DEPENDENCY_PYTHON_NAME.fullmatch(os.path.basename(real)))
+                or os.path.samefile(resolved, sys.executable)
+                or os.path.samefile(resolved, getattr(sys, '_base_executable', sys.executable))
+                )
     except OSError:
         return False
 
 
-def start_dependency_process_record():
+def start_dependency_process_record(tracer, startup_gap):
     """Write START, install the audit hook, and dump this process's evidence at exit."""
     directory = Path(os.environ[DEPENDENCY_RECORD_ENV])
-    import coverage
-    tracer = coverage.Coverage.current()
-    startup_gap = tracer is None
-    if tracer is None:
-        tracer = coverage.Coverage(config_file=False, data_file=None, source=[str(DEPENDENCY_REPO_ROOT)])
-        tracer.start()
-    state = {"opened": set(), "launches": [], "active": True}
+    state = {"opened": set(), "launches": [], "non_python_launches": [], "gaps": set(), "active": True}
 
     def begin_dependency_process_record():
+        if not directory.is_dir():
+            state['active'] = False
+            return
         token = f"{os.getpid()}-{uuid.uuid4().hex}"
         state["exit_path"] = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         state["opened"] = set()
         state["launches"] = []
+        state["non_python_launches"] = []
+        state["gaps"] = set()
         state["active"] = True
         start_path = directory / (token + DEPENDENCY_START_SUFFIX)
-        start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": os.getppid()}) + "\n")
+        try:
+            start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": os.getppid()}) + "\n")
+        except FileNotFoundError:
+            state['active'] = False
 
     begin_dependency_process_record()
 
@@ -115,20 +143,28 @@ def start_dependency_process_record():
         if not state["active"]:
             return
         if event == "open" and args:
-            path = dependency_repository_path(args[0])
-            if path:
-                state["opened"].add(path)
-        elif event == "subprocess.Popen" and args and dependency_is_python_executable(args[0]):
-            state["launches"].append(os.fsdecode(args[0]))
+            value = args[0]
+            if isinstance(value, (str, bytes, os.PathLike)) and not os.path.isabs(value):
+                state['gaps'].add('relative open not resolvable')
+            else:
+                path = dependency_repository_path(value)
+                if path:
+                    state["opened"].add(path)
+        elif event == "subprocess.Popen" and args:
+            target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
+            target.append(os.fsdecode(args[0]))
         elif event == "os.fork":
             state["launches"].append("fork")
-        elif event in ("os.exec", "os.posix_spawn") and args and dependency_is_python_executable(args[0]):
+        elif event in ("os.exec", "os.posix_spawn") and args:
             # subprocess emits its own Popen audit before calling os.posix_spawn.
             frame = sys._getframe(1)
             if event != "os.posix_spawn" or frame.f_globals.get("__name__") != "subprocess":
-                state["launches"].append(os.fsdecode(args[0]))
+                target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
+                target.append(os.fsdecode(args[0]))
 
     def dump_dependency_process_record():
+        if not state['active'] or not directory.is_dir():
+            return
         state["active"] = False
         modules = set()
         for module in tuple(sys.modules.values()):
@@ -142,16 +178,20 @@ def start_dependency_process_record():
                 path = dependency_repository_path(filename)
                 if path:
                     modules.add(path)
-        data = tracer.get_data()
         executed_lines = {}
-        for filename in data.measured_files():
+        data = tracer.get_data() if tracer is not None else None
+        for filename in data.measured_files() if data is not None else ():
             path = dependency_repository_path(filename)
             if path:
                 executed_lines[path] = sorted(data.lines(filename) or [])
-        state["exit_path"].write_text(json.dumps(
-            {"pid": os.getpid(), "paths": sorted(modules | state["opened"]),
-             "opened_paths": sorted(state["opened"]), "launches": state["launches"],
-             "executed_lines": executed_lines, "startup_execution_gap": startup_gap}) + "\n")
+        try:
+            state["exit_path"].write_text(json.dumps(
+                {"pid": os.getpid(), "paths": sorted(modules | state["opened"]),
+                 "opened_paths": sorted(state["opened"]), "launches": state["launches"],
+                 "non_python_launches": state["non_python_launches"], "gaps": sorted(state["gaps"]),
+                 "executed_lines": executed_lines, "startup_execution_gap": startup_gap}) + "\n")
+        except FileNotFoundError:
+            pass
 
     sys.addaudithook(dependency_process_audit)
     if hasattr(os, "register_at_fork"):
@@ -165,11 +205,22 @@ def merge_dependency_process_records(record_dir, root_pid=None):
     paths, opened, reasons = set(), set(), []
     lines_by_path = {}
     starts = {}
+    non_python_launches = 0
+    for path in sorted(directory.glob('*' + DEPENDENCY_STARTUP_ERROR_SUFFIX)):
+        try:
+            detail = json.loads(path.read_text())
+        except (OSError, ValueError) as error:
+            detail = f"unreadable error: {error}"
+        reasons.append(f'dependency coverage recorder startup failed {path.name}: {detail}')
     for path in sorted(directory.glob("*" + DEPENDENCY_START_SUFFIX)):
         token = path.name.removesuffix(DEPENDENCY_START_SUFFIX)
         try:
-            starts[token] = json.loads(path.read_text())
-        except (OSError, ValueError) as error:
+            start = json.loads(path.read_text())
+            if (not isinstance(start, dict) or set(start) != {'pid', 'parent_pid'}
+                    or any(type(start[key]) is not int for key in start)):
+                raise ValueError('invalid START shape')
+            starts[token] = start
+        except (OSError, ValueError, TypeError) as error:
             reasons.append(f"unreadable START {path.name}: {error}")
     if not starts:
         reasons.append("no START record")
@@ -183,8 +234,25 @@ def merge_dependency_process_records(record_dir, root_pid=None):
         exit_path = directory / (token + DEPENDENCY_EXIT_SUFFIX)
         try:
             record = json.loads(exit_path.read_text())
+            expected = {'pid', 'paths', 'opened_paths', 'launches', 'non_python_launches',
+                        'gaps', 'executed_lines', 'startup_execution_gap'}
+            if (not isinstance(record, dict) or set(record) != expected
+                    or type(record['pid']) is not int or record['pid'] != start['pid']
+                    or type(record['startup_execution_gap']) is not bool
+                    or any(not isinstance(record[key], list)
+                           or any(not isinstance(item, str) for item in record[key])
+                           for key in ('paths', 'opened_paths', 'launches', 'non_python_launches', 'gaps'))):
+                raise ValueError('invalid exit shape or missing execution data')
+            execution = record['executed_lines']
+            if not isinstance(execution, dict) or any(
+                not isinstance(name, str) or not isinstance(numbers, list)
+                or any(type(number) is not int for number in numbers) for name, numbers in execution.items()
+            ):
+                raise ValueError('invalid execution data')
             paths.update(record["paths"])
             opened.update(record["opened_paths"])
+            non_python_launches += len(record['non_python_launches'])
+            reasons.extend(record['gaps'])
             if record.get("startup_execution_gap") is not False:
                 reasons.append(f"execution startup before sitecustomize is unverified {token}")
             execution = record.get("executed_lines")
@@ -199,7 +267,7 @@ def merge_dependency_process_records(record_dir, root_pid=None):
             if len(record["launches"]) > child_counts.get(start["pid"], 0):
                 reasons.append(f"Python launch without START from pid {start['pid']}")
         except (OSError, ValueError, KeyError, TypeError) as error:
-            reasons.append(f"START without readable exit record {token}: {error}")
+            reasons.append(f"START without readable exit record {exit_path.name}: {error}")
     if __package__:
         from .test_dependency_map_reader import execution_units_for_lines
     else:
@@ -212,4 +280,4 @@ def merge_dependency_process_records(record_dir, root_pid=None):
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
             reasons.append(f"unreadable execution source {path}: {error}")
     return {"paths": sorted(paths), "opened_paths": sorted(opened), "units": units,
-            "complete": not reasons, "reasons": reasons}
+            "complete": not reasons, "reasons": reasons, "non_python_launches": non_python_launches}

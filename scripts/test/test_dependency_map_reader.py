@@ -10,7 +10,10 @@ def dependency_evidence_for_test(dependency_map, test_file):
 
 
 def intersecting_dependency_evidence(dependency_map, changed_paths):
-    """Return intersecting tests, incomplete tests, and paths without evidence."""
+    """Return tests, incomplete tests, and UNOBSERVED paths.
+
+    UNOBSERVED means no recorded evidence; not evidence of no dependency.
+    """
     changed = set(changed_paths)
     intersecting = set()
     incomplete = set()
@@ -22,7 +25,14 @@ def intersecting_dependency_evidence(dependency_map, changed_paths):
         if not complete:
             incomplete.add(test_file)
         covered.update(paths)
-    return intersecting, incomplete, changed - covered
+    return intersecting, incomplete, _unobserved_dependency_paths(dependency_map, changed - covered, incomplete)
+
+
+def _unobserved_dependency_paths(dependency_map, paths, incomplete):
+    """Describe which unobserved paths may have escaped the recorder."""
+    non_python = any(record.get('non_python_launches', 0) for record in dependency_map['tests'].values())
+    return {path: {'incomplete_tests': set(incomplete), 'non_python_launches': bool(non_python)}
+            for path in paths}
 
 
 MODULE_EXECUTION_UNIT = '<module>'
@@ -36,26 +46,17 @@ def _scoped_execution_line_units(source_text, include_declarations=False):
     result = {}
 
     def visit(node, scopes):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             scope = (*scopes, node.name)
             start = node.body[0].lineno
-            for line in range(node.lineno, start):
-                result[line] = {MODULE_EXECUTION_UNIT}
-                if include_declarations:
-                    result[line].add('.'.join(scope))
+            enclosing = '.'.join(scopes) if scopes else MODULE_EXECUTION_UNIT
+            declaration_start = min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
             for line in range(start, node.end_lineno + 1):
                 result[line] = {'.'.join(scope)}
-            if start == node.lineno:
-                result[start].add(MODULE_EXECUTION_UNIT)
-            for decorator in node.decorator_list:
-                for line in range(decorator.lineno, decorator.end_lineno + 1):
-                    result[line] = {MODULE_EXECUTION_UNIT}
-            for child in node.body:
-                visit(child, scope)
-        elif isinstance(node, ast.ClassDef):
-            scope = (*scopes, node.name)
-            for line in range(node.lineno, node.end_lineno + 1):
-                result[line] = {MODULE_EXECUTION_UNIT}
+            for line in range(declaration_start, max(start, node.lineno + 1)):
+                result[line] = {enclosing}
+                if include_declarations:
+                    result[line].add('.'.join(scope))
             for child in node.body:
                 visit(child, scope)
         else:
@@ -95,16 +96,30 @@ def _changed_line_units(old_source, new_source):
 
 
 def function_change_evidence(dependency_map, old_tree, new_tree, changed_paths):
-    """Return intersecting tests, incomplete tests and changed units without evidence.
+    """Return tests, incomplete tests, UNOBSERVED paths and unparseable paths.
 
     Trees map repository-relative paths to whole source text. Non-Python files use
     their existing load evidence. This reports evidence, never selection policy.
+    UNOBSERVED means no recorded evidence; not evidence of no dependency.
     """
     changed_units = set()
+    unparseable = []
     for path in changed_paths:
         if path.endswith('.py'):
-            changed_units.update((path, unit) for unit in _changed_line_units(
-                old_tree.get(path, ''), new_tree.get(path, '')))
+            try:
+                changed_units.update((path, unit) for unit in _changed_line_units(
+                    old_tree.get(path, ''), new_tree.get(path, '')))
+            except (SyntaxError, ValueError, TypeError):
+                unparseable.append(path)
+                known = {MODULE_EXECUTION_UNIT}
+                try:
+                    lookup = _scoped_execution_line_units(old_tree.get(path, ''), include_declarations=True)
+                    known.update(unit for units in lookup.values() for unit in units)
+                except (SyntaxError, ValueError, TypeError):
+                    pass
+                for record in dependency_map['tests'].values():
+                    known.update(record.get('units', {}).get(path, []))
+                changed_units.update((path, unit) for unit in known)
         else:
             changed_units.add((path, MODULE_EXECUTION_UNIT))
     intersecting, incomplete, covered = set(), set(), set()
@@ -117,4 +132,8 @@ def function_change_evidence(dependency_map, old_tree, new_tree, changed_paths):
         if units & changed_units:
             intersecting.add(test_file)
         covered.update(units)
-    return intersecting, incomplete, changed_units - covered
+    missing = changed_units - covered
+    unobserved = _unobserved_dependency_paths(dependency_map, {path for path, _ in missing}, incomplete)
+    for path, unit in missing:
+        unobserved[path].setdefault('units', set()).add(unit)
+    return intersecting, incomplete, unobserved, sorted(unparseable)

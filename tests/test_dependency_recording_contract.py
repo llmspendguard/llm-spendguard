@@ -11,6 +11,8 @@ RECORDING_INITIAL_GATE_PRELOADED = "spendguard" in sys.modules
 RECORDING_REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDING_TEST_ROOT = RECORDING_REPO_ROOT / "tests"
 RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+RECORDING_SURVIVOR_POLL_SECONDS = 0.05
+RECORDING_SURVIVOR_WAIT_SECONDS = 30
 sys.path.insert(0, str(RECORDING_REPO_ROOT))
 
 
@@ -31,10 +33,7 @@ def collect_recording_probe(record_dir):
 
 
 def assert_recording_probe_has_no_unexpected_gaps(evidence):
-    if RECORDING_INITIAL_GATE_PRELOADED:
-        assert evidence["complete"], evidence
-    else:
-        assert evidence["complete"] or all("startup" in reason for reason in evidence["reasons"]), evidence
+    assert evidence["complete"] or all("startup" in reason for reason in evidence["reasons"]), evidence
 
 
 def check_recorded_lazy_and_data_dependencies():
@@ -89,18 +88,19 @@ def check_recorded_gate_startup_execution():
         evidence = collect_recording_probe(records)
         import spendguard
         path = str(Path(spendguard.__file__).relative_to(RECORDING_REPO_ROOT))
-        assert "<module>" in evidence["units"][path], evidence
+        assert "<module>" in evidence["units"].get(path, []), evidence
+        assert evidence["complete"], evidence
 
 
-def check_gate_preloaded_without_coverage_is_incomplete():
+def check_reinvoked_recording_shim_is_incomplete():
     if not RECORDING_INITIAL_GATE_PRELOADED:
         return
     from scripts.test.test_dependency_recording import dependency_recording_environment
     with tempfile.TemporaryDirectory() as records:
         env = dependency_recording_environment(os.environ, records)
-        env.pop("COVERAGE_PROCESS_START", None)
-        env.pop("COVERAGE_PROCESS_CONFIG", None)
-        subprocess.run([sys.executable, "-c", "pass"], env=env, check=True)
+        program = ("import runpy; "
+                   f"runpy.run_path({str(Path(records) / 'sitecustomize.py')!r})")
+        subprocess.run([sys.executable, '-c', program], env=env, check=True)
         evidence = collect_recording_probe(records)
         assert not evidence["complete"] and any("startup" in reason for reason in evidence["reasons"]), evidence
 
@@ -366,12 +366,197 @@ def check_existing_directory_is_rejected_as_map_output():
             raise AssertionError("existing directory was accepted as a map file")
 
 
+def check_alternate_python_and_non_python_launches():
+    with tempfile.TemporaryDirectory() as records:
+        executable = shutil.which('python3')
+        program = (f"import subprocess; subprocess.run([{executable!r}, '-S', '-c', 'pass'], check=True); "
+                   f"subprocess.run([{shutil.which('true')!r}], check=True)")
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        assert not evidence['complete'] and any('Python launch' in reason for reason in evidence['reasons'])
+        assert evidence['non_python_launches'] == 1
+
+
+def check_failed_recorder_still_chains_customization():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records, tempfile.TemporaryDirectory() as original:
+        Path(original, 'sitecustomize.py').write_text("import os; os.environ['CHAINED_CUSTOMIZATION'] = 'yes'\n")
+        env = dependency_recording_environment({**os.environ, 'PYTHONPATH': original}, records)
+        shim = Path(records, 'sitecustomize.py')
+        shim.write_text(shim.read_text().replace('_recorder.start_dependency_process_record(_tracer, _startup_gap)',
+                                                 "(_ for _ in ()).throw(RuntimeError('forced recorder failure'))"))
+        program = "import os; assert os.environ['CHAINED_CUSTOMIZATION'] == 'yes'"
+        if RECORDING_INITIAL_GATE_PRELOADED:
+            program += '; import spendguard; spendguard.require()'
+        result = subprocess.run([sys.executable, '-c', program], env=env, text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        assert not collect_recording_probe(records)['complete']
+
+
+
+
+def check_malformed_process_records_are_incomplete():
+    with tempfile.TemporaryDirectory() as records:
+        start = Path(records) / 'bad.start.json'
+        start.write_text('{}')
+        evidence = collect_recording_probe(records)
+        assert not evidence['complete'] and any(start.name in reason for reason in evidence['reasons'])
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe('pass', records)
+        exit_file = next(Path(records).glob('*.exit.json'))
+        record = json.loads(exit_file.read_text())
+        record['paths'] = 'abc'
+        exit_file.write_text(json.dumps(record))
+        evidence = collect_recording_probe(records)
+        assert not evidence['complete'] and any(exit_file.name in reason for reason in evidence['reasons'])
+
+
+def check_directory_descriptor_open_evidence():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        data = Path(fixture) / 'descriptor_data.json'
+        data.write_text('{}')
+        program = (f"import os; d = os.open({fixture!r}, os.O_RDONLY); "
+                   f"f = os.open({data.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d)")
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        assert (str(data.relative_to(RECORDING_REPO_ROOT)) in evidence['opened_paths'] or
+                any('relative open not resolvable' in reason for reason in evidence['reasons']))
+
+
+def check_recording_has_no_import_shadow_modules():
+    import importlib.metadata
+    names = set(sys.stdlib_module_names) | set(importlib.metadata.packages_distributions())
+    collisions = [str(path) for path in (RECORDING_REPO_ROOT / 'scripts' / 'test').rglob('*.py')
+                  if path.stem in names and path.name != 'sitecustomize.py']
+    assert not collisions, collisions
+
+
+def check_recording_uses_static_coverage_startup():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment({**os.environ, 'COVERAGE_PROCESS_START': 'inherited'}, records)
+        config = Path(env['COVERAGE_PROCESS_START'])
+        assert config.is_file()
+        import configparser
+        parsed = configparser.ConfigParser(interpolation=None)
+        parsed.read(config)
+        assert all(not Path(value).is_absolute() for value in parsed['run'].values())
+        assert 'COVERAGE_PROCESS_CONFIG' not in env
+        modules = list(Path(records).glob('*.py'))
+        assert [path.name for path in modules] == ['sitecustomize.py'], modules
+
+
+def check_missing_coverage_recorder_is_incomplete():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment(os.environ, records)
+        program = ("import runpy; "
+                   f"runpy.run_path({str(Path(records) / 'sitecustomize.py')!r}); print('child ran')")
+        result = subprocess.run([sys.executable, '-S', '-c', program], env=env, capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == 'child ran' and not result.stderr, result
+        evidence = collect_recording_probe(records)
+        assert not evidence['complete'] and any('startup' in reason for reason in evidence['reasons']), evidence
+
+
+def check_recording_and_coverage_are_refused_before_tests():
+    from unittest.mock import patch
+    from scripts.test import chunked_suite
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {RECORDING_ENV_KEY: str(Path(scratch) / 'map.json'), 'SPENDGUARD_COVERAGE': '1'}
+        with patch.dict(os.environ, env), patch.object(chunked_suite, '_test_files') as files:
+            try:
+                chunked_suite.main([])
+            except ValueError as error:
+                assert 'SPENDGUARD_COVERAGE' in str(error)
+            else:
+                raise AssertionError('recording and coverage were accepted together')
+            files.assert_not_called()
+
+
+def check_recording_scope_retains_surviving_process():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+    from scripts.test import chunked_suite
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        release = root / 'release'
+        stderr_path = root / 'child.stderr'
+        captured = StringIO()
+        child = None
+        directories = []
+        test_name = 'surviving-test'
+
+        def run_with_survivor(argv):
+            nonlocal child
+            record_dir = Path(chunked_suite.DEPENDENCY_RUN_STATE['directory']) / test_name
+            chunked_suite.DEPENDENCY_RUN_STATE['tests'][test_name] = str(record_dir)
+            env = dependency_recording_environment(os.environ, str(record_dir))
+            program = ("import pathlib, subprocess, sys, time; "
+                       f"p = pathlib.Path({str(release)!r}); print('ready', flush=True); "
+                       f"exec('while not p.exists():\\n time.sleep({RECORDING_SURVIVOR_POLL_SECONDS})'); "
+                       "subprocess.run([sys.executable, '-c', 'pass'], check=True)")
+            with stderr_path.open('w') as stderr:
+                child = subprocess.Popen([sys.executable, '-c', program], env=env,
+                                         stdout=subprocess.PIPE, stderr=stderr, text=True)
+            assert child.stdout.readline().strip() == 'ready'
+            directories.append(record_dir.parent)
+            return 0
+
+        try:
+            with (patch.dict(os.environ, {RECORDING_ENV_KEY: str(root / 'map.json')}),
+                  patch.object(chunked_suite, 'dependency_dynamic_code_scope', return_value=(0, [])),
+                  redirect_stdout(captured)):
+                assert chunked_suite.chunked_dependency_recording_scope(run_with_survivor)() == 0
+            assert directories[0].is_dir(), captured.getvalue()
+            message = captured.getvalue().splitlines()
+            assert len(message) == 1, message
+            assert str(directories[0]) in message[0] and test_name in message[0]
+            assert '1 live or unknown process(es)' in message[0]
+            release.touch()
+            assert child.wait(timeout=RECORDING_SURVIVOR_WAIT_SECONDS) == 0
+            assert not stderr_path.read_text(), stderr_path.read_text()
+        finally:
+            release.touch()
+            if child is not None:
+                child.wait(timeout=RECORDING_SURVIVOR_WAIT_SECONDS)
+                child.stdout.close()
+            for directory in directories:
+                shutil.rmtree(directory, ignore_errors=True)
+
+
+def check_recording_scope_removes_finished_processes():
+    from unittest.mock import patch
+    from scripts.test import chunked_suite
+    directories = []
+    with tempfile.TemporaryDirectory() as scratch:
+        def run_without_survivor(argv):
+            directories.append(Path(chunked_suite.DEPENDENCY_RUN_STATE['directory']))
+            return 0
+        with (patch.dict(os.environ, {RECORDING_ENV_KEY: str(Path(scratch) / 'map.json')}),
+              patch.object(chunked_suite, 'dependency_dynamic_code_scope', return_value=(0, []))):
+            assert chunked_suite.chunked_dependency_recording_scope(run_without_survivor)() == 0
+        assert not directories[0].exists()
+
+
 RECORDING_CONTRACT_CHECKS = (
+    check_recording_scope_retains_surviving_process,
+    check_recording_scope_removes_finished_processes,
+    check_recording_has_no_import_shadow_modules,
+    check_recording_uses_static_coverage_startup,
+    check_failed_recorder_still_chains_customization,
+    check_missing_coverage_recorder_is_incomplete,
+    check_recording_and_coverage_are_refused_before_tests,
+    check_alternate_python_and_non_python_launches,
+    check_malformed_process_records_are_incomplete,
+    check_directory_descriptor_open_evidence,
     check_recorded_lazy_and_data_dependencies,
     check_recorded_python_descendant_dependencies,
     check_recorded_child_function_execution,
     check_recorded_gate_startup_execution,
-    check_gate_preloaded_without_coverage_is_incomplete,
+    check_reinvoked_recording_shim_is_incomplete,
     check_untracked_prestartup_execution_is_incomplete,
     check_recording_keeps_default_coverage_sqlite_exemption,
     check_recording_overrides_inherited_coverage_config,
