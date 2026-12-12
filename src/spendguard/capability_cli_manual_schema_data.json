@@ -2536,6 +2536,21 @@
     "compatibility_policy": "first token default status; ping/test, sync(--if-due), push(--dry), reconcile, reattribute(--apply), audit, crosscheck/verify, link(--no-open),commands,pull(argv1 else team); unknown sub exit1; unknown options ignored"
   },
   {
+    "token_id": "saas/--since",
+    "commands": [
+      "saas"
+    ],
+    "spelling": "--since",
+    "name": "since",
+    "json_type": "string",
+    "required": false,
+    "default": null,
+    "cli_nargs": 1,
+    "cli_action": "store",
+    "help": "Inclusive UTC start day for saas audit or reconcile; audit defaults to all time and reconcile defaults to the current month.",
+    "compatibility_policy": "Optional inclusive start day for audit and reconcile."
+  },
+  {
     "token_id": "saas/--no-open",
     "commands": [
       "saas"

@@ -86,8 +86,10 @@ with closing(config.open_ledger_connection()) as true_down_axes_connection:
     backfill._anthropic_rows = lambda: true_down_axes_rows
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": TRUE_DOWN_AXES_PROJECT}
-    ledger_sync.audit_completeness = lambda: {"complete": True}
+    true_down_axes_audit_periods = []
+    ledger_sync.audit_completeness = lambda since=None: true_down_axes_audit_periods.append(since) or {"complete": True}
     true_down_axes_summary = ledger_sync.reconcile_into_ledger(TRUE_DOWN_AXES_SINCE)
+    assert true_down_axes_audit_periods == [TRUE_DOWN_AXES_SINCE]
     assert TRUE_DOWN_AXES_SUMMARY_KEYS <= true_down_axes_summary.keys()
     assert true_down_axes_summary["complete"]
     assert true_down_axes_summary["provider_total"] == TRUE_DOWN_AXES_BILLED

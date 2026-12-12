@@ -149,9 +149,9 @@ Each absence below carries the registry's reviewed reason.
 | C123 | Test organization server liveness | saas | spendguard.saas.ping() | capability_saas__2_saas_ping | [spendguard.saas:ping](#core-3820509460b1850692de02af2f928a7e1a7b102c0c33a220214707f09ed06e8e) |
 | C124 | Push spend, insights and completed-work rollups to the organization | saas | spendguard.saas.sync(if_due=False, since=None) | capability_saas__3_saas_sync | [spendguard.saas:sync](#core-b674645088ae831f263e5b90490ae72bb001fba25884b0b8eda7b69c0e6991c7) |
 | C125 | Push organization spend rollup with an optional dry preview | saas | spendguard.saas.push_rollup(since=None, dry=False) | capability_saas__4_saas_push_rollup | [spendguard.saas:push_rollup](#core-005d079603e4e8649215dd120f839ba1193128e6938b32904d862e36d0aaa6bc) |
-| C126 | Reconcile provider batch truth into organization-facing local ledger | saas | spendguard.ledger_sync.reconcile_into_ledger(since=None) | capability_saas__5_ledger_sync_reconcile_into_ledger | [spendguard.ledger_sync:reconcile_into_ledger](#core-3b294fad2d72933749669cebe8c7015e385bb34bce9437265355849572e0e1e7) |
+| C126 | Reconcile provider batch truth for a period and report standing unknown gaps | saas | spendguard.ledger_sync.reconcile_into_ledger(since=None) | capability_saas__5_ledger_sync_reconcile_into_ledger | [spendguard.ledger_sync:reconcile_into_ledger](#core-3b294fad2d72933749669cebe8c7015e385bb34bce9437265355849572e0e1e7) |
 | C127 | Repair historically misassigned provider attribution | saas | spendguard.budget.reattribute_providers(apply=False, actor='reattribute_providers') | capability_saas__6_budget_reattribute_providers | [spendguard.budget:reattribute_providers](#core-12507e4a027ddb6af31bc106bc1a7107de12de4d0c4b3dc7f761f7e22cbaf633) |
-| C128 | Audit completeness of provider batch usage capture | saas | spendguard.ledger_sync.audit_completeness() | capability_saas__7_ledger_sync_audit_completeness | [spendguard.ledger_sync:audit_completeness](#core-5f041357820d1ca3ab2fdc26a8f9d5f21340af1d9f909730e9e78b77593946e3) |
+| C128 | Audit period completeness and report standing unknown batch gaps | saas | spendguard.ledger_sync.audit_completeness(since=None, until=None) | capability_saas__7_ledger_sync_audit_completeness | [spendguard.ledger_sync:audit_completeness](#core-5f041357820d1ca3ab2fdc26a8f9d5f21340af1d9f909730e9e78b77593946e3) |
 | C129 | Compare local actual-dollar ledger with organization server rows | saas | spendguard.saas.crosscheck(since=None) | capability_saas__8_saas_crosscheck | [spendguard.saas:crosscheck](#core-2413114d0e799845d40365402eaa4fb76162d262959d39e4dec529a3a2c2e33f) |
 | C130 | Link this installation to an organization using device consent | saas | spendguard.saas.link(open_browser=True, timeout=900) | ABSENT (DELIBERATE): Organization device linking requires interactive member consent in the local installation. | [spendguard.saas:link](#core-508d17187b4e4d1c203f94257048892156621c93ec2586b5c0564e94273ec8ce) |
 | C131 | Run organization-requested accounting operations locally | saas | spendguard.saas.run_commands(since=None) | capability_saas__10_saas_run_commands | [spendguard.saas:run_commands](#core-0311663dc7d7278026a60d4743b0a03e4e6c33c1fe868321697ef15d7def5473) |
@@ -1144,7 +1144,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C126: Reconcile provider batch truth into organization-facing local ledger
+### C126: Reconcile provider batch truth for a period and report standing unknown gaps
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas reconcile; governing flags: see command inventory `saas`.
 
@@ -1156,7 +1156,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C128: Audit completeness of provider batch usage capture
+### C128: Audit period completeness and report standing unknown batch gaps
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas audit; governing flags: see command inventory `saas`.
 
@@ -6059,9 +6059,13 @@ Source: `src/spendguard/ledger_sync.py:95`
 Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
 the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
 completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
-iff there are no unaccounted batches.
+iff every source succeeded and there are no unaccounted batches in the inclusive UTC period.
+Owner decision, 2026-12-11: out-of-period gaps remain visible with unknown cost.
 
-Takes no parameters.
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| since | Any | no | None | Inclusive UTC placement day since; omitted means unbounded. |
+| until | Any | no | None | Inclusive UTC placement day until; omitted means unbounded. |
 
 Returns: `Any`
 
