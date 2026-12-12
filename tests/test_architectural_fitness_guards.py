@@ -1,5 +1,6 @@
 """Every architectural detector must reject its own complete scratch violation."""
 
+import ast
 import json
 from pathlib import Path
 import sys
@@ -364,6 +365,30 @@ def test_boundary_measurement_is_move_neutral_under_declared_shim_rename():
     assert pre_move_unassigned == post_move_unassigned == []
 
 
+def test_periodic_fleet_registry_does_not_import_cli():
+    """The platform registry must not pull the CLI into the platform dependency cycle."""
+    repository = Path(__file__).resolve().parents[1]
+    fleet_source = repository / "src" / "spendguard" / "platform" / "fleet.py"
+    fleet_tree = ast.parse(fleet_source.read_text())
+    registry = next(node for node in fleet_tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == "periodic_launchd_job_registry")
+    cli_imports = [alias.name for node in ast.walk(registry) if isinstance(node, ast.ImportFrom)
+                   for alias in node.names if alias.name == "cli"]
+    assert not cli_imports, f"fleet registry imports CLI: {cli_imports}"
+
+
+def test_gate_runtime_does_not_import_fleet():
+    """Doctor accesses fleet evidence through the platform boundary."""
+    repository = Path(__file__).resolve().parents[1]
+    source = repository / "src" / "spendguard" / "manage" / "admission" / "gate.py"
+    tree = ast.parse(source.read_text())
+    runtime = next(node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name == "control_gate_runtime")
+    fleet_imports = [alias.name for node in ast.walk(runtime) if isinstance(node, ast.ImportFrom)
+                     for alias in node.names if alias.name == "fleet"]
+    assert not fleet_imports, f"gate runtime imports fleet: {fleet_imports}"
+
+
 def test_real_package_cycle_magnitude_stays_within_recorded_ceilings():
     """The production package cannot silently grow its cyclic import hairball."""
     repository = Path(__file__).resolve().parents[1]
@@ -676,6 +701,15 @@ def test_cycle_magnitude_gate_fails_when_independent_ceiling_grows(
     assert expected_violation in str(red.evidence), red
 
 
+def test_receipt_tally_complexity_stays_within_recorded_ratchet():
+    repository = Path(__file__).resolve().parents[1]
+    settings = load_architectural_fitness_baseline(repository)
+    path = Path("src/spendguard/analyze/spend_reporting/receipt_tally.py").as_posix()
+    current = measure_architectural_complexity(repository, settings)[path]
+    recorded = select_architectural_interpreter_baseline(settings)["files"][path]
+    assert current["max_cc"] <= recorded["max_cc"] and current["mi"] >= recorded["mi"], (current, recorded)
+
+
 def test_real_package_complexity_stays_within_recorded_ratchet():
     """Exercise the same real-source complexity gate used by readiness."""
     repository = Path(__file__).resolve().parents[1]
@@ -887,6 +921,8 @@ if __name__ == "__main__":
     ):
         test_boundary_exemptions_are_green(*boundary_case)
     print("context boundaries: INTRA / SURFACE / UNASSIGNED / SHIM GREEN")
+    test_periodic_fleet_registry_does_not_import_cli()
+    test_gate_runtime_does_not_import_fleet()
     test_real_package_cycle_magnitude_stays_within_recorded_ceilings()
     print("cycle magnitude: REAL PACKAGE WITHIN MEASURED CEILINGS")
     test_cyclic_edge_ratchet_is_move_neutral_and_buggy_comparison_goes_red()
@@ -926,6 +962,7 @@ if __name__ == "__main__":
             )
     print("cycle magnitude: LARGER SCC RED / MORE CYCLIC EDGES RED")
     test_real_package_complexity_stays_within_recorded_ratchet()
+    test_receipt_tally_complexity_stays_within_recorded_ratchet()
     print("complexity selfcheck parity: REAL PACKAGE WITHIN RECORDED RATCHET")
     test_undeclared_architectural_minor_is_unreviewed()
     print("complexity minors: UNDECLARED UNREVIEWED / REGENERATION REJECTED / BASELINE DECLARED")
