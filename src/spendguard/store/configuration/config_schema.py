@@ -333,6 +333,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "then water-fills that group across whichever $0 lane / cheapest credit is best RIGHT NOW (pace-aware). "
               "A lane serves a group when its advisor.lane_models base is in the group's list. Unset → no group "
               "routing. This is how a 7thsense-style caller asks for 'my cheap group' and gets the best-value one."),
+    dict(section="reliability", key="lane_timeouts_s", store="config.json:reliability.lane_timeouts_s",
+         env=None, default={}, kind="json", secret=False, merge_mapping=True,
+         desc="Per-lane probe timeouts in seconds as a JSON object; entries merge by lane, with null removing an override."),
     dict(section="reliability", key="probe_models", store="config.json:reliability.probe_models", default=None,
          kind="json|null", secret=False,
          desc="{provider: model} — pin the exact model `spendguard reliability --run` / the spendguard_health MCP "
@@ -663,6 +666,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
          kind="int", secret=False,
          desc="Shared Grok admission and warm-leader pool capacity. Values below the measured concurrency floor "
               "are raised to that floor so admission never throttles the executor pool."),
+    dict(section="dispatch", key="lane_concurrency_codex", store="config.json:dispatch.lane_concurrency_codex",
+         env="SPENDGUARD_DISPATCH_LANE_CONCURRENCY_CODEX", default=None, kind="int|null", secret=False,
+         desc="Codex lane concurrency ceiling; unset falls back to dispatch.lane_concurrency."),
     dict(section="dispatch", key="vendor_concurrency", store="config.json:dispatch.vendor_concurrency",
          env="SPENDGUARD_DISPATCH_VENDOR_CONCURRENCY", default=32, kind="int", secret=False,
          desc="CEILING on concurrent metered calls to ONE vendor — the upper bound an adaptive (AIMD) connection window "
@@ -973,5 +979,3 @@ KEY_HELP_URLS = {
     "MODAL_TOKEN_SECRET": "https://modal.com/settings/tokens",
     "LAMBDA_API_KEY": "https://cloud.lambdalabs.com/api-keys",
 }
-
-

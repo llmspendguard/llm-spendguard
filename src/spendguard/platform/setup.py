@@ -1206,6 +1206,9 @@ def _write_store(s, value):
         config.validate_declared_metered_workloads(value)
     if store == "config.json:consumer_audit_declarations" and value is not None:
         config.validate_consumer_declarations(value)
+    if s.get("merge_mapping") and value is not None:
+        from .lanes import validate_lane_timeout_mapping
+        validate_lane_timeout_mapping(value, allow_removal=True)
     if store.startswith("config.json:"):
         remainder = store[len("config.json:"):]
         if (store == "config.json:consumer_audit_exempt" and value is not None
@@ -1221,6 +1224,18 @@ def _write_store(s, value):
             cfg.setdefault(sec, {})
             if value is None:
                 cfg[sec].pop(key, None)                 # explicit null = unset → fall back to the default
+            elif s.get("merge_mapping"):
+                previous = cfg[sec].get(key, {})
+                if not isinstance(previous, dict):
+                    raise ValueError(f"existing {sec}.{key} must be an object before it can be merged")
+                merged = dict(previous)
+                for lane, timeout in value.items():
+                    if timeout is None:
+                        merged.pop(lane, None)
+                    else:
+                        merged[lane] = timeout
+                validate_lane_timeout_mapping(merged)
+                cfg[sec][key] = merged
             else:
                 cfg[sec][key] = value
         elif value is None:
@@ -1299,12 +1314,35 @@ def set_declared_configuration_value(dotted: str, raw: str) -> int:
     except Exception as e:
         print(f"cannot set {dotted}: {e}")
         return 1
+    if s.get("merge_mapping") and value is not None:
+        value, _ = _resolve_setting(s)
     shown = "***set***" if s["secret"] else ("(unset → default)" if value is None else value)
     print(f"{dotted} = {shown}   → {path}")
     now, src = _resolve_setting(s)
     if src.startswith("env:"):                      # a live env var still wins — say so, don't pretend
         print(f"  ⚠ an environment variable ({src[4:]}) overrides this at runtime; current effective value: {now}")
+    if dotted in {"advisor.codex_daemon_pool_size", "dispatch.global_concurrency",
+                  "dispatch.lane_concurrency_codex", "dispatch.lane_concurrency"}:
+        print(f"  {config.POOL_SIZING_RESTART_NOTICE}")
     return 0
+
+
+def undeclared_configuration_file_paths():
+    """Find file entries outside schema-owned paths, retaining whole declared mappings."""
+    prefix = "config.json:"
+    declared = {tuple(setting["store"][len(prefix):].split("."))
+                for setting in config_schema.SETTINGS if setting["store"].startswith(prefix)}
+
+    def visit(value, path):
+        if path in declared:
+            return
+        if isinstance(value, dict) and value:
+            for key, child in value.items():
+                yield from visit(child, (*path, key))
+        elif path:
+            yield ".".join(path)
+
+    return list(visit(config._cfg(), ()))
 
 
 def show_declared_configuration() -> int:
@@ -1321,6 +1359,11 @@ def show_declared_configuration() -> int:
             else:
                 disp = v
             print(f"  {s['key']:<20} {str(disp):<28} {src}")
+    undeclared = undeclared_configuration_file_paths()
+    if undeclared:
+        print("\n[undeclared file keys] (values hidden; secret status is unknown)")
+        for dotted in undeclared:
+            print(f"  {dotted}  config.json: {config.CONFIG_JSON}")
     print(f"\nfiles: {config.CONFIG_JSON} (config) · {config.KEYS_ENV} (secrets) · {config.saas_path()} · {config.HOME / 'email.json'}")
     print("change one: `spendguard config set <section.key> <value>`  (e.g. config set caps.per_batch 30; 'null' unsets)")
     print("Secrets (LLM / compute / org keys) live in keys.env or the environment — never in the config files.")
