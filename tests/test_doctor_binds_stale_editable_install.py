@@ -45,6 +45,17 @@ try:
 finally:
     _im.version = _orig_ver
 
+# Duplicate RECORD-owned installations remain drift even if the selected version matches.
+from unittest.mock import patch
+with patch.object(_im, "version", return_value=spendguard.__version__), \
+     patch("site.getsitepackages", return_value=["isolated-site"]), \
+     patch.object(_im, "distributions", return_value=[
+         type("Record", (), {"metadata": {"Name": "llm-spendguard"}, "_path": pathlib.Path(name),
+                              "read_text": lambda self, key: "record"})()
+         for name in ("first.dist-info", "second.dist-info")]):
+    duplicate_stale, _, _ = gate._stale_editable_install()
+    record_script_check(fails, "duplicate install records are drift", duplicate_stale is True)
+
 # ── B. doctor EXITS NON-ZERO on a skew (binds); status does not; a fresh install exits 0 ─────────────────────────────
 from spendguard import metadata_audit as _ma  # noqa: E402
 _o_sei, _o_install, _o_bh = gate._stale_editable_install, gate.install, _ma.backbone_health
@@ -71,6 +82,15 @@ try:
     record_script_check(fails, "doctor names editable metadata lag", "editable metadata lags source" in out)
     record_script_check(fails, "doctor recommends sanctioned deploy",
        "spendguard deploy" in out, extra=out)
+
+    with patch.object(gate, "_stale_editable_install", return_value=(True, "9.9.9", "9.9.9")), \
+         patch.object(gate, "_editable_install_record_paths", return_value=["first.dist-info", "second.dist-info"]), \
+         contextlib.redirect_stdout(_duplicate_output := io.StringIO()):
+        gate._cli("doctor")
+    _duplicate_text = _duplicate_output.getvalue()
+    record_script_check(fails, "equal versions report duplicate records and remediation",
+       "duplicate install records: first.dist-info, second.dist-info" in _duplicate_text
+       and "spendguard deploy" in _duplicate_text and "editable metadata lags source" not in _duplicate_text)
 
     with contextlib.redirect_stdout(io.StringIO()):
         rc_status = gate._cli("status")

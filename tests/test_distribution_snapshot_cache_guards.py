@@ -218,6 +218,9 @@ def guard_5_mutating_path_live_probes_before_cached_candidate_install(tmp_path):
                       return_value={"consumers": [], "pruned_at_depth": []}), \
          patch.object(distribution, "prepare_distribution_checkout", return_value=str(tmp_path)), \
          patch.object(distribution, "ensure_distribution_wheel"), \
+         patch.object(distribution, "distribution_preflight_requirements", return_value=[]), \
+         patch.object(distribution, "distribution_preflight_consumer",
+                      side_effect=lambda candidate, *_, **kwargs: {"surface": candidate, "evaluated": True, "unprovidable_requirements": [], "pip": {"returncode": 0}}), \
          patch.object(distribution, "probe_distribution_interpreter",
                       side_effect=probe_after_distribution_install), \
          patch.object(distribution.setup, "refresh_consumer_wheel_package",
