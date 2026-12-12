@@ -1,17 +1,22 @@
 """Decision aggregates consume the complete ledger without changing bounded forensic reads."""
 import os
 import tempfile
+import time
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 os.environ['SPENDGUARD_HOME'] = tempfile.mkdtemp(prefix='sg-decision-complete-')
 os.environ.setdefault('SPENDGUARD_TEST_ISOLATED', '1')
 os.environ.setdefault('SPENDGUARD_NO_AUTOINSTALL', '1')
 
-from spendguard import guard  # noqa: E402
+from spendguard import config, guard  # noqa: E402
+from spendguard.store.configuration import ledger_connection  # noqa: E402
 from spendguard.store.spend_search import ledger_read  # noqa: E402
 
 
 def verify_decision_aggregate_complete_stream():
     db = guard._decisions_db()
+    assert Path(db.execute('PRAGMA database_list').fetchone()[2]).resolve() == Path(config.db_path()).resolve()
     columns = ('ts', 'day', 'intent', 'basis', 'requested_model', 'chosen_model',
                'counterfactual_usd', 'actual_usd', 'saved_usd', 'why', 'reason_class')
     sample = ('2026-01-01T00:00:00', '2026-01-01', 'example', 'advisor', 'source', 'target',
@@ -56,5 +61,13 @@ def verify_decision_aggregate_complete_stream():
 
 
 if __name__ == '__main__':
-    verify_decision_aggregate_complete_stream()
+    descriptor, ledger_name = tempfile.mkstemp(dir=os.environ['SPENDGUARD_HOME'])
+    os.close(descriptor)
+    ledger_path = Path(ledger_name)
+    clock = Mock(wraps=time)
+    clock.monotonic.return_value = time.monotonic()
+    with (patch.object(config, 'db_path', return_value=ledger_path),
+          patch.object(ledger_connection, 'db_path', return_value=ledger_path),
+          patch.object(ledger_read, 'time', clock)):
+        verify_decision_aggregate_complete_stream()
     print('decision aggregate complete stream: PASS')
