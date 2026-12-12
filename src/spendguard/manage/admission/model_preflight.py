@@ -165,7 +165,8 @@ def configured_specs():
     """Every model id THIS install is configured to call — advisor.model, advisor.judge_model, each
     advisor.lane_models value, and each model in advisor.tiers. The default target of `spendguard preflight`: 'are all
     my configured ids still callable?', answerable $0 on a cadence."""
-    specs = [config._cfg_get("advisor", key, None) for key in ("model", "judge_model")]
+    specs = [config._cfg_get("advisor", "model", None),
+             config._cfg_get("advisor", "judge_model", None)]
     for mv in (config._cfg_get("advisor", "lane_models", {}) or {}).values():
         # a lane's models are EITHER a bare id or a per-tier {cheap, strong} map — flatten
         # to ids (a raw dict is unhashable and crashed the `seen` set: `spendguard verify`).
