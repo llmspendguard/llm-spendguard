@@ -1554,16 +1554,10 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     from ...store.reference_data import model_catalog as send_spelling_catalog
     canonical_send_id = send_model_catalog.canonical_model_id(model)
     send_spelling_record = send_spelling_catalog.model_record(model) or {}
-    send_bare_spelling = model.split(":", 1)[-1]
+    canonical_send_id, send_bare_spelling = send_spelling_catalog.dispatch_model_id(send_spelling_record, canonical_send_id), model.split(":", 1)[-1]
     send_is_lane_spelling = any(
         send_bare_spelling in spellings
         for spellings in (send_spelling_record.get("lane_spellings") or {}).values())
-    # Retired successors are advisory, but aliases still canonicalize to the
-    # requested record, as they did before successor records were introduced.
-    if (send_spelling_record.get("capabilities") or {}).get("dispatch_id"):
-        canonical_send_id = send_spelling_record["capabilities"]["dispatch_id"]
-    elif send_spelling_record.get("successor"):
-        canonical_send_id = send_spelling_record["id"]
     if canonical_send_id != model and not send_is_lane_spelling:
         model = (model.split(":", 1)[0] + ":" + canonical_send_id) if ":" in model else canonical_send_id
     prov = provider_for(model)

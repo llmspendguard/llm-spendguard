@@ -495,6 +495,16 @@ def _bare(model_id):
     return model_id.split(":", 1)[1] if ":" in model_id else model_id
 
 
+def dispatch_model_id(record, canonical_id):
+    """Preserve the requested retired record's dispatch identity, independent of its successor."""
+    dispatch_id = (record.get("capabilities") or {}).get("dispatch_id")
+    if dispatch_id:
+        return dispatch_id
+    if record.get("successor"):
+        return record["id"]
+    return canonical_id
+
+
 def model_record(model_id, *, resolve_retired=False, on_synonym_gap=None):
     """The full catalog record for a model, or None if it has no curated record. Tries the id as given, then with the
     'provider:' prefix stripped, then each lane use-name (so 'gemini-3.8-flash-low' finds gemini-3.8-flash). Read-only.
