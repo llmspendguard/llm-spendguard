@@ -278,6 +278,7 @@
         "current_ledger_request_scope",
         "effective_ledger_admission_deadline",
         "intersect_ledger_operation_deadlines",
+        "ledger_bound_utc_calendar_day",
         "ledger_evidence_persistence_scope",
         "ledger_query_work_scope",
         "ledger_read_metrics",
