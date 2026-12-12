@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import chunked_suite as runner, prepush_ci_parity_gate as gate, shadow_test_selection as shadow  # noqa: E402
 
 
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_shadow_gate_exception_pin():
     output = io.StringIO()
     with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),

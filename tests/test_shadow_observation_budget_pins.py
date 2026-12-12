@@ -7,22 +7,22 @@ from contextlib import redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
-import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import prepush_ci_parity_gate as gate, shadow_test_selection as shadow  # noqa: E402
 
 BUDGET = 0.3
-MARGIN = 2.0
-SLOW_OBSERVATION = BUDGET + MARGIN + 1
 
 
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_gate_observation_budget():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         marker = root / 'legs'
         output = io.StringIO()
+        entered = root / 'observation-entered'
+        read_fd, write_fd = os.pipe()
         def leg(label, python, env):
             with marker.open('a') as stream:
                 stream.write(label + '\n')
@@ -30,17 +30,18 @@ def verify_gate_observation_budget():
             return 1 if label == shadow.SHADOW_MODES[0] else 0
         def slow(*args, **kwargs):
             assert len(marker.read_text().splitlines()) == len(shadow.SHADOW_MODES)
-            time.sleep(SLOW_OBSERVATION)
+            entered.touch()
+            os.read(read_fd, 1)
         with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
               patch.object(gate, 'run_prepush_suite_leg', side_effect=leg),
               patch.object(shadow, 'shadow_observe_leg', side_effect=slow),
               patch.object(shadow, 'shadow_state_directory', return_value=root),
               patch.dict(os.environ, {gate.PREPUSH_SHADOW_BUDGET_ENV: str(BUDGET)}, clear=False),
               redirect_stdout(output)):
-            started = time.monotonic()
             status = gate.prepush_parity_main()
-            elapsed = time.monotonic() - started
-        assert status == 1 and elapsed < BUDGET + MARGIN
+        assert status == 1 and entered.exists()
+        os.close(write_fd)
+        os.close(read_fd)
         assert len(marker.read_text().splitlines()) == len(shadow.SHADOW_MODES)
         assert output.getvalue().index('[gate] FAIL') < output.getvalue().index('shadow observation timed out')
         assert json.loads((root / shadow.SHADOW_LOG_NAME).read_text())['error'] == 'shadow observation timed out'
@@ -51,6 +52,7 @@ def verify_gate_observation_budget():
         assert '0 pushes, 0 legs' in summary.getvalue()
 
 
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_gate_observation_lock_timeout():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -69,6 +71,7 @@ def verify_gate_observation_lock_timeout():
         assert 'shadow observation timed out' in output.getvalue()
 
 
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_failed_first_leg_observed_after_verdict():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -85,6 +88,7 @@ def verify_failed_first_leg_observed_after_verdict():
         assert records[0]['failing_files'] == [shadow.SHADOW_MODES[0]]
 
 
+@patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_observation_interrupt_preserves_verdict():
     with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
           patch.object(gate, 'run_prepush_suite_leg', side_effect=[0, 0]),
