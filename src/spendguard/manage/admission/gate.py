@@ -2972,10 +2972,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                     print(f"  ledger    : {line}" if line else "  ledger    : (nothing to compare yet)")
                 else:
                     cached = ledger_sync.cached_leak_line()
-                    from ...platform import fleet as _ledger_fleet
-                    _refresh_missing = next((job for job in _launchd_health["jobs"]
-                                             if job["label"] == _ledger_fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL
-                                             and job.get("installed") is False), None)
+                    _refresh_missing = _launchd_accessors.resolve_missing_leak_cache_refresh_job(_launchd_health)
                     if cached is None:
                         print("  ledger    : leak status UNKNOWN — " + (_refresh_missing["detail"] if _refresh_missing else "run `spendguard doctor --live`"))
                     else:

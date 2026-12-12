@@ -16,14 +16,13 @@ if __name__ == "__main__" and hasattr(__loader__, "current_dotted"):
     __package__ = __loader__.current_dotted.rpartition(".")[0]
 
 from .capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
+from ..platform.fleet import load_protected_lane_tripwire_module
 import sys
 
 _DEPLOY_PROMOTED_GAPS_EXIT = 3
 _DEPLOY_HOME_ENVIRONMENT_KEY = "SPENDGUARD_HOME"
 _DEPLOY_EDITABLE_INSTALL_ARGUMENTS = ("-m", "pip", "install", "-e", ".", "--no-cache-dir")
 _DEPLOY_GATE_PATH_PARTS = ("scripts", "test", "chunked_suite.py")
-_LANE_LEAK_TRIPWIRE_PATH_PARTS = ("scripts", "protected_lane_leak_tripwire.py")
-_LANE_LEAK_TRIPWIRE_MODULE_NAME = "spendguard_protected_lane_leak_tripwire"
 
 
 def _deploy_execute_subprocess(command, **kwargs):
@@ -265,21 +264,6 @@ def manage_lane_queue_cli(argv):
         if report.get("error"):
             print(f"  error: {report['error']}")
     return 1 if report.get("error") else 0
-
-
-def load_protected_lane_tripwire_module():
-    """Load the existing checkout-owned tripwire without duplicating its detection logic."""
-    import importlib.util
-    from pathlib import Path
-
-    repository_root = Path(__file__).resolve().parents[3]
-    tripwire_path = repository_root.joinpath(*_LANE_LEAK_TRIPWIRE_PATH_PARTS)
-    module_spec = importlib.util.spec_from_file_location(_LANE_LEAK_TRIPWIRE_MODULE_NAME, tripwire_path)
-    if module_spec is None or module_spec.loader is None:
-        raise RuntimeError(f"cannot load protected-lane tripwire from {tripwire_path}")
-    tripwire_module = importlib.util.module_from_spec(module_spec)
-    module_spec.loader.exec_module(tripwire_module)
-    return tripwire_module
 
 
 def lane_leak_check_cli(argv):

@@ -8,6 +8,7 @@ import sys
 import datetime
 
 from .capability_readiness import CapabilityReadinessEvidence
+from ...platform.fleet import protected_lane_exit_readiness_status
 
 READINESS_HASH_CHUNK_BYTES = 1024 * 1024
 # Distinct clean interpreters the env-parity gate requires. Tied to the CI python-version matrix in
@@ -19,13 +20,6 @@ READINESS_SCRIPT_HARNESS_PATH = Path("scripts") / "test" / "chunked_suite.py"
 WHEEL_CONFORMANCE_OFFLINE_SKIP_MARKER = "[SKIP] unbuildable offline — run in CI"
 DOCS_SEMANTIC_REVIEW_SCRIPT = Path("tests") / "test_docs_reference_live_source_paths.py"
 DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER = "[UNREVIEWED] docs deprecated-import candidates require a reachable lane"
-
-
-def protected_lane_exit_readiness_status(exit_code, tripwire):
-    """Translate the tripwire contract into readiness evidence."""
-    return {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
-            tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
-                exit_code, "UNREVIEWED")
 
 
 def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=None, ledger_path=None):

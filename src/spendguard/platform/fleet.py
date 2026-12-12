@@ -138,6 +138,29 @@ _registration_failure = None
 
 FLEET_INSTALL_COMMAND = "spendguard deploy"
 FLEET_DECLARATION_ONLY_KEYS = frozenset({"ExitMeanings", "LogPath", "CheckCommand", "InstallCommand"})
+_LANE_LEAK_TRIPWIRE_PATH_PARTS = ("scripts", "protected_lane_leak_tripwire.py")
+_LANE_LEAK_TRIPWIRE_MODULE_NAME = "spendguard_protected_lane_leak_tripwire"
+
+
+def load_protected_lane_tripwire_module():
+    """Load the checkout-owned tripwire and its authoritative exit constants."""
+    import importlib.util
+
+    repository_root = pathlib.Path(__file__).resolve().parents[3]
+    tripwire_path = repository_root.joinpath(*_LANE_LEAK_TRIPWIRE_PATH_PARTS)
+    module_spec = importlib.util.spec_from_file_location(_LANE_LEAK_TRIPWIRE_MODULE_NAME, tripwire_path)
+    if module_spec is None or module_spec.loader is None:
+        raise RuntimeError(f"cannot load protected-lane tripwire from {tripwire_path}")
+    tripwire_module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(tripwire_module)
+    return tripwire_module
+
+
+def protected_lane_exit_readiness_status(exit_code, tripwire):
+    """Translate the tripwire contract into readiness evidence."""
+    return {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
+            tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
+                exit_code, "UNREVIEWED")
 
 
 def periodic_launchd_job_registry():
@@ -146,10 +169,7 @@ def periodic_launchd_job_registry():
     The reaper writes through ``append_bounded_fleet_log_record``; launchd output goes to the null device so its
     append semantics cannot create a second unbounded log.
     """
-    from .. import cli
-    from ..analyze.assurance.capability_readiness_gates import protected_lane_exit_readiness_status
-
-    tripwire = cli.load_protected_lane_tripwire_module()
+    tripwire = load_protected_lane_tripwire_module()
     exit_meanings = {
         tripwire.LEAK_EXIT: "protected-lane leak found",
         tripwire.INCONCLUSIVE_EXIT: "inconclusive",
@@ -183,6 +203,13 @@ def periodic_launchd_job_registry():
              "CheckCommand": " ".join([str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS]),
              "RunAtLoad": True, "StartInterval": LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull}))
+
+
+def missing_leak_cache_refresh_job(health):
+    """Return the declared cache-refresh job when its installation is absent."""
+    return next((job for job in health["jobs"]
+                 if job["label"] == LEAK_CACHE_REFRESH_LAUNCHD_LABEL
+                 and job.get("installed") is False), None)
 
 
 def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BYTES, keep=FLEET_LOG_KEEP):
@@ -1572,4 +1599,5 @@ def launchd_receipt_health():
 
 
 _platform_accessors.set_launchd_host_health_resolver(launchd_host_health)
+_platform_accessors.set_missing_leak_cache_refresh_job_resolver(missing_leak_cache_refresh_job)
 _platform_accessors.set_launchd_receipt_health_resolver(launchd_receipt_health)

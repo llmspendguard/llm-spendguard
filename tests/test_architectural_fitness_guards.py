@@ -1,5 +1,6 @@
 """Every architectural detector must reject its own complete scratch violation."""
 
+import ast
 import json
 from pathlib import Path
 import sys
@@ -362,6 +363,30 @@ def test_boundary_measurement_is_move_neutral_under_declared_shim_rename():
     assert set(post_move_violations) == renamed_pre_move_violations
     assert len(post_move_violations) == len(pre_move_violations)
     assert pre_move_unassigned == post_move_unassigned == []
+
+
+def test_periodic_fleet_registry_does_not_import_cli():
+    """The platform registry must not pull the CLI into the platform dependency cycle."""
+    repository = Path(__file__).resolve().parents[1]
+    fleet_source = repository / "src" / "spendguard" / "platform" / "fleet.py"
+    fleet_tree = ast.parse(fleet_source.read_text())
+    registry = next(node for node in fleet_tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == "periodic_launchd_job_registry")
+    cli_imports = [alias.name for node in ast.walk(registry) if isinstance(node, ast.ImportFrom)
+                   for alias in node.names if alias.name == "cli"]
+    assert not cli_imports, f"fleet registry imports CLI: {cli_imports}"
+
+
+def test_gate_runtime_does_not_import_fleet():
+    """Doctor accesses fleet evidence through the platform boundary."""
+    repository = Path(__file__).resolve().parents[1]
+    source = repository / "src" / "spendguard" / "manage" / "admission" / "gate.py"
+    tree = ast.parse(source.read_text())
+    runtime = next(node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name == "control_gate_runtime")
+    fleet_imports = [alias.name for node in ast.walk(runtime) if isinstance(node, ast.ImportFrom)
+                     for alias in node.names if alias.name == "fleet"]
+    assert not fleet_imports, f"gate runtime imports fleet: {fleet_imports}"
 
 
 def test_real_package_cycle_magnitude_stays_within_recorded_ceilings():
@@ -887,6 +912,8 @@ if __name__ == "__main__":
     ):
         test_boundary_exemptions_are_green(*boundary_case)
     print("context boundaries: INTRA / SURFACE / UNASSIGNED / SHIM GREEN")
+    test_periodic_fleet_registry_does_not_import_cli()
+    test_gate_runtime_does_not_import_fleet()
     test_real_package_cycle_magnitude_stays_within_recorded_ceilings()
     print("cycle magnitude: REAL PACKAGE WITHIN MEASURED CEILINGS")
     test_cyclic_edge_ratchet_is_move_neutral_and_buggy_comparison_goes_red()
