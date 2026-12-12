@@ -1458,6 +1458,29 @@ def conversations_cmd(top=15):
     return 0
 
 
+def stamp_claudecode_plan_basis(st=None):
+    """Stamp the full locally parsed history without rendering or network access."""
+    from ...sources import validate_plan_basis_saved_state
+    validate_plan_basis_saved_state(config.state_path("claudecode"))
+    with os.scandir(_projects_dir()):
+        pass
+    if st is None:
+        st = config.load_state("claudecode", {"sessions": {}, "ledger": {}})
+    digests = _read_session_digests()
+    if digests is None:
+        raise RuntimeError("Claude Code session directory unavailable")
+    from ...analyze.spend_reporting import spend_reporting_accessors
+    from ...sources import CLAUDE_CODE_SOURCE
+    _cls = st.get("cls", {})       # ORG → TEAM → PROJECT, the agentic classification (same as the server push)
+    spend_reporting_accessors.resolve_stamp_est_value(
+        [{"day": d["day"], "spend_micros": round(d["cost"] * 1_000_000), "billed": False,
+          "org": (_cls.get(d["sid"]) or {}).get("org") or "",
+          "team": (_cls.get(d["sid"]) or {}).get("team") or "",
+          "project": (_cls.get(d["sid"]) or {}).get("project") or d["project"]}
+         for d in digests if d.get("day") and d.get("cost", 0) > 0],
+        source=CLAUDE_CODE_SOURCE, strict=True)
+
+
 def show_claudecode_report(days=None):
     st, passinfo = update()
     _save_claudecode_state(st)
@@ -1466,19 +1489,8 @@ def show_claudecode_report(days=None):
         cutoff = (datetime.date.today() - datetime.timedelta(days=int(days))).isoformat()
     spend = [v for v in st["ledger"].values() if not v.get("_work") and (not cutoff or v["day"] >= cutoff)]
     work = [v for v in st["ledger"].values() if v.get("_work")]
-    # Stamp the est-value windows (from the FULL ledger, not the day-filtered `spend`) so `spendguard receipt` and the
-    # in-chat footer can show plan-usage cheaply. billed=false → it stays out of actual-$; channel keyed so claude.ai
-    # doesn't clobber it. Best-effort.
     try:
-        from ...analyze.spend_reporting import spend_reporting_accessors
-        _cls = st.get("cls", {})       # ORG → TEAM → PROJECT, the agentic classification (same as the server push)
-        spend_reporting_accessors.resolve_stamp_est_value(
-            [{"day": d["day"], "spend_micros": round(d["cost"] * 1_000_000), "billed": False,
-              "org": (_cls.get(d["sid"]) or {}).get("org") or "",
-              "team": (_cls.get(d["sid"]) or {}).get("team") or "",
-              "project": (_cls.get(d["sid"]) or {}).get("project") or d["project"]}
-             for d in _session_digests() if d.get("day") and d.get("cost", 0) > 0],
-            source="claude-code")
+        stamp_claudecode_plan_basis(st)
     except Exception:
         pass
     byproj = {}

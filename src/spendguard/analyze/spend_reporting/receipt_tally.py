@@ -12,6 +12,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from ... import config
 from ...money_scale import NANO_USD_PER_USD
 from ...sources import CLAUDE_CODE_SOURCE, CLAUDE_CHAT_SOURCE, CODEX_SOURCE
+from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, LedgerReadTimeout
 
 LEVELS = ("off", "footer", "flow", "verbose")
 _CACHE = "receipt_cache.json"          # under SPENDGUARD_HOME — est-value windows stamped by cc/chat/sync
@@ -75,9 +76,8 @@ def _receipt_aggregate_cache_path():
 def _rewindow(rec):
     """Re-bucket a stamped record against TODAY's windows using its per-day detail, and report whether it could.
 
-    Returns (windows, fresh). `fresh` is False for a pre-0.8.3 record (no `by_day`) stamped on an earlier day: its
-    today/week/month were frozen at stamp time, so they are NOT this month's — the reader must say so rather than
-    print a stale number as current."""
+    Returns (windows, fresh). A record is fresh only when its coverage reaches today; earlier stamps cannot
+    establish that missing later days have zero usage. Older frozen records follow the same rule."""
     by_day = rec.get("by_day") or {}
     today, week, month = _windows()
     if by_day:
@@ -86,15 +86,15 @@ def _rewindow(rec):
             for k, lo in (("today", today), ("week", week), ("month", month)):
                 if day >= lo:
                     w[k] += usd
-        return w, True
+        return w, (rec.get("asof") or max(by_day)) >= today
     frozen = {k: rec.get(k, 0) or 0 for k in ("today", "week", "month")}
     return frozen, (rec.get("asof") or "") >= today
 
 
-def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE) -> None:
+def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> None:
     """Persist this SOURCE's est-value (billed=False) windows so the footer can show them without a heavy recompute.
     `rows` are day_totals-shaped dicts (day + spend_micros + billed). Stored per-source so claude-code and claude.ai
-    sum instead of clobbering each other. Best-effort; never raises into the caller. Pass the FULL (unfiltered)
+    sum instead of clobbering each other. Best-effort unless strict=True. Pass the FULL (unfiltered)
     history so the month window is complete regardless of any report's day filter."""
     try:
         today, week, month = _windows()
@@ -130,7 +130,8 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE) -> None:
         _c.update_json(p, lambda d: d.setdefault("est_value_by_source", {}).update({source: acc}),
                        reason="est-value")
     except Exception:
-        pass
+        if strict:
+            raise
 
 
 def _receipt_est_records():
@@ -174,8 +175,8 @@ def _receipt_est_records():
             cell = rec["cells"].setdefault((org, team, project),
                                           {"org": org, "team": team, "project": project, "by_day": {}})
             cell["by_day"][day] = cell["by_day"].get(day, 0) + usd
-    except sqlite3.Error:
-        pass
+    except sqlite3.Error as error:
+        raise LedgerReadError(f"receipt ledger read unavailable: {error}") from error
     # Remove aliases together with their canonical source, otherwise an overflow cache would double count.
     return {**{key: value for key, value in records.items()
                if receipt_source_family(key) not in ledger_records}, **ledger_records}
@@ -190,6 +191,8 @@ def _est_cells():
             for c in (s.get("cells") or {}).values():
                 w, _fresh = _rewindow(c)               # today's windows, not the ones frozen at stamp time
                 out.append(dict(c, **w))
+    except LedgerReadError:
+        raise
     except Exception:
         pass
     return out
@@ -206,18 +209,22 @@ def _est_tally(org=None, team=None, project=None, repo=None):
         srcs = _receipt_est_records()
         if srcs:
             rew = [(k, s, _rewindow(s)) for k, s in srcs.items()]
-            stale_srcs = [(k, s) for k, s, (_w, fresh) in rew if not fresh]   # frozen records, stamped earlier
+            from ...sources import PLAN_USAGE_BASIS_WRITERS
+            stale_srcs = [(k, s) for k, s, (_w, fresh) in rew
+                          if k in PLAN_USAGE_BASIS_WRITERS and not fresh]   # frozen records, stamped earlier
             stale = bool(stale_srcs)
             # When ANY source is stale the caption must describe the STALE one (its OLDEST date) and name it —
             # reporting the freshest source's as-of would hide exactly the record the reader needs to distrust.
             asof = (min((s.get("asof", "") for _k, s in stale_srcs), default="") if stale
                     else max((s.get("asof", "") for s in srcs.values()), default=""))
             names = [k for k, _s in stale_srcs]
+            no_writer = {k: s.get("asof", "unknown") for k, s in srcs.items()
+                         if k not in PLAN_USAGE_BASIS_WRITERS}
             if org is None and team is None and project is None and repo is None:
                 return {"today": sum(w["today"] for _k, _s, (w, _f) in rew),
                         "week": sum(w["week"] for _k, _s, (w, _f) in rew),
                         "month": sum(w["month"] for _k, _s, (w, _f) in rew),
-                        "stale": stale, "stale_sources": names, "asof": asof}
+                        "stale": stale, "stale_sources": names, "asof": asof, "no_writer": no_writer}
             ol = None if org is None else org.strip().lower()
             tl = None if team is None else team.strip().lower()
             pl = None if project is None else project.strip().lower()
@@ -236,12 +243,14 @@ def _est_tally(org=None, team=None, project=None, repo=None):
                         continue
                 for k in agg:
                     agg[k] += c.get(k, 0)
-            agg.update(asof=asof, stale=stale, stale_sources=names)
+            agg.update(asof=asof, stale=stale, stale_sources=names, no_writer=no_writer)
             return agg
         data = json.loads(_receipt_aggregate_cache_path().read_text())
         d = data.get("est_value")                     # back-compat: older single-blob stamp (global only)
         if org is None and team is None and project is None and repo is None and isinstance(d, dict) and "today" in d:
             return d
+    except LedgerReadError:
+        raise
     except Exception:
         pass
     return None
@@ -663,11 +672,22 @@ def tally(project=None, conv=None) -> dict:
     remote = _remote_tally()                       # billed GPU/remote compute (None until resources.sync stamps it)
     external = _external_tally()                    # billed MCP/tool + external-API cost (None when there's none)
     sub, sub_assumed = _plan_usd()                 # flat monthly subscription fee — a REAL cost (out the door)
-    est_value = _est_tally(repo=project) if project else _est_tally()
+    try:
+        est_value = _est_tally(repo=project) if project else _est_tally()
+        global_value = _est_tally() if project else est_value
+    except LedgerReadError as error:
+        detail = (f"ledger read timed out after {error.budget}s" if isinstance(error, LedgerReadTimeout)
+                  else f"ledger read unavailable: {error}")
+        if project:
+            raise ReceiptPlanAllocationRefused(detail) from error
+        gaps.append(detail)
+        est_value = None
+    if est_value:
+        gaps.extend(f"{source}: no writer, last stamped {date}"
+                    for source, date in est_value.get("no_writer", {}).items())
     if project:
         # These costs are installation-wide, unlike the directly attributed API ledger. Allocate each
         # window by the same window's measured plan usage; the flat monthly fee uses month usage.
-        global_value = _est_tally()
         shares = {}
         for window in api:
             global_usage = (global_value or {}).get(window) or 0

@@ -1037,7 +1037,7 @@ def due():
 
 
 SAAS_SYNC_PHASE_NAMES = (
-    "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "due", "contributor",
+    "readiness", "instance_history", "prices", "catalog", "balances", "headroom", "plan_usage_basis", "due", "contributor",
     "batch_reconciliation", "realtime_reconciliation", "resources", "trust", "rollup", "insights", "workdone",
     "status", "commands", "policy", "truth", "chat", "lane_value", "signal", "validation", "verify", "state",
 )
@@ -1078,15 +1078,42 @@ def _saas_sync_chat_result(chat, run_chat):
     return run_chat() if chat._chat_enabled() else {"skipped": "chat not enabled"}
 
 
+def refresh_saas_plan_usage_basis():
+    """Refresh each receipt source independently from its local report computation."""
+    import importlib
+    from spendguard.sources import PLAN_USAGE_BASIS_WRITERS
+    from spendguard.analyze.spend_reporting import spend_reporting_accessors
+    cache_path = spend_reporting_accessors.resolve__receipt_aggregate_cache_path()
+    try:
+        records = json.loads(cache_path.read_text()).get("est_value_by_source") or {}
+    except FileNotFoundError:
+        records = {}
+    except Exception as error:
+        return {source: {"skipped": f"basis cache unreadable: {error}"} for source in PLAN_USAGE_BASIS_WRITERS}
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    result = {}
+    for source, (module_name, writer_name) in PLAN_USAGE_BASIS_WRITERS.items():
+        try:
+            if (records.get(source) or {}).get("asof") == today:
+                result[source] = {"skipped": "basis already current"}
+                continue
+            getattr(importlib.import_module(module_name), writer_name)()
+            result[source] = {"stamped": True}
+        except Exception as error:
+            result[source] = {"skipped": str(error)}
+    return result
+
+
 def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     """Push spend roll-up + insights + work-done. With if_due=True (cron/report), no-op unless the interval has
     elapsed. Always safe: not-connected / private / not-due all return a note instead of raising."""
     def timed_saas_sync_phase(phase, operation, **kwargs):
         return measure_saas_reconciliation_phase(phase_durations, phase, operation, **kwargs)
 
+    plan_usage_basis = timed_saas_sync_phase(SAAS_SYNC_PHASE.plan_usage_basis, refresh_saas_plan_usage_basis)
     ok, reason = timed_saas_sync_phase(SAAS_SYNC_PHASE.readiness, ready)
     if not ok:
-        return {"skipped": f"not connected: {reason}"}
+        return {"skipped": f"not connected: {reason}", "plan_usage_basis": plan_usage_basis}
     try:                                                  # record GPU instances EVERY run (cheap, free) so a frequent
         from .. import resources as _r                     # scheduler captures short-lived/destroyed instances even
         timed_saas_sync_phase(SAAS_SYNC_PHASE.instance_history, _r.record_instance_history)
@@ -1120,19 +1147,20 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     if if_due:
         d, why = timed_saas_sync_phase(SAAS_SYNC_PHASE.due, due)
         if not d:
-            return {"skipped": why}
+            return {"skipped": why, "plan_usage_basis": plan_usage_basis}
     cok, cwhy = timed_saas_sync_phase(SAAS_SYNC_PHASE.contributor, contributor_ok)
     if not cok:
-        return {"skipped": cwhy}   # one clear message, not three skip-notes
+        return {"skipped": cwhy, "plan_usage_basis": plan_usage_basis}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
         reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
         reconciliation_failure = _saas_sync_reconciliation_failure(reconciliation)
         if reconciliation_failure:
-            return reconciliation_failure
+            return {**reconciliation_failure, "plan_usage_basis": plan_usage_basis}
         timed_saas_sync_phase(SAAS_SYNC_PHASE.realtime_reconciliation, ledger_sync.reconcile_realtime, since=since)
     except Exception as e:
-        return {"skipped": "reconciliation failed — push blocked", "reconciliation": {"error": str(e)}}
+        return {"skipped": "reconciliation failed — push blocked", "reconciliation": {"error": str(e)},
+                "plan_usage_basis": plan_usage_basis}
     # work-done needs no gap-fill reconcile: it's re-derived from git + the call corpus (complete, idempotent push).
     try:                                                  # remote-compute (vast.ai GPU) → same org/project as LLM
         from .. import resources as _resources
@@ -1147,10 +1175,12 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         tg = timed_saas_sync_phase(SAAS_SYNC_PHASE.trust, trust.trust_report, since=since, with_server=False)
         if tg.get("ledger_verdict", {}).get("level") == "alarm":
             return {"skipped": "TRUST GATE — push blocked", "trust": tg["ledger_verdict"]["msg"],
+                    "plan_usage_basis": plan_usage_basis,
                     "fix": "run `spendguard trust` + `spendguard reconcile-ledger`; do not push until recorded ≈ provider-billed"}
     except Exception:
         pass   # trust check must never *break* the sync — only block a clearly-bad one
-    out = {"rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
+    out = {"plan_usage_basis": plan_usage_basis,
+           "rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
            "insights": timed_saas_sync_phase(SAAS_SYNC_PHASE.insights, push_insights),
            "workdone": timed_saas_sync_phase(SAAS_SYNC_PHASE.workdone, push_workdone, since=since),
            "status": timed_saas_sync_phase(SAAS_SYNC_PHASE.status, push_status),

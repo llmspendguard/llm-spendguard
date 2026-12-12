@@ -467,6 +467,21 @@ def _convs_in_range(st, days=None):
 
 
 # ── views ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def stamp_chat_plan_basis(st=None):
+    """Stamp the full locally parsed history without rendering or network access."""
+    from ...sources import validate_plan_basis_saved_state
+    validate_plan_basis_saved_state(config.state_path("chat"))
+    if st is None:
+        st = config.load_state("chat", {"orgs": {}, "convs": {}})
+    from ...analyze.spend_reporting import spend_reporting_accessors
+    from ...sources import CLAUDE_CHAT_SOURCE
+    # ORG → TEAM → PROJECT, the agentic classification (chats already carry it)
+    spend_reporting_accessors.resolve_stamp_est_value(
+        [{"day": r["day"], "spend_micros": round(r["value"] * 1_000_000), "billed": False,
+          "org": r.get("org") or "", "team": r.get("team") or "", "project": r.get("project") or ""}
+         for r in _day_rows(st, None) if r.get("day")], source=CLAUDE_CHAT_SOURCE, strict=True)
+
+
 def show_chat_report(days=None, refresh=True):
     st = config.load_state("chat", {"orgs": {}, "convs": {}})
     if refresh:
@@ -478,15 +493,8 @@ def show_chat_report(days=None, refresh=True):
         except Exception as e:
             print(f"  (live refresh skipped: {e})\n")
     rows = _day_rows(st, days)
-    # Stamp claude.ai est-value windows (from the FULL history, not the day-filtered view) so `spendguard receipt`
-    # and the in-chat footer sum claude-code + claude-ai. billed=false → stays out of actual-$. Best-effort.
     try:
-        from ...analyze.spend_reporting import spend_reporting_accessors
-        # ORG → TEAM → PROJECT, the agentic classification (chats already carry it)
-        spend_reporting_accessors.resolve_stamp_est_value(
-            [{"day": r["day"], "spend_micros": round(r["value"] * 1_000_000), "billed": False,
-              "org": r.get("org") or "", "team": r.get("team") or "", "project": r.get("project") or ""}
-             for r in _day_rows(st, None) if r.get("day")], source="claude-ai")
+        stamp_chat_plan_basis(st)
     except Exception:
         pass
     tree = {}                                              # org → team → project (value), the additive scope view
