@@ -39,6 +39,7 @@ SHADOW_MODES = ('hook-less CI', 'hooked development')
 SHADOW_MAP_TEMPLATE = '{commit}-{mode}.json'
 SHADOW_LOCK_RETRY_SECONDS = 0.01
 SHADOW_POLICIES = ('conservative', 'narrow')
+SHADOW_FAILED_RECORDING_REASON = 'failed during recording'
 
 
 def shadow_state_directory():
@@ -269,34 +270,55 @@ def shadow_record_both_modes():
     retention = int(os.environ.get(SHADOW_RETENTION_ENV, SHADOW_RETENTION_DEFAULT))
     if retention < 1:
         raise ValueError('retention must be positive')
+    errors = []
     with TemporaryDirectory() as scratch, TemporaryDirectory() as userbase:
         for mode in SHADOW_MODES:
             filename = SHADOW_MAP_TEMPLATE.format(commit=head, mode=mode.replace(' ', '-'))
             path = state / filename
             staging = Path(scratch) / filename
+            progress_path = Path(scratch) / (filename + '.progress')
             env = os.environ.copy()
             env['SPENDGUARD_TEST_SHADOW_DISABLED'] = '1'
             env['SPENDGUARD_TEST_DEPENDENCY_MAP'] = str(staging)
-            if mode == SHADOW_MODES[0]:
-                env.pop('PYTHONNOUSERSITE', None)
-                env['PYTHONUSERBASE'] = userbase
-                python = gate.prepare_prepush_clean_interpreter(env)
-            else:
-                python = gate.PREPUSH_NORMAL_PYTHON
+            env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(progress_path)
             try:
-                if gate.run_prepush_suite_leg(mode, python, env):
-                    raise RuntimeError(f'{mode} recording failed')
+                if mode == SHADOW_MODES[0]:
+                    env.pop('PYTHONNOUSERSITE', None)
+                    env['PYTHONUSERBASE'] = userbase
+                    python = gate.prepare_prepush_clean_interpreter(env)
+                else:
+                    python = gate.PREPUSH_NORMAL_PYTHON
+                status = gate.run_prepush_suite_leg(mode, python, env)
+                progress = json.loads(progress_path.read_text())
+                failed = progress['failing_files']
+                if (progress.get('completed') is not True or progress.get('recording_completed') is not True
+                        or not isinstance(failed, list) or not all(isinstance(item, str) for item in failed)
+                        or status != int(bool(failed))):
+                    raise RuntimeError('did not run to completion')
                 payload = json.loads(staging.read_text())
                 if payload.get('dirty') or payload.get('commit') != head:
                     raise RuntimeError(f'{mode} recording does not match clean HEAD')
-                shadow_atomic_publish(path, staging.read_bytes())
+                records = payload['tests']
+                for test in failed:
+                    record = records.setdefault(test, {'paths': [], 'opened_paths': [], 'units': {}})
+                    record['complete'] = False
+                    record.setdefault('reasons', []).append(SHADOW_FAILED_RECORDING_REASON)
+                shadow_atomic_publish(path, (json.dumps(payload, sort_keys=True) + '\n').encode())
+                entries = [entry for entry in entries if (entry['commit'], entry['mode']) != (head, mode)]
+                entries.append({'commit': head, 'mode': mode, 'file': filename,
+                                'recorded_at': datetime.now(timezone.utc).isoformat(),
+                                'failed_file_count': len(failed), 'failing_files': sorted(failed)})
+                entries = shadow_prune_maps(state, entries, retention)
+                print(f'{mode}: {path}', flush=True)
+                if failed:
+                    print(f'{mode}: {len(failed)} tests marked incomplete: {", ".join(sorted(failed))}', flush=True)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+                errors.append(f'{mode} did not run to completion: {error}')
             finally:
                 staging.unlink(missing_ok=True)
-            entries = [entry for entry in entries if (entry['commit'], entry['mode']) != (head, mode)]
-            entries.append({'commit': head, 'mode': mode, 'file': filename,
-                            'recorded_at': datetime.now(timezone.utc).isoformat()})
-            entries = shadow_prune_maps(state, entries, retention)
-            print(f'{mode}: {path}', flush=True)
+                progress_path.unlink(missing_ok=True)
+    if errors:
+        raise RuntimeError('; '.join(errors))
 
 
 def shadow_valid_observation_record(record):

@@ -812,4 +812,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if os.environ.get(DEPENDENCY_MAP_ENV) and os.environ.get(SHADOW_RESULT_ENV):
+        progress_path = os.environ[SHADOW_RESULT_ENV]
+        with open(progress_path) as progress_stream:
+            progress = json.load(progress_stream)
+        progress['recording_completed'] = True
+        _chunked_atomic_json(progress_path, progress)
+    sys.exit(result)

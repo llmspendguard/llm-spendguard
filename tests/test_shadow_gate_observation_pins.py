@@ -86,7 +86,9 @@ def verify_shadow_recording_scratch_pin():
                      "r.validate_gate_broker_socket_path_capacity(p, p); shutil.rmtree(p)")
             subprocess.run([str(python), '-c', probe], env=env, cwd=gate.PREPUSH_ROOT, check=True)
             assert not Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).is_relative_to(state)
-            Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps({'commit': 'head', 'dirty': False}))
+            Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps({'commit': 'head', 'dirty': False, 'tests': {}}))
+            Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps(
+                {'completed': True, 'recording_completed': True, 'failing_files': []}))
             seen.append(mode)
             return 0
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
@@ -105,6 +107,8 @@ def verify_shadow_failed_leg_never_publishes_map_pin():
             return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else b'head', b'')
         def failed_leg(mode, python, env):
             Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps({'commit': 'head', 'dirty': False}))
+            Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps(
+                {'completed': True, 'failing_files': ['tests/test_failed.py']}))
             return 1
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
              patch.object(shadow, 'shadow_git', side_effect=fake_git), \
@@ -112,12 +116,48 @@ def verify_shadow_failed_leg_never_publishes_map_pin():
              patch.object(gate, 'run_prepush_suite_leg', side_effect=failed_leg), redirect_stdout(io.StringIO()):
             try:
                 shadow.shadow_record_both_modes()
-            except RuntimeError:
-                pass
+            except RuntimeError as error:
+                assert 'did not run to completion' in str(error)
             else:
                 raise AssertionError('failed leg accepted')
         assert shadow.shadow_ancestor_map(state, shadow.SHADOW_MODES[0], 'head') is None
         assert not list(state.glob('*.json'))
+
+
+def verify_shadow_completed_failure_publishes_incomplete_pin():
+    with tempfile.TemporaryDirectory() as directory:
+        state = Path(directory)
+        failed = 'tests/test_failed.py'
+        other = 'tests/test_other.py'
+        path = 'src/example.py'
+        def fake_git(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else b'head', b'')
+        def completed_leg(mode, python, env):
+            records = {name: {'complete': True, 'units': {path: ['f']}, 'paths': [path]}
+                       for name in (failed, other)}
+            records[failed]['units'] = {}
+            Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps(
+                {'commit': 'head', 'dirty': False, 'tests': records}))
+            Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps(
+                {'completed': True, 'recording_completed': True, 'failing_files': [failed]}))
+            return 1
+        output = io.StringIO()
+        with (patch.object(shadow, 'shadow_state_directory', return_value=state),
+              patch.object(shadow, 'shadow_git', side_effect=fake_git),
+              patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+              patch.object(gate, 'run_prepush_suite_leg', side_effect=completed_leg), redirect_stdout(output)):
+            shadow.shadow_record_both_modes()
+        entries = shadow.shadow_manifest_entries(state)
+        assert len(entries) == len(shadow.SHADOW_MODES)
+        for entry in entries:
+            assert entry['failing_files'] == [failed] and entry['failed_file_count'] == 1
+            recorded = json.loads((state / entry['file']).read_text())
+            assert not recorded['tests'][failed]['complete']
+            assert 'failed during recording' in recorded['tests'][failed]['reasons']
+            selection = shadow.shadow_policy_selection(recorded, {failed, other},
+                {path: 'def f():\n    return 1\n'}, {path: 'def f():\n    return 2\n'}, {path})
+            assert failed in selection['conservative'] and failed in selection['narrow']
+        assert output.getvalue().count(failed) == len(shadow.SHADOW_MODES)
 
 
 def verify_shadow_recording_real_interpreters_pin():
@@ -130,7 +170,9 @@ def verify_shadow_recording_real_interpreters_pin():
         probe.write_text("import json, os, pathlib, sys\n"
                          "pathlib.Path(os.environ['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text("
                          "json.dumps({'commit': os.environ['SHADOW_PROBE_COMMIT'], 'dirty': False, "
-                         "'hook': getattr(sys.modules.get('sitecustomize'), '__file__', None)}))\n")
+                         "'tests': {}, 'hook': getattr(sys.modules.get('sitecustomize'), '__file__', None)}))\n"
+                         "pathlib.Path(os.environ['SPENDGUARD_TEST_SHADOW_RESULT']).write_text("
+                         "json.dumps({'completed': True, 'recording_completed': True, 'failing_files': []}))\n")
         commit = 'fixture'
         def fake_git(*args, **kwargs):
             return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else commit.encode(), b'')
@@ -258,6 +300,7 @@ if __name__ == '__main__':
     verify_shadow_miss_log_pin()
     verify_shadow_recording_scratch_pin()
     verify_shadow_failed_leg_never_publishes_map_pin()
+    verify_shadow_completed_failure_publishes_incomplete_pin()
     if run_shadow_real_interpreter_probe():
         sys.exit(1)
     verify_shadow_unavailable_interpreter_reports_failure_pin()
