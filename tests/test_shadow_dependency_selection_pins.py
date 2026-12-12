@@ -1,5 +1,6 @@
 """Pins for push-gate shadow dependency selection."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,6 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import shadow_test_selection  # noqa: E402
+
+SHADOW_FIXTURE_GIT_IDENTITY = {'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.invalid',
+                               'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.invalid'}
 
 
 def verify_shadow_policy_pins():
@@ -41,7 +45,9 @@ def verify_shadow_import_only_difference_pin():
 
 
 def verify_shadow_worktree_and_status_pin():
-    with tempfile.TemporaryDirectory() as directory:
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    git_env.update(SHADOW_FIXTURE_GIT_IDENTITY, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, git_env, clear=True):
         root = Path(directory)
         def git(*args):
             return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True).stdout

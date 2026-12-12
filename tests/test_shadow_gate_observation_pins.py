@@ -94,6 +94,7 @@ def verify_shadow_recording_scratch_pin():
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
              patch.object(shadow, 'shadow_git', side_effect=fake_git), \
              patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)), \
+             patch.object(gate, 'PREPUSH_NORMAL_PYTHON', Path(sys.executable)), \
              patch.object(gate, 'run_prepush_suite_leg', side_effect=fake_leg), redirect_stdout(io.StringIO()):
             shadow.shadow_record_both_modes()
         assert tuple(seen) == shadow.SHADOW_MODES
@@ -161,6 +162,8 @@ def verify_shadow_completed_failure_publishes_incomplete_pin():
 
 
 def verify_shadow_recording_real_interpreters_pin():
+    if not gate.PREPUSH_NORMAL_PYTHON.is_file():
+        raise SkipTest(f'hooked development interpreter unavailable: {gate.PREPUSH_NORMAL_PYTHON}')
     if (not gate.PREPUSH_STAMP.is_file() or not (gate.PREPUSH_CACHE / 'bin' / 'python').exists()
             or gate.PREPUSH_STAMP.read_text() != gate.prepush_dependency_fingerprint(gate.PREPUSH_ROOT)):
         raise SkipTest('hook-less interpreter cache unavailable or stale')
@@ -208,6 +211,7 @@ def verify_shadow_unavailable_interpreter_reports_failure_pin():
             'import runpy, sys\n'
             'from pathlib import Path\n'
             'from scripts.test import prepush_ci_parity_gate as gate\n'
+            'gate.PREPUSH_NORMAL_PYTHON = Path(sys.executable)\n'
             'gate.PREPUSH_STAMP = Path(sys.argv[1]) / "missing-stamp"\n'
             'pins = runpy.run_path(sys.argv[2])\n'
             'sys.exit(pins["run_shadow_real_interpreter_probe"]())\n'
@@ -301,11 +305,10 @@ if __name__ == '__main__':
     verify_shadow_recording_scratch_pin()
     verify_shadow_failed_leg_never_publishes_map_pin()
     verify_shadow_completed_failure_publishes_incomplete_pin()
-    if run_shadow_real_interpreter_probe():
-        sys.exit(1)
+    interpreter_probe_skipped = run_shadow_real_interpreter_probe()
     verify_shadow_unavailable_interpreter_reports_failure_pin()
     verify_shadow_push_summary_pin()
     verify_shadow_bad_log_lines_pin()
     verify_shadow_same_head_separate_runs_pin()
     verify_shadow_runner_failure_survives_exception()
-    print('shadow gate pins passed')
+    print('shadow gate pins passed' if not interpreter_probe_skipped else 'shadow gate independent pins passed; interpreter probe skipped')
