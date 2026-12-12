@@ -17,6 +17,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 import builtins, importlib, inspect, json, sys as _sys, time
+from unittest.mock import Mock, patch
 from spendguard import vendor_call as vc, output_contract as oc, adapters, pricing
 
 failures = 0
@@ -104,31 +105,26 @@ check("real content → ok", vc._classify({"text": "hi", "finish_reason": "stop"
 print("-- C: the deadline bounds the WHOLE call, retries included --")
 _real_attempt = vc._attempt
 
-# Leave a wide scheduling window while keeping an unbounded join well outside it.
 C_DEADLINE_SECONDS = 1.0
-C_PROMPTNESS_DEADLINE_MULTIPLE = 15
-C_HANG_PROMPTNESS_MULTIPLE = 3
-C_PROMPTNESS_BOUND_SECONDS = C_DEADLINE_SECONDS * C_PROMPTNESS_DEADLINE_MULTIPLE
-C_ADAPTER_HANG_SECONDS = C_PROMPTNESS_BOUND_SECONDS * C_HANG_PROMPTNESS_MULTIPLE
 C_RETRY_ATTEMPTS = 2
 C_REQUEST_MAX_TOKENS = 100
+C_HARNESS_WATCHDOG_SECONDS = 5.0
 
 
 def _unbounded_attempt(vendor, model, prompt, system, max_tokens, budget_s, schema=None,
                        reasoning=None, **kwargs):   # tolerate _attempt's real signature (metered_only, …)
     """The mutation: join WITHOUT a timeout — i.e. a deadline checked only BETWEEN attempts. This is the exact
     shape that produced the 3h30m run, so the probe must be able to tell it apart from the real thing."""
-    import threading as _t
     from spendguard import adapters as _a
     box = {}
-    th = _t.Thread(target=lambda: box.update(r=_a.call(f"{vendor}:{model}", prompt, max_tokens=max_tokens)), daemon=True)
+    th = vc.threading.Thread(target=lambda: box.update(r=_a.call(f"{vendor}:{model}", prompt, max_tokens=max_tokens)), daemon=True)
     th.start()
     th.join()                                    # no timeout — the removal being proved
     return box.get("r") or {"error": "none", "text": None}
 
 
 def _c_probe():
-    """A call whose adapter HANGS must still return within its deadline. Timed, not asserted from the code."""
+    """An unfinished adapter is abandoned when its controlled wait exhausts the budget."""
     import threading
     import importlib
     # Warm lazy dispatch/attribution imports before the timed call: expiration before
@@ -136,28 +132,82 @@ def _c_probe():
     # warming side effect only (no bound name), so the names are not referenced.
     importlib.import_module("spendguard.calls")
     importlib.import_module("spendguard.dispatch")
+    from spendguard import dispatch
     import spendguard.adapters as _a
     real = _a.call
     c_adapter_started = threading.Event()
     c_adapter_finished = threading.Event()
+    c_release_adapter = threading.Event()
+    c_join_budgets = []
+    c_threads = []
+    clock = Mock(wraps=time)
+    clock.time.return_value = time.time()
+
+    class VendorDeadlineThread:
+        def __init__(self, *args, **kwargs):
+            self.worker = threading.Thread(*args, **kwargs)
+            c_threads.append(self.worker)
+
+        def start(self):
+            self.worker.start()
+
+        def join(self, timeout=None):
+            assert c_adapter_started.wait(C_HARNESS_WATCHDOG_SECONDS), "C_HARNESS_WATCHDOG_SECONDS: adapter start"
+            c_join_budgets.append(timeout)
+            if timeout is None:
+                c_release_adapter.set()
+                self.worker.join(C_HARNESS_WATCHDOG_SECONDS)
+                assert not self.worker.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: adapter join"
+            else:
+                clock.time.return_value += timeout
+
+        def is_alive(self):
+            return self.worker.is_alive()
+
+    controlled_threads = Mock(wraps=threading)
+    controlled_threads.Thread = VendorDeadlineThread
 
     def _c_hanging_adapter(*args, **kwargs):
         c_adapter_started.set()
-        time.sleep(C_ADAPTER_HANG_SECONDS)
+        assert c_release_adapter.wait(C_HARNESS_WATCHDOG_SECONDS), "C_HARNESS_WATCHDOG_SECONDS: adapter release"
         c_adapter_finished.set()
         return {"text": "late", "finish_reason": "stop"}
 
     _a.call = _c_hanging_adapter
     try:
-        t0 = time.perf_counter()
-        r = vc.call("v", "m", "p", deadline_s=C_DEADLINE_SECONDS,
-                    max_tokens=C_REQUEST_MAX_TOKENS, attempts=C_RETRY_ATTEMPTS)
-        took = time.perf_counter() - t0
+        # Admission is outside the running-adapter claim and must not consume a
+        # separate host-clock budget before the adapter starts.
+        admitted = dispatch._Admission(True, False, False, "v", "m", False)
+        with (patch.object(vc, "time", clock), patch.object(vc, "threading", controlled_threads),
+              patch.object(dispatch, "admit", return_value=admitted)):
+            outcome = {}
+
+            def _c_run_call():
+                try:
+                    outcome["result"] = vc.call("v", "m", "p", deadline_s=C_DEADLINE_SECONDS,
+                                                max_tokens=C_REQUEST_MAX_TOKENS, attempts=C_RETRY_ATTEMPTS)
+                except BaseException as exc:
+                    outcome["error"] = exc
+
+            call_thread = threading.Thread(target=_c_run_call, daemon=True)
+            call_thread.start()
+            call_thread.join(C_HARNESS_WATCHDOG_SECONDS)
+            assert not call_thread.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: vendor call"
+            if "error" in outcome:
+                raise outcome["error"]
+            r = outcome["result"]
+        abandoned = not c_adapter_finished.is_set()
     finally:
-        _a.call = real
-    return (c_adapter_started.is_set() and not c_adapter_finished.is_set()
+        c_release_adapter.set()
+        try:
+            for thread in c_threads:
+                thread.join(C_HARNESS_WATCHDOG_SECONDS)
+                assert not thread.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: cleanup join"
+        finally:
+            _a.call = real
+    return (c_adapter_started.is_set()
             and not r.ok and r.kind == vc.DEADLINE_EXCEEDED
-            and took < C_PROMPTNESS_BOUND_SECONDS)
+            and abandoned and c_join_budgets == [C_DEADLINE_SECONDS])
 
 
 proves("C", "a hanging call is abandoned at the deadline", _c_probe,
