@@ -4,6 +4,7 @@ import functools
 import hashlib
 import inspect
 import math
+import os
 import pathlib
 import sqlite3
 import sys
@@ -156,16 +157,39 @@ _conn = None
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
 _SPEND_EVENT_DEADLETTER_FILENAME = "spend_events_deadletter.jsonl"
 _SPEND_EVENT_EMERGENCY_SPOOL_PREFIX = "spendguard-capture-gap-"
+SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT_ENV = "SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT"
+SPENDGUARD_STATE_APP_NAME = "spendguard"
+SPEND_EVENT_RETRY_SPOOL_SUBDIR = "capture-gap"
 # Visible attribution fallback for events with no explicit project or captured venv.
 LIVE_GATE_SOURCE = "gate"
 
 
+def durable_retry_spool_state_root():
+    """Resolve the optional durable state root without requiring platformdirs at import time."""
+    try:
+        override = os.environ.get(SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT_ENV)
+        if override:
+            return pathlib.Path(override).expanduser()
+        from platformdirs import user_state_path
+        return user_state_path(SPENDGUARD_STATE_APP_NAME)
+    except Exception:
+        return None
+
+
 def spend_event_retry_paths():
-    """Ordered durable retry spools; the OS temp fallback survives an unwritable spendguard home."""
+    """Home and per-user durable spools, followed by the legacy non-durable temp spool."""
     home_key = hashlib.sha256(str(config.HOME).encode()).hexdigest()
-    return (config.HOME / _SPEND_EVENT_DEADLETTER_FILENAME,
-            pathlib.Path(tempfile.gettempdir()) /
-            f"{_SPEND_EVENT_EMERGENCY_SPOOL_PREFIX}{home_key}.jsonl")
+    state_root = durable_retry_spool_state_root()
+    spool_name = f"{_SPEND_EVENT_EMERGENCY_SPOOL_PREFIX}{home_key}.jsonl"
+    paths = (config.HOME / _SPEND_EVENT_DEADLETTER_FILENAME,)
+    if state_root is not None:
+        paths += (state_root / SPEND_EVENT_RETRY_SPOOL_SUBDIR / spool_name,)
+    return paths + (pathlib.Path(tempfile.gettempdir()) / spool_name,)
+
+
+def spend_event_retry_spool_durability(path):
+    """Identify the legacy temp tier by its exact configured path."""
+    return pathlib.Path(path) != spend_event_retry_paths()[-1]
 
 
 def _ensure_budget_auxiliary_read_schema(connection):

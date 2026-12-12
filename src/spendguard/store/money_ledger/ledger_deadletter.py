@@ -213,11 +213,13 @@ def spool_billed_delivery_failure(failure):
     """Attempt the existing dead-letter destinations and report their outcome."""
     import sys
     spool_error = None
+    retry_path = None
     try:
         from spendguard.manage.admission.admission_accessors import resolve_append_admission_deadletter as append_admission_deadletter, resolve_spend_event_retry_paths as spend_event_retry_paths
         for path in spend_event_retry_paths():
             try:
                 append_admission_deadletter(path, {"billed_violation_delivery_failure": failure})
+                retry_path = path
                 spool_error = None
                 break
             except Exception as exc:
@@ -225,6 +227,11 @@ def spool_billed_delivery_failure(failure):
     except Exception as exc:
         spool_error = exc
     try:
-        print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}", file=sys.stderr)
+        from spendguard.manage.admission import admission_accessors
+        durability = (admission_accessors.SPEND_RETRY_DURABLE_DESCRIPTION
+                      if admission_accessors.resolve_spend_event_retry_spool_durability(retry_path)
+                      else admission_accessors.SPEND_RETRY_TEMP_DESCRIPTION) if retry_path else None
+        marker = f"; queued at {retry_path} ({durability})" if retry_path else ""
+        print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}{marker}", file=sys.stderr)
     except Exception:
         pass

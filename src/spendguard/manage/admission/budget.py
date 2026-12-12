@@ -37,6 +37,7 @@ from .budget_ledger_access import (
     normalize_ledger_project_id,
     require_finite_budget_value,
     spend_event_retry_paths,
+    spend_event_retry_spool_durability,
 )
 
 
@@ -112,7 +113,9 @@ def _record_spend_event(provider, model, kind, cost, *, conv_id="", basis="", in
             except Exception as spool_error:
                 retry_error = spool_error
         import sys as _sys
-        marker = f"queued for retry at {retry_path}" if retry_path else f"RETRY MARKER FAILED: {retry_error!r}"
+        durability = (_admission_accessors.SPEND_RETRY_DURABLE_DESCRIPTION if spend_event_retry_spool_durability(retry_path)
+                      else _admission_accessors.SPEND_RETRY_TEMP_DESCRIPTION) if retry_path else None
+        marker = f"queued for retry at {retry_path} ({durability})" if retry_path else f"RETRY MARKER FAILED: {retry_error!r}"
         _sys.stderr.write(f"[budget] CAPTURE GAP: spend_events write failed for {provider}/{model} ${cost}: "
                           f"{e!r}; {marker}. This charge is MISSING from the ledger; `spendguard reconcile` "
                           f"can re-book provider-truth spend.\n")
@@ -972,6 +975,7 @@ _admission_accessors.set_record_true_down_resolver(lambda *a, **k: record_true_d
 _admission_accessors.set_snapshot_resolver(lambda *a, **k: snapshot(*a, **k))
 _admission_accessors.set_snapshot_once_resolver(lambda *a, **k: snapshot_once(*a, **k))
 _admission_accessors.set_spend_event_retry_paths_resolver(lambda *a, **k: spend_event_retry_paths(*a, **k))
+_admission_accessors.set_spend_event_retry_spool_durability_resolver(lambda *a, **k: spend_event_retry_spool_durability(*a, **k))
 _admission_accessors.set_append_admission_deadletter_resolver(append_admission_deadletter)
 _admission_accessors.set_spent_all_time_resolver(lambda *a, **k: spent_all_time(*a, **k))
 _admission_accessors.set_spent_since_resolver(lambda *a, **k: spent_since(*a, **k))
