@@ -138,7 +138,32 @@ def test_lane_leak_check_cli_preserves_clean_leak_and_inconclusive_codes() -> No
             assert expected_text in output
 
 
+
+
+def test_tripwire_indexed_window_contract():
+    from spendguard.store.call_corpus import calls
+    from spendguard.ledger_read import bind_ledger_time_bound, normalize_ledger_time_bound
+    from datetime import datetime, timezone
+
+    connection = sqlite3.connect(':memory:')
+    calls._initialize_call_observation_nano_schema(connection)
+    timestamps = ('2026-12-10', '2026-12-10T22:59:59+00:00',
+                  '2026-12-10T23:00:00+00:00', '2026-12-10T23:00:01+00:00',
+                  '2026-12-11T00:00:00+00:00')
+    connection.executemany('INSERT INTO calls (id, ts) VALUES (?, ?)',
+                           [(str(index), ts) for index, ts in enumerate(timestamps)])
+    bound = bind_ledger_time_bound(normalize_ledger_time_bound(
+        datetime(2026, 12, 10, 23, tzinfo=timezone.utc), 'since'))
+    plan = ' '.join(str(row) for row in connection.execute('EXPLAIN QUERY PLAN ' + tripwire.RECENT_PROTECTED_LANE_SQL, (bound,)))
+    assert 'idx_calls_ts' in plan and 'SCAN calls' not in plan and 'TEMP B-TREE' not in plan, plan
+    rows = connection.execute(tripwire.RECENT_PROTECTED_LANE_SQL, (bound,)).fetchall()
+    assert [row[1] for row in rows] == list(timestamps[2:])
+    midnight = bind_ledger_time_bound(normalize_ledger_time_bound("2026-12-10", "since"))
+    assert [row[1] for row in connection.execute(tripwire.RECENT_PROTECTED_LANE_SQL, (midnight,))] == list(timestamps)
+
+
 if __name__ == "__main__":
+    test_tripwire_indexed_window_contract()
     test_failures = run_tripwire_contract_tests()
     test_declared_probe_ceiling_contract()
     print("[OK] declared probe ceiling contract")
@@ -152,3 +177,4 @@ if __name__ == "__main__":
     for test_failure in test_failures:
         print(test_failure)
     sys.exit(1 if test_failures else 0)
+

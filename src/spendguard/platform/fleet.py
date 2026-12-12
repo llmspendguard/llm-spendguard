@@ -142,6 +142,17 @@ def periodic_launchd_job_registry():
     The reaper writes through ``append_bounded_fleet_log_record``; launchd output goes to the null device so its
     append semantics cannot create a second unbounded log.
     """
+    from .. import cli
+    from ..analyze.assurance.capability_readiness_gates import protected_lane_exit_readiness_status
+
+    tripwire = cli.load_protected_lane_tripwire_module()
+    exit_meanings = {
+        tripwire.LEAK_EXIT: "protected-lane leak found",
+        tripwire.INCONCLUSIVE_EXIT: "inconclusive",
+        tripwire.PROBE_FAILED_EXIT: "could not determine (probe failed)",
+    }
+    exit_meanings = {code: (protected_lane_exit_readiness_status(code, tripwire), detail)
+                     for code, detail in exit_meanings.items()}
     spendguard_binary = pathlib.Path(sys.executable).with_name("spendguard")
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
@@ -163,6 +174,7 @@ def periodic_launchd_job_registry():
             {"Label": LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL,
              "ProgramArguments": [str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS,
                                   LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG, str(lane_leak_log_path)],
+             "ExitMeanings": exit_meanings,
              "RunAtLoad": True, "StartInterval": LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull})
 
@@ -202,7 +214,7 @@ def install_periodic_launchd_fleet_jobs(*, authority=None):
     installed = []
     for document in periodic_launchd_job_registry():
         path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
-        encoded = plistlib.dumps(document)
+        encoded = plistlib.dumps({key: value for key, value in document.items() if key != "ExitMeanings"})
         try:
             current = path.read_bytes()
         except FileNotFoundError:
@@ -1461,6 +1473,15 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout):
     if skip:
         result["skip"] = skip
     if exit_code != 0:
+        declaration = next((job for job in periodic_launchd_job_registry() if job["Label"] == label), {})
+        meaning = declaration.get("ExitMeanings", {}).get(exit_code)
+        if meaning:
+            readiness, description = meaning
+            arguments = declaration["ProgramArguments"]
+            log_path = arguments[arguments.index(LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG) + 1]
+            command = " ".join(arguments[:arguments.index(LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG)])
+            status = "RED" if readiness == "FAIL" else "UNKNOWN"
+            return {**result, "status": status, "detail": f"{description}; inspect {log_path}; run {command}"}
         decoded = " (EX_CONFIG: configuration error)" if exit_code == LAUNCHD_HEALTH_EX_CONFIG else ""
         return {**result, "status": "RED", "detail": f"last exit {exit_code}{decoded}",
                 "remediation": "inspect the job output and repair its configuration before restarting it"}

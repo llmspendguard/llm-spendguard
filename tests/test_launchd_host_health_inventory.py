@@ -142,3 +142,27 @@ if __name__ == "__main__":
     exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
     print("launchd host health inventory: PASS")
+
+
+def test_tripwire_launchd_exit_meanings():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        declaration = next(job for job in fleet.periodic_launchd_job_registry()
+                           if job['Label'] == fleet.LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL)
+        document = {'Label': declaration['Label'], 'ProgramArguments': [sys.executable],
+                    'StartInterval': FIXTURE_INTERVAL_SECONDS}
+        (root / (document['Label'] + '.plist')).write_bytes(plistlib.dumps(document))
+        outcomes = []
+        for code in (1, 2, 3):
+            with mock.patch.object(fleet, 'launchd_health_last_exit', return_value=(code, None)):
+                report = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
+            outcomes.append(report['jobs'][0])
+        assert outcomes[0]['status'] == 'RED' and 'protected-lane leak found' in outcomes[0]['detail'], outcomes
+        assert outcomes[1]['status'] == 'UNKNOWN' and 'inconclusive' in outcomes[1]['detail'], outcomes
+        assert outcomes[2]['status'] == 'UNKNOWN' and 'could not determine' in outcomes[2]['detail'], outcomes
+        for outcome in outcomes:
+            assert str(fleet.config.HOME / fleet.LANE_LEAK_TRIPWIRE_LOG_BASENAME) in outcome['detail'], outcome
+            assert fleet.LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS[0] in outcome['detail'], outcome
+
+
+test_tripwire_launchd_exit_meanings()

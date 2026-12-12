@@ -21,6 +21,13 @@ DOCS_SEMANTIC_REVIEW_SCRIPT = Path("tests") / "test_docs_reference_live_source_p
 DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER = "[UNREVIEWED] docs deprecated-import candidates require a reachable lane"
 
 
+def protected_lane_exit_readiness_status(exit_code, tripwire):
+    """Translate the tripwire contract into readiness evidence."""
+    return {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
+            tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
+                exit_code, "UNREVIEWED")
+
+
 def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=None, ledger_path=None):
     """Arm the CLI's read-only tripwire on operator ledgers; offline installs have no ledger."""
     from ...interface import route_capability_thread_streams
@@ -38,9 +45,7 @@ def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=
     with route_capability_thread_streams(report, report):
         exit_code = cli.check_protected_lane_leaks(
             hours=hours, min_other_calls=min_other_calls, ledger_path=str(probe_path))
-    status = {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
-              tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
-                  exit_code, "UNREVIEWED")
+    status = protected_lane_exit_readiness_status(exit_code, tripwire)
     return CapabilityReadinessEvidence(
         status, f"Protected-lane tripwire exit {exit_code}; checks operator machines via selfcheck",
         (report.getvalue(), f"exit_code={exit_code}", window_evidence))
