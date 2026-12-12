@@ -6,6 +6,7 @@ or --write-manifest --shard-count N to promote complete local timing evidence.
 Full runs atomically record durations without modifying the committed manifest.
 """
 import argparse
+import ast
 import contextlib
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -91,6 +92,29 @@ HOST_TEST_POOL_WARNED_PATHS = set()
 DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_RUN_STATE = None
 DEPENDENCY_RUN_LOCK = threading.Lock()
+DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
+
+
+def dependency_dynamic_code_scope(source_root):
+    """Count syntactically direct dynamic-code calls and report every unreadable file."""
+    from pathlib import Path
+
+    count = 0
+    failures = []
+    for path in Path(source_root).rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (OSError, SyntaxError, UnicodeError, ValueError) as error:
+            failures.append(f"{path}: {error}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                target = node.func
+                if (isinstance(target, ast.Name) and target.id in DEPENDENCY_DYNAMIC_CALL_NAMES
+                        or isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                        and target.value.id == "builtins" and target.attr in DEPENDENCY_DYNAMIC_CALL_NAMES):
+                    count += 1
+    return count, failures
 
 
 def host_test_slot_is_locked(path):
@@ -575,11 +599,16 @@ def chunked_dependency_recording_scope(run_suite):
                 try:
                     records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
                                for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
+                    dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
                     _chunked_atomic_json(os.path.abspath(output), {
                         "commit": commit, "dirty": dirty,
                         "scope": ("Python processes only; non-Python children are outside this map's claim. "
                                   "Launches through non-Python intermediaries, other interpreter images, "
-                                  "or a child-specific PATH may escape launch accounting."),
+                                  "or a child-specific PATH may escape launch accounting. Dynamic exec/eval "
+                                  "strings and generated code are outside the line-execution claim; aliases "
+                                  "and indirect calls are not counted by the static scan."),
+                        "dynamic_code_direct_call_sites": dynamic_calls,
+                        "dynamic_code_scan_failures": scan_failures,
                         "tests": records,
                     })
                 finally:

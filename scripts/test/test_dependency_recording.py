@@ -1,5 +1,6 @@
 """Record test-process dependencies and conservatively account for Python descendants."""
 import atexit
+import configparser
 import importlib.machinery
 import importlib.util
 import json
@@ -11,10 +12,13 @@ import uuid
 
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
+DEPENDENCY_INTERPRETER_ROOTS = tuple(Path(prefix).resolve() for prefix in (sys.prefix, sys.base_prefix))
 DEPENDENCY_START_SUFFIX = ".start.json"
 DEPENDENCY_EXIT_SUFFIX = ".exit.json"
 DEPENDENCY_SHIM_NAME = "sitecustomize.py"
 DEPENDENCY_MODULE_NAME = "spendguard_test_dependency_startup"
+DEPENDENCY_COVERAGE_CONFIG_NAME = "coverage.ini"
+DEPENDENCY_COVERAGE_DATA_NAME = ".coverage"
 
 
 def dependency_recording_environment(env, record_dir):
@@ -30,7 +34,16 @@ def dependency_recording_environment(env, record_dir):
         "_recorder.start_dependency_process_record()\n"
         "_recorder.chain_dependency_sitecustomize(__file__)\n"
     )
+    config = configparser.ConfigParser()
+    config["run"] = {"parallel": "true", "source": str(DEPENDENCY_REPO_ROOT),
+                     "data_file": str((Path(env.get("TMPDIR") or directory) / DEPENDENCY_COVERAGE_DATA_NAME).resolve())}
+    coverage_config = directory / DEPENDENCY_COVERAGE_CONFIG_NAME
+    with coverage_config.open("w") as stream:
+        config.write(stream)
     child_env = dict(env)
+    child_env.pop("COVERAGE_FILE", None)
+    child_env.pop("COVERAGE_PROCESS_CONFIG", None)
+    child_env["COVERAGE_PROCESS_START"] = str(coverage_config.resolve())
     child_env[DEPENDENCY_RECORD_ENV] = str(directory.resolve())
     existing = child_env.get("PYTHONPATH")
     child_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(directory.resolve()), existing)))
@@ -54,8 +67,8 @@ def dependency_repository_path(value):
         return None
     try:
         path = Path(os.fsdecode(value)).resolve()
-        for prefix in (sys.prefix, sys.base_prefix):
-            if path.is_relative_to(Path(prefix).resolve()):
+        for prefix in DEPENDENCY_INTERPRETER_ROOTS:
+            if path.is_relative_to(prefix):
                 return None
         return path.relative_to(DEPENDENCY_REPO_ROOT).as_posix()
     except (OSError, ValueError, RuntimeError):
@@ -79,6 +92,12 @@ def dependency_is_python_executable(executable):
 def start_dependency_process_record():
     """Write START, install the audit hook, and dump this process's evidence at exit."""
     directory = Path(os.environ[DEPENDENCY_RECORD_ENV])
+    import coverage
+    tracer = coverage.Coverage.current()
+    startup_gap = tracer is None
+    if tracer is None:
+        tracer = coverage.Coverage(config_file=False, data_file=None, source=[str(DEPENDENCY_REPO_ROOT)])
+        tracer.start()
     state = {"opened": set(), "launches": [], "active": True}
 
     def begin_dependency_process_record():
@@ -123,9 +142,16 @@ def start_dependency_process_record():
                 path = dependency_repository_path(filename)
                 if path:
                     modules.add(path)
+        data = tracer.get_data()
+        executed_lines = {}
+        for filename in data.measured_files():
+            path = dependency_repository_path(filename)
+            if path:
+                executed_lines[path] = sorted(data.lines(filename) or [])
         state["exit_path"].write_text(json.dumps(
             {"pid": os.getpid(), "paths": sorted(modules | state["opened"]),
-             "opened_paths": sorted(state["opened"]), "launches": state["launches"]}) + "\n")
+             "opened_paths": sorted(state["opened"]), "launches": state["launches"],
+             "executed_lines": executed_lines, "startup_execution_gap": startup_gap}) + "\n")
 
     sys.addaudithook(dependency_process_audit)
     if hasattr(os, "register_at_fork"):
@@ -137,6 +163,7 @@ def merge_dependency_process_records(record_dir, root_pid=None):
     """Merge process evidence and mark missing dumps or Python starts incomplete."""
     directory = Path(record_dir)
     paths, opened, reasons = set(), set(), []
+    lines_by_path = {}
     starts = {}
     for path in sorted(directory.glob("*" + DEPENDENCY_START_SUFFIX)):
         token = path.name.removesuffix(DEPENDENCY_START_SUFFIX)
@@ -158,9 +185,31 @@ def merge_dependency_process_records(record_dir, root_pid=None):
             record = json.loads(exit_path.read_text())
             paths.update(record["paths"])
             opened.update(record["opened_paths"])
+            if record.get("startup_execution_gap") is not False:
+                reasons.append(f"execution startup before sitecustomize is unverified {token}")
+            execution = record.get("executed_lines")
+            if not isinstance(execution, dict) or any(
+                not isinstance(path, str) or not isinstance(lines, list)
+                or any(type(line) is not int for line in lines) for path, lines in execution.items()
+            ):
+                reasons.append(f"missing or unreadable execution data {token}")
+            else:
+                for path, lines in execution.items():
+                    lines_by_path.setdefault(path, set()).update(lines)
             if len(record["launches"]) > child_counts.get(start["pid"], 0):
                 reasons.append(f"Python launch without START from pid {start['pid']}")
         except (OSError, ValueError, KeyError, TypeError) as error:
             reasons.append(f"START without readable exit record {token}: {error}")
-    return {"paths": sorted(paths), "opened_paths": sorted(opened),
+    if __package__:
+        from .test_dependency_map_reader import execution_units_for_lines
+    else:
+        from test_dependency_map_reader import execution_units_for_lines
+    units = {}
+    for path, lines in lines_by_path.items():
+        try:
+            source = (DEPENDENCY_REPO_ROOT / path).read_text()
+            units[path] = sorted(execution_units_for_lines(source, lines))
+        except (OSError, UnicodeError, SyntaxError, ValueError) as error:
+            reasons.append(f"unreadable execution source {path}: {error}")
+    return {"paths": sorted(paths), "opened_paths": sorted(opened), "units": units,
             "complete": not reasons, "reasons": reasons}

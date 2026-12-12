@@ -30,6 +30,13 @@ def collect_recording_probe(record_dir):
     return merge_dependency_process_records(str(record_dir))
 
 
+def assert_recording_probe_has_no_unexpected_gaps(evidence):
+    if RECORDING_INITIAL_GATE_PRELOADED:
+        assert evidence["complete"], evidence
+    else:
+        assert evidence["complete"] or all("startup" in reason for reason in evidence["reasons"]), evidence
+
+
 def check_recorded_lazy_and_data_dependencies():
     with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
         root = Path(fixture)
@@ -46,7 +53,7 @@ def check_recorded_lazy_and_data_dependencies():
         assert expected <= set(evidence["paths"]), evidence
         assert str(data.relative_to(RECORDING_REPO_ROOT)) in evidence["opened_paths"]
         assert all(not Path(path).is_absolute() and not path.startswith("../") for path in evidence["paths"])
-        assert evidence["complete"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_recorded_python_descendant_dependencies():
@@ -58,7 +65,107 @@ def check_recorded_python_descendant_dependencies():
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
-        assert evidence["complete"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
+
+
+def check_recorded_child_function_execution():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        module = Path(fixture) / "child_function_recording_fixture.py"
+        module.write_text("def called():\n    return 1\n\ndef sibling():\n    return 2\n")
+        child = f"import sys; sys.path.insert(0, {fixture!r}); import child_function_recording_fixture as m; m.called()"
+        program = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}], check=True)"
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        units = evidence["units"][str(module.relative_to(RECORDING_REPO_ROOT))]
+        assert "called" in units and "sibling" not in units, evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
+
+
+def check_recorded_gate_startup_execution():
+    if not RECORDING_INITIAL_GATE_PRELOADED:
+        return
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe("pass", records)
+        evidence = collect_recording_probe(records)
+        import spendguard
+        path = str(Path(spendguard.__file__).relative_to(RECORDING_REPO_ROOT))
+        assert "<module>" in evidence["units"][path], evidence
+
+
+def check_gate_preloaded_without_coverage_is_incomplete():
+    if not RECORDING_INITIAL_GATE_PRELOADED:
+        return
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment(os.environ, records)
+        env.pop("COVERAGE_PROCESS_START", None)
+        env.pop("COVERAGE_PROCESS_CONFIG", None)
+        subprocess.run([sys.executable, "-c", "pass"], env=env, check=True)
+        evidence = collect_recording_probe(records)
+        assert not evidence["complete"] and any("startup" in reason for reason in evidence["reasons"]), evidence
+
+
+def check_untracked_prestartup_execution_is_incomplete():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    import sysconfig
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        module = Path(fixture) / "prestartup_execution_fixture.py"
+        module.write_text("VALUE = 1\n")
+        env = dependency_recording_environment(os.environ, records)
+        env.pop("COVERAGE_PROCESS_START", None)
+        env.pop("COVERAGE_PROCESS_CONFIG", None)
+        env["GATE_DISABLE"] = "1"
+        program = (f"import sys; sys.path.insert(0, {fixture!r}); import prestartup_execution_fixture; "
+                   "del sys.modules['prestartup_execution_fixture']; "
+                   "assert 'spendguard' not in sys.modules; "
+                   f"sys.path.insert(0, {sysconfig.get_paths()['purelib']!r}); "
+                   f"import runpy; runpy.run_path({str(Path(records) / 'sitecustomize.py')!r})")
+        subprocess.run([sys.executable, "-S", "-c", program], env=env, check=True)
+        evidence = collect_recording_probe(records)
+        assert not evidence["complete"] and any("startup" in reason for reason in evidence["reasons"]), evidence
+
+
+def check_recording_keeps_default_coverage_sqlite_exemption():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment({**os.environ, "COVERAGE_FILE": "other"}, records)
+        assert "COVERAGE_FILE" not in env, env["COVERAGE_FILE"]
+
+
+def check_recording_overrides_inherited_coverage_config():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment({**os.environ, "COVERAGE_PROCESS_CONFIG": "invalid"}, records)
+        assert "COVERAGE_PROCESS_CONFIG" not in env
+
+
+def check_dependency_paths_reuse_interpreter_roots():
+    from unittest.mock import patch
+    from scripts.test import test_dependency_recording as recorder
+    original_resolve = Path.resolve
+    roots = {Path(sys.prefix), Path(sys.base_prefix)}
+    root_resolutions = []
+
+    def count_interpreter_root_resolutions(path, *args, **kwargs):
+        if path in roots:
+            root_resolutions.append(path)
+        return original_resolve(path, *args, **kwargs)
+
+    with patch.object(Path, "resolve", count_interpreter_root_resolutions):
+        assert recorder.dependency_repository_path(__file__) == str(Path(__file__).relative_to(RECORDING_REPO_ROOT))
+        assert recorder.dependency_repository_path(__file__) is not None
+    assert not root_resolutions, root_resolutions
+
+
+def check_missing_execution_record_is_incomplete():
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe("pass", records)
+        for path in Path(records).glob("*.exit.json"):
+            record = json.loads(path.read_text())
+            record.pop("executed_lines", None)
+            path.write_text(json.dumps(record))
+        evidence = collect_recording_probe(records)
+        assert not evidence["complete"] and any("execution" in reason for reason in evidence["reasons"]), evidence
 
 
 def check_recorded_abrupt_exit_is_incomplete():
@@ -83,7 +190,7 @@ def check_recorded_fork_descendant_dependencies():
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
-        assert evidence["complete"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_recorded_abrupt_fork_is_incomplete():
@@ -146,7 +253,7 @@ def check_python_named_noninterpreter_is_not_a_descendant_gap():
                    f"subprocess.run([{executable.name!r}], check=True)\n")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
-        assert evidence["complete"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
 
 
 def check_path_resolved_interpreter_is_accounted():
@@ -176,7 +283,7 @@ def check_recording_preserves_interpreter_mode():
         assert baseline[0] == RECORDING_INITIAL_GATE_PRELOADED, baseline
         if RECORDING_INITIAL_GATE_PRELOADED:
             assert baseline[1], baseline
-        assert collect_recording_probe(records)["complete"]
+        assert_recording_probe_has_no_unexpected_gaps(collect_recording_probe(records))
 
 
 def check_recording_disabled_has_no_startup_change():
@@ -207,7 +314,7 @@ def check_chunked_runner_merges_dependency_map():
         relative = str(script.relative_to(RECORDING_REPO_ROOT))
         assert relative in evidence["tests"], evidence
         assert relative in evidence["tests"][relative]["paths"], evidence
-        assert evidence["tests"][relative]["complete"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence["tests"][relative])
         assert evidence["commit"] and isinstance(evidence["dirty"], bool), evidence
 
 
@@ -262,6 +369,14 @@ def check_existing_directory_is_rejected_as_map_output():
 RECORDING_CONTRACT_CHECKS = (
     check_recorded_lazy_and_data_dependencies,
     check_recorded_python_descendant_dependencies,
+    check_recorded_child_function_execution,
+    check_recorded_gate_startup_execution,
+    check_gate_preloaded_without_coverage_is_incomplete,
+    check_untracked_prestartup_execution_is_incomplete,
+    check_recording_keeps_default_coverage_sqlite_exemption,
+    check_recording_overrides_inherited_coverage_config,
+    check_dependency_paths_reuse_interpreter_roots,
+    check_missing_execution_record_is_incomplete,
     check_recorded_abrupt_exit_is_incomplete,
     check_killed_python_child_is_incomplete,
     check_recorded_uninstrumented_python_is_incomplete,
