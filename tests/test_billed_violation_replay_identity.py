@@ -52,7 +52,7 @@ def check_billed_replay_identity_and_legacy_upgrade():
     spool = Path(path).parent / "violation-replay-test.jsonl"
     append_spend_deadletter_event(spool, {"billed_violation_delivery_failure": {
         "scope_label": FIXTURE_LABEL, "violation": record, "late": True, "error": "after commit"}})
-    assert drain_spend_deadletter_events([spool]) == {"committed": 1, "retained": 0, "errors": [], "retained_reasons": {}}
+    assert drain_spend_deadletter_events([spool]) == {"committed": 1, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}}
     config.record_billed_scope_violation(FIXTURE_LABEL, record, late=True)
     assert config.read_billed_scope_violations(FIXTURE_SCOPE) == [{**record, "late": True}]
     assert not spool.read_text()
