@@ -123,8 +123,8 @@ silently betray while the code still "works"; the honestreview intent-alignment 
   silent-truncation class is killed at the root.
 - *Never truncate the evidence a judgement reads.* A reviewer / judge / classifier — and an embedding's input — is sent
   WHOLE (stream or chunk if large), never a silent head-slice.
-- *Every spend control is REAL at the moment it matters, or fails LOUD.* A pinned reasoning effort is honored or refused
-  (never silently dropped); `budget_usd` is a running cap enforced at the CALL DOOR (not just the upfront estimate); a
+- *Every spend control is REAL at the moment it matters, or fails LOUD.* A pinned reasoning effort is honored; an unsupported
+  explicitly requested effort is translated to the nearest supported value with a visible warning, and requested and effective (sent) effort are recorded on the call row (never silently dropped); `budget_usd` is a running cap enforced at the CALL DOOR (not just the upfront estimate); a
   reasoning call is never cut mid-thought before its cost is measured; reasoning tokens are priced as output.
 - *Model facts are one SOURCED record* (`model_catalog` SSOT — price · limits · capabilities from LiteLLM, a verifiable
   FACT never a guess); every derived copy (`prices.json`) is GENERATED, never hand-edited.
