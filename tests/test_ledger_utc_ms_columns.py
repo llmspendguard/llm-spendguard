@@ -1,5 +1,6 @@
 """Generated UTC millisecond columns and absolute-time binding regression checks."""
 import datetime
+import functools
 import operator
 import sqlite3
 import tempfile
@@ -62,9 +63,9 @@ def check_utc_ms_schema_and_upgrade():
                             'decisions': routing_audit.ensure_decisions_call_fk_schema,
                             'call_io': callio._ensure_callio_schema,
                             'cost_predictions': calibrate._ensure_cost_predictions_schema}
-            initialize = lambda: initializers[table](connection)
+            initialize = functools.partial(initializers[table], connection)
         initialize()
-        before = connection.execute(f'PRAGMA schema_version').fetchone()
+        before = connection.execute('PRAGMA schema_version').fetchone()
         initialize()
         assert connection.execute('PRAGMA schema_version').fetchone() == before, table
         visible = {row[1] for row in connection.execute(f'PRAGMA table_info({table})')}

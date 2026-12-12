@@ -40,7 +40,6 @@ from .ledger_read_contracts import (
     set_ledger_read_request_default_resolvers,
 )
 from ...money_scale import NANO_USD_PER_USD
-from spendguard.store.money_ledger import LEDGER_OCCURRED_AT_UTC_MS_COLUMN
 
 class LedgerTimeBoundError(ValueError):
     """A ledger time bound does not have a supported representation."""
@@ -1937,6 +1936,7 @@ def _read_complete_grouped_report(sql, parameters=(), path=None):
 
 def read_untyped_money_axis_candidates(model=None, path=None):
     """Read every unambiguous legacy money-axis candidate in bounded pages."""
+    from spendguard.store.money_ledger import LEDGER_OCCURRED_AT_UTC_MS_COLUMN
     from ...ledger import USD_COLS
     other_columns = (column for column in USD_COLS if column not in ("realtime_usd", "batch_usd"))
     predicates = ["cost_type IS NULL", *(f"{column} IS NULL" for column in other_columns),
