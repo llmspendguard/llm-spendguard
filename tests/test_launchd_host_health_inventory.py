@@ -7,7 +7,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import atexit
 from unittest import mock
+
+isolated_state_home = tempfile.mkdtemp(prefix="launchd-health-state-")
+atexit.register(shutil.rmtree, isolated_state_home, ignore_errors=True)
+os.environ["SPENDGUARD_HOME"] = isolated_state_home
 
 from spendguard.platform import fleet, host_scheduler_boundary, schedule
 from spendguard.platform.fleet import launchd_host_health
@@ -141,6 +146,11 @@ def exercise_launchd_host_health_inventory():
 def test_tripwire_launchd_exit_meanings():
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary)
+        with mock.patch.object(fleet.config, 'HOME', root):
+            _exercise_tripwire_launchd_exit_meanings(root)
+
+
+def _exercise_tripwire_launchd_exit_meanings(root):
         declaration = next(job for job in fleet.periodic_launchd_job_registry()
                            if job['Label'] == fleet.LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL)
         document = {'Label': declaration['Label'], 'ProgramArguments': [sys.executable],

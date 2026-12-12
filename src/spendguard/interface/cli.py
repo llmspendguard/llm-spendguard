@@ -16,7 +16,6 @@ if __name__ == "__main__" and hasattr(__loader__, "current_dotted"):
     __package__ = __loader__.current_dotted.rpartition(".")[0]
 
 from .capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
-from ..platform.fleet import load_protected_lane_tripwire_module
 import sys
 
 _DEPLOY_PROMOTED_GAPS_EXIT = 3
@@ -290,6 +289,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
                                bounded_log: str | None = None) -> int:
     """Run the existing protected-lane tripwire with its complete terminal precedence."""
     from .capability_thread_capture import route_capability_thread_streams
+    from ..platform.fleet import load_protected_lane_tripwire_module
     import io
     from types import SimpleNamespace
     from .. import config, lane_catalog
@@ -505,12 +505,10 @@ def mcp_http_cli_dependencies():
             "migrate_http": migrate_mcp_http_to_package_owned}
 
 
-def _deploy_install_periodic_fleet():
+def _deploy_install_periodic_fleet(authority):
     from .. import fleet as _fleet
     installed_jobs = []
     try:
-        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
-        authority = HostSchedulerAuthority()
         if sys.platform == "darwin":
             from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
             install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
@@ -599,7 +597,12 @@ def cli_core_deploy(rest, cmd, argv):
                       f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
                 return _DEPLOY_PROMOTED_GAPS_EXIT
         from .. import fleet as _fleet
-        _fleet_install_verdict = _deploy_install_periodic_fleet()
+        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+        try:
+            _fleet_authority = HostSchedulerAuthority()
+        except Exception as _authority_error:
+            return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_authority_error) + ")")
+        _fleet_install_verdict = _deploy_install_periodic_fleet(_fleet_authority)
         if _fleet_install_verdict is not None:
             return _fleet_install_verdict
         # UPDATE PROPAGATION: the MCP fleet self-respawns onto the green commit, but OTHER long-lived consumers
@@ -772,6 +775,19 @@ def cli_core_fleet(rest, cmd, argv):
         if summ["stale"]:
             print("  → `spendguard fleet --restart` restarts the launchd-managed stale ones; others need a manual restart.")
         return 1 if summ.get("unreviewed") else 0
+
+
+def registered_cli_command_name(semantic_id: str) -> str:
+    """Return the first CLI name for a registered capability, or explain its absence."""
+    from .capability_registry import CAPABILITIES
+
+    for capability in CAPABILITIES:
+        if capability.semantic_id == semantic_id:
+            for surface in capability.surfaces:
+                if surface.surface == 'CLI' and surface.present and surface.names:
+                    return surface.names[0]
+            raise ValueError(f'Capability {semantic_id!r} has no CLI command')
+    raise ValueError(f'Capability {semantic_id!r} is not registered')
 
 
 def cli_release_conflict_review(arguments):

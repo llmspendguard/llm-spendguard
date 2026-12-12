@@ -959,7 +959,7 @@
         "interface.ui",
         "__init__"
       ],
-      "published_names": ["route_capability_thread_streams"]
+      "published_names": ["registered_cli_command_name", "route_capability_thread_streams"]
     }
   ],
   "split_modules": {

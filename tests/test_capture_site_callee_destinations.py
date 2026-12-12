@@ -26,13 +26,13 @@ def check_capture_site_destinations():
     from spendguard.analyze.spend_reporting import report
     from spendguard.analyze.treasury import overage
     from spendguard.interface import capability_surface_generation as surface, cli, mcp_server
-    from spendguard.platform import distribution, lanes
+    from spendguard.platform import distribution, fleet, lanes
     from spendguard import claudecode, compaction
     from spendguard.manage.routing import lane_balance
 
     codes = SimpleNamespace(CLEAN_EXIT=0, LEAK_EXIT=1, INCONCLUSIVE_EXIT=2, PROBE_FAILED_EXIT=3,
                             main=marker_result(0))
-    with patch.object(cli, 'load_protected_lane_tripwire_module', return_value=codes), patch.object(cli, 'check_protected_lane_leaks', side_effect=marker_result(0)):
+    with patch.object(fleet, 'load_protected_lane_tripwire_module', return_value=codes), patch.object(cli, 'check_protected_lane_leaks', side_effect=marker_result(0)):
         evidence, out, err = captured_site_result(lambda: readiness.assess_protected_lane_leak_readiness(context=None, ledger_path=__file__))
         assert MARKER in str(evidence) and MARKER not in out + err
 
@@ -60,7 +60,7 @@ def check_capture_site_destinations():
         assert MARKER not in tripwire_host_out.getvalue()
         return 0
     tripwire_codes = SimpleNamespace(**{**vars(codes), 'main': write_tripwire_marker})
-    with redirect_stdout(tripwire_host_out), redirect_stderr(tripwire_host_err), patch.object(cli, 'load_protected_lane_tripwire_module', return_value=tripwire_codes):
+    with redirect_stdout(tripwire_host_out), redirect_stderr(tripwire_host_err), patch.object(fleet, 'load_protected_lane_tripwire_module', return_value=tripwire_codes):
         cli.check_protected_lane_leaks(protect_executor='test', protect_provider='test')
     assert MARKER in tripwire_host_out.getvalue() and MARKER not in tripwire_host_err.getvalue()
 

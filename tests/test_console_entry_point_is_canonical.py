@@ -27,7 +27,9 @@ def test_console_entry_point_resolves_canonical_main_without_deprecation_warning
     assert declaration == f"{CANONICAL_CLI_MODULE}:main"
     assert callable(declared_main)
     assert inspect.signature(declared_main) == inspect.signature(canonical_main)
-    assert not any(issubclass(item.category, DeprecationWarning) for item in caught)
+    assert not any(issubclass(item.category, DeprecationWarning) for item in caught), [
+        str(item.message) for item in caught if issubclass(item.category, DeprecationWarning)
+    ]
 
 
 def test_legacy_cli_import_still_proves_warning_check_can_fail():

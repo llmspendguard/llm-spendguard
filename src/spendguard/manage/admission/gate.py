@@ -2939,7 +2939,8 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 print(f"  launchd   : UNKNOWN — health check failed ({type(_launchd_error).__name__})")
             try:
                 from ... import claudecode as _cc_residency
-                for _res_line in _cc_residency.residency_summary_lines():
+                from spendguard.analyze.spend_reporting.receipt_cli import registered_cli_command_name
+                for _res_line in _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh')):
                     print("  " + _res_line)
             except Exception:
                 print("  residency : UNKNOWN — transcript analysis could not run")

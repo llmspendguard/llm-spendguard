@@ -25,6 +25,7 @@ DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER = "[UNREVIEWED] docs deprecated-import 
 def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=None, ledger_path=None):
     """Arm the CLI's read-only tripwire on operator ledgers; offline installs have no ledger."""
     from ...interface import route_capability_thread_streams
+    from ...platform.fleet import load_protected_lane_tripwire_module
     import io
     from ... import cli, config
 
@@ -34,7 +35,7 @@ def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=
         return CapabilityReadinessEvidence(
             "PASS", "Ledger absent; offline CI has no ledger. This gate checks operator machines via selfcheck.",
             (f"ledger_path={probe_path}; absent; probe not run", "exit_code=not run (ledger absent)", window_evidence))
-    tripwire = cli.load_protected_lane_tripwire_module()
+    tripwire = load_protected_lane_tripwire_module()
     report = io.StringIO()
     with route_capability_thread_streams(report, report):
         exit_code = cli.check_protected_lane_leaks(

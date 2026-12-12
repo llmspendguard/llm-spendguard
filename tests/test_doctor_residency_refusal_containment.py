@@ -78,7 +78,7 @@ def run_doctor_residency_refusal_containment():
                     assert caught_refresh_refusal is refusal
                 else:
                     raise AssertionError("explicit residency refresh must preserve the typed refusal")
-                assert claudecode.residency_summary_lines() == [DOCTOR_RESIDENCY_STALE_LINE]
+                assert claudecode.residency_summary_lines(DOCTOR_RESIDENCY_COMMAND) == [DOCTOR_RESIDENCY_STALE_LINE]
                 assert gate._cli("doctor") == 0
         finally:
             refusal_logger.removeHandler(refusal_handler)
