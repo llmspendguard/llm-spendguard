@@ -287,10 +287,11 @@ def check_path_resolved_interpreter_is_accounted():
 
 def check_recording_preserves_interpreter_mode():
     # Compare the same descendant with recording off and on in whichever mode invokes this test.
-    child = ("import json, sys; loaded = 'spendguard' in sys.modules; "
+    child = ("import json, sys; hook = getattr(sys.modules.get('sitecustomize'), '__file__', None); "
+             "loaded = 'spendguard' in sys.modules; "
              "import spendguard; "
              "exec('try:\\n spendguard.require()\\n enforcing = True\\nexcept Exception:\\n enforcing = False'); "
-             "print(json.dumps([loaded, enforcing]))")
+             "print(json.dumps([loaded, enforcing, hook]))")
     program = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}], check=True)"
     with tempfile.TemporaryDirectory() as records:
         baseline = json.loads(invoke_recording_probe(program, records, enabled=False))

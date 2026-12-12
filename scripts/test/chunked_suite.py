@@ -90,6 +90,7 @@ HOST_TEST_TIMING_CONTEXT = threading.local()
 HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
 HOST_TEST_POOL_WARNED_PATHS = set()
 DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+SHADOW_RESULT_ENV = "SPENDGUARD_TEST_SHADOW_RESULT"
 DEPENDENCY_RUN_STATE = None
 DEPENDENCY_RUN_LOCK = threading.Lock()
 DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
@@ -663,6 +664,17 @@ def chunked_dependency_recording_scope(run_suite):
     return wrapped_dependency_recording_scope
 
 
+def chunked_write_shadow_progress(failures, completed):
+    result_path = os.environ.get(SHADOW_RESULT_ENV)
+    if result_path:
+        try:
+            _chunked_atomic_json(result_path, {"completed": completed, "failing_files": [
+                name if name.startswith("tests/") else f"tests/{name}" for name, _, _, _ in failures
+            ]})
+        except (OSError, ValueError, TypeError) as error:
+            print(f"[shadow] result unavailable: {error}", file=sys.stderr, flush=True)
+
+
 @chunked_dependency_recording_scope
 @chunked_catalog_directory_scope
 def main(argv=None):
@@ -726,6 +738,7 @@ def main(argv=None):
             chunks = [files[j::n2] for j in range(n2)]
 
     total_fail, total_run = [], 0
+    chunked_write_shadow_progress(total_fail, False)
     durations = {}
     suite_started = time.perf_counter()
     if not a.sequential and only is None:
@@ -743,6 +756,7 @@ def main(argv=None):
                 print(f"[file] {'FAIL' if rc else 'PASS'}: {name} ({elapsed:.2f}s)", flush=True)
                 if rc:
                     total_fail.append((name, rc, out, err))
+                    chunked_write_shadow_progress(total_fail, False)
                     print(f"    exit {rc}\n{out}\n    stderr: {err}", flush=True)
     for idx, chunk in enumerate(chunks if a.sequential or only is not None else [], 1):
         if only is not None and idx != only:
@@ -755,13 +769,14 @@ def main(argv=None):
             total_run += 1
             if rc != 0:
                 fails.append((os.path.basename(path), rc, out, err))
+                total_fail.append(fails[-1])
+                chunked_write_shadow_progress(total_fail, False)
         tag = "FAIL" if fails else "ok"
         print(f"[chunk {idx}/{len(chunks)}] {tag}: {len(chunk) - len(fails)}/{len(chunk)} passed "
               f"({time.time() - t0:.0f}s)", flush=True)
         for name, rc, out, err in fails:
             tail = "\n".join((out or "").splitlines()[-6:])
             print(f"    ✗ {name} (exit {rc})\n{tail}\n    stderr: {err or ''}", flush=True)
-        total_fail += fails
 
     if only is None:
         chaos_rc = run_chunked_chaos_stage(runner_budget_scale)
@@ -769,6 +784,7 @@ def main(argv=None):
         print(f"[chaos] {'FAIL' if chaos_rc else 'PASS'}: {CHUNKED_CHAOS_DIRECTORY}", flush=True)
         if chaos_rc:
             total_fail.append((os.path.relpath(CHUNKED_CHAOS_DIRECTORY, REPO), chaos_rc, '', ''))
+            chunked_write_shadow_progress(total_fail, False)
 
     wall_s = time.perf_counter() - suite_started
     if only is None:
@@ -788,6 +804,7 @@ def main(argv=None):
         for nodeid, elapsed in sorted(durations.items(), key=lambda item: (-item[1], item[0]))[:SLOWEST_FILE_COUNT]:
             print(f"    {nodeid}: {elapsed:.2f}s", flush=True)
 
+    chunked_write_shadow_progress(total_fail, True)
     print(f"\n{'FAIL' if total_fail else 'OK'}: {total_run - len(total_fail)}/{total_run} files passed"
           f"{' — ' + ', '.join(f[0] for f in total_fail) if total_fail else ''}")
     return 1 if total_fail else 0
@@ -795,4 +812,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if os.environ.get(DEPENDENCY_MAP_ENV) and os.environ.get(SHADOW_RESULT_ENV):
+        progress_path = os.environ[SHADOW_RESULT_ENV]
+        with open(progress_path) as progress_stream:
+            progress = json.load(progress_stream)
+        progress['recording_completed'] = True
+        _chunked_atomic_json(progress_path, progress)
+    sys.exit(result)

@@ -105,6 +105,14 @@ def dependency_recording_environment(env, record_dir):
         "  _module = importlib.util.module_from_spec(_original)\n"
         "  sys.modules['sitecustomize'] = _module\n"
         "  _original.loader.exec_module(_module)\n"
+        " elif __name__ == 'sitecustomize':\n"
+        "  _previous_profile = sys.getprofile()\n"
+        "  def _hide_dependency_shim(frame, event, arg):\n"
+        "   if _previous_profile is not None: _previous_profile(frame, event, arg)\n"
+        "   if event == 'return' and frame.f_code.co_name == 'execsitecustomize' and frame.f_globals.get('__name__') == 'site':\n"
+        "    sys.modules.pop('sitecustomize', None)\n"
+        "    sys.setprofile(_previous_profile)\n"
+        "  sys.setprofile(_hide_dependency_shim)\n"
     )
     child_env = dict(env)
     child_env[DEPENDENCY_BYTECODE_ENV] = DEPENDENCY_BYTECODE_DISABLED
