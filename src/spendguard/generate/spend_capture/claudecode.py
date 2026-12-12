@@ -1321,17 +1321,22 @@ def refresh_residency_summary_cache(conv_id=None):
 
 def residency_summary_lines(conv_id=None):
     """Bounded cache-only receipt/doctor rendering; never reads ledgers or tokenizes transcripts inline."""
+    from spendguard.interface.capability_registry import CAPABILITIES
+
+    capability = next(item for item in CAPABILITIES if item.semantic_id == "residency_refresh")
+    command = next(surface.names[0] for surface in capability.surfaces if surface.surface == "CLI" and surface.present)
     cache_path = _residency_summary_cache_path()
     try:
         if not os.path.exists(cache_path):
-            return ["residency : unknown (stale; run an explicit residency refresh)"]
+            return [f"residency : unknown (never refreshed; run spendguard {command})"]
         if os.path.getsize(cache_path) > RESIDENCY_SUMMARY_CACHE_MAX_BYTES:
             return ["residency : unknown (stale; cached summary exceeds its size budget)"]
         with open(cache_path, encoding="utf-8") as cache_file:
             cached = json.load(cache_file)
         computed_at = float(cached.get("ts", 0.0))
-        if time.time() - computed_at >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
-            return ["residency : unknown (stale; run an explicit residency refresh)"]
+        age = time.time() - computed_at
+        if age >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
+            return [f"residency : unknown (stale; age {age:.0f}s, limit {RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s; run spendguard {command})"]
         if conv_id and cached.get("conv_id") != conv_id:
             return ["residency : unknown (stale; cached summary is for another conversation)"]
         result = cached.get("result")
