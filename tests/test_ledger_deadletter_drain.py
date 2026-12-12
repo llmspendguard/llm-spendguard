@@ -46,7 +46,7 @@ payload = json.loads(spool_path.read_text())
 assert payload["event"]["chain"] == DEADLETTER_FIXTURE_CHAIN
 assert payload["event"]["reasoning_tok"] == DEADLETTER_FIXTURE_TOKEN_COUNT
 report = drain_spend_deadletter_events([spool_path])
-assert report == {"committed": 1, "retained": 0, "errors": [], "retained_reasons": {}}, report
+assert report == {"committed": 1, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}}, report
 assert spool_path.read_text() == ""
 append_spend_deadletter_event(spool_path, payload)
 assert drain_spend_deadletter_events([spool_path])["committed"] == 1

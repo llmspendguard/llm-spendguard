@@ -1,0 +1,911 @@
+{
+  "dynamic_reads": 44,
+  "unreviewed_escapes": {
+    "src/spendguard/egress/deid.py": 1,
+    "src/spendguard/store/configuration/config_accessors.py": 1
+  },
+  "undeclared": [
+    {
+      "section": "advisor",
+      "key": "adjudicator_model",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "bandit_denylist_sources",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "batch_cap_usd",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "batch_model",
+      "read_sites": 6,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py",
+        "src/spendguard/manage/routing/route_economics.py",
+        "src/spendguard/manage/routing/route_horizon.py",
+        "src/spendguard/manage/routing/whole_job.py",
+        "src/spendguard/manage/token_operations/lane_queue.py",
+        "src/spendguard/manage/token_operations/queue_planner.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "bulk_max_fallback_usd_per_mtok",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/codex_exec.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_broker_connect_attempt_cap",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_broker_connect_backoff_initial_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_broker_connect_timeout_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_broker_max_frame_bytes",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_broker_response_grace_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_home_stale_age_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_max_waiters",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_missing_socket_cache_ttl_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon_broker.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_pool_resource_exhaustion_backoff_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_pool_resource_exhaustion_restart_threshold",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_pool_respawn_backoff_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_recycle_on_timeout",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_daemon_request_read_timeout_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "codex_headroom_read_timeout_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/codex_daemon.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "default_model",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/adapters.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "delegate_lanes",
+      "read_sites": 7,
+      "modules": [
+        "src/spendguard/analyze/learning/lane_bandit.py",
+        "src/spendguard/analyze/treasury/lane_economics.py",
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "embed_model",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/embeddings.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "kimi_daemon",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/kimi_exec.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "lane_call_alerts",
+      "read_sites": 3,
+      "modules": [
+        "src/spendguard/generate/execution/lane_health.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "lane_write_timeout_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/warm_stdio_daemon.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "max_quota_cool_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/lane_health.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "mcp_auto_respawn",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/interface/mcp_server.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "prompt_lane_selfuse_cap_frac",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/treasury/lane_economics.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "recall_model",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "route_est_in",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "route_est_out",
+      "read_sites": 3,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py",
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "advisor",
+      "key": "route_reserve_frac",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/manage/routing/route_economics.py",
+        "src/spendguard/manage/routing/route_horizon.py"
+      ]
+    },
+    {
+      "section": "balances",
+      "key": "compare_models",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/treasury/lane_economics.py"
+      ]
+    },
+    {
+      "section": "balances",
+      "key": "declared",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/analyze/treasury/balances.py"
+      ]
+    },
+    {
+      "section": "balances",
+      "key": "endpoints",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/treasury/balances.py"
+      ]
+    },
+    {
+      "section": "balances",
+      "key": "pools",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/treasury/balances.py"
+      ]
+    },
+    {
+      "section": "batch",
+      "key": "max_enqueued_tokens",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/queue_planner.py"
+      ]
+    },
+    {
+      "section": "batch",
+      "key": "max_mb",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/queue_planner.py"
+      ]
+    },
+    {
+      "section": "batch",
+      "key": "max_requests",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/queue_planner.py"
+      ]
+    },
+    {
+      "section": "bulkgate",
+      "key": "bounded_reasoning_output_floor",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/adapters.py"
+      ]
+    },
+    {
+      "section": "callio",
+      "key": "live_snip_chars",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/call_corpus/callio.py"
+      ]
+    },
+    {
+      "section": "caps",
+      "key": "escalation_baseline_epsilon",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "caps",
+      "key": "escalation_ratio",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "caps",
+      "key": "fan_usd",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/vendor_call.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "allocation_output_per_record",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "auto_taxonomy",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "cookie_cache",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "cookie_ttl_h",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "discover_days",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "enabled",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "image_tokens",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "org_taxonomy",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "synth_input_tokens",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "synth_output_tokens",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "chat",
+      "key": "taxonomy",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/egress/saas.py",
+        "src/spendguard/generate/spend_capture/chat.py"
+      ]
+    },
+    {
+      "section": "coverage",
+      "key": "roots",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/assurance/coverage.py"
+      ]
+    },
+    {
+      "section": "daily_rollup",
+      "key": "audit_interval_seconds",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/config_store.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "agentic_timeout_s",
+      "read_sites": 4,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py",
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "cancel_grace_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "cancel_group_poll_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "classifier_cache_path",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "codex_agentic_events_path",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "execution_store",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/execution_journal.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "handoff_after_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "handoff_poll_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "http_evidence_chunk_bytes",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/zai_exec.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "job_staleness_margin_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "jobs_db_path",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "jobs_retention_s",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "wait_poll_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "warm_evidence_chunk_bytes",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/warm_stdio_daemon.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "warm_stderr_archive_directory",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/warm_stdio_daemon.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "worktree_orphan_grace_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/execution_journal.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "worktree_retention_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py"
+      ]
+    },
+    {
+      "section": "delegate",
+      "key": "worktree_root",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_router.py",
+        "src/spendguard/manage/token_operations/execution_journal.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "busy_timeout_ms",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "maintenance_batch_size",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "orphan_running_grace_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "payload_archive_dir",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "payload_inline_max_bytes",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "payload_retention_days",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "stale_running_grace_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "delegate_jobs",
+      "key": "vacuum_min_freed_bytes",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/delegate_jobs.py"
+      ]
+    },
+    {
+      "section": "dispatch",
+      "key": "conn_retry_max",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/adapters.py"
+      ]
+    },
+    {
+      "section": "dispatch",
+      "key": "realtime_reserve",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/dispatch.py"
+      ]
+    },
+    {
+      "section": "distribute",
+      "key": "mcp_endpoint",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/platform/distribution_daemon.py"
+      ]
+    },
+    {
+      "section": "distribute",
+      "key": "probe_timeout_s",
+      "read_sites": 3,
+      "modules": [
+        "src/spendguard/platform/distribution_daemon.py",
+        "src/spendguard/platform/manifest.py",
+        "src/spendguard/platform/setup.py"
+      ]
+    },
+    {
+      "section": "distribute",
+      "key": "scan_directory_budget",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/platform/setup.py"
+      ]
+    },
+    {
+      "section": "gate",
+      "key": "enforce_test_first",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/admission/bulkgate.py"
+      ]
+    },
+    {
+      "section": "gate",
+      "key": "worst_case_cap",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/admission/gate.py"
+      ]
+    },
+    {
+      "section": "lanes",
+      "key": "headroom_refresh_hours",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/platform/lanes.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "admission_wait_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/ledger_connection.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "deadletter_retry_limit",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/money_ledger/ledger_deadletter.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "max_connections_per_process",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/ledger_connection.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "pool_idle_timeout_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/ledger_connection.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "read_pool_cap",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/ledger_connection.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "wal_checkpoint_interval_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/configuration/ledger_connection.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "writer_idle_seconds",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/money_ledger/ledger_writer.py"
+      ]
+    },
+    {
+      "section": "ledger",
+      "key": "writer_queue_capacity",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/money_ledger/ledger_writer.py"
+      ]
+    },
+    {
+      "section": "plan_admission",
+      "key": "overage_status_ttl_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/treasury/overage.py"
+      ]
+    },
+    {
+      "section": "queue",
+      "key": "planner_interval_s",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/token_operations/queue_planner.py"
+      ]
+    },
+    {
+      "section": "receipts",
+      "key": "level",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/spend_reporting/receipt_tally.py"
+      ]
+    },
+    {
+      "section": "receipts",
+      "key": "sinks",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/analyze/spend_reporting/receipt_emit.py"
+      ]
+    },
+    {
+      "section": "reliability",
+      "key": "lane_probe_workers",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/platform/lanes.py"
+      ]
+    },
+    {
+      "section": "safety",
+      "key": "embed_checkpoint_inflight_grace_hours",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/embeddings.py"
+      ]
+    },
+    {
+      "section": "safety",
+      "key": "embed_worst_case_chars_per_token",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/store/reference_data/model_catalog.py"
+      ]
+    },
+    {
+      "section": "subscription",
+      "key": "anthropic_invoice_csv",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/spend_capture/claudecode.py"
+      ]
+    },
+    {
+      "section": "subscription",
+      "key": "lane_plans",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/manage/routing/lane_balance.py"
+      ]
+    },
+    {
+      "section": "subscription",
+      "key": "lane_prompt_budget",
+      "read_sites": 2,
+      "modules": [
+        "src/spendguard/analyze/treasury/lane_economics.py"
+      ]
+    },
+    {
+      "section": "zai_coding",
+      "key": "base_url",
+      "read_sites": 1,
+      "modules": [
+        "src/spendguard/generate/execution/zai_exec.py"
+      ]
+    }
+  ]
+}

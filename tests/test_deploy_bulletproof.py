@@ -71,7 +71,7 @@ try:
 
     cli._deploy_execute_subprocess = hermetic_gate
     real_home = os.environ[_HOME_KEY]
-    gate_rc = cli._deploy_run_hermetic_gate(_REPO_ROOT / "scripts" / "test" / "chunked_suite.py")
+    gate_rc = cli._deploy_run_hermetic_gate(_REPO_ROOT / "scripts" / "test" / "chunked_suite.py", _REPO_ROOT)
     check("gate receives a fresh child-only SPENDGUARD_HOME",
           gate_rc == 0 and captured_gate["env"][_HOME_KEY] != real_home and os.environ[_HOME_KEY] == real_home)
 

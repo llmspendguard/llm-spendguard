@@ -59,6 +59,8 @@ sys.path.insert(0, REPO)
 from scripts.test.chunked_suite import (  # noqa: E402
     GATE_SHORT_TMPDIR_BASE,
     _child_env,
+    host_test_subprocess_slot,
+    set_host_test_slot_environment,
     validate_gate_broker_socket_path_capacity,
 )
 
@@ -125,9 +127,13 @@ def test_script(script, runner_budget_scale):
                    else [sys.executable, "-m", "coverage", "run", "-p", "--rcfile", RCFILE, script])
         else:
             cmd = [sys.executable, script]
-        t0 = time.monotonic()
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                           timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO)
+        with host_test_subprocess_slot(script) as (slot_fds, slot_name):
+            set_host_test_slot_environment(env, slot_fds, slot_name)
+            t0 = time.monotonic()
+            r = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                               timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
+                               pass_fds=slot_fds)
+            took = time.monotonic() - t0
     finally:
         try:
             assert_no_home_fleet_registry(scratch_home)
@@ -135,7 +141,6 @@ def test_script(script, runner_budget_scale):
             shutil.rmtree(scratch_home, ignore_errors=True)
             if scratch_tmpdir is not None:
                 shutil.rmtree(scratch_tmpdir, ignore_errors=True)
-    took = time.monotonic() - t0
     out = r.stdout + r.stderr
     assert r.returncode == 0, f"{os.path.basename(script)} exited {r.returncode}\n{out}"
     assert "[FAIL]" not in r.stdout and "FAIL:" not in r.stdout, f"{os.path.basename(script)} reported a failure\n{out}"

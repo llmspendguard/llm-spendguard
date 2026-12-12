@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from spendguard.manage.admission import billed_ceiling_scope as ceiling
 from spendguard.manage.admission import billed_ceiling_door as door
+from spendguard.manage.admission import budget
 from spendguard.manage.admission import budget_ledger_access
 from spendguard.store import configuration, reference_data
 
@@ -136,8 +137,9 @@ def check_billed_delivery_spool_failure_is_visible():
     scope = manager.__enter__()
     token = ceiling.reserve_billed_request("spool", "model", DELIVERY_BOUND)
     stderr = StringIO()
+    # The accessor resolver reads this name from budget's globals.
     with (patch.object(configuration, "record_billed_scope_violation", side_effect=OSError("ledger failed")),
-          patch.object(budget_ledger_access, "spend_event_retry_paths", return_value=tuple(object() for _ in range(DELIVERY_WORKERS))),
+          patch.object(budget, "spend_event_retry_paths", return_value=tuple(object() for _ in range(DELIVERY_WORKERS))),
           patch.object(budget_ledger_access, "append_admission_deadletter", side_effect=OSError("spool failed")) as spool,
           redirect_stderr(stderr)):
         ceiling.settle_billed_request(token, DELIVERY_ACTUAL, outcome="usage")

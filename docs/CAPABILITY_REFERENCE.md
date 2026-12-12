@@ -28,7 +28,7 @@ Each absence below carries the registry's reviewed reason.
 | C002 | Read enforcement status and current budget usage | status | capability_status_gate_control_gate_runtime | capability_status_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C003 | Enable enforcement for future processes | on | capability_on_gate_control_gate_runtime | capability_on_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C004 | Disable enforcement for future processes | off | capability_off_gate_control_gate_runtime | capability_off_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
-| C005 | Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
+| C005 | Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state Show cached batch completeness with its judged period and age, separately from priced-batch dollar coverage. | doctor | capability_doctor_gate_control_gate_runtime | capability_doctor_gate_control_gate_runtime | [spendguard.gate:control_gate_runtime](#core-42d81a3a5fc253861eddc15b795e36882b01e76fef1c54d938e9df61159fbd95) |
 | C006 | Inspect and optionally reap orphaned warm servers, configured MCP trees, and lane children; lane section reports unattributed_ppid1_count for processes without positive provenance | reap-orphans | spendguard.warm_stdio_daemon.reap_orphaned_warm_servers(lane=None, execute=False) | ABSENT (DELIBERATE): Reaping host server processes requires lifecycle ownership outside the request transport. | [spendguard.warm_stdio_daemon:reap_orphaned_warm_servers](#core-13eed6da6c5f694b78a2450a016e89830b74d6b236fae2c75a79720eadcf0aad) |
 | C007 | Recover, archive and optionally process stale lane queue work | queue-manage | spendguard.lane_queue.manage_queue_tick(execute=False, process=True, stale_days=None) | ABSENT (DELIBERATE): Recovering and processing stale worker queues belongs to the host queue operator. | [spendguard.lane_queue:manage_queue_tick](#core-bf32bcd9f460e8fe104df07d2d2a1e9b23e87edb5790ea8a49ea53e72b965601) |
 | C008 | Check protected executor and metered-provider leaks; report configured metered declarations, API costs, and rate-per-hour ceilings scaled to the window | lane-leak-check | capability_lane_leak_check_cli_check_protected_lane_leaks | capability_lane_leak_check_cli_check_protected_lane_leaks | [spendguard.cli:check_protected_lane_leaks](#core-29db913bfc41ec2562dc18efb968d68668abb2867310880dd6413e4b16a58ad0) |
@@ -39,13 +39,13 @@ Each absence below carries the registry's reviewed reason.
 | C013 | Evaluate weekly-cap enforcement for a PreToolUse payload | capguard | spendguard.weekly_cap_guard.weekly_cap_guard_pretooluse(payload) | ABSENT (DELIBERATE): Weekly-cap hook decisions belong to the assistant PreToolUse protocol. | [spendguard.weekly_cap_guard:weekly_cap_guard_pretooluse](#core-7c1a8e740c4381ec24a4fcbf193ded74db72075b8c1e0867aeb8eb98bdaee85b) |
 | C014 | Install or remove the context-residency hook | install-residency-gate | spendguard.residency_gate.install_residency_gate(settings_path=None, uninstall=False, executable=None) | ABSENT (DELIBERATE): Installing client residency hooks requires local assistant configuration ownership. | [spendguard.residency_gate:install_residency_gate](#core-2f661b732c2c573a9ac2ff1a3e02f424be9211acc79b7262d958de191bfb6391) |
 | C015 | Read current plan overage state | overage | spendguard.overage.current_overage_status(max_age_s=None, force=False) | spendguard_overage_status() | [spendguard.overage:current_overage_status](#core-1d58deb95680aa31e9e86f9bb0fb8750c22a4717445e3442e3d78e14dc3dffed) |
-| C016 | Generate and optionally email the multi-window spend report | report | capability_report_report_produce_periodic_spend_report | capability_report_report_produce_periodic_spend_report | [spendguard.report:produce_periodic_spend_report](#core-69113dbcf5ecda85e1d1250027799361d9b29f6002425490d7cc319208867d97) |
+| C016 | Generate and optionally email the multi-window spend report Label provider-to-ledger comparison as dollar coverage of priced batches. | report | capability_report_report_produce_periodic_spend_report | capability_report_report_produce_periodic_spend_report | [spendguard.report:produce_periodic_spend_report](#core-69113dbcf5ecda85e1d1250027799361d9b29f6002425490d7cc319208867d97) |
 | C017 | Project route economics for an intent workload | route-cost | spendguard.route_economics.route_report(intent, n_tasks, *, in_tok=None, out_tok=None, lane=None, batch_model=None, reserve_frac=None, now=None) | spendguard_route_cost(intent, n, in_tok, out_tok, lane, batch_model) | [spendguard.route_economics:route_report](#core-f5e5c64c72b4fa74c73ab7bde0027c748a4efda3ff3f0d75702e7c59abbfbd58) |
 | C018 | Measure realized route results over a dated window | route-realized | spendguard.route_realized.route_realized_report(intent, *, since=None, as_of=None, limit=20) | spendguard_route_realized(intent, since, as_of, limit) | [spendguard.route_realized:route_realized_report](#core-020d1e50cc35858a5c3cba19cf1ab0292a24d26d429ddeffa9b28108c3edd231) |
 | C019 | Compare lane and batch routing for an urgent or deferrable job horizon | route-horizon | spendguard.route_horizon.horizon_report(groups, *, lane=None, batch_model=None, realtime_model=None, reserve_frac=None, now=None) | spendguard_route_horizon(groups, lane, batch_model, realtime_model) | [spendguard.route_horizon:horizon_report](#core-0e7e2a8858fc7f6a5f9755a4c5a18b9ee04dbcf7ecda5a144d3f354335cd46bb) |
 | C020 | Export ledger spend as FOCUS CSV or JSON with reconciliation | focus-export | spendguard.focus_export.export_rows(since=None, until=None); spendguard.focus_export.reconciliation_summary(rows); spendguard.focus_export.emit_csv(rows); spendguard.focus_export.emit_json(rows) | ABSENT (DELIBERATE): Writing a FOCUS exchange file is an operator export workflow. | [spendguard.focus_export:export_rows](#core-e0e2e38363bd19ac8d55de1847b6ca38074475c731e6e4ecd98da20c7cadb8bd); [spendguard.focus_export:reconciliation_summary](#core-8cfa7fedd8ff067898b691258877f1895e02a23538cb30bdb431df2226bb7366); [spendguard.focus_export:emit_csv](#core-3f3df827ad109de7d452d496937da7f4ac37bb2db6439c6510e45f504fcf6041); [spendguard.focus_export:emit_json](#core-cc2b8d9ef7b71f37150440535f18fcbe86f5ac7ba5fcab8818d0ba44793fd5bf) |
 | C021 | Ingest GenAI telemetry spans into the ledger | otel-ingest | spendguard.otel_ingest.ingest(doc, project=None, dry_run=False) | capability_otel_ingest_otel_ingest_ingest | [spendguard.otel_ingest:ingest](#core-0a36a2f884875b52ca9eb67cab9f0215c513595163c94b6e5d211726d0a18f44) |
-| C022 | Resolve and optionally correct stale model identifiers | preflight | spendguard.model_preflight.preflight_models(specs, correct=True) | capability_preflight_model_preflight_preflight_models | [spendguard.model_preflight:preflight_models](#core-24c7aaad1ed7c465b07d18e05496d5a1bff34d7465d95cc7ce4faae9c1ccc076) |
+| C022 | Resolve model identifiers and disclose retired successors, price changes and price disputes | preflight | spendguard.model_preflight.preflight_models(specs, correct=True) | capability_preflight_model_preflight_preflight_models | [spendguard.model_preflight:preflight_models](#core-24c7aaad1ed7c465b07d18e05496d5a1bff34d7465d95cc7ce4faae9c1ccc076) |
 | C023 | Check catalog, keys, fallback economics and optional live failover | verify | spendguard.verify.verify_system(probe=False) | capability_verify_verify_verify_system | [spendguard.verify:verify_system](#core-7557f07359453eb415ba0ed0ad8d61b1ab4febda99a09a5360921f001379315d) |
 | C024 | Audit code for key usage and gating coverage | keys-audit | capability_keys_audit_keys_audit_audit_provider_key_shadows | capability_keys_audit_keys_audit_audit_provider_key_shadows | [spendguard.keys_audit:audit_provider_key_shadows](#core-eda57e550bf214b1f2efde61b1c321ed7a0fe5e267369e3291bcc2e15e44a63e) |
 | C025 | Compare provider billing truth against recorded spend | reconcile | spendguard.reconcile.report(ptmap=None, since=None) | capability_reconcile_reconcile_report | [spendguard.reconcile:report](#core-6887069946a073c9eb4a0f4d8317bc8f9bc1b7af57a1450b9f5887070e5cf57e) |
@@ -131,7 +131,7 @@ Each absence below carries the registry's reviewed reason.
 | C105 | Synchronize and audit model capability bounds | sync-capabilities | spendguard.sync_capabilities.sync_capabilities(dry_run=False) | capability_sync_capabilities_sync_capabilities_sync_capabilities | [spendguard.sync_capabilities:sync_capabilities](#core-b1f8055a1292e26e60da46aaa6b58218eaebdf28ed41e75358a12e6fff49b9f6) |
 | C106 | Read cached or refreshed provider balances | balances | spendguard.balances.all_balances(refresh=False); spendguard.balances.refresh_balances(vendors=None) | capability_balances_balances_all_balances; capability_balances_balances_refresh_balances | [spendguard.balances:all_balances](#core-72a6b6e21315b4fe9774ac9699ce45b256f22111f798380ccb8c40cb171d95da); [spendguard.balances:refresh_balances](#core-73ce6edb6b10c3c98a01f1444af743e0732d056374df12f30baf70f22ca0e098) |
 | C107 | Probe lane/provider reachability concurrently under an overall deadline with optional remediation; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | reliability | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | capability_reliability_reliability_sweep; capability_reliability_reliability_remediate | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
-| C108 | Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
+| C108 | Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. Include cached batch completeness with its judged period and age, separate from priced-batch dollar coverage. | health | spendguard.reliability.sweep(run=False, timeout_s=20); spendguard.reliability.remediate(sweep_result, model=None) | spendguard_health(run, remediate, timeout_s) | [spendguard.reliability:sweep](#core-f90a7adf4fa593e11fc57b73b62464c3739031cb0e75acd8f452f3f46840af9f); [spendguard.reliability:remediate](#core-ff68b50581fddd0031141957736e71cdb2940f4f7ebd8bf83d1fea30ea15622a) |
 | C109 | Research and optionally write changed model prices | refresh-prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | capability_refresh_prices_refresh_refresh_verified_catalog_prices | [spendguard.refresh:refresh_verified_catalog_prices](#core-d86705726b02fe02ca859b52bd99415b61a2908135f4cace85eafa89fa457286) |
 | C110 | Check stale model-price evidence | check-prices | spendguard.pricing.freshness(today=None) | capability_check_prices_pricing_freshness | [spendguard.pricing:freshness](#core-abfa7c8e78dafcb0985002e7811f19bc59f7f0c95b51b43f467791ca3b22a3e9) |
 | C111 | Predict calibrated cost for a labeled workload | calibrate | spendguard.calibrate.predict_cost(label, n=1, model=None, transport='batch', est_in_tokens=None, est_out_max=None, as_of=None) | capability_calibrate__1_calibrate_predict_cost | [spendguard.calibrate:predict_cost](#core-472d9c47e3796a9c3c592a3bc5452700891aefeb6aa3e10c6a9f2593d6af26c4) |
@@ -149,9 +149,9 @@ Each absence below carries the registry's reviewed reason.
 | C123 | Test organization server liveness | saas | spendguard.saas.ping() | capability_saas__2_saas_ping | [spendguard.saas:ping](#core-3820509460b1850692de02af2f928a7e1a7b102c0c33a220214707f09ed06e8e) |
 | C124 | Push spend, insights and completed-work rollups to the organization | saas | spendguard.saas.sync(if_due=False, since=None) | capability_saas__3_saas_sync | [spendguard.saas:sync](#core-b674645088ae831f263e5b90490ae72bb001fba25884b0b8eda7b69c0e6991c7) |
 | C125 | Push organization spend rollup with an optional dry preview | saas | spendguard.saas.push_rollup(since=None, dry=False) | capability_saas__4_saas_push_rollup | [spendguard.saas:push_rollup](#core-005d079603e4e8649215dd120f839ba1193128e6938b32904d862e36d0aaa6bc) |
-| C126 | Reconcile provider batch truth into organization-facing local ledger | saas | spendguard.ledger_sync.reconcile_into_ledger(since=None) | capability_saas__5_ledger_sync_reconcile_into_ledger | [spendguard.ledger_sync:reconcile_into_ledger](#core-3b294fad2d72933749669cebe8c7015e385bb34bce9437265355849572e0e1e7) |
+| C126 | Reconcile provider batch truth for a period and report standing unknown gaps | saas | spendguard.ledger_sync.reconcile_into_ledger(since=None) | capability_saas__5_ledger_sync_reconcile_into_ledger | [spendguard.ledger_sync:reconcile_into_ledger](#core-3b294fad2d72933749669cebe8c7015e385bb34bce9437265355849572e0e1e7) |
 | C127 | Repair historically misassigned provider attribution | saas | spendguard.budget.reattribute_providers(apply=False, actor='reattribute_providers') | capability_saas__6_budget_reattribute_providers | [spendguard.budget:reattribute_providers](#core-12507e4a027ddb6af31bc106bc1a7107de12de4d0c4b3dc7f761f7e22cbaf633) |
-| C128 | Audit completeness of provider batch usage capture | saas | spendguard.ledger_sync.audit_completeness() | capability_saas__7_ledger_sync_audit_completeness | [spendguard.ledger_sync:audit_completeness](#core-5f041357820d1ca3ab2fdc26a8f9d5f21340af1d9f909730e9e78b77593946e3) |
+| C128 | Audit period completeness and report standing unknown batch gaps | saas | spendguard.ledger_sync.audit_completeness(since=None, until=None) | capability_saas__7_ledger_sync_audit_completeness | [spendguard.ledger_sync:audit_completeness](#core-5f041357820d1ca3ab2fdc26a8f9d5f21340af1d9f909730e9e78b77593946e3) |
 | C129 | Compare local actual-dollar ledger with organization server rows | saas | spendguard.saas.crosscheck(since=None) | capability_saas__8_saas_crosscheck | [spendguard.saas:crosscheck](#core-2413114d0e799845d40365402eaa4fb76162d262959d39e4dec529a3a2c2e33f) |
 | C130 | Link this installation to an organization using device consent | saas | spendguard.saas.link(open_browser=True, timeout=900) | ABSENT (DELIBERATE): Organization device linking requires interactive member consent in the local installation. | [spendguard.saas:link](#core-508d17187b4e4d1c203f94257048892156621c93ec2586b5c0564e94273ec8ce) |
 | C131 | Run organization-requested accounting operations locally | saas | spendguard.saas.run_commands(since=None) | capability_saas__10_saas_run_commands | [spendguard.saas:run_commands](#core-0311663dc7d7278026a60d4743b0a03e4e6c33c1fe868321697ef15d7def5473) |
@@ -170,7 +170,7 @@ Each absence below carries the registry's reviewed reason.
 | C144 | Mine quality evidence from repository commit history | mine-history | spendguard.history.mine_git(repo, apply=False, max_commits=400) | capability_mine_history__3_history_mine_git | [spendguard.history:mine_git](#core-9cbbef118f87cd2e3444bdb0045c43b976d481c04f7ea9840a93d050f809915e) |
 | C145 | Index transcript evidence for historical runs | mine-conv | spendguard.conv.index_cmd(tdir=None, apply=False, rebuild=False) | capability_mine_conv__1_conv_index_cmd | [spendguard.conv:index_cmd](#core-375b25629b9594d6d293a155faa4f6ae0cbc653ab9bdb726fbc15824ab87cda8) |
 | C146 | Synthesize cost lessons from transcript evidence | mine-conv | spendguard.conv.synth(tdir=None, run=False, limit=40) | capability_mine_conv__2_conv_synth | [spendguard.conv:synth](#core-596687b43ad44be8bcb8426454ea5dc8c1aabbb5dd9710370fb70f20b4d4e9ea) |
-| C147 | Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
+| C147 | Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld. | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
 | C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
 | C149 | Deregister one interpreter from the serving fleet | fleet | spendguard.fleet.deregister_interpreter(python_executable) | ABSENT (DELIBERATE): Interpreter deregistration belongs to host fleet lifecycle ownership. | [spendguard.fleet:deregister_interpreter](#core-28c5e1c4cb6e8e2bf76f2c4d1e5c3b5ed56904cd9e3a9e77c6d29df0da0d1f63) |
 | C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=False) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
@@ -179,7 +179,7 @@ Each absence below carries the registry's reviewed reason.
 | C153 | Read fleet freshness and release alignment | fleet | spendguard.fleet.fleet_summary() | capability_fleet__5_fleet_fleet_summary | [spendguard.fleet:fleet_summary](#core-cd1911edba24790145b56a748ab1b86d73a60a24125b3e29adc009fd900562cc) |
 | C154 | Build a monthly provider-truth close view | close | spendguard.close.build_close(month) | capability_close__1_close_build_close | [spendguard.close:build_close](#core-a350a430c63f60cbf0ddae9db08b70771c58070731dfae38f71415809bbed5ff) |
 | C155 | Export a monthly close statement as CSV | close | spendguard.close.to_csv(stmt); spendguard.close.build_close(month) | ABSENT (DELIBERATE): Writing a monthly-close CSV is an operator file-export workflow. | [spendguard.close:to_csv](#core-918699d20ffd15e30ea3a5cb7ff89a957a927370f557b853cfdeadf30e61a8dd); [spendguard.close:build_close](#core-a350a430c63f60cbf0ddae9db08b70771c58070731dfae38f71415809bbed5ff) |
-| C156 | Read shared provider account reconciliation axis | close | spendguard.ledger_sync.leak_line(since=None); spendguard.close.month_window(month) | capability_close__3_ledger_sync_leak_line; capability_close__3_close_month_window | [spendguard.ledger_sync:leak_line](#core-9362401b412b1b805c125045e4ee7d7de9c47aaf0ced3ddfadb9def5512f1657); [spendguard.close:month_window](#core-61b64bd3142812e6d1c7cd900e7c9cce0d613d092b3b21c46109bec455b7dedb) |
+| C156 | Read shared provider account reconciliation axis Label provider-to-ledger comparison as dollar coverage of priced batches. | close | spendguard.ledger_sync.leak_line(since=None); spendguard.close.month_window(month) | capability_close__3_ledger_sync_leak_line; capability_close__3_close_month_window | [spendguard.ledger_sync:leak_line](#core-9362401b412b1b805c125045e4ee7d7de9c47aaf0ced3ddfadb9def5512f1657); [spendguard.close:month_window](#core-61b64bd3142812e6d1c7cd900e7c9cce0d613d092b3b21c46109bec455b7dedb) |
 | C157 | Delegate a self-contained task to another provider plan | delegate | spendguard.delegate_router.delegate_task(task, files=None, intent=None, provider='auto', execute=False, timeout=None, cwd=None, warm=False); spendguard.delegate_router.start_delegate_job(task, files=None, intent=None, provider='auto', cwd=None, timeout=None, detached=False, warm=False); spendguard.delegate_router.wait_for_delegate_job_handoff(job_id) | spendguard_delegate(task, files, intent, provider, cwd, execute) | [spendguard.delegate_router:delegate_task](#core-68ddabbd5490ea060407af6d2e38f0366a724e8bcf5ad0394a71f0852c521d8d); [spendguard.delegate_router:start_delegate_job](#core-27b0596e32b63a7c3e4de5028aa61d0e8ca760de16235afe09ba3988e43cc00e); [spendguard.delegate_router:wait_for_delegate_job_handoff](#core-23cfa6dd59c35987fb1c680583bd0660eb48994df194155ee711f3a5a92988f6) |
 | C158 | Read delegated job progress and observed Codex phase timings | delegate | spendguard.delegate_jobs.read_delegate_job(job_id) | spendguard_delegate_status(job_id) | [spendguard.delegate_jobs:read_delegate_job](#core-531c16b0caeca81416ad6014208e8847bad71c05ccaf71428cb7a17e57f4dc8a) |
 | C159 | Collect a delegated job result | delegate | spendguard.delegate_jobs.read_delegate_job_result(job_id) | spendguard_delegate_result(job_id) | [spendguard.delegate_jobs:read_delegate_job_result](#core-2cf61e6857bb3198179cbe8eee0415f30de52f1a88fff5df3f7ca826f8cbf66d) |
@@ -308,7 +308,7 @@ Each absence below carries the registry's reviewed reason.
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
-| C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
+| C285 | Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart. | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 | C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
 | C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
@@ -350,7 +350,7 @@ Bind cmd=off; write disabled flag; retain print and return. Audited CLI invocati
 
 Takes no parameters.
 
-### C005: Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state
+### C005: Diagnose enforcing interpreter, coverage, routing and configuration; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state Show cached batch completeness with its judged period and age, separately from priced-batch dollar coverage.
 
 Bind cmd=doctor; preserve stale-editable/fleet/startup failure exit logic, cached-default/live-only network and healing distinction, every diagnostic. Audited CLI invocation: spendguard doctor --live.
 
@@ -425,7 +425,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C016: Generate and optionally email the multi-window spend report
+### C016: Generate and optionally email the multi-window spend report Label provider-to-ledger comparison as dollar coverage of priced batches.
 
 Extract body after parsing; generate_report + watchdog partial output/exit3 + optional configured email + best-effort SaaS sync. generate_report alone loses behavior. Audited CLI invocation: spendguard report --alert-threshold --email --email-to --max-seconds.
 
@@ -466,7 +466,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C022: Resolve and optionally correct stale model identifiers
+### C022: Resolve model identifiers and disclose retired successors, price changes and price disputes
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard preflight --no-correct.
 
@@ -1034,7 +1034,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C108: Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable.
+### C108: Read lane/provider health and diagnosis with an overall deadline and explicit partial results; warmup_s reports setup, lane timeout_clipped reports deadline clipping; reliability.lane_probe_workers and reliability.lane_timeouts_s configure lane concurrency and budgets. Results expose warmup_s, lane_scheduling worker count and derivation inputs, and partial_reason when applicable. Include cached batch completeness with its judged period and age, separate from priced-batch dollar coverage.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard health [--run|--no-run] [--timeout_s S] [--json].
 
@@ -1145,7 +1145,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C126: Reconcile provider batch truth into organization-facing local ledger
+### C126: Reconcile provider batch truth for a period and report standing unknown gaps
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas reconcile; governing flags: see command inventory `saas`.
 
@@ -1157,7 +1157,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C128: Audit completeness of provider batch usage capture
+### C128: Audit period completeness and report standing unknown batch gaps
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard saas audit; governing flags: see command inventory `saas`.
 
@@ -1271,9 +1271,9 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
+### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld.
 
-Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts.
+Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts. Undeclared config.json keys are reported with their source; values are withheld.
 
 Takes no parameters.
 
@@ -1328,7 +1328,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C156: Read shared provider account reconciliation axis
+### C156: Read shared provider account reconciliation axis Label provider-to-ledger comparison as dollar coverage of priced batches.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard close --account; governing flags: see command inventory `close`.
 
@@ -2152,9 +2152,9 @@ The process-local handle must be released by the caller. A shed returns None; bo
 
 Takes no parameters.
 
-### C285: Read warm Codex pool workers, leases and lifecycle events
+### C285: Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
-Read the current broker owner without starting workers.
+Read the current broker owner without starting workers. Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
 Takes no parameters.
 
@@ -6082,9 +6082,13 @@ Source: `src/spendguard/ledger_sync.py:95`
 Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
 the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
 completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
-iff there are no unaccounted batches.
+iff every source succeeded and there are no unaccounted batches in the inclusive UTC period.
+Owner decision, 2026-12-11: out-of-period gaps remain visible with unknown cost.
 
-Takes no parameters.
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| since | Any | no | None | Inclusive UTC placement day since; omitted means unbounded. |
+| until | Any | no | None | Inclusive UTC placement day until; omitted means unbounded. |
 
 Returns: `Any`
 
@@ -6235,7 +6239,7 @@ Returns: `int`
 
 Source: `src/spendguard/manage/token_operations/codex_daemon.py`
 
-Read warm Codex pool workers, leases and lifecycle events
+Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
 Takes no parameters.
 
@@ -7716,7 +7720,7 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/setup.py:980 (setup.cmd_config)`
 
-Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
+Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld.
 
 Takes no parameters.
 

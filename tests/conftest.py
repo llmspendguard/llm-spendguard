@@ -25,6 +25,8 @@ RUNNER_CALIBRATION_COVERAGE_ENV = "SPENDGUARD_COVERAGE"
 RUNNER_CALIBRATION_COVERAGE_DISABLED = "0"
 TEST_SESSION_TEMP_ENV = "TMPDIR"
 TEST_SESSION_TEMP_ROOT_PREFIX = "spendguard-test-session-"
+TEST_SESSION_DURABLE_RETRY_ROOT_ENV = "SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT"
+TEST_SESSION_DURABLE_RETRY_ROOT_NAME = "durable-retry-spool"
 LEGITIMATE_TEMP_CACHE_PREFIX_ALLOWLIST = (
     "fastembed_cache", "node-compile-cache", "data-gym-cache", "pytest-", "pytest-of-",
 )
@@ -51,8 +53,12 @@ def reject_spendguard_temp_leaks_at_session_end():
     session_temp_owner = tempfile.TemporaryDirectory(prefix=TEST_SESSION_TEMP_ROOT_PREFIX)
     temp_root = Path(session_temp_owner.name)
     prior_temp_env = os.environ.get(TEST_SESSION_TEMP_ENV)
+    prior_retry_root_env = os.environ.get(TEST_SESSION_DURABLE_RETRY_ROOT_ENV)
     prior_tempfile_root = tempfile.tempdir
     os.environ[TEST_SESSION_TEMP_ENV] = str(temp_root)
+    retry_root = temp_root / TEST_SESSION_DURABLE_RETRY_ROOT_NAME
+    retry_root.mkdir()
+    os.environ[TEST_SESSION_DURABLE_RETRY_ROOT_ENV] = str(retry_root)
     tempfile.tempdir = str(temp_root)
     initial_entries = {entry.name for entry in temp_root.iterdir()}
     try:
@@ -64,6 +70,10 @@ def reject_spendguard_temp_leaks_at_session_end():
             os.environ.pop(TEST_SESSION_TEMP_ENV, None)
         else:
             os.environ[TEST_SESSION_TEMP_ENV] = prior_temp_env
+        if prior_retry_root_env is None:
+            os.environ.pop(TEST_SESSION_DURABLE_RETRY_ROOT_ENV, None)
+        else:
+            os.environ[TEST_SESSION_DURABLE_RETRY_ROOT_ENV] = prior_retry_root_env
         session_temp_owner.cleanup()
 
 

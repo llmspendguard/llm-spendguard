@@ -9,7 +9,8 @@ from spendguard.egress import saas
 
 
 def check_saas_reconciliation_source_failure():
-    partial = {"complete": False, "errors": {"openai": "fetch failed"},
+    partial = {"complete": False, "period": {"since": ledger_sync.config.month_start_utc(), "until": None},
+               "standing_gap": {"status": "not evaluated"}, "errors": {"openai": "fetch failed"},
                "provider_total": 0.0, "coverage": 100.0, "ungoverned": 0.0}
     sent = []
     command_id = object()
@@ -21,6 +22,8 @@ def check_saas_reconciliation_source_failure():
         result = saas.run_commands()
     assert sent and sent[0][1]["complete"] is False, result
     assert sent[0][1]["errors"] == partial["errors"]
+    assert sent[0][1]["period"] == partial["period"]
+    assert sent[0][1]["standing_gap"] == partial["standing_gap"]
     assert "provider_total" not in sent[0][1] and "coverage" not in sent[0][1]
     push.assert_not_called()
 

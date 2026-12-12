@@ -11,8 +11,8 @@ MODEL_SCALAR_FIELDS = (
     "vision", "capabilities", "billing_exempt_reason",
 )
 MODEL_SOURCE_FIELDS = frozenset((*MODEL_SCALAR_FIELDS, "aliases", "lane_spellings"))
-MODEL_OPTIONAL_SOURCE_FIELDS = frozenset(("price_intervals",))
-MODEL_OPTIONAL_SCALAR_FIELDS = ("price_intervals",)
+MODEL_OPTIONAL_SOURCE_FIELDS = frozenset(("price_intervals", "successor"))
+MODEL_OPTIONAL_SCALAR_FIELDS = ("price_intervals", "successor")
 
 
 class CatalogUnsupportedModelFields(ValueError):

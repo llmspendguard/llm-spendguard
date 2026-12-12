@@ -2739,6 +2739,19 @@ def _doctor_leak_refresh_hint(stale_label, refresh_missing):
     return refresh_missing['detail'] if stale_label and refresh_missing else '`spendguard doctor --live` refreshes'
 
 
+def _doctor_cached_ledger_coverage(cline):
+    if cline and "% accounted" in cline:
+        return cline.replace("% accounted", "% dollar coverage of priced batches") + " (cached coverage period may be unspecified)"
+    return cline
+
+
+def _print_cached_batch_completeness(ledger_sync):
+    try:
+        print("  " + ledger_sync.render_batch_completeness_status(ledger_sync.cached_batch_verdict()))
+    except Exception as verdict_error:
+        print(f"  batch completeness: not evaluated — check failed ({verdict_error})")
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -2972,6 +2985,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 # byproduct. Read that, show its AGE; no cache = honest UNKNOWN, never a silent skip.
                 # `spendguard doctor --live` forces the full pull.
                 from ... import ledger_sync
+                _print_cached_batch_completeness(ledger_sync)
                 if live:
                     line = ledger_sync.leak_line()
                     print(f"  ledger    : {line}" if line else "  ledger    : (nothing to compare yet)")
@@ -2982,6 +2996,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                         print("  ledger    : leak status UNKNOWN — " + (_refresh_missing["detail"] if _refresh_missing else "run `spendguard doctor --live`"))
                     else:
                         cline, age = cached
+                        cline = _doctor_cached_ledger_coverage(cline)
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
                         stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
                         print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "

@@ -69,16 +69,48 @@ DISPATCH_POSITIVE_CONCURRENCY_MIN = 1
 _ENV_PREFIX = "SPENDGUARD_DISPATCH_"
 
 
-def effective_codex_concurrency(pool_size=None, *, strict=False):
-    """Resolve Codex execution capacity without raising any configured safety bound."""
+def codex_pool_sizing_snapshot(pool_size=None, *, strict=False):
+    """Resolve the pool size, dispatch caps, and every binding source."""
     from ... import config
+    pool_source = "advisor.codex_daemon_pool_size"
     if pool_size is None:
         pool_size = config.codex_daemon_pool_settings()["size"]
-    # Unify warm-worker N, aggregate dispatch semaphore, and Codex lane admission conservatively.
-    return min(int(pool_size),
-               max(DISPATCH_POSITIVE_CONCURRENCY_MIN, _limit("global_concurrency", DEFAULT_GLOBAL_CONCURRENCY, strict=strict)),
-               max(DISPATCH_POSITIVE_CONCURRENCY_MIN, _limit(
-                   "lane_concurrency_codex", _limit("lane_concurrency", DEFAULT_LANE_CONCURRENCY, strict=strict), strict=strict)))
+        if "SPENDGUARD_CODEX_DAEMON_POOL_SIZE" in os.environ:
+            pool_source = "SPENDGUARD_CODEX_DAEMON_POOL_SIZE"
+    lane_default = _limit("lane_concurrency", DEFAULT_LANE_CONCURRENCY, strict=strict)
+    lane_value, lane_explicit = _limit("lane_concurrency_codex", lane_default, strict=strict, with_presence=True)
+    lane_key = "lane_concurrency_codex" if lane_explicit else "lane_concurrency"
+    limits = {
+        pool_source: int(pool_size),
+        _dispatch_sizing_source("global_concurrency"): max(
+            DISPATCH_POSITIVE_CONCURRENCY_MIN, _limit("global_concurrency", DEFAULT_GLOBAL_CONCURRENCY, strict=strict)),
+        _dispatch_sizing_source(lane_key): max(DISPATCH_POSITIVE_CONCURRENCY_MIN, lane_value),
+    }
+    effective = min(limits.values())
+    binding = ", ".join(source for source, value in limits.items() if value == effective)
+    return {"configured_size": int(pool_size), "effective_size": effective,
+            "limits": limits, "binding_limit": {"setting": binding, "value": effective}}
+
+
+def _dispatch_sizing_source(key):
+    env_key = _dispatch_limit_env_key(key)
+    try:
+        int(os.environ[env_key])
+    except (KeyError, ValueError):
+        return "dispatch." + key
+    return env_key
+
+
+def codex_concurrency_with_reason(pool_size=None, *, strict=False):
+    """Return effective Codex capacity and all settings that bind it."""
+    sizing = codex_pool_sizing_snapshot(pool_size, strict=strict)
+    binding = sizing["binding_limit"]
+    return sizing["effective_size"], binding["setting"], binding["value"]
+
+
+def effective_codex_concurrency(pool_size=None, *, strict=False):
+    """Resolve Codex execution capacity without raising any configured safety bound."""
+    return codex_concurrency_with_reason(pool_size, strict=strict)[0]
 
 
 def effective_grok_concurrency(*, strict=False):
@@ -103,24 +135,29 @@ def _dispatch_limit_env_key(key):
     return _ENV_PREFIX + key.upper()
 
 
-def _limit(key, default, *, strict=False):
+def _limit(key, default, *, strict=False, with_presence=False):
     """A dispatch limit: env `SPENDGUARD_DISPATCH_<KEY>` wins, then config `dispatch.<key>`, then the default.
     Parsed as int; malformed config falls back to the default unless strict=True.
     Strict capacity reads propagate config failures so the whole ceiling can use its floor."""
     env = os.environ.get(_dispatch_limit_env_key(key))
     if env is not None:
         try:
-            return int(env)
+            value = int(env)
+            return (value, True) if with_presence else value
         except (TypeError, ValueError):
             pass
     try:
         from ... import config
-        v = config._cfg_get("dispatch", key, default)
-        return int(v)
+        missing = object()
+        v = config._cfg_get("dispatch", key, missing)
+        present = v is not missing
+        value = int(v if present else default)
+        return (value, present) if with_presence else value
     except Exception:
         if strict:
             raise
-        return int(default)
+        value = int(default)
+        return (value, False) if with_presence else value
 
 
 # ── SELF-CALIBRATION — learn a vendor's REAL rate limit from provider 429 headers ─────────────────────────────────
