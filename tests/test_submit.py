@@ -22,7 +22,8 @@ def check(name, cond):
 
 
 # a small OpenAI /v1/chat/completions batch jsonl
-path = tempfile.mktemp(suffix=".jsonl")
+path_fd, path = tempfile.mkstemp(suffix=".jsonl")
+os.close(path_fd)
 with open(path, "w") as f:
     for x in ("aspirin", "metformin", "lisinopril"):
         f.write(json.dumps({"custom_id": x, "method": "POST", "url": "/v1/chat/completions",

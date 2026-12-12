@@ -1,4 +1,8 @@
 """Batch verdict scripts must isolate their homes even with inherited markers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-batch-verdict-home-isolation-')
 import ast
 import os
 import tempfile

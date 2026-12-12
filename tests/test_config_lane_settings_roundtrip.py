@@ -1,4 +1,8 @@
 """The lane controls round-trip through config and reach probe scheduling offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-config-lane-settings-roundtrip-')
 import contextlib
 import io
 import json

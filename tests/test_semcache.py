@@ -43,7 +43,10 @@ semcache.put("classify aspirin", "*", "cached-out")     # pre-cache one prompt (
 lines = [{"custom_id": "a", "body": {"messages": [{"role": "user", "content": "classify aspirin"}]}},   # cache hit
          {"custom_id": "b", "body": {"messages": [{"role": "user", "content": "classify metformin"}]}},  # new
          {"custom_id": "c", "body": {"messages": [{"role": "user", "content": "classify metformin"}]}}]   # within-batch dup
-inp = tempfile.mktemp(suffix=".jsonl"); out = tempfile.mktemp(suffix=".jsonl")
+inp_fd, inp = tempfile.mkstemp(suffix=".jsonl")
+out_fd, out = tempfile.mkstemp(suffix=".jsonl")
+os.close(inp_fd)
+os.close(out_fd)
 open(inp, "w").write("\n".join(json.dumps(x) for x in lines))
 r = semcache.dedup_jsonl(inp, out, model="*")
 print(f"  [{'OK' if r['kept'] == 1 else 'FAIL'}] only 1 unique-new request kept (metformin once)")
