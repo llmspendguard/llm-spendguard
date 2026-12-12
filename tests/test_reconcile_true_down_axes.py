@@ -80,16 +80,19 @@ with closing(config.open_ledger_connection()) as true_down_axes_connection:
         row["id"]: dict(row) for row in true_down_axes_connection.execute(
             "SELECT * FROM spend_events WHERE conv_id IS NOT ?", (budget._TRUE_DOWN_CONV,))}
 
-    report.openai_by_day = lambda: ({}, 0)
+    report.openai_by_day = lambda batches=None: ({}, 0)
     reconcile_anthropic.cost_by_day = lambda since=None: ({TRUE_DOWN_AXES_DAY: TRUE_DOWN_AXES_BILLED}, {})
-    backfill._openai_rows = lambda: []
+    backfill._openai_rows = lambda batches=None: []
     backfill._anthropic_rows = lambda: true_down_axes_rows
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": TRUE_DOWN_AXES_PROJECT}
+    from spendguard.analyze.reconciliation import reconcile_openai
+    reconcile_openai.load_key = lambda: None
+    reconcile_openai.fetch_batches = lambda key: []
     true_down_axes_audit_periods = []
-    ledger_sync.audit_completeness = lambda since=None: true_down_axes_audit_periods.append(since) or {"complete": True}
+    ledger_sync.audit_completeness = lambda since=None, **kwargs: true_down_axes_audit_periods.append((since, {**kwargs, "provider_errors": dict(kwargs["provider_errors"])})) or {"complete": True}
     true_down_axes_summary = ledger_sync.reconcile_into_ledger(TRUE_DOWN_AXES_SINCE)
-    assert true_down_axes_audit_periods == [TRUE_DOWN_AXES_SINCE]
+    assert true_down_axes_audit_periods == [(TRUE_DOWN_AXES_SINCE, {"batches": [], "provider_errors": {}, "batch_fetch_error": None})]
     assert TRUE_DOWN_AXES_SUMMARY_KEYS <= true_down_axes_summary.keys()
     assert true_down_axes_summary["complete"]
     assert true_down_axes_summary["provider_total"] == TRUE_DOWN_AXES_BILLED

@@ -2735,6 +2735,13 @@ def _report_doctor_pending_user_site_restores():
         return True
 
 
+def _print_cached_batch_completeness(ledger_sync):
+    try:
+        print("  " + ledger_sync.render_batch_completeness_status(ledger_sync.cached_batch_verdict()))
+    except Exception as verdict_error:
+        print(f"  batch completeness: not evaluated — check failed ({verdict_error})")
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -2966,6 +2973,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 # byproduct. Read that, show its AGE; no cache = honest UNKNOWN, never a silent skip.
                 # `spendguard doctor --live` forces the full pull.
                 from ... import ledger_sync
+                _print_cached_batch_completeness(ledger_sync)
                 if live:
                     line = ledger_sync.leak_line()
                     print(f"  ledger    : {line}" if line else "  ledger    : (nothing to compare yet)")
@@ -2975,6 +2983,9 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                         print("  ledger    : leak status UNKNOWN — run `spendguard doctor --live`")
                     else:
                         cline, age = cached
+                        if cline and "% accounted" in cline:
+                            cline = cline.replace("% accounted", "% dollar coverage of priced batches")
+                            cline += " (cached coverage period may be unspecified)"
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
                         stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
                         print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "

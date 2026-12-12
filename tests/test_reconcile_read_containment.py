@@ -146,16 +146,19 @@ with closing(config.open_ledger_connection()) as reconcile_guard_connection:
 
     reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]].append((RECONCILE_GUARD_PROVIDERS[0],
         RECONCILE_GUARD_GAP_MODEL, float(RECONCILE_GUARD_GAP), 0, 0, RECONCILE_GUARD_DAY, RECONCILE_GUARD_GAP_MODEL))
-    report.openai_by_day = lambda: ({}, 0)
+    report.openai_by_day = lambda batches=None: ({}, 0)
     reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
-    backfill._openai_rows = lambda: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]]
+    backfill._openai_rows = lambda batches=None: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]]
     backfill._anthropic_rows = lambda: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[1]]
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": "unattributed"}
+    from spendguard.analyze.reconciliation import reconcile_openai
+    reconcile_openai.load_key = lambda: None
+    reconcile_openai.fetch_batches = lambda key: []
     reconcile_guard_audit_periods = []
-    ledger_sync.audit_completeness = lambda since=None: reconcile_guard_audit_periods.append(since) or {"complete": True}
+    ledger_sync.audit_completeness = lambda since=None, **kwargs: reconcile_guard_audit_periods.append((since, {**kwargs, "provider_errors": dict(kwargs["provider_errors"])})) or {"complete": True}
     reconcile_guard_complete = ledger_sync.reconcile_into_ledger(RECONCILE_GUARD_SINCE)
-    assert reconcile_guard_audit_periods == [RECONCILE_GUARD_SINCE]
+    assert reconcile_guard_audit_periods == [(RECONCILE_GUARD_SINCE, {"batches": [], "provider_errors": {}, "batch_fetch_error": None})]
     assert reconcile_guard_complete["complete"]
     reconcile_guard_gap_rows = [(r["day"], r["project_primary"], Decimal(str(r["batch_usd"])))
         for r in reconcile_guard_connection.execute("SELECT * FROM spend_events WHERE reconciled=1")]

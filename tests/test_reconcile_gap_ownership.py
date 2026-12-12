@@ -145,20 +145,23 @@ gap_owner_connection.execute("UPDATE spend_events SET batch_usd=? WHERE reconcil
 gap_owner_connection.commit()
 from spendguard import report, reconcile_anthropic, backfill, conv, saas
 
-report.openai_by_day = lambda: ({}, 0)
+report.openai_by_day = lambda batches=None: ({}, 0)
 reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
-backfill._openai_rows = lambda: [(GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_BILLED_AMOUNT,
+backfill._openai_rows = lambda batches=None: [(GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_BILLED_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_MODEL)]
 backfill._anthropic_rows = lambda: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_OTHER_MODEL)]
 conv.batch_project_map = lambda: {}
 saas.saas_connection = lambda: {"owns_account": True, "project": GAP_OWNER_PROJECT}
+from spendguard.analyze.reconciliation import reconcile_openai
+reconcile_openai.load_key = lambda: None
+reconcile_openai.fetch_batches = lambda key: []
 gap_owner_audit_periods = []
-ledger_sync.audit_completeness = lambda since=None: gap_owner_audit_periods.append(since) or {"complete": True}
+ledger_sync.audit_completeness = lambda since=None, **kwargs: gap_owner_audit_periods.append((since, {**kwargs, "provider_errors": dict(kwargs["provider_errors"])})) or {"complete": True}
 gap_owner_preserved = [tuple(row) for row in gap_owner_connection.execute(
     "SELECT * FROM spend_events WHERE reconciled=1 AND provider=?", (GAP_OWNER_OTHER_PROVIDER,))]
 gap_owner_rebuild = ledger_sync.reconcile_into_ledger(GAP_OWNER_SINCE)
-assert gap_owner_audit_periods == [GAP_OWNER_SINCE]
+assert gap_owner_audit_periods == [(GAP_OWNER_SINCE, {"batches": [], "provider_errors": {}, "batch_fetch_error": None})]
 assert "gap_rebuild_refused" not in gap_owner_rebuild
 assert gap_owner_rebuild["errors"]["ledger_read"]
 assert not gap_owner_rebuild["complete"]
@@ -211,7 +214,7 @@ assert len(gap_owner_healthy_rows) == GAP_OWNER_SEED_UNOWNED_COUNT
 assert all(row["provider"] == GAP_OWNER_PROVIDER for row in gap_owner_healthy_rows)
 assert sum(float(row["batch_usd"]) for row in gap_owner_healthy_rows) == GAP_OWNER_BILLED_AMOUNT
 gap_owner_current_billed_rows = backfill._openai_rows()
-backfill._openai_rows = lambda: gap_owner_current_billed_rows + [(
+backfill._openai_rows = lambda batches=None: gap_owner_current_billed_rows + [(
     GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_LEGACY_AMOUNT, 0, 0,
     GAP_OWNER_EXCLUDED_DAY, GAP_OWNER_PROJECT)]
 assert ledger_sync.reconcile_into_ledger(GAP_OWNER_SINCE)["excluded_billed_rows"] == {

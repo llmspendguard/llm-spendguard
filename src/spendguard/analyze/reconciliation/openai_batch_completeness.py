@@ -36,7 +36,7 @@ def summarize_openai_batch_completeness(batches, since=None, until=None):
     from collections import Counter
     by_status = Counter(); total = counted = zero = 0; counted_usd = 0.0; unaccounted = []
     gap = dict(status="evaluated", count=0, earliest_day=None, latest_day=None,
-               completed_requests=0, provider="openai", endpoints=set(), models=set(), reasons=set(), cost="UNKNOWN")
+               completed_requests=0, provider="openai", endpoints=set(), models=set(), reasons=set(), batch_ids=[], cost="UNKNOWN")
     # Every batch contributes to the inventory. Period dollars, however, include
     # only batches placed inside the requested interval. Unknown costs outside it
     # are retained separately and cannot be interpreted as zero-dollar usage.
@@ -87,6 +87,8 @@ def _place_openai_unaccounted_batch(batch, placement, since, until, unaccounted,
     # Preserve the dimensions of unknown costs so a reader can investigate them
     # without mistaking this aggregate for a priced reconciliation entry.
     gap["count"] += 1
+    if "id" in batch:
+        gap["batch_ids"].append(batch["id"])
     gap["completed_requests"] += (batch.get("request_counts") or {}).get("completed", 0) or 0
     gap["earliest_day"] = min(gap["earliest_day"] or placement, placement)
     gap["latest_day"] = max(gap["latest_day"] or placement, placement)
@@ -99,3 +101,5 @@ def _openai_batch_outside_period(placement, since, until):
     """An absent boundary is open; an absent placement cannot establish exclusion."""
     return placement is not None and ((since is not None and placement < since) or
                                       (until is not None and placement > until))
+
+

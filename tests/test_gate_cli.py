@@ -53,6 +53,7 @@ import io
 import time
 import contextlib
 from spendguard import ledger_sync, setup
+from spendguard import metadata_audit as _ma
 from unittest.mock import patch
 
 buf = io.StringIO()
@@ -74,20 +75,21 @@ record_script_check(fails, "cached_leak_line returns (line, age)", got and got[0
 buf2 = io.StringIO()
 with patch.object(setup, "_startup_gate_active", return_value=True), contextlib.redirect_stdout(buf2):
     gate._cli("doctor")
-record_script_check(fails, "doctor shows the CACHED verdict with its age", "as of" in buf2.getvalue() and "accounted" in buf2.getvalue())
+record_script_check(fails, "doctor shows the CACHED dollar coverage with its age", "as of" in buf2.getvalue() and line in buf2.getvalue() and "dollar coverage of priced batches" in line)
 record_script_check(fails, "doctor SURFACES price-table freshness (pricing.freshness was computed but shown nowhere before)",
    "pricing" in buf2.getvalue() and "verified" in buf2.getvalue())
 buf3 = io.StringIO()
-with patch.object(setup, "_startup_gate_active", return_value=True), contextlib.redirect_stdout(buf3):
+with (patch.object(setup, "_startup_gate_active", return_value=True),
+      patch.object(_ma, "backbone_health", return_value={"ok": True, "cache": {"present": True, "models": 1, "age_days": 0, "ok": True}, "drift": [], "unknown": [], "capabilities": {}}),
+      contextlib.redirect_stdout(buf3)):
     gate._cli("doctor", live=True)
-record_script_check(fails, "doctor --live forces the full computation", "accounted" in buf3.getvalue() and "as of" not in buf3.getvalue())
+record_script_check(fails, "doctor --live forces the full computation", line in buf3.getvalue() and "as of" not in buf3.getvalue())
 
 # ── GUARD (deterministic, not a timing proxy): the DEFAULT doctor path must NOT run the networked metadata
 # backbone audit — its capability-completeness leg reaches the org /v1/models — only `--live` does. The timing check
 # above only caught this when that server happened to be slow; a fast/absent server let the live-pull-on-default
 # regression ship unseen. So assert the CALL itself, independent of wall-clock (CLAUDE.md #0c: when a rule keeps
 # breaking, the guard was blind to the defect — widen it to see the defect, not a proxy for it).
-from spendguard import metadata_audit as _ma
 _bh = {"n": 0}
 _orig_bh = _ma.backbone_health
 

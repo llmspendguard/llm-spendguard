@@ -1183,6 +1183,14 @@
             "max_cc": 1,
             "mi": 100.0
           },
+          "src/spendguard/analyze/reconciliation/batch_verdict_storage.py": {
+            "max_cc": 14,
+            "mi": 24.763427411393806
+          },
+          "src/spendguard/analyze/reconciliation/reconciliation_batch_projection.py": {
+            "max_cc": 10,
+            "mi": 59.091114332626816
+          },
           "src/spendguard/analyze/reconciliation/reconciliation_accessors.py": {
             "max_cc": 6,
             "mi": 45.18727218102529

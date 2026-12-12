@@ -176,17 +176,19 @@ c_over = {"post_p": 100.0, "post_l": 150.0, "leak": 0.0, "overhang": 50.0, "cove
 line = ledger_sync._render_leak_line(c_over)
 check("the over-coverage status renders its exact operator guidance",
       line == (f"ledger batch: ${c_over['overhang']:.2f} ABOVE provider since {c_over['cutoff']} "
-               f"({c_over['coverage']:.0f}% accounted) — ceiling estimates not yet trued down; "
+               f"({c_over['coverage']:.0f}% dollar coverage of priced batches) — ceiling estimates not yet trued down; "
                "`spendguard saas reconcile` (free), then `spendguard quarantine` for whatever survives."))
 c_ok = dict(c_over, post_l=100.0, overhang=0.0, coverage=100.0)
 check("the matching-ledger status renders its exact operator guidance",
       ledger_sync._render_leak_line(c_ok) ==
-      f"ledger batch: ✓ {c_ok['coverage']:.0f}% accounted, no material leak — "
+      f"ledger batch: ✓ {c_ok['coverage']:.0f}% dollar coverage of priced batches since {c_ok['cutoff']}, no material leak — "
       f"gate captured {c_ok['capture_rate']:.0f}% live.")
 
 print("-- realtime is cross-checked WITHOUT an admin key (real use must never need one) --")
 from spendguard import ledger_sync as _ls
 from spendguard import workdone as _workdone
+from spendguard.analyze.reconciliation import reconcile_openai as _reconcile_openai
+from unittest.mock import patch
 _prior_day = (datetime.date.fromisoformat(DAY) - datetime.timedelta(days=1)).isoformat()
 pathlib.Path(config.RT_LOG).write_text(
     json.dumps({"day": _prior_day, "cost": 50.0}) + "\n"
@@ -204,13 +206,19 @@ check("windows must match — a month of ledger vs an all-time log is the wolf-c
       c2["log"] == 100.0 and c2["over"] == 0.0 and c2["under"] == 0.0
       and c2["excluded_log_rows"]["out_of_window"] == 1)
 
+AUDIT_FIXTURE = {"providers_evaluated": {"openai": {"status": "evaluated"},
+                                      "anthropic": {"status": "not evaluated",
+                                                    "reason": "no Anthropic batch audit exists"}},
+              "complete": True, "anthropic": {"batches": 0, "counted_usd": 0.0},
+              "unaccounted_reasons": {}, "standing_gap": {"status": "evaluated", "count": 0}}
+
 print("-- a day whose number is a spread ARTIFACT is not labelled as a finding --")
 _orig_provider_days = _ls._provider_batch_by_day
 _orig_by_day = budget.by_day
 _orig_ledger_start = budget.ledger_start
 _orig_rollup_workdone = _workdone.rollup_workdone
 _workdone.rollup_workdone = lambda since=None, by=None: []
-_ls._provider_batch_by_day = lambda since: ({"2026-08-01": 100.0, "2026-08-02": 100.0,
+_ls._provider_batch_by_day = lambda since, *, batches: ({"2026-08-01": 100.0, "2026-08-02": 100.0,
                                               "2026-08-03": 100.0}, 0)
 def _status_days(kind=None, since=None, exclude_reconciled=False):
     if kind != "batch":
@@ -222,7 +230,10 @@ budget.by_day = _status_days
 budget.ledger_start = lambda kind=None: "2026-08-01"
 try:
     status_output = io.StringIO()
-    with contextlib.redirect_stdout(status_output):
+    with (patch.object(_reconcile_openai, "load_key", return_value=None),
+          patch.object(_reconcile_openai, "fetch_batches", return_value=[]),
+          patch.object(_ls, "audit_completeness", return_value=AUDIT_FIXTURE),
+          contextlib.redirect_stdout(status_output)):
         _ls.sync("2026-08-01")
 finally:
     _ls._provider_batch_by_day = _orig_provider_days
@@ -243,13 +254,16 @@ def _materiality_output(accounted):
     original_provider = _ls._provider_batch_by_day
     original_by_day = budget.by_day
     original_start = budget.ledger_start
-    _ls._provider_batch_by_day = lambda since: ({DAY: 100.0}, 0)
+    _ls._provider_batch_by_day = lambda since, *, batches: ({DAY: 100.0}, 0)
     budget.by_day = lambda kind=None, since=None, exclude_reconciled=False: (
         {DAY: accounted} if kind == "batch" else {})
     budget.ledger_start = lambda kind=None: DAY
     try:
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with (patch.object(_reconcile_openai, "load_key", return_value=None),
+              patch.object(_reconcile_openai, "fetch_batches", return_value=[]),
+              patch.object(_ls, "audit_completeness", return_value=AUDIT_FIXTURE),
+              contextlib.redirect_stdout(output)):
             _ls.sync(DAY)
         return output.getvalue()
     finally:
