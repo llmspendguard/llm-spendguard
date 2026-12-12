@@ -352,6 +352,8 @@ GATE_ISOLATED_HOME_ENV_NAMES = ("HOME",)
 GATE_STATE_HOME_ENV_NAME = "SPENDGUARD_HOME"
 GATE_STATE_HOME_DIRECTORY_NAME = "state"
 GATE_ISOLATED_TMPDIR_ENV_NAME = "TMPDIR"
+GATE_DURABLE_RETRY_ROOT_ENV_NAME = "SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT"
+GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME = "durable-retry-spool"
 GATE_TIKTOKEN_CACHE_ENV_NAME = "TIKTOKEN_CACHE_DIR"
 GATE_TIKTOKEN_CACHE_DIRECTORY_NAME = "data-gym-cache"
 GATE_AMBIENT_TMPDIR = tempfile.gettempdir()
@@ -408,6 +410,9 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
     tmpdir_value = env.get(GATE_ISOLATED_TMPDIR_ENV_NAME)
     if not tmpdir_value or os.path.realpath(tmpdir_value) != expected_tmpdir:
         raise GateTestEnvironmentError("test isolation violated: TMPDIR escaped per-file temp directory")
+    expected_retry_root = os.path.realpath(os.path.join(scratch_tmpdir, GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME))
+    if os.path.realpath(env.get(GATE_DURABLE_RETRY_ROOT_ENV_NAME, "")) != expected_retry_root:
+        raise GateTestEnvironmentError("test isolation violated: durable retry root escaped per-file temp directory")
     tiktoken_cache_value = env.get(GATE_TIKTOKEN_CACHE_ENV_NAME)
     if not tiktoken_cache_value or not os.path.isdir(tiktoken_cache_value):
         raise GateTestEnvironmentError("test isolation violated: stable tiktoken cache missing")
@@ -426,6 +431,9 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env[GATE_STATE_HOME_ENV_NAME] = os.path.realpath(os.path.join(scratch_home, GATE_STATE_HOME_DIRECTORY_NAME))
     os.makedirs(env[GATE_STATE_HOME_ENV_NAME], exist_ok=True)
     env[GATE_ISOLATED_TMPDIR_ENV_NAME] = os.path.realpath(scratch_tmpdir)
+    env[GATE_DURABLE_RETRY_ROOT_ENV_NAME] = os.path.realpath(
+        os.path.join(scratch_tmpdir, GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME)
+    )
     env[GATE_RUNNER_TMPDIR_BASE_ENV] = GATE_SHORT_TMPDIR_BASE
     env[GATE_TIKTOKEN_CACHE_ENV_NAME] = (
         GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or os.path.realpath(GATE_TIKTOKEN_CACHE_DIRECTORY)

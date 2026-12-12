@@ -58,7 +58,7 @@ def _deploy_align_active_editable_install(repo_root):
     return True, ""
 
 
-def _deploy_run_hermetic_gate(suite_path):
+def _deploy_run_hermetic_gate(suite_path, repo_root):
     """Run the gate with an isolated child-only home; the parent retains its real promotion home."""
     import os
     import tempfile
@@ -66,7 +66,7 @@ def _deploy_run_hermetic_gate(suite_path):
         gate_environment = os.environ.copy()
         gate_environment[_DEPLOY_HOME_ENVIRONMENT_KEY] = isolated_home
         return _deploy_execute_subprocess(
-            [sys.executable, str(suite_path)], env=gate_environment).returncode
+            [sys.executable, str(suite_path)], env=gate_environment, cwd=str(repo_root)).returncode
 
 
 def _deploy_failed_verdict(reason, exit_code=1):
@@ -567,7 +567,7 @@ def cli_core_deploy(rest, cmd, argv):
             if not _no_gate:
                 suite = repo_root.joinpath(*_DEPLOY_GATE_PATH_PARTS)
                 print(f"deploy: running the full gate ({suite.name}) — a few minutes; the pointer only advances if it passes…")
-                if _deploy_run_hermetic_gate(suite) != 0:
+                if _deploy_run_hermetic_gate(suite, repo_root) != 0:
                     print("deploy: 🔴 the gate FAILED — NOT promoting. Fix the suite, then re-run `spendguard deploy`.",
                           file=sys.stderr)
                     return _deploy_failed_verdict("chunked_suite gate failed")

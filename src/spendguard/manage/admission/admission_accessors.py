@@ -35,6 +35,8 @@ def _late_bind_admission_module_function(resolver):
 
 
 UNKNOWN_PROVIDER = "unknown"
+SPEND_RETRY_DURABLE_DESCRIPTION = "durable across reboot"
+SPEND_RETRY_TEMP_DESCRIPTION = "NOT durable: OS temp dir, cleared at reboot — move or replay it before restarting"
 BUDGET_AUXILIARY_POOL_KEY = "budget_auxiliary_reads"
 UNATTRIBUTED_PROJECT = "unattributed"
 _RECONCILED = "(provider-batch)"

@@ -1,0 +1,317 @@
+[
+  {
+    "module": "spendguard.analyze.assurance.architectural_fitness",
+    "qualname": "run_architectural_fitness_gate",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable import-linter configuration and mypy caches."
+  },
+  {
+    "module": "spendguard.analyze.assurance.external_standard_readiness",
+    "qualname": "verify_external_packaging_artifacts",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable packaging verification directory."
+  },
+  {
+    "module": "spendguard.analyze.assurance.import_behavior_snapshot",
+    "qualname": "capture_import_behavior_entry",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Isolated home for an import probe."
+  },
+  {
+    "module": "spendguard.analyze.measurement.experiment",
+    "qualname": "_promote_batch",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Transient task JSONL is removed after building the request envelope."
+  },
+  {
+    "module": "spendguard.analyze.reconciliation.reconcile_estimate_stage",
+    "qualname": "stage_reconcile_estimate_cells",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable staging directory for reconciliation estimate cells."
+  },
+  {
+    "module": "spendguard.generate.execution.antigravity_exec",
+    "qualname": "run_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.codex_exec",
+    "qualname": "codex_daemon_worker_home",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of worker-home credentials is atomically published in the explicit worker directory."
+  },
+  {
+    "module": "spendguard.generate.execution.codex_exec",
+    "qualname": "run_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.codex_exec",
+    "qualname": "run_cold_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a cold CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.codex_exec",
+    "qualname": "run_cold_prompt",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary output directory for a cold CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.codex_exec",
+    "qualname": "_run_agentic_codex_exec_inner",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary output directory for an agentic CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.grok_exec",
+    "qualname": "_GrokLeaderSocketPool.__init__",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary directory for live Unix-domain leader sockets."
+  },
+  {
+    "module": "spendguard.generate.execution.grok_exec",
+    "qualname": "_begin_non_agentic_grok_completion",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.kimi_exec",
+    "qualname": "run_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.submit",
+    "qualname": "build_chat_batch_jsonl",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Request envelope is released after submission or inspection."
+  },
+  {
+    "module": "spendguard.generate.execution.submit",
+    "qualname": "submit_chat_tasks",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Transient task JSONL is deleted after constructing and submitting the batch request."
+  },
+  {
+    "module": "spendguard.generate.execution.subscription_exec",
+    "qualname": "run_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.execution.zcode_exec",
+    "qualname": "run_prompt",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Neutral working directory for a CLI invocation."
+  },
+  {
+    "module": "spendguard.generate.spend_capture.chat",
+    "qualname": "_decrypt_cookies",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable cookie database copy supports decryption without touching the live database."
+  },
+  {
+    "module": "spendguard.interface.capability_catalog_connection",
+    "qualname": "capability_publish_signature",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the explicit catalog index directory."
+  },
+  {
+    "module": "spendguard.interface.capability_catalog_regeneration",
+    "qualname": "regenerate_capability_sqlite",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically published to the explicit catalog destination."
+  },
+  {
+    "module": "spendguard.interface.cli",
+    "qualname": "_deploy_run_hermetic_gate",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable isolated home runs the deployment gate."
+  },
+  {
+    "module": "spendguard.manage.admission.budget_ledger_access",
+    "qualname": "spend_event_retry_paths",
+    "callee": "tempfile.gettempdir",
+    "verdict": "legacy_read_only_or_last_resort",
+    "reason": "Legacy spool remains a last-resort writer and replay source that can be cleared at reboot."
+  },
+  {
+    "module": "spendguard.manage.token_operations.delegate_worktrees",
+    "qualname": "run_isolated_delegate",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Creates a unique worktree name under the explicitly configured worktree root."
+  },
+  {
+    "module": "spendguard.manage.token_operations.execution_journal",
+    "qualname": "_replace_durable_execution_events",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the explicit journal directory."
+  },
+  {
+    "module": "spendguard.manage.token_operations.lane_orphan_provenance",
+    "qualname": "record_owned_lane_group",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the configured process provenance directory."
+  },
+  {
+    "module": "spendguard.manage.token_operations.warm_stdio_daemon",
+    "qualname": "<module>",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Uses OS temp only as a safe working directory for the live daemon."
+  },
+  {
+    "module": "spendguard.manage.token_operations.warm_stdio_daemon",
+    "qualname": "_WarmStdioJsonRpcDaemon._spawn",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Stderr archive uses an explicit durable execution-store directory, not OS temp."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "ensure_distribution_wheel",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable build directory stages distribution wheel creation."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "sweep_stale_distribution_probe_roots",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Locates disposable probe roots to reclaim after their owners exit."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "distribution_probe_environment",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable isolated state for a distribution probe."
+  },
+  {
+    "module": "spendguard.platform.distribution_user_site",
+    "qualname": "quarantine_distribution_restore_conflict",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Creates a unique conflict container under the explicit quarantine directory."
+  },
+  {
+    "module": "spendguard.platform.distribution_user_site",
+    "qualname": "stage_distribution_restore_payload",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Stages restoration beside its explicit destination before publication."
+  },
+  {
+    "module": "spendguard.platform.distribution_user_site",
+    "qualname": "publish_distribution_stream_exclusive",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Stages a stream beside its explicit destination for exclusive publication."
+  },
+  {
+    "module": "spendguard.platform.distribution_user_site",
+    "qualname": "prepare_selected_distribution_user_runtime",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Stages a selected wheel runtime beside its explicit destination."
+  },
+  {
+    "module": "spendguard.platform.fleet",
+    "qualname": "_fleet_db",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Read-only fleet inspection reconstructs a disposable database snapshot."
+  },
+  {
+    "module": "spendguard.platform.fleet",
+    "qualname": "_fleet_legacy_trusted_roots",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Adds OS temp to legacy process-retirement trust boundaries."
+  },
+  {
+    "module": "spendguard.platform.lanes",
+    "qualname": "_write_lane_fan_results_atomically",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the explicit result destination."
+  },
+  {
+    "module": "spendguard.platform.manifest",
+    "qualname": "inspect_interpreter_install_kind",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable isolated home probes an interpreter installation."
+  },
+  {
+    "module": "spendguard.platform.setup",
+    "qualname": "_interpreter_purelib",
+    "callee": "tempfile.mkdtemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable isolated home queries interpreter purelib."
+  },
+  {
+    "module": "spendguard.platform.setup",
+    "qualname": "_startup_gate_active",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable isolated home tests startup gate activation."
+  },
+  {
+    "module": "spendguard.store.configuration.config_schema",
+    "qualname": "<module>",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Rebuildable distribution probe cache defaults to the OS temporary directory."
+  },
+  {
+    "module": "spendguard.store.configuration.isolated_sqlite_audit",
+    "qualname": "isolated_sqlite_allowed_roots",
+    "callee": "os.environ.get",
+    "verdict": "ephemeral_by_design",
+    "reason": "TMPDIR supplies an allowed scratch root for isolated test SQLite access."
+  },
+  {
+    "module": "spendguard.store.money_ledger.ledger_deadletter",
+    "qualname": "replace_spend_deadletter_spool",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the explicitly supplied spool directory."
+  },
+  {
+    "module": "spendguard.store.reference_data.model_catalog",
+    "qualname": "_catalog_atomic_bytes",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling is atomically replaced into the explicit catalog destination."
+  }
+]
