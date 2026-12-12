@@ -188,7 +188,7 @@ def check_lost_patch_recovery_holds_lock_during_git():
     with lost_patch_fixture_workspace() as (repository, fixture_root, envelope):
         lost_patch_fixture_uncaptured(repository, fixture_root, envelope)
         lock_path = os.fspath(delegate_worktrees.delegate_worktree_metadata_path(envelope)) + getattr(
-            delegate_worktrees, "DELEGATE_WORKTREE_RECOVERY_LOCK_SUFFIX", LOST_PATCH_RECOVERY_LOCK_SUFFIX)
+            delegate_jobs, "DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX", LOST_PATCH_RECOVERY_LOCK_SUFFIX)
         original_git = delegate_worktrees._delegate_worktree_git
         probes = []
         def lost_patch_fixture_probe_git(cwd, *arguments, **kwargs):

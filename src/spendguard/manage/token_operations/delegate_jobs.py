@@ -12,6 +12,7 @@ must remain discoverable from both status and collection for inspection.
 """
 import datetime
 import contextlib
+import fcntl
 import gzip
 import json
 import os
@@ -39,6 +40,7 @@ DELEGATE_JOB_TERMINAL_STATES = (DELEGATE_JOB_DONE_STATE, DELEGATE_JOB_FAILED_STA
                                 DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_KILLED_STATE,
                                 DELEGATE_JOB_RECLAIMED_STATE)
 DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "lost", "killed": "killed"}
+DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
@@ -287,7 +289,6 @@ def recover_delegate_job_execution(job_id):
         row = _delegate_job_row(job_id)
     if row["state"] == DELEGATE_JOB_LOST_STATE and row["execution_id"]:
         try:
-            from .delegate_worktrees import recover_delegate_worktree_capture_serialized
             from .execution_journal import durable_execution_payload_paths
             envelope = durable_execution_payload_paths(row["execution_id"])["envelope"]
             recover_delegate_worktree_capture_serialized(envelope)
@@ -295,6 +296,29 @@ def recover_delegate_job_execution(job_id):
             print(f"[spendguard] recover_delegate_job_execution: worktree recovery failed: {error}",
                   file=sys.stderr, flush=True)
     return {**recovered, "job_id": job_id, "state": row["state"]}
+
+
+def recover_delegate_worktree_capture_serialized(envelope_path):
+    """Capture a lost owner's retained worktree at most once, serialized across every recovering process.
+
+    The observer, job reads, ``--collect`` polls and lifecycle maintenance all reach recovery, often at
+    once. The sidecar is re-read under an exclusive per-sidecar lock, so whoever arrives second finds the
+    first capture (an empty one included) and runs no git.
+    """
+    from .delegate_worktrees import (delegate_worktree_metadata_path, read_delegate_worktree_details,
+                                     recover_retained_delegate_worktree_patch, write_delegate_worktree_details)
+    sidecar = delegate_worktree_metadata_path(envelope_path)
+    if not sidecar.exists():
+        return {}
+    lock_path = Path(os.fspath(sidecar) + DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX)
+    with lock_path.open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        metadata = read_delegate_worktree_details(envelope_path).get("worktree", {})
+        captured_before = metadata.get("patch") is not None
+        recover_retained_delegate_worktree_patch(metadata)
+        if not captured_before and metadata.get("patch") is not None:
+            write_delegate_worktree_details(envelope_path, metadata)
+        return metadata
 
 
 def _delegate_job_row(job_id):

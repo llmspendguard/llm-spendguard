@@ -1,5 +1,4 @@
 """Git-backed edit isolation for every governed agentic provider."""
-import fcntl
 import json
 import os
 import datetime
@@ -11,7 +10,6 @@ import tempfile
 
 DELEGATE_WORKTREE_DIRECTORY = "delegate-worktrees"
 DELEGATE_WORKTREE_METADATA_FILENAME = "worktree.json"
-DELEGATE_WORKTREE_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
 DELEGATE_WORKTREE_DEFAULT_RETENTION_S = 1500
 # Orphans have no authoritative deadline, so grant twice the normal inspection
 # floor before reclaiming them to avoid shortening retention after journal loss.
@@ -42,22 +40,6 @@ def write_delegate_worktree_details(envelope_path, metadata):
     from ... import config
     config.update_json(delegate_worktree_metadata_path(envelope_path),
                        lambda previous: metadata, reason="persist isolated delegate workspace", required=True)
-
-
-def recover_delegate_worktree_capture_serialized(envelope_path):
-    """Capture a lost owner's worktree at most once across processes per sidecar."""
-    sidecar = delegate_worktree_metadata_path(envelope_path)
-    if not sidecar.exists():
-        return {}
-    lock_path = Path(os.fspath(sidecar) + DELEGATE_WORKTREE_RECOVERY_LOCK_SUFFIX)
-    with lock_path.open("a") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        metadata = read_delegate_worktree_details(envelope_path).get("worktree", {})
-        had_patch = metadata.get("patch") is not None
-        recover_retained_delegate_worktree_patch(metadata)
-        if not had_patch and metadata.get("patch") is not None:
-            write_delegate_worktree_details(envelope_path, metadata)
-        return metadata
 
 
 def _delegate_worktree_reclaim_timestamp(now, retention_s):
@@ -129,6 +111,7 @@ def recover_retained_delegate_worktree_patch(metadata, *, now=None,
     Stamp a reclaim deadline after capture. Return metadata unchanged when recovery
     is unnecessary, unavailable, or fails.
     """
+    # A present patch, even an empty one, is a completed capture: never re-run git for it.
     if (not metadata.get("retained") or metadata.get("patch") is not None
             or not metadata.get("baseline_tree") or not metadata.get("path")):
         return metadata
