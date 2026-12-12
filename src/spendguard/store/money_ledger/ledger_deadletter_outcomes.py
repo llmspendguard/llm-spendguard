@@ -5,14 +5,25 @@ import os
 import time
 from decimal import Decimal
 
+from .ledger_deadletter_row_shapes import (
+    SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS as SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
+    spend_deadletter_row_shape_reason,
+)
+
 LEDGER_DEADLETTER_OUTCOME_SUFFIX = ".outcomes.jsonl"
 LEDGER_DEADLETTER_ZERO_USD = Decimal("0")
 
 
 def spend_deadletter_retention_reason(payload, retry_limit):
-    if payload.get("realtime_log_gap"):
-        return "realtime log capture gap requires review"
-    if int(payload.get("retry_attempts", 0)) >= retry_limit:
+    """Name rows this reader will not replay; None means the row is replayable."""
+    shape_reason = spend_deadletter_row_shape_reason(payload)
+    if shape_reason:
+        return shape_reason
+    try:
+        attempts = int(payload.get("retry_attempts", 0))
+    except (TypeError, ValueError, OverflowError):
+        return "invalid retry_attempts in spool row"
+    if attempts >= retry_limit:
         return "retry limit exhausted; evidence retained"
     return None
 

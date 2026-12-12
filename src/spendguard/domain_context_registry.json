@@ -223,6 +223,7 @@
         "store.money_ledger.ledger_wal_maintenance",
         "store.money_ledger.ledger_deadletter",
         "store.money_ledger.ledger_deadletter_outcomes",
+        "store.money_ledger.ledger_deadletter_row_shapes",
         "store.money_ledger.migrate_charges"
       ],
       "published_names": [
