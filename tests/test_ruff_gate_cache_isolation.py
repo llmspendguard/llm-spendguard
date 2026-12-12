@@ -3,9 +3,11 @@ import ast
 from pathlib import Path
 
 
+RUFF_GATE_CHECKOUT = Path(__file__).resolve().parents[1]
+
 RUFF_GATE_SCRIPTS = (
-    Path("scripts/test/chunked_suite.py"),
-    Path("scripts/test/readiness_environment_evidence.py"),
+    RUFF_GATE_CHECKOUT / "scripts/test/chunked_suite.py",
+    RUFF_GATE_CHECKOUT / "scripts/test/readiness_environment_evidence.py",
 )
 
 

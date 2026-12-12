@@ -2,6 +2,7 @@
 import datetime
 import contextlib
 import io
+from pathlib import Path
 from unittest.mock import patch
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -12,6 +13,8 @@ from spendguard import calls
 from spendguard.manage.admission import intent_family_visibility as visibility
 from spendguard.store.call_corpus import call_corpus_accessors
 from spendguard.store.configuration import config_store
+
+INTENT_VISIBILITY_CHECKOUT = Path(__file__).resolve().parents[1]
 
 FAMILY = "visibility-test:*"
 PREFIX = FAMILY[:-1]
@@ -110,9 +113,9 @@ print("PASS hook-less receipt and doctor CLI family states: OK, NEAR, EXHAUSTED,
 import ast
 
 for source_path, forbidden_modules in {
-    Path("src/spendguard/analyze/spend_reporting/receipt_cli.py"): {"spendguard.manage.admission.intent_family_visibility"},
-    Path("src/spendguard/analyze/spend_reporting/receipt_render.py"): {"spendguard.manage.admission.intent_family_visibility"},
-    Path("src/spendguard/manage/admission/intent_family_visibility.py"): {"spendguard.config", "spendguard.store.call_corpus.call_corpus_accessors"},
+    INTENT_VISIBILITY_CHECKOUT / "src/spendguard/analyze/spend_reporting/receipt_cli.py": {"spendguard.manage.admission.intent_family_visibility"},
+    INTENT_VISIBILITY_CHECKOUT / "src/spendguard/analyze/spend_reporting/receipt_render.py": {"spendguard.manage.admission.intent_family_visibility"},
+    INTENT_VISIBILITY_CHECKOUT / "src/spendguard/manage/admission/intent_family_visibility.py": {"spendguard.config", "spendguard.store.call_corpus.call_corpus_accessors"},
 }.items():
     source_tree = ast.parse(source_path.read_text())
     imported_modules = set()
