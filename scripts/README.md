@@ -9,8 +9,10 @@ Helper scripts that live alongside the package but aren't part of the importable
 output, and a JSON summary. `--compare` compares two summaries with a two-sided Fisher exact test.
 
 **When to use it.** Measure a suspected timing flake, including an A/B run from separate source checkouts.
-The run index is available to fixtures as `FLAKE_RUN_INDEX`. Use `--source-root` to prepend another checkout
-to `PYTHONPATH`, and `--python` to select its interpreter.
+The run index is available to fixtures as `FLAKE_RUN_INDEX`. Use `--source-root` for another checkout's
+working directory and revision. The harness prepends its `src/` directory to `PYTHONPATH` when present;
+`--pythonpath-root` overrides that import path. Use `--python` to select its interpreter. The summary
+records the actual imported package path and warns if it falls outside the source root.
 
 **Prerequisites.** A Python interpreter that can run the selected test file directly.
 
@@ -18,8 +20,9 @@ to `PYTHONPATH`, and `--python` to select its interpreter.
 ```bash
 .venv.nosync/bin/python scripts/test/flake_rate_under_cpu_load.py \
   --test-file tests/test_deadletter_expiry_preservation.py \
-  --total 1728 --parallel 144 --burners 36 --out-dir /tmp/deadletter-flake-rate
+  --total 1728 --parallel 144 --burners 36 --out-dir "$HOME/deadletter-flake-rate"
 ```
+Keep evidence under your home directory so a reboot does not clear it.
 
 > The team/org dashboard these scripts push to is a **separate server repo, currently in development**.
 > The client (this package) is production-ready and works standalone — see [docs/ROADMAP.md](../docs/ROADMAP.md).
