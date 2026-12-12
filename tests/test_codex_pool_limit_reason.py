@@ -46,6 +46,17 @@ class CodexPoolLimitReasonGuard(unittest.TestCase):
                              f"[spendguard] codex pool configured {size}, effective {expected}: "
                              f"limited by {reason}={expected}")
 
+    def test_pool_owner_serves_when_capacity_logging_fails(self):
+        pool = codex_daemon._CodexDaemonPool(SimpleNamespace)
+        broker = codex_daemon_broker._CodexDaemonBroker(pool)
+        with patch.object(broker, "_become_owner_if_available", return_value=True), \
+                patch.object(broker._stopping, "wait", return_value=True), \
+                patch.object(pool, "pool_log_capacity_limit", side_effect=OSError("fixture failure")), \
+                patch.object(codex_daemon_broker.config, "warn_once") as warning:
+            self.assertTrue(broker.broker_owner_serve_forever())
+        self.assertIn("capacity", warning.call_args.args[0])
+        self.assertIn("fixture failure", warning.call_args.args[0])
+
     def test_generic_lane_fallback_names_its_binding_setting(self):
         size, _, lane_cap, _, _ = POOL_LIMIT_CASES[-1]
         settings = {"advisor": {"codex_daemon_pool_size": size}, "dispatch": {"lane_concurrency": lane_cap}}
