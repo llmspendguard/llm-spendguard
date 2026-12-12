@@ -1081,7 +1081,7 @@ def _saas_sync_chat_result(chat, run_chat):
 def refresh_saas_plan_usage_basis():
     """Refresh each receipt source independently from its local report computation."""
     import importlib
-    from spendguard.sources import PLAN_USAGE_BASIS_WRITERS
+    from spendguard.generate.spend_capture.plan_usage_basis import PLAN_USAGE_BASIS_WRITERS
     from spendguard.analyze.spend_reporting import spend_reporting_accessors
     cache_path = spend_reporting_accessors.resolve__receipt_aggregate_cache_path()
     try:

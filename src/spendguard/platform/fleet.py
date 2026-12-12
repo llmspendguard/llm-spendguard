@@ -1555,7 +1555,7 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
     from . import schedule as health_schedule
     registry = periodic_launchd_job_registry()
     declarations = {job["Label"]: job for job in registry}
-    declarations[health_schedule.LABEL] = health_schedule.SCHEDULE_LAUNCHD_DECLARATION
+    declarations[health_schedule.LABEL] = {"Label": health_schedule.LABEL, "InstallCommand": "spendguard schedule"}
     labels = launchd_health_owned_labels(registry)
     prefixes = {label.rpartition(".")[0] + "." for label in labels}
     jobs = []

@@ -12,7 +12,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from ... import config
 from ...money_scale import NANO_USD_PER_USD
 from ...sources import CLAUDE_CODE_SOURCE, CLAUDE_CHAT_SOURCE, CODEX_SOURCE
-from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, LedgerReadTimeout
+from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 
 LEVELS = ("off", "footer", "flow", "verbose")
 _CACHE = "receipt_cache.json"          # under SPENDGUARD_HOME — est-value windows stamped by cc/chat/sync
@@ -209,17 +209,8 @@ def _est_tally(org=None, team=None, project=None, repo=None):
         srcs = _receipt_est_records()
         if srcs:
             rew = [(k, s, _rewindow(s)) for k, s in srcs.items()]
-            from ...sources import PLAN_USAGE_BASIS_WRITERS
-            stale_srcs = [(k, s) for k, s, (_w, fresh) in rew
-                          if k in PLAN_USAGE_BASIS_WRITERS and not fresh]   # frozen records, stamped earlier
-            stale = bool(stale_srcs)
-            # When ANY source is stale the caption must describe the STALE one (its OLDEST date) and name it —
-            # reporting the freshest source's as-of would hide exactly the record the reader needs to distrust.
-            asof = (min((s.get("asof", "") for _k, s in stale_srcs), default="") if stale
-                    else max((s.get("asof", "") for s in srcs.values()), default=""))
-            names = [k for k, _s in stale_srcs]
-            no_writer = {k: s.get("asof", "unknown") for k, s in srcs.items()
-                         if k not in PLAN_USAGE_BASIS_WRITERS}
+            from ...generate.spend_capture.plan_usage_basis import classify_receipt_basis_freshness
+            stale, asof, names, no_writer = classify_receipt_basis_freshness(srcs, rew)
             if org is None and team is None and project is None and repo is None:
                 return {"today": sum(w["today"] for _k, _s, (w, _f) in rew),
                         "week": sum(w["week"] for _k, _s, (w, _f) in rew),
@@ -672,19 +663,8 @@ def tally(project=None, conv=None) -> dict:
     remote = _remote_tally()                       # billed GPU/remote compute (None until resources.sync stamps it)
     external = _external_tally()                    # billed MCP/tool + external-API cost (None when there's none)
     sub, sub_assumed = _plan_usd()                 # flat monthly subscription fee — a REAL cost (out the door)
-    try:
-        est_value = _est_tally(repo=project) if project else _est_tally()
-        global_value = _est_tally() if project else est_value
-    except LedgerReadError as error:
-        detail = (f"ledger read timed out after {error.budget}s" if isinstance(error, LedgerReadTimeout)
-                  else f"ledger read unavailable: {error}")
-        if project:
-            raise ReceiptPlanAllocationRefused(detail) from error
-        gaps.append(detail)
-        est_value = None
-    if est_value:
-        gaps.extend(f"{source}: no writer, last stamped {date}"
-                    for source, date in est_value.get("no_writer", {}).items())
+    from ...generate.spend_capture.plan_usage_basis import receipt_plan_values_with_gaps
+    est_value, global_value = receipt_plan_values_with_gaps(project, gaps, _est_tally, ReceiptPlanAllocationRefused)
     if project:
         # These costs are installation-wide, unlike the directly attributed API ledger. Allocate each
         # window by the same window's measured plan usage; the flat monthly fee uses month usage.

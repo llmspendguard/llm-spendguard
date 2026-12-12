@@ -8,7 +8,6 @@ import sys
 from . import host_scheduler_boundary as host_scheduler
 
 LABEL = "com.spendguard.sync"
-SCHEDULE_LAUNCHD_DECLARATION = {"Label": LABEL, "InstallCommand": "spendguard schedule"}
 _MARKER = "# spendguard-schedule (managed by `spendguard schedule`)"
 
 

@@ -260,21 +260,8 @@ def sync(dry=False):
 
 
 def stamp_codex_plan_basis():
-    """Stamp the full locally parsed history without rendering or network access."""
-    from ...sources import validate_plan_basis_saved_state
-    validate_plan_basis_saved_state(config.state_path("codex"))
-    with os.scandir(_sessions_dir()):
-        pass
-    from ...analyze.spend_reporting import spend_reporting_accessors
-    from ...sources import CODEX_SOURCE
-    _cls = config.load_state("codex", {"sessions": {}, "cls": {}}).get("cls", {})        # ORG → TEAM → PROJECT, the agentic classification
-    spend_reporting_accessors.resolve_stamp_est_value(
-        [{"day": d["day"], "spend_micros": round(d["cost"] * 1_000_000), "billed": False,
-          "org": (_cls.get(d["sid"]) or {}).get("org") or "",
-          "team": (_cls.get(d["sid"]) or {}).get("team") or "",
-          "project": (_cls.get(d["sid"]) or {}).get("project") or d["project"]}
-         for d in _session_digests(None)],
-        source=CODEX_SOURCE, strict=True)
+    from .plan_usage_basis import capture_codex_plan_basis as stamp_basis
+    return stamp_basis(_sessions_dir, _session_digests)
 
 
 def show_codex_report(days=None):

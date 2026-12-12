@@ -43,24 +43,6 @@ CLAUDE_CHAT_SOURCE = "claude-ai"
 UNATTRIBUTED_EST_SOURCE = "other"
 OVERFLOW_SOURCE_SUFFIX = "-overflow"
 
-# The complete set of locally computable receipt basis writers.
-PLAN_USAGE_BASIS_WRITERS = {
-    CLAUDE_CODE_SOURCE: ("spendguard.generate.spend_capture.claudecode", "stamp_claudecode_plan_basis"),
-    CODEX_SOURCE: ("spendguard.generate.spend_capture.codex", "stamp_codex_plan_basis"),
-    CLAUDE_CHAT_SOURCE: ("spendguard.generate.spend_capture.chat", "stamp_chat_plan_basis"),
-}
-
-
-def validate_plan_basis_saved_state(path):
-    """Do not turn an unreadable saved classification into a fresh empty basis."""
-    import json
-    try:
-        with path.open(encoding="utf-8") as stream:
-            json.load(stream)
-    except FileNotFoundError:
-        pass
-
-
 def receipt_source_family(source):
     """Resolve ledger source identifiers, including the overflow suffix protocol, to a plan lane.
 

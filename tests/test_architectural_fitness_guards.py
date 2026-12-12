@@ -701,6 +701,15 @@ def test_cycle_magnitude_gate_fails_when_independent_ceiling_grows(
     assert expected_violation in str(red.evidence), red
 
 
+def test_receipt_tally_complexity_stays_within_recorded_ratchet():
+    repository = Path(__file__).resolve().parents[1]
+    settings = load_architectural_fitness_baseline(repository)
+    path = Path("src/spendguard/analyze/spend_reporting/receipt_tally.py").as_posix()
+    current = measure_architectural_complexity(repository, settings)[path]
+    recorded = select_architectural_interpreter_baseline(settings)["files"][path]
+    assert current["max_cc"] <= recorded["max_cc"] and current["mi"] >= recorded["mi"], (current, recorded)
+
+
 def test_real_package_complexity_stays_within_recorded_ratchet():
     """Exercise the same real-source complexity gate used by readiness."""
     repository = Path(__file__).resolve().parents[1]
@@ -953,6 +962,7 @@ if __name__ == "__main__":
             )
     print("cycle magnitude: LARGER SCC RED / MORE CYCLIC EDGES RED")
     test_real_package_complexity_stays_within_recorded_ratchet()
+    test_receipt_tally_complexity_stays_within_recorded_ratchet()
     print("complexity selfcheck parity: REAL PACKAGE WITHIN RECORDED RATCHET")
     test_undeclared_architectural_minor_is_unreviewed()
     print("complexity minors: UNDECLARED UNREVIEWED / REGENERATION REJECTED / BASELINE DECLARED")

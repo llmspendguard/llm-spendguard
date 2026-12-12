@@ -2735,6 +2735,10 @@ def _report_doctor_pending_user_site_restores():
         return True
 
 
+def _doctor_leak_refresh_hint(stale_label, refresh_missing):
+    return refresh_missing['detail'] if stale_label and refresh_missing else '`spendguard doctor --live` refreshes'
+
+
 def control_gate_runtime(cmd: str = "status", live: bool = False):
     """Render gate status and return the diagnostic contract.
 
@@ -2980,7 +2984,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
                         stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
                         print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "
-                              f"{_refresh_missing['detail'] if stale_label and _refresh_missing else '`spendguard doctor --live` refreshes'})")
+                              f"{_doctor_leak_refresh_hint(stale_label, _refresh_missing)})")
             except Exception:
                 print("  ledger    : leak status UNKNOWN — check could not run")
             try:                                          # COST×TOKEN cross-check: the ledger cost column is what

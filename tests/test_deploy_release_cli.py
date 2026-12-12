@@ -26,6 +26,15 @@ from spendguard import cli, release, config, fleet, platform, gate   # noqa: E40
 from spendguard.interface import cli as deploy_cli_module  # noqa: E402
 from spendguard.platform import distribution_daemon  # noqa: E402
 from spendguard.platform import mcp_http_launchd  # noqa: E402
+from spendguard.analyze.assurance.architectural_fitness import run_architectural_fitness_gate  # noqa: E402
+from spendguard.manage.admission import gate as admission_gate_module  # noqa: E402
+
+_fitness_repository = pathlib.Path(__file__).resolve().parents[1]
+_fitness_result = run_architectural_fitness_gate(context={"repo_root": _fitness_repository}, invariant="complexity")
+_fitness_paths = (deploy_cli_module.__file__, admission_gate_module.__file__)
+_fitness_regressions = [item for item in _fitness_result.evidence
+                        if any(str(pathlib.Path(path).relative_to(_fitness_repository)) in item for path in _fitness_paths)]
+assert not _fitness_regressions, _fitness_regressions
 
 _mcp_fixture = {"verified": True, "loaded_sha": "abc1234", "intended_sha": "abc1234",
                 "package_owned": True, "reason": "verified"}

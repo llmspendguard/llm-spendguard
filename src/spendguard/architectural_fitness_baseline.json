@@ -1542,6 +1542,10 @@
           "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
             "max_cc": 7,
             "mi": 44.93493492771975
+          },
+          "src/spendguard/generate/spend_capture/plan_usage_basis.py": {
+            "max_cc": 12,
+            "mi": 51.25433458770361
           }
         },
         "measured_extremes": {
@@ -1652,7 +1656,8 @@
     "reviewed_capability_extraction_module_split": "Register measured metrics for newly split static capability extraction modules.",
     "reviewed_capability_thread_capture": "Register the new lazily loaded thread stream routing module with its measured complexity.",
     "reviewed_capability_rebinding_analysis": "Measured the new binding analysis module; existing file ratchets remain unchanged.",
-    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged."
+    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged.",
+    "reviewed_plan_usage_basis_owner": "Record the new plan usage basis owner after moving existing branch logic; existing module ratchets remain unchanged."
   },
   "dead_allowlist": [
     {

@@ -505,6 +505,30 @@ def mcp_http_cli_dependencies():
             "migrate_http": migrate_mcp_http_to_package_owned}
 
 
+def _deploy_install_periodic_fleet():
+    from .. import fleet as _fleet
+    installed_jobs = []
+    try:
+        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+        authority = HostSchedulerAuthority()
+        if sys.platform == "darwin":
+            from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
+            install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
+        for job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority, installed=installed_jobs):
+            state = "installed" if job["kickstart_rc"] == 0 else "install/kickstart warning"
+            print(f"deploy: fleet job — {state} {job['label']} ({job['path']})")
+    except Exception as job_error:
+        try:
+            installed_labels = {job["label"] for job in installed_jobs if not job.get("install_skipped")}
+            remaining_labels = [job["Label"] for job in _fleet.periodic_launchd_job_registry()
+                                if job["Label"] not in installed_labels]
+            remaining_detail = ", ".join(remaining_labels) or "none"
+        except Exception as registry_error:
+            remaining_detail = "declared list unavailable: " + str(registry_error)
+        return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(job_error) + "): " + remaining_detail)
+    return None
+
+
 def cli_core_deploy(rest, cmd, argv):
         import pathlib as _pl
         from .. import config as _config
@@ -575,25 +599,9 @@ def cli_core_deploy(rest, cmd, argv):
                       f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
                 return _DEPLOY_PROMOTED_GAPS_EXIT
         from .. import fleet as _fleet
-        _installed_jobs = []
-        try:
-            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
-            authority = HostSchedulerAuthority()
-            if sys.platform == "darwin":
-                from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
-                install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
-            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority, installed=_installed_jobs):
-                _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
-                print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
-        except Exception as _job_error:
-            try:
-                _installed_labels = {job["label"] for job in _installed_jobs if not job.get("install_skipped")}
-                _remaining_labels = [job["Label"] for job in _fleet.periodic_launchd_job_registry()
-                                     if job["Label"] not in _installed_labels]
-                _remaining_detail = ", ".join(_remaining_labels) or "none"
-            except Exception as _registry_error:
-                _remaining_detail = "declared list unavailable: " + str(_registry_error)
-            return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_job_error) + "): " + _remaining_detail)
+        _fleet_install_verdict = _deploy_install_periodic_fleet()
+        if _fleet_install_verdict is not None:
+            return _fleet_install_verdict
         # UPDATE PROPAGATION: the MCP fleet self-respawns onto the green commit, but OTHER long-lived consumers
         # (7thsense/honestreview daemons, the drain) load spendguard ONCE at startup and would keep running stale code
         # (measured 2026-10-10: pre-fix daemons false-fired the codex toast for days). Restart the launchd-MANAGED
