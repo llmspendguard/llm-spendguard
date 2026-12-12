@@ -40,6 +40,13 @@ def test_reconcile_audit_source_matrix():
             failures.append(cell)
         if anthropic_error and "error" not in result["anthropic"]:
             failures.append(cell)
+        if not anthropic_error and "error" in result["anthropic"]:
+            failures.append(cell)
+        providers = result["providers_evaluated"]
+        if providers["openai"]["status"] != ("not evaluated" if openai_error else "evaluated"):
+            failures.append(cell)
+        if providers["anthropic"] != {"status": "not evaluated", "reason": "no Anthropic batch audit exists"}:
+            failures.append(cell)
     assert not failures, f"incorrect audit cells: {failures}"
 
 

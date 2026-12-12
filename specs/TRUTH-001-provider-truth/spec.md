@@ -30,6 +30,12 @@
 
 ## Acceptance Scenarios
 
+- **TRUTH-001-AS-21** (Owner decision, 2026-12-11): Given a completed batch without usage and priced provider dollars equal to ledger dollars, reconcile-ledger names the in-period unaccounted batch or out-of-period standing gap and agrees with saas reconcile and saas audit for the same period. Unknown cost is never added to a total.
+- **TRUTH-001-AS-22** (Owner decision, 2026-12-11): After a reconciliation, default doctor and MCP health show its stored batch verdict with its period and age, separately from priced-batch dollar coverage. With no verdict, they say batch completeness is not evaluated.
+- **TRUTH-001-AS-23** (Owner decision, 2026-12-11): A stored verdict for period A is never represented as a verdict for period B.
+- **TRUTH-001-AS-24** (Owner decision, 2026-12-11): Default doctor and MCP health make no provider call and read no whole ledger to display these results.
+- **TRUTH-001-AS-25** (Owner decision, 2026-12-11): A reconciliation that could not evaluate a provider stores and reports not evaluated with the reason, never a clean verdict.
+
 - **TRUTH-001-AS-01**
   - Given: Independent provider and ledger amounts in the same period are 100/70 batch, 80/60 realtime and 50/40 remote.
   - When: Run reconciliation.

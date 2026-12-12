@@ -747,6 +747,8 @@
       "backing_modules": [
         "analyze.reconciliation.reconcile",
         "analyze.reconciliation.ledger_sync",
+        "analyze.reconciliation.reconciliation_batch_projection",
+        "analyze.reconciliation.batch_verdict_storage",
         "analyze.reconciliation.reconciliation_accessors",
         "analyze.reconciliation.reconciliation_resolver_bootstrap",
         "analyze.reconciliation.reconcile_openai",

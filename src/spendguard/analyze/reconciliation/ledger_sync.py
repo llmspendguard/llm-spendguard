@@ -27,6 +27,11 @@ LEAK_REFRESH_FAILURE_LOG_MAX_BYTES = 5 * 1024 * 1024
 LEAK_REFRESH_FAILURE_LOG_BACKUPS = 1
 
 
+def render_batch_completeness_status(verdict):
+    from .batch_verdict_storage import render_stored_period_batch_verdict
+    return render_stored_period_batch_verdict(verdict)
+
+
 def _warn_fetch(provider, e):
     """A swallowed provider-fetch failure reads as $0 billed — the classic silent-partial-fetch trust bug. Make
     it visible so an empty result is distinguishable from a genuine zero (a caller trusting this total must know
@@ -42,20 +47,25 @@ def _warn_fetch(provider, e):
 class LeakProviderFetchError(RuntimeError):
     """A provider pull failed, so no complete leak verdict exists."""
 
+    def __init__(self, provider, reason):
+        self.provider = provider
+        super().__init__(f"{provider} provider fetch failed: {reason}")
 
-def _provider_batch_by_day(since):
+
+def _provider_batch_by_day(since, batches=None):
     from ..spend_reporting import spend_reporting_accessors
     from . import reconcile_anthropic as anth
     prov = {}
     try:
+        options = {"batches": batches} if batches is not None else {}
         oai, pending = spend_reporting_accessors.resolve_openai_by_day(
-            since=since)                                  # page-bound the pull to the window (was all-history)
+            since=since, **options)                                  # page-bound the pull to the window (was all-history)
     except Exception as e:
-        raise LeakProviderFetchError(f"openai provider fetch failed: {e}") from e
+        raise LeakProviderFetchError("openai", e) from e
     try:
         an, _models = anth.cost_by_day(since=since, strict_fetch=True)
     except Exception as e:
-        raise LeakProviderFetchError(f"anthropic provider fetch failed: {e}") from e
+        raise LeakProviderFetchError("anthropic", e) from e
     for d, v in list(oai.items()) + list(an.items()):
         if d >= since:
             prov[d] = prov.get(d, 0.0) + v
@@ -102,7 +112,7 @@ def _compute(since=None):
 
 
 def _reconcile_all_time_period_explanation(audit, batches):
-    if audit["complete"] or not audit.get("openai", {}).get("unaccounted") or "error" in audit["anthropic"]:
+    if audit["complete"] or not audit.get("openai", {}).get("unaccounted"):
         return
     from .openai_batch_completeness import summarize_openai_batch_completeness
     current_start = config.month_start_utc()
@@ -117,7 +127,7 @@ def _reconcile_all_time_period_explanation(audit, batches):
         )
 
 
-def audit_completeness(since=None, until=None):
+def audit_completeness(since=None, until=None, batches=None, batch_fetch_error=None, provider_errors=None):
     """Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
     the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
     completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
@@ -142,7 +152,9 @@ def audit_completeness(since=None, until=None):
         from .reconcile_openai import load_key, fetch_batches
         from .openai_batch_completeness import (UnplaceableOpenAIBatches, normalize_openai_batch_creation_times,
                                                 summarize_openai_batch_completeness)
-        batches = normalize_openai_batch_creation_times(list(fetch_batches(load_key())))
+        if batch_fetch_error is not None:
+            raise batch_fetch_error
+        batches = normalize_openai_batch_creation_times(list(fetch_batches(load_key()) if batches is None else batches))
         audit["openai"], audit["standing_gap"] = summarize_openai_batch_completeness(batches, since, until)
     except UnplaceableOpenAIBatches as e:
         audit["openai"] = {"error": str(e)}
@@ -161,10 +173,33 @@ def audit_completeness(since=None, until=None):
         audit["anthropic"] = dict(batches=len(cache), counted_usd=round(sum(r.get("cost", 0) for r in cache.values()), 2))
     except Exception as e:
         audit["anthropic"] = {"error": str(e)}
-    audit["complete"] = all("error" not in audit[source] for source in ("openai", "anthropic")) and not audit["openai"].get("unaccounted")
+    for source, reason in (provider_errors or {}).items():
+        if source in ("openai", "anthropic"):
+            audit[source] = {"error": str(reason)}
+            if source == "openai":
+                audit["standing_gap"] = {"status": "not evaluated", "reason": str(reason)}
+    audit["unaccounted_reasons"] = {batch_id: "no usable usage" for batch_id in audit["openai"].get("unaccounted", [])}
+    import datetime
+    audit["providers_evaluated"] = {
+        "openai": ({"status": "not evaluated", "reason": audit["openai"]["error"]}
+                   if "error" in audit["openai"] else {"status": "evaluated"}),
+        "anthropic": {"status": "not evaluated", "reason": "no Anthropic batch audit exists"},
+    }
+    audit["complete"] = (audit["providers_evaluated"]["openai"]["status"] == "evaluated"
+                         and "error" not in audit["anthropic"] and not audit["openai"].get("unaccounted"))
     if since is None and until is None and "error" not in audit["openai"]:
         _reconcile_all_time_period_explanation(audit, batches)
+    if audit["providers_evaluated"]["openai"]["status"] == "evaluated":
+        judged = {**audit, "judged_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        from .batch_verdict_storage import _store_batch_audit_verdict
+        _store_batch_audit_verdict(judged)
+
     return audit
+
+
+def cached_batch_verdict():
+    from .batch_verdict_storage import read_cached_batch_verdict
+    return read_cached_batch_verdict()
 
 
 def true_down(since=None, billed_rows=None):
@@ -308,21 +343,27 @@ def reconcile_into_ledger(since=None):
     from . import reconcile                                 # shared reconcile core (same account-anchor guard as GPU)
     _ok, _why = reconcile.owner_ok(_conn)
     if not _ok:
+        audit_completeness(since=since, batch_fetch_error=RuntimeError("not the account owner"),
+                           provider_errors={"anthropic": "not the account owner"})
         return dict(since=since, period={"since": since, "until": None}, skipped=_why,
                     standing_gap={"status": "not evaluated", "reason": "not the account owner"},
+                    batch_completeness="not evaluated in this run (not the account owner)",
                     provider_total=0.0, gate_attributed=0.0, ungoverned=0.0, gap_rows=0, gap_by_project={}, errors={})
     from .reconcile_gap_ownership import migrate_reconcile_gap_provider_ownership
     ownership = migrate_reconcile_gap_provider_ownership(since)
     prov = {}   # (provider, day) -> $ billed (truth)
     errors = {}   # NEVER silently undercount — a failed/partial provider fetch must be visible, not hidden
+    batches = None
     try:
+        from .reconcile_openai import load_key, fetch_batches
+        batches = list(fetch_batches(load_key()))
         from ..spend_reporting import spend_reporting_accessors
-        oai, _pending = spend_reporting_accessors.resolve_openai_by_day()  # NB: returns (by_day, pending)
+        oai, _pending = spend_reporting_accessors.resolve_openai_by_day(batches=batches)
         for d, v in oai.items():
             if d >= since:
                 prov[("openai", d)] = prov.get(("openai", d), 0.0) + float(v)
     except Exception as e:
-        errors["openai"] = str(e)[:140]
+        errors["openai"] = str(e)
     try:
         from . import reconcile_anthropic as anth
         an, _ = anth.cost_by_day(since=since)
@@ -330,18 +371,20 @@ def reconcile_into_ledger(since=None):
             if d >= since:
                 prov[("anthropic", d)] = prov.get(("anthropic", d), 0.0) + float(v)
     except Exception as e:
-        errors["anthropic"] = str(e)[:140]
+        errors["anthropic"] = str(e)
     # Per-batch billed actuals, fetched ONCE and shared by the true-down and the evidence-attribution loop below.
     # A failed side is None (skip-that-provider in true_down; the loop just sees no evidence rows) and lands in
     # `errors` — a partial fetch must be visible, never silently treated as $0 billed.
     from ... import backfill, conv
     _billed_rows = {}
-    for _prov_name, _fetch in (("openai", backfill._openai_rows), ("anthropic", backfill._anthropic_rows)):
+    for _prov_name, _fetch in (("openai", lambda: backfill._openai_rows(batches=batches) if batches is not None else None), ("anthropic", backfill._anthropic_rows)):
         try:
             _billed_rows[_prov_name] = _fetch()
         except Exception as e:
             _billed_rows[_prov_name] = None
-            errors.setdefault(_prov_name, str(e)[:140])
+            errors.setdefault(_prov_name, str(e))
+    audit = audit_completeness(since=since, batches=batches, provider_errors=errors,
+                               batch_fetch_error=RuntimeError(errors["openai"]) if batches is None else None)
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
@@ -375,66 +418,18 @@ def reconcile_into_ledger(since=None):
     # An evidenced batch (we know which repo ran it) always gets a real project; only a batch with NO conversation
     # at all falls to `fallback`. Populate the agentic cache with `spendguard accounting --run` (estimate-first).
     bmap = conv.batch_project_map()
-    prov_by_proj = {}   # (provider, project, day) -> provider $ (evidence-attributed)
-    excluded_billed_rows = {"out_of_window": 0}
-    for provider in readable_providers:
-        for _pn, _model, cost, _it, _ot, day, bid in _billed_rows[provider]:
-            if (day or "") < since:
-                excluded_billed_rows["out_of_window"] += 1
-                continue
-            proj = (bmap.get(bid, {}).get("project") or "").lower()
-            key = (provider, proj or fallback, day)
-            prov_by_proj[key] = prov_by_proj.get(key, 0.0) + cost
+    from .reconciliation_batch_projection import project_reconciliation_batch_totals
+    prov_by_proj, excluded_billed_rows = project_reconciliation_batch_totals(
+        readable_providers, _billed_rows, since, bmap, fallback)
     # match by PROJECT TOTAL, not (project, day): provider-billing day ≠ gate-record day, so a per-day match would
     # fail to subtract the gate-attributed spend and double-count it. But the gap must be DATED correctly (else
     # day/week/month/quarter periods are wrong) → SPREAD each project's NET gap across its actual provider-usage
     # days, proportional to provider $/day. Spreading the NET (not re-matching) avoids the per-day double-count.
-    prov_proj_total, prov_proj_days = {}, {}
-    for (provider, proj, day), pv in prov_by_proj.items():
-        key = (provider, proj)
-        prov_proj_total[key] = prov_proj_total.get(key, 0.0) + pv
-        prov_proj_days.setdefault(key, {})
-        prov_proj_days[key][day] = prov_proj_days[key].get(day, 0.0) + pv
-    gate_proj_total = {}
-    from .reconcile_estimate_stage import iter_reconcile_gate_project_days
-    for (provider, proj, _day), gv in iter_reconcile_gate_project_days(
-            since, providers=readable_providers, include_provider=True):
-        key = (provider, proj)
-        gate_proj_total[key] = gate_proj_total.get(key, 0.0) + gv
-    budget.resolve_clear_reconciled(since, providers=readable_providers if partial_provider_truth else None)
-    provider_total = round(sum(prov_proj_total.values()), 2)   # evidence-based total — same source as the gaps
-    local_total = round(sum(gate_proj_total.values()), 2)
-    # Cap total reconciled at the ACCOUNT net gap (provider − gate). The per-project positive gaps (provider_proj −
-    # gate_proj, negatives dropped) can sum to MORE than the true account gap when a batch is gated under one project
-    # key but evidence-attributed to ANOTHER (gate_proj=0 → the full provider $ is written as a reconciled row while
-    # the original gate row still stands → DOUBLE-COUNT, total > provider). Scaling the positive gaps down to the
-    # account net guarantees gate + reconciled ≤ provider_total. Account-anchored magnitude, evidence-weighted split.
-    pos = {key: (pv - gate_proj_total.get(key, 0.0)) for key, pv in prov_proj_total.items()}
-    pos = {key: g for key, g in pos.items() if g > RECONCILE_GAP_MIN_PROJECT_USD}
-    scales = {}
-    for provider in readable_providers:
-        billed_total = sum(pv for key, pv in prov_proj_total.items() if key[0] == provider)
-        recorded_total = sum(gv for key, gv in gate_proj_total.items() if key[0] == provider)
-        account_net = max(0.0, round(billed_total - recorded_total, RECONCILE_GAP_REPORT_PRECISION))
-        overshoot = round(sum(g for key, g in pos.items() if key[0] == provider), RECONCILE_GAP_REPORT_PRECISION)
-        scales[provider] = (account_net / overshoot) if (overshoot > account_net and overshoot > 0) else 1.0
-    gap_usd = 0.0
-    gap_rows = 0
-    by_project = {}
-    for (provider, proj), gap in pos.items():
-        gap = round(gap * scales[provider], RECONCILE_GAP_MONEY_PRECISION)
-        if gap <= RECONCILE_GAP_MIN_PROJECT_USD:
-            continue
-        days = prov_proj_days.get((provider, proj), {})
-        tot = sum(days.values()) or 1.0
-        for day, v in sorted(days.items()):                  # spread the (capped) gap across actual usage days
-            share = gap * (v / tot)
-            if share > RECONCILE_GAP_MIN_DAY_USD:
-                budget.resolve_record_reconciled(day, provider, round(share, RECONCILE_GAP_MONEY_PRECISION), project=proj)
-        gap_usd += gap
-        by_project[proj] = round(by_project.get(proj, 0.0) + gap, RECONCILE_GAP_REPORT_PRECISION)
-    gap_rows = len(by_project)  # Historical summary counts projects, not physical provider/day rows.
-    audit = audit_completeness(since=since)       # same placement window as provider dollars
+    from .reconciliation_batch_projection import write_reconciliation_project_gaps
+    provider_total, local_total, gap_usd, gap_rows, by_project = write_reconciliation_project_gaps(
+        prov_by_proj, readable_providers, since, budget, partial_provider_truth,
+        RECONCILE_GAP_MIN_PROJECT_USD, RECONCILE_GAP_REPORT_PRECISION,
+        RECONCILE_GAP_MONEY_PRECISION, RECONCILE_GAP_MIN_DAY_USD)
     complete = audit.get("complete", False) and not errors
     result = dict(since=since, period={"since": since, "until": None}, provider_total=provider_total, gate_attributed=local_total,
                 true_down=td, ownership_migration=ownership, excluded_billed_rows=excluded_billed_rows,
@@ -446,6 +441,8 @@ def reconcile_into_ledger(since=None):
                 standing_gap=audit.get("standing_gap", {"status": "not evaluated"}),
                 audit=audit)
     return _mask_incomplete_reconciliation_totals(result)
+
+
 
 
 def _mask_incomplete_reconciliation_totals(result):
@@ -710,18 +707,18 @@ def _render_leak_line(c):
     # reconcile) — `spendguard saas reconcile` (free) closes it. It is NOT "ungoverned spend / install the gate":
     # reconcile always absorbs the $ gap; ungated SOURCES are `spendguard coverage`'s job, not this metric's.
     if leak > max(2.0, 0.03 * post_p):
-        return (f"ledger batch: ${leak:.2f} behind provider since {c['cutoff']} ({c['coverage']:.0f}% accounted) "
+        return (f"ledger batch: ${leak:.2f} behind provider since {c['cutoff']} ({c['coverage']:.0f}% dollar coverage of priced batches) "
                 f"— run `spendguard saas reconcile` (free) to refresh.")
     # The mirror direction gets the SAME materiality and the SAME prominence. A one-liner that can only ever
     # say "✓ accounted" will report a clean bill on a ledger claiming double what the provider billed.
     over = c.get("overhang", 0.0)
     if over > max(2.0, 0.03 * post_p):
-        return (f"ledger batch: ${over:.2f} ABOVE provider since {c['cutoff']} ({c['coverage']:.0f}% accounted) "
+        return (f"ledger batch: ${over:.2f} ABOVE provider since {c['cutoff']} ({c['coverage']:.0f}% dollar coverage of priced batches) "
                 f"— ceiling estimates not yet trued down; `spendguard saas reconcile` (free), then "
                 f"`spendguard quarantine` for whatever survives.")
     cap_s = f"gate captured {cap:.0f}% live" + ("" if cap >= 80 else " — `spendguard coverage` lists any ungated sources")
     pre_s = f"; ${pre:.0f} pre-batch-recording (one reconcile absorbs it)" if pre > 0.5 else ""
-    return f"ledger batch: ✓ {c['coverage']:.0f}% accounted, no material leak — {cap_s}{pre_s}."
+    return f"ledger batch: ✓ {c['coverage']:.0f}% dollar coverage of priced batches since {c['cutoff']}, no material leak — {cap_s}{pre_s}."
 
 
 def leak_line(since=None, strict_provider_fetch=False):
@@ -758,12 +755,22 @@ def leak_line(since=None, strict_provider_fetch=False):
 def sync(since=None):
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
+    batches = None
     try:
-        prov, pending = _provider_batch_by_day(since)
+        from .reconcile_openai import fetch_batches, load_key
+        batches = list(fetch_batches(load_key()))
+        prov, pending = _provider_batch_by_day(since, batches=batches)
     except Exception as e:
+        failed_provider = getattr(e, "provider", "openai")
+        audit_completeness(since=since, batches=batches,
+                           batch_fetch_error=e if batches is None else None,
+                           provider_errors={failed_provider: str(e)})
         error = f"could not determine provider totals or reconciliation status ({type(e).__name__}: {e})"
         print(error)
         return {"error": error}
+    audit = audit_completeness(since=since, batches=batches)
+    from .batch_verdict_storage import print_current_batch_audit
+    print_current_batch_audit(audit, since)
     accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + reconciled backfill = ACCOUNTED
     gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate)
     local_rt = budget.resolve_by_day(kind="realtime", since=since)
@@ -771,10 +778,10 @@ def sync(since=None):
     cutoff = budget.resolve_ledger_start("batch") or budget.resolve_ledger_start() or since          # the batch axis started recording here
 
     print(f"reconcile-ledger — provider billing vs the local ledger (batch), since {since}")
-    print("  accounted = gate-recorded LIVE + reconciled-from-provider backfill.  leak = NET provider truth unaccounted.")
+    print("  ledger = gate-recorded LIVE + reconciled-from-provider backfill.  leak = NET provider minus ledger.")
     if cutoff and cutoff > since:
         print(f"  ⚠ batch recording began {cutoff}; provider batch before that is pre-ledger (expected, not a leak).")
-    print(f"\n  {'day':<12}{'provider':>11}{'accounted':>11}{'gate live':>11}{'Δ vs prov':>11}  status")
+    print(f"\n  {'day':<12}{'provider':>11}{'ledger':>11}{'gate live':>11}{'Δ vs prov':>11}  status")
     days = sorted(set(prov) | set(accounted))
     p_tot = a_tot = g_tot = post_p = post_a = post_g = 0.0
     for d in days:
@@ -804,7 +811,7 @@ def sync(since=None):
     cov = (post_a / post_p * 100) if post_p else 100.0
     cap = (post_g / post_p * 100) if post_p else 100.0
     leak = max(0.0, round(post_p - post_a, 2))                # the ONE honest leak number: net provider − accounted
-    print(f"\n  since batch recording began ({cutoff}): provider ${post_p:.2f} vs accounted ${post_a:.2f} → {cov:.0f}% accounted")
+    print(f"\n  since batch recording began ({cutoff}): provider ${post_p:.2f} vs ledger ${post_a:.2f} → {cov:.0f}% dollar coverage of priced batches")
     print(f"  of that, the gate captured ${post_g:.2f} LIVE ({cap:.0f}%); the rest was reconciled from provider truth.")
     overhang = max(0.0, round(post_a - post_p, 2))
     material = max(2.0, 0.03 * post_p)                        # same materiality both directions
@@ -812,7 +819,7 @@ def sync(since=None):
         print(f"  ⚠ ${leak:.2f} net provider batch since {cutoff} isn't reconciled yet — run `spendguard saas reconcile` "
               f"(free) to refresh. (Not 'ungoverned': reconcile closes the $ gap; `spendguard coverage` finds ungated sources.)")
     elif post_p > 0:
-        print(f"  ✓ no material leak — ${leak:.2f} net unreconciled (staleness only); every provider batch is accounted.")
+        print(f"  ✓ no material leak — ${leak:.2f} net unreconciled (staleness only).")
     else:
         print("  (no provider batch billing since recording began yet — re-run after the next gated batch.)")
     # The mirror. A ledger that only ever alarms on MISSING money will happily report a clean bill while
