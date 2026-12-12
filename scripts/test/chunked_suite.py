@@ -6,11 +6,13 @@ or --write-manifest --shard-count N to promote complete local timing evidence.
 Full runs atomically record durations without modifying the committed manifest.
 """
 import argparse
+import ast
 import contextlib
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import glob
+import hashlib
 import json
 import os
 import pwd
@@ -87,6 +89,33 @@ HOST_TEST_SLOT_REPORT_SECONDS = 10.0
 HOST_TEST_TIMING_CONTEXT = threading.local()
 HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
 HOST_TEST_POOL_WARNED_PATHS = set()
+DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+DEPENDENCY_RUN_STATE = None
+DEPENDENCY_RUN_LOCK = threading.Lock()
+DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
+DEPENDENCY_RECORD_DIRECTORY_PREFIX = "test-dependency-records-"
+
+
+def dependency_dynamic_code_scope(source_root):
+    """Count syntactically direct dynamic-code calls and report every unreadable file."""
+    from pathlib import Path
+
+    count = 0
+    failures = []
+    for path in Path(source_root).rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (OSError, SyntaxError, UnicodeError, ValueError) as error:
+            failures.append(f"{path}: {error}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                target = node.func
+                if (isinstance(target, ast.Name) and target.id in DEPENDENCY_DYNAMIC_CALL_NAMES
+                        or isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                        and target.value.id == "builtins" and target.attr in DEPENDENCY_DYNAMIC_CALL_NAMES):
+                    count += 1
+    return count, failures
 
 
 def host_test_slot_is_locked(path):
@@ -476,12 +505,23 @@ def _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        if DEPENDENCY_RUN_STATE is not None:
+            from test_dependency_recording import dependency_recording_environment
+            key = os.path.relpath(real, REPO)
+            digest = hashlib.sha256(os.fsencode(key)).hexdigest()
+            record_dir = os.path.join(DEPENDENCY_RUN_STATE["directory"], digest)
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["tests"][key] = record_dir
+            env = dependency_recording_environment(env, record_dir)
         set_host_test_slot_environment(env, slot_fds, slot_name)
         command = [sys.executable, "-X", "faulthandler", "-c", TIMEOUT_CHILD_BOOTSTRAP,
                    TIMEOUT_DUMP_SIGNAL.name, real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
                                    pass_fds=slot_fds)
+        if DEPENDENCY_RUN_STATE is not None:
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["roots"][key] = process.pid
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
@@ -541,6 +581,89 @@ def chunked_catalog_directory_scope(run_suite):
     return wrapped_chunked_catalog_scope
 
 
+def chunked_recording_survivors(test_directories):
+    """Treat unreadable START records and uncertain process probes as live."""
+    from test_dependency_recording import DEPENDENCY_EXIT_SUFFIX, DEPENDENCY_START_SUFFIX
+
+    survivors = []
+    for test_name, directory in sorted(test_directories.items()):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            survivors.append(test_name)
+            continue
+        for name in names:
+            if not name.endswith(DEPENDENCY_START_SUFFIX):
+                continue
+            exit_name = name.removesuffix(DEPENDENCY_START_SUFFIX) + DEPENDENCY_EXIT_SUFFIX
+            if exit_name in names:
+                continue
+            try:
+                with open(os.path.join(directory, name)) as stream:
+                    pid = json.load(stream)['pid']
+                if type(pid) is not int or pid <= 0:
+                    raise ValueError('invalid process id')
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                pass
+            survivors.append(test_name)
+    return survivors
+
+
+def chunked_dependency_recording_scope(run_suite):
+    """Collect one map after the run, without changing ordinary child startup."""
+    from functools import wraps
+
+    @wraps(run_suite)
+    def wrapped_dependency_recording_scope(argv=None):
+        global DEPENDENCY_RUN_STATE
+        output = os.environ.get(DEPENDENCY_MAP_ENV)
+        if not output:
+            return run_suite(argv)
+        if os.environ.get("SPENDGUARD_COVERAGE") == "1":
+            raise ValueError("dependency recording cannot run with SPENDGUARD_COVERAGE=1")
+        from test_dependency_recording import merge_dependency_process_records, require_dependency_coverage_startup
+        require_dependency_coverage_startup()
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+        previous = DEPENDENCY_RUN_STATE
+        directory = tempfile.mkdtemp(prefix=DEPENDENCY_RECORD_DIRECTORY_PREFIX)
+        test_directories = {}
+        try:
+            DEPENDENCY_RUN_STATE = {"directory": directory, "tests": test_directories, "roots": {}}
+            try:
+                return run_suite(argv)
+            finally:
+                try:
+                    records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
+                               for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
+                    dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
+                    _chunked_atomic_json(os.path.abspath(output), {
+                        "commit": commit, "dirty": dirty,
+                        "scope": ("Python processes only; non-Python children are outside this map's claim. "
+                                  "Launches through non-Python intermediaries, other interpreter images, "
+                                  "or a child-specific PATH may escape launch accounting. Dynamic exec/eval "
+                                  "strings and generated code are outside the line-execution claim; aliases "
+                                  "and indirect calls are not counted by the static scan."),
+                        "dynamic_code_direct_call_sites": dynamic_calls,
+                        "dynamic_code_scan_failures": scan_failures,
+                        "tests": records,
+                    })
+                finally:
+                    DEPENDENCY_RUN_STATE = previous
+        finally:
+            survivors = chunked_recording_survivors(test_directories)
+            if survivors:
+                print(f"Dependency recording kept {directory}: {len(survivors)} live or unknown process(es); tests: {', '.join(sorted(set(survivors)))}")
+            else:
+                shutil.rmtree(directory)
+
+    return wrapped_dependency_recording_scope
+
+
+@chunked_dependency_recording_scope
 @chunked_catalog_directory_scope
 def main(argv=None):
     ap = argparse.ArgumentParser()
