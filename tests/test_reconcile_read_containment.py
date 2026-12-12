@@ -152,8 +152,10 @@ with closing(config.open_ledger_connection()) as reconcile_guard_connection:
     backfill._anthropic_rows = lambda: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[1]]
     conv.batch_project_map = lambda: {}
     saas.saas_connection = lambda: {"owns_account": True, "project": "unattributed"}
-    ledger_sync.audit_completeness = lambda: {"complete": True}
+    reconcile_guard_audit_periods = []
+    ledger_sync.audit_completeness = lambda since=None: reconcile_guard_audit_periods.append(since) or {"complete": True}
     reconcile_guard_complete = ledger_sync.reconcile_into_ledger(RECONCILE_GUARD_SINCE)
+    assert reconcile_guard_audit_periods == [RECONCILE_GUARD_SINCE]
     assert reconcile_guard_complete["complete"]
     reconcile_guard_gap_rows = [(r["day"], r["project_primary"], Decimal(str(r["batch_usd"])))
         for r in reconcile_guard_connection.execute("SELECT * FROM spend_events WHERE reconciled=1")]

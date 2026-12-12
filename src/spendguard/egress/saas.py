@@ -1000,11 +1000,13 @@ def run_commands(since=None):
 
 
 def _saas_reconciliation_command_result(rec):
+    evidence = {key: rec[key] for key in ("period", "standing_gap")}
     if not rec.get("complete", False):
-        return {"complete": False, "errors": rec.get("errors", {}),
+        return {"complete": False, **evidence, "errors": rec.get("errors", {}),
                 "audit_errors": {name: source["error"] for name, source in rec.get("audit", {}).items()
                                  if isinstance(source, dict) and "error" in source}}
-    return {"coverage": rec["coverage"], "provider_total": rec["provider_total"], "leak_usd": rec["ungoverned"]}
+    return {"complete": True, **evidence, "coverage": rec["coverage"],
+            "provider_total": rec["provider_total"], "leak_usd": rec["ungoverned"]}
 
 
 # ── cadence: how often we push (config saas.sync_interval), tracked in saas_state.json ──
@@ -1150,7 +1152,8 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
                     "fix": "run `spendguard trust` + `spendguard reconcile-ledger`; do not push until recorded ≈ provider-billed"}
     except Exception:
         pass   # trust check must never *break* the sync — only block a clearly-bad one
-    out = {"rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
+    out = {"reconciliation": _saas_reconciliation_command_result(reconciliation),
+           "rollup": timed_saas_sync_phase(SAAS_SYNC_PHASE.rollup, push_rollup, since=since),
            "insights": timed_saas_sync_phase(SAAS_SYNC_PHASE.insights, push_insights),
            "workdone": timed_saas_sync_phase(SAAS_SYNC_PHASE.workdone, push_workdone, since=since),
            "status": timed_saas_sync_phase(SAAS_SYNC_PHASE.status, push_status),
@@ -1314,6 +1317,11 @@ def print_saas_status():
     return 0
 
 
+def _saas_period_start_argument(argv):
+    token = registered_cli_option_token('saas/--since')
+    return next((value for flag, value in zip(argv, argv[1:]) if flag == token), None)
+
+
 def cmd(argv=None):
     argv = argv or []
     sub = argv[0] if argv else "status"
@@ -1340,7 +1348,8 @@ def cmd(argv=None):
             print(f"push failed: {e}"); return 1
     if sub == "reconcile":                            # reconcile the LOCAL ledger to provider-billed truth (free)
         from .. import ledger_sync
-        print("reconcile:", ledger_sync.reconcile_into_ledger())
+        since = _saas_period_start_argument(argv)
+        print("reconcile:", ledger_sync.reconcile_into_ledger(since=since))
         return 0
     if sub == "reattribute":                          # correct charges whose provider disagrees with the registry
         # budget.resolve_reattribute_providers had NO CALLER ANYWHERE. It is the corrective for the gate's old
@@ -1358,7 +1367,9 @@ def cmd(argv=None):
     if sub == "audit":                                # triple-check completeness: every batch accounted (free)
         from .. import ledger_sync
         import json as _j
-        print(_j.dumps(ledger_sync.audit_completeness(), indent=2))
+        since = _saas_period_start_argument(argv)
+        result = ledger_sync.audit_completeness(since=since)
+        print(_j.dumps(result, indent=2))
         return 0
     if sub in ("crosscheck", "verify"):               # row-by-row local↔server diff via per-row uid (free)
         import json as _j

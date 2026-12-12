@@ -3,6 +3,7 @@ import contextlib
 import io
 import itertools
 import json
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from spendguard import config, ledger_sync, reconcile_openai, saas
@@ -14,6 +15,7 @@ def test_reconcile_audit_source_matrix():
     failures = []
     for openai_error, anthropic_error, gap in itertools.product((False, True), repeat=3):
         batches = ([{"id": "unaccounted", "status": "completed", "usage": {},
+                     "created_at": datetime.fromisoformat(config.month_start_utc()).replace(tzinfo=timezone.utc).timestamp(),
                      "request_counts": {"completed": 1}}] if gap else [])
         key = RuntimeError("openai unavailable") if openai_error else "key"
         cache = RuntimeError("cache unavailable") if anthropic_error else False
@@ -33,6 +35,8 @@ def test_reconcile_audit_source_matrix():
         if result["complete"] is not expected or printed != result or status != 0:
             failures.append(cell)
         if openai_error and "error" not in result["openai"]:
+            failures.append(cell)
+        if gap and not openai_error and result["openai"].get("unaccounted") != ["unaccounted"]:
             failures.append(cell)
         if anthropic_error and "error" not in result["anthropic"]:
             failures.append(cell)

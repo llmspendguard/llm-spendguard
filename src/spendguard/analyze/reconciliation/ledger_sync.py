@@ -101,33 +101,55 @@ def _compute(since=None):
                 capture_rate=(post_g / post_p * 100) if post_p else 100.0)
 
 
-def audit_completeness():
+def _reconcile_all_time_period_explanation(audit, batches):
+    if audit["complete"] or not audit.get("openai", {}).get("unaccounted") or "error" in audit["anthropic"]:
+        return
+    from .openai_batch_completeness import summarize_openai_batch_completeness
+    current_start = config.month_start_utc()
+    try:
+        current, gap = summarize_openai_batch_completeness(batches, since=current_start)
+    except Exception as exc:
+        audit["period_explanation"] = f"Current reconcile period comparison not evaluated: {exc}"
+        return
+    if not current["unaccounted"] and gap["count"]:
+        audit["period_explanation"] = (
+            f"All-time incompleteness is solely a standing gap outside the reconcile period since {current_start}."
+        )
+
+
+def audit_completeness(since=None, until=None):
     """Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
     the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
     completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
-    iff every source succeeded and there are no unaccounted batches."""
-    from ... import pricing
-    audit = {}
+    iff every source succeeded and there are no unaccounted batches in the inclusive UTC period.
+    Owner decision, 2026-12-11: out-of-period gaps remain visible with unknown cost.
+
+    The batch placement day is the same provider UTC day used to place billed dollars.
+    Both requested boundary days are inclusive, and either boundary may be omitted.
+    With neither boundary, the audit covers all time and every unknown batch blocks
+    completeness. Unknown batches outside a bounded period do not block that period:
+    their aggregate remains a standing gap with unknown cost, not a zero-dollar row.
+    Counts, date extrema, endpoints and models describe that aggregate without adding
+    its unknown cost to any provider total. The batch list is fetched only once.
+
+    A failed provider audit cannot establish either completeness or the standing gap.
+    It is recorded as an error, with the gap explicitly marked not evaluated. This
+    differs from a successful audit that finds no out-of-period unaccounted batches.
+    Anthropic's existing cache check remains independent of OpenAI's batch audit.
+    """
+    audit = {"period": {"since": since, "until": until}, "period_label": since or until or "all time"}
     try:
-        from collections import Counter
         from .reconcile_openai import load_key, fetch_batches
-        k = load_key()
-        by_status = Counter(); total = counted = zero = 0; counted_usd = 0.0; unaccounted = []
-        for b in fetch_batches(k):
-            total += 1; by_status[b["status"]] += 1
-            u = b.get("usage") or {}
-            it, ot = u.get("input_tokens", 0), u.get("output_tokens", 0)
-            if it or ot:
-                counted += 1
-                counted_usd += pricing.batch_cost(b["model"], it, ot, (u.get("input_tokens_details") or {}).get("cached_tokens", 0))
-            elif (((b.get("request_counts") or {}).get("completed", 0)) or 0) > 0:
-                unaccounted.append(b["id"])          # completed requests but no usage = a REAL gap
-            else:
-                zero += 1                             # cancelled / all-failed before completion → genuine $0
-        audit["openai"] = dict(total=total, by_status=dict(by_status), counted=counted,
-                               counted_usd=round(counted_usd, 2), zero_cost=zero, unaccounted=unaccounted)
+        from .openai_batch_completeness import (UnplaceableOpenAIBatches, normalize_openai_batch_creation_times,
+                                                summarize_openai_batch_completeness)
+        batches = normalize_openai_batch_creation_times(list(fetch_batches(load_key())))
+        audit["openai"], audit["standing_gap"] = summarize_openai_batch_completeness(batches, since, until)
+    except UnplaceableOpenAIBatches as e:
+        audit["openai"] = {"error": str(e)}
+        audit["standing_gap"] = {"status": "not evaluated"}
     except Exception as e:
         audit["openai"] = {"error": str(e)}
+        audit["standing_gap"] = {"status": "not evaluated"}
     try:
         import json
         import os
@@ -140,6 +162,8 @@ def audit_completeness():
     except Exception as e:
         audit["anthropic"] = {"error": str(e)}
     audit["complete"] = all("error" not in audit[source] for source in ("openai", "anthropic")) and not audit["openai"].get("unaccounted")
+    if since is None and until is None and "error" not in audit["openai"]:
+        _reconcile_all_time_period_explanation(audit, batches)
     return audit
 
 
@@ -284,7 +308,8 @@ def reconcile_into_ledger(since=None):
     from . import reconcile                                 # shared reconcile core (same account-anchor guard as GPU)
     _ok, _why = reconcile.owner_ok(_conn)
     if not _ok:
-        return dict(since=since, skipped=_why,
+        return dict(since=since, period={"since": since, "until": None}, skipped=_why,
+                    standing_gap={"status": "not evaluated", "reason": "not the account owner"},
                     provider_total=0.0, gate_attributed=0.0, ungoverned=0.0, gap_rows=0, gap_by_project={}, errors={})
     from .reconcile_gap_ownership import migrate_reconcile_gap_provider_ownership
     ownership = migrate_reconcile_gap_provider_ownership(since)
@@ -319,12 +344,14 @@ def reconcile_into_ledger(since=None):
             errors.setdefault(_prov_name, str(e)[:140])
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
-        return _mask_incomplete_reconciliation_totals(dict(since=since, true_down=td,
+        return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
+                    standing_gap={"status": "not evaluated"}, true_down=td,
                     errors={**errors, "unpriced_estimates": td["unpriced_incomplete"]},
                     complete=False, gap_rebuild_refused="unpriced estimate rows; existing gap rows preserved"))
     partial_provider_truth = bool(td.get("read_gaps")) or any(rows is None for rows in _billed_rows.values())
     if partial_provider_truth and ownership["unowned"]:
-        return _mask_incomplete_reconciliation_totals(dict(since=since, true_down=td, errors={**errors, "ledger_read": td["read_gaps"]},
+        return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
+                    standing_gap={"status": "not evaluated"}, true_down=td, errors={**errors, "ledger_read": td["read_gaps"]},
                     ownership_migration=ownership, complete=False,
                     gap_rebuild_refused="unowned reconciliation gap rows; existing gap rows preserved"))
     readable_providers = tuple(provider for provider, rows in _billed_rows.items()
@@ -407,15 +434,16 @@ def reconcile_into_ledger(since=None):
         gap_usd += gap
         by_project[proj] = round(by_project.get(proj, 0.0) + gap, RECONCILE_GAP_REPORT_PRECISION)
     gap_rows = len(by_project)  # Historical summary counts projects, not physical provider/day rows.
-    audit = audit_completeness()                  # triple-check: every batch accounted, nothing silently dropped
+    audit = audit_completeness(since=since)       # same placement window as provider dollars
     complete = audit.get("complete", False) and not errors
-    result = dict(since=since, provider_total=provider_total, gate_attributed=local_total,
+    result = dict(since=since, period={"since": since, "until": None}, provider_total=provider_total, gate_attributed=local_total,
                 true_down=td, ownership_migration=ownership, excluded_billed_rows=excluded_billed_rows,
                 ungoverned=round(gap_usd, 2), gap_rows=gap_rows, gap_by_project=by_project,
                 coverage=round(local_total / provider_total * 100, 1) if provider_total else 100.0,
                 errors=errors, providers_ok=[p for p in ("openai", "anthropic") if p not in errors],
                 complete=complete,
                 unaccounted=audit.get("openai", {}).get("unaccounted"),
+                standing_gap=audit.get("standing_gap", {"status": "not evaluated"}),
                 audit=audit)
     return _mask_incomplete_reconciliation_totals(result)
 
