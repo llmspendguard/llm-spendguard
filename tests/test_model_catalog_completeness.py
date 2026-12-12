@@ -44,6 +44,11 @@ def catalog_audit_path_applies(record, path, contract):
         return False
     capabilities = record.get("capabilities")
     mode = capabilities.get("mode") if isinstance(capabilities, dict) else None
+    if isinstance(capabilities, dict) and root in ("aliases", "reasoning") \
+            and capabilities.get(f"{root}_exempt_reason"):
+        return False
+    if root == "price" and record.get("price_error") and not record.get("price"):
+        return False
     if mode in CATALOG_AUDIT_NON_CHAT_MODES and root in CATALOG_AUDIT_CHAT_FIELDS:
         return False
     # A chat model whose provider publishes no authoritative output max declares a reviewed reason here; its
@@ -183,6 +188,23 @@ class ModelCatalogCompletenessProof(unittest.TestCase):
         for path in required_paths:
             self.assertTrue(any(gap.startswith(f"{model_id}: {path} (") for gap in gaps), path)
         self.assertEqual(malformed, [])
+
+    def test_catalog_audit_exemptions_require_explicit_reasons(self):
+        contract, _, runtime = read_catalog_audit_inputs()
+        for field in ("aliases", "reasoning"):
+            reason = f"{field}_exempt_reason"
+            model_id = next(key for key, record in runtime.items()
+                            if record.get("capabilities", {}).get(reason))
+            altered = copy.deepcopy(runtime[model_id])
+            altered["capabilities"].pop(reason)
+            gaps, _ = inspect_catalog_audit_cells({model_id: altered}, contract)
+            self.assertTrue(any(gap.startswith(f"{model_id}: {field} (") for gap in gaps))
+        model_id = next(key for key, record in runtime.items()
+                        if record.get("price_error") and not record.get("price"))
+        altered = copy.deepcopy(runtime[model_id])
+        altered["price_error"] = None
+        gaps, _ = inspect_catalog_audit_cells({model_id: altered}, contract)
+        self.assertIn(f"{model_id}: price (missing)", gaps)
 
     def test_catalog_audit_required_cells_are_all_filled(self):
         """G1 closed: every required catalog cell is filled or legitimately exempt (docs/MODEL_CATALOG_SSOT_AUDIT.md).
