@@ -94,13 +94,13 @@ def exercise_launchd_host_health_inventory():
             report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                          timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
             jobs = {job["label"]: job for job in report["jobs"]}
-            assert report["status"] == "UNKNOWN" and jobs[label]["status"] == "OK", report
+            assert report["status"] == "RED" and jobs[label]["status"] == "OK", report
             assert jobs[corrupt_label]["status"] == "UNKNOWN" and "plist unavailable:" in jobs[corrupt_label]["detail"], report
             assert unrelated.stem not in jobs, report
             corrupt.unlink()
             report = launchd_host_health(agents_dir=agents, uid=FIXTURE_UID, now=now,
                                          timeout=FIXTURE_SPAWN_TIMEOUT_SECONDS)
-            assert report["status"] == "OK" and len(report["jobs"]) == 1, report
+            assert report["status"] == "RED" and jobs[label]["status"] == "OK", report
             unrelated.unlink()
             os.environ["FIXTURE_EXIT"] = str(FIXTURE_EXIT_CONFIG)
             failed = inspect_fixture()
@@ -138,12 +138,6 @@ def exercise_launchd_host_health_inventory():
             assert jobs[schedule.LABEL].get("skip") == "not due", jobs[schedule.LABEL]
 
 
-if __name__ == "__main__":
-    exercise_launchd_health_read_boundary()
-    exercise_launchd_host_health_inventory()
-    print("launchd host health inventory: PASS")
-
-
 def test_tripwire_launchd_exit_meanings():
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary)
@@ -156,7 +150,7 @@ def test_tripwire_launchd_exit_meanings():
         for code in (1, 2, 3):
             with mock.patch.object(fleet, 'launchd_health_last_exit', return_value=(code, None)):
                 report = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
-            outcomes.append(report['jobs'][0])
+            outcomes.append(next(job for job in report['jobs'] if job['label'] == declaration['Label']))
         assert outcomes[0]['status'] == 'RED' and 'protected-lane leak found' in outcomes[0]['detail'], outcomes
         assert outcomes[1]['status'] == 'UNKNOWN' and 'inconclusive' in outcomes[1]['detail'], outcomes
         assert outcomes[2]['status'] == 'UNKNOWN' and 'could not determine' in outcomes[2]['detail'], outcomes
@@ -165,4 +159,32 @@ def test_tripwire_launchd_exit_meanings():
             assert fleet.LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS[0] in outcome['detail'], outcome
 
 
-test_tripwire_launchd_exit_meanings()
+
+
+def test_missing_declared_refresh_is_red():
+    import spendguard
+    assert pathlib.Path(spendguard.__file__).resolve().is_relative_to(pathlib.Path(__file__).resolve().parents[1] / 'src')
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary)
+        declaration = next(job for job in fleet.periodic_launchd_job_registry()
+                           if job['Label'] == fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL)
+        for job in fleet.periodic_launchd_job_registry():
+            if job['Label'] != declaration['Label']:
+                (root / (job['Label'] + '.plist')).write_bytes(plistlib.dumps({
+                    'Label': job['Label'], 'ProgramArguments': [sys.executable]}))
+        (root / (schedule.LABEL + '.plist')).write_bytes(plistlib.dumps({
+            'Label': schedule.LABEL, 'ProgramArguments': [sys.executable]}))
+        report = launchd_host_health(agents_dir=root, uid=FIXTURE_UID)
+        missing = next((job for job in report['jobs'] if job['label'] == declaration['Label']), None)
+        assert missing is not None, 'declared refresh job missing from inventory'
+        assert missing['status'] == 'RED' and 'not installed' in missing['detail']
+        assert declaration['InstallCommand'] in missing['detail']
+
+
+
+if __name__ == "__main__":
+    exercise_launchd_health_read_boundary()
+    exercise_launchd_host_health_inventory()
+    test_tripwire_launchd_exit_meanings()
+    test_missing_declared_refresh_is_red()
+    print("launchd host health inventory: PASS")

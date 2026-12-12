@@ -585,21 +585,31 @@ def cli_core_deploy(rest, cmd, argv):
             )
             print(render_consumer_audit_table(_consumer_result))
             if _consumer_result["remaining_gaps"]:
+                from .. import fleet as _fleet
+                print("deploy: did not install or refresh fleet jobs (consumer gaps): " + ", ".join(job["Label"] for job in _fleet.periodic_launchd_job_registry()), file=sys.stderr)
                 print(f"deploy: promoted; armed {_consumer_result['armed']}; "
                       f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
                 return _DEPLOY_PROMOTED_GAPS_EXIT
         from .. import fleet as _fleet
+        _installed_jobs = []
         try:
             from ..platform.host_scheduler_boundary import HostSchedulerAuthority
             authority = HostSchedulerAuthority()
             if sys.platform == "darwin":
                 from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
                 install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
-            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority):
+            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority, installed=_installed_jobs):
                 _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
                 print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
         except Exception as _job_error:
-            print(f"deploy: ⚠ periodic fleet-job install failed: {_job_error}", file=sys.stderr)
+            try:
+                _installed_labels = {job["label"] for job in _installed_jobs if not job.get("install_skipped")}
+                _remaining_labels = [job["Label"] for job in _fleet.periodic_launchd_job_registry()
+                                     if job["Label"] not in _installed_labels]
+                _remaining_detail = ", ".join(_remaining_labels) or "none"
+            except Exception as _registry_error:
+                _remaining_detail = "declared list unavailable: " + str(_registry_error)
+            return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_job_error) + "): " + _remaining_detail)
         # UPDATE PROPAGATION: the MCP fleet self-respawns onto the green commit, but OTHER long-lived consumers
         # (7thsense/honestreview daemons, the drain) load spendguard ONCE at startup and would keep running stale code
         # (measured 2026-10-10: pre-fix daemons false-fired the codex toast for days). Restart the launchd-MANAGED

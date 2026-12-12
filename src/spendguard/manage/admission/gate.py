@@ -2922,6 +2922,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         except Exception:
             pass
         if cmd == "doctor":
+            _launchd_health = {"jobs": []}
             try:
                 from spendguard.platform import platform_accessors as _launchd_accessors
                 _launchd_health = _launchd_accessors.resolve_launchd_host_health()
@@ -2971,14 +2972,18 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                     print(f"  ledger    : {line}" if line else "  ledger    : (nothing to compare yet)")
                 else:
                     cached = ledger_sync.cached_leak_line()
+                    from ...platform import fleet as _ledger_fleet
+                    _refresh_missing = next((job for job in _launchd_health["jobs"]
+                                             if job["label"] == _ledger_fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL
+                                             and job.get("installed") is False), None)
                     if cached is None:
-                        print("  ledger    : leak status UNKNOWN — run `spendguard doctor --live`")
+                        print("  ledger    : leak status UNKNOWN — " + (_refresh_missing["detail"] if _refresh_missing else "run `spendguard doctor --live`"))
                     else:
                         cline, age = cached
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
                         stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
                         print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "
-                              f"`spendguard doctor --live` refreshes)")
+                              f"{_refresh_missing['detail'] if stale_label and _refresh_missing else '`spendguard doctor --live` refreshes'})")
             except Exception:
                 print("  ledger    : leak status UNKNOWN — check could not run")
             try:                                          # COST×TOKEN cross-check: the ledger cost column is what
