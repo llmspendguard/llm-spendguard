@@ -489,6 +489,7 @@ class _CodexDaemonBroker:
         """Build and serve only when this facade carries this process's exact owner identity."""
         if not self._become_owner_if_available():
             return False
+        self._local.pool_log_capacity_limit()
         from spendguard.platform import platform_accessors as _platform_accessors
         while not self._stopping.wait(config.codex_daemon_pool_settings()["health_interval_s"]):
             if self._local.pool_restart_requested():
