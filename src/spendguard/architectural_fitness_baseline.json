@@ -1441,7 +1441,7 @@
           },
           "src/spendguard/store/money_ledger/ledger_deadletter_outcomes.py": {
             "max_cc": 6,
-            "mi": 50.81434340711464
+            "mi": 43.35172526242728
           },
           "src/spendguard/generate/spend_capture/urllib_capture_cleanup.py": {
             "max_cc": 4,
@@ -1652,7 +1652,8 @@
     "reviewed_capability_extraction_module_split": "Register measured metrics for newly split static capability extraction modules.",
     "reviewed_capability_thread_capture": "Register the new lazily loaded thread stream routing module with its measured complexity.",
     "reviewed_capability_rebinding_analysis": "Measured the new binding analysis module; existing file ratchets remain unchanged.",
-    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged."
+    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged.",
+    "reviewed_deadletter_retained_journal_once": "The outcomes module gained the retained-evidence digest, a bounded last-line journal reader, the partial-tail separator and the no-op-rewrite skip, so an unchanged retained spool is journaled once per change instead of once per drain; MI drops because those helpers live in the module that owns the journal format, not in a new module."
   },
   "dead_allowlist": [
     {

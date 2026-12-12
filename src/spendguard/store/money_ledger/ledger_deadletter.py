@@ -11,6 +11,7 @@ from .ledger_deadletter_outcomes import (
     LEDGER_DEADLETTER_OUTCOME_SUFFIX as LEDGER_DEADLETTER_OUTCOME_SUFFIX,
     SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
     persist_spend_deadletter_outcome, spend_deadletter_retention_reason,
+    journal_changed_spend_deadletter_retention, replace_changed_spend_deadletter_spool,
 )
 from .ledger_writer import (serialize_ledger_function, require_ledger_writer_request_live,
                             current_ledger_writer_connection,
@@ -119,7 +120,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                         retained.append(rollback_lines[line_number])
                     except (UnboundLocalError, TypeError, AttributeError, ValueError):
                         retained.append(line)
-            staged_spools.append((retry_path, retained, rollback_lines, recovered_events, retention_reasons))
+            staged_spools.append((retry_path, retained, rollback_lines, recovered_events, retention_reasons, spool_lines))
     committed = False
     finalization_error = None
     try:
@@ -133,7 +134,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
         finalization_error = commit_error
         from .ledger_writer import abort_current_ledger_writer_transaction
         abort_current_ledger_writer_transaction()
-    for retry_path, retained, rollback_lines, recovered_events, retention_reasons in staged_spools:
+    for retry_path, retained, rollback_lines, recovered_events, retention_reasons, spool_lines in staged_spools:
         if not committed:
             retained = rollback_lines
         # Record the outcome before shrinking the queue; failed journaling leaves
@@ -142,13 +143,13 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
             persist_spend_deadletter_outcome(append_spend_deadletter_event, retry_path, "recovered", recovered_events,
                                              "ledger replay committed")
         if retained:
-            persist_spend_deadletter_outcome(
-                append_spend_deadletter_event, retry_path, "retained", retained,
+            journal_changed_spend_deadletter_retention(
+                append_spend_deadletter_event, retry_path, retained,
                 repr(finalization_error) if not committed else "; ".join(retention_reasons))
         report["retained"] += len(retained)
         for reason in retention_reasons:
             report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1
-        replace_spend_deadletter_spool(retry_path, retained)
+        replace_changed_spend_deadletter_spool(replace_spend_deadletter_spool, retry_path, retained, spool_lines)
     if not committed:
         report["committed"] = 0
     if finalization_error is not None:
