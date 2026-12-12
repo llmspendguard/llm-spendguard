@@ -16,6 +16,8 @@ try:
 except ImportError:
     fcntl = None
 
+DEPENDENCY_BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
+DEPENDENCY_BYTECODE_DISABLED = "1"
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_PROCESS_DIR_ENV = "SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR"
 DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer size
@@ -33,6 +35,44 @@ DEPENDENCY_COVERAGE_CONFIG_ENV = "SPENDGUARD_TEST_DEPENDENCY_COVERAGE_CONFIG"
 DEPENDENCY_COVERAGE_DATA_NAME = ".coverage"
 DEPENDENCY_STARTUP_ERROR_SUFFIX = ".startup-error.json"
 DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
+
+def require_dependency_coverage_startup():
+    """Verify the launched interpreter's distribution-owned startup hook in isolation."""
+    import importlib.metadata
+    import site
+    import subprocess
+    import tempfile
+
+    try:
+        distribution = importlib.metadata.distribution('coverage')
+        site_paths = site.getsitepackages()
+        if site.ENABLE_USER_SITE:
+            site_paths.append(site.getusersitepackages())
+        site_roots = {Path(path).resolve() for path in site_paths}
+        hooks = [Path(distribution.locate_file(entry)) for entry in distribution.files or ()
+                 if entry.suffix == '.pth' and Path(distribution.locate_file(entry)).parent.resolve() in site_roots]
+        if not hooks:
+            raise RuntimeError('coverage distribution has no installed startup .pth hook')
+        with tempfile.TemporaryDirectory(prefix='sg-dependency-hook-check-') as scratch:
+            root = Path(scratch)
+            for hook in hooks:
+                shutil.copyfile(hook, root / hook.name)
+            config = Path(__file__).with_name(DEPENDENCY_COVERAGE_CONFIG_NAME)
+            env = dict(os.environ, COVERAGE_PROCESS_START=str(config))
+            env[DEPENDENCY_BYTECODE_ENV] = DEPENDENCY_BYTECODE_DISABLED
+            env[DEPENDENCY_COVERAGE_ROOT_ENV] = str(DEPENDENCY_REPO_ROOT)
+            env[DEPENDENCY_COVERAGE_DATA_ENV] = str(root / DEPENDENCY_COVERAGE_DATA_NAME)
+            env.pop('COVERAGE_PROCESS_CONFIG', None)
+            env.pop('COVERAGE_FILE', None)
+            probe = ('import json, site, sys; sys.path[:] = json.loads(sys.argv[1]); '
+                     'site.addsitedir(sys.argv[2]); import coverage; '
+                     'assert coverage.Coverage.current() is not None, "coverage startup did not start tracing"')
+            result = subprocess.run([sys.executable, '-S', '-c', probe, json.dumps(sys.path), str(root)],
+                                    env=env, capture_output=True, text=True)
+            if result.returncode or result.stderr:
+                raise RuntimeError(f'coverage startup hook failed: {result.stderr.strip()}')
+    except (importlib.metadata.PackageNotFoundError, OSError, RuntimeError) as error:
+        raise RuntimeError(f'dependency recording refused for interpreter {sys.executable}: {error}') from error
 
 
 def dependency_recording_environment(env, record_dir):
@@ -67,6 +107,7 @@ def dependency_recording_environment(env, record_dir):
         "  _original.loader.exec_module(_module)\n"
     )
     child_env = dict(env)
+    child_env[DEPENDENCY_BYTECODE_ENV] = DEPENDENCY_BYTECODE_DISABLED
     child_env.pop(DEPENDENCY_RECORD_ENV, None)
     child_env.pop("COVERAGE_FILE", None)
     child_env.pop("COVERAGE_PROCESS_CONFIG", None)

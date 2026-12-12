@@ -1,16 +1,19 @@
 """Pins for per-process dependency recording and descendant completeness."""
 import json
 import os
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import tempfile
 
 RECORDING_INITIAL_GATE_PRELOADED = "spendguard" in sys.modules
 RECORDING_REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDING_TEST_ROOT = RECORDING_REPO_ROOT / "tests"
 RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+RECORDING_FIXTURE_FILE_COUNT = 2
 RECORDING_SURVIVOR_POLL_SECONDS = 0.05
 RECORDING_SURVIVOR_WAIT_SECONDS = 30
 sys.path.insert(0, str(RECORDING_REPO_ROOT))
@@ -128,8 +131,10 @@ def check_untracked_prestartup_execution_is_incomplete():
 def check_recording_keeps_default_coverage_sqlite_exemption():
     from scripts.test.test_dependency_recording import dependency_recording_environment
     with tempfile.TemporaryDirectory() as records:
-        env = dependency_recording_environment({**os.environ, "COVERAGE_FILE": "other"}, records)
+        env = dependency_recording_environment({**os.environ, "COVERAGE_FILE": "other",
+                                                "PYTHONDONTWRITEBYTECODE": "0"}, records)
         assert "COVERAGE_FILE" not in env, env["COVERAGE_FILE"]
+        assert env["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 def check_recording_overrides_inherited_coverage_config():
@@ -300,21 +305,23 @@ def check_chunked_runner_merges_dependency_map():
     from scripts.test import chunked_suite
 
     with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as scratch:
-        script = Path(fixture) / "test_runner_recording_fixture.py"
-        script.write_text("open(__file__).read()\n")
+        scripts = [Path(fixture) / f"test_runner_recording_fixture_{index}.py" for index in range(RECORDING_FIXTURE_FILE_COUNT)]
+        for script in scripts:
+            script.write_text("open(__file__).read()\n")
         map_path = Path(scratch) / "map.json"
         isolated_env = {RECORDING_ENV_KEY: str(map_path),
                         chunked_suite.HOST_TEST_POOL_OVERRIDE_ENV: str(Path(scratch) / "slots")}
         with (patch.dict(os.environ, isolated_env),
-              patch.object(chunked_suite, "_test_files", return_value=[str(script)]),
+              patch.object(chunked_suite, "_test_files", return_value=[str(script) for script in scripts]),
               patch.object(chunked_suite, "defined_case_reachability_failures", return_value={}),
               patch.object(chunked_suite, "measure_isolated_runner_budget_scale", return_value=(None, 1))):
             assert chunked_suite.main(["--chunk", "1/1"]) == 0
         evidence = json.loads(map_path.read_text())
-        relative = str(script.relative_to(RECORDING_REPO_ROOT))
-        assert relative in evidence["tests"], evidence
-        assert relative in evidence["tests"][relative]["paths"], evidence
-        assert_recording_probe_has_no_unexpected_gaps(evidence["tests"][relative])
+        for script in scripts:
+            relative = str(script.relative_to(RECORDING_REPO_ROOT))
+            assert relative in evidence["tests"], evidence
+            assert relative in evidence["tests"][relative]["paths"], evidence
+            assert_recording_probe_has_no_unexpected_gaps(evidence["tests"][relative])
         assert evidence["commit"] and isinstance(evidence["dirty"], bool), evidence
 
 
@@ -561,7 +568,66 @@ def check_recording_scope_removes_finished_processes():
         assert not directories[0].exists()
 
 
+def snapshot_recording_interpreter_installation():
+    import site
+    import sysconfig
+    roots = {Path(path) for path in (*site.getsitepackages(), sysconfig.get_path('scripts')) if path}
+    return {str(root): {str(path.relative_to(root)): (path.lstat().st_mode, path.lstat().st_size,
+                                                      path.lstat().st_mtime_ns)
+                        for path in root.rglob('*')}
+            for root in roots if root.is_dir()}
+
+
+def assert_recording_installation_unchanged(before):
+    after = snapshot_recording_interpreter_installation()
+    differences = [str(Path(root) / name) for root in before.keys() | after.keys()
+                   for name in before.get(root, {}).keys() | after.get(root, {}).keys()
+                   if before.get(root, {}).get(name) != after.get(root, {}).get(name)]
+    assert not differences, f"interpreter installation changed: {sorted(differences)}"
+
+
+def check_recorded_runner_preserves_interpreter_installation():
+    before = snapshot_recording_interpreter_installation()
+    check_chunked_runner_merges_dependency_map()
+    assert_recording_installation_unchanged(before)
+
+
+def check_missing_or_broken_coverage_hook_refused():
+    import importlib.metadata
+    import sysconfig
+    import venv
+    distribution = importlib.metadata.distribution('coverage')
+    metadata = Path(distribution._path)
+    hooks = [Path(distribution.locate_file(entry)) for entry in distribution.files or ()
+             if entry.suffix == '.pth' and Path(distribution.locate_file(entry)).is_file()]
+    assert hooks, 'coverage distribution has no installed hook to exercise'
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        environment = root / 'venv'
+        venv.EnvBuilder(system_site_packages=True, with_pip=False).create(environment)
+        interpreter = environment / Path(sys.executable).relative_to(sys.prefix)
+        purelib = environment / Path(sysconfig.get_path('purelib')).relative_to(sys.prefix)
+        shutil.copytree(metadata, purelib / metadata.name)
+        marker = root / 'test-started'
+        probe = ("import json, sys; sys.path.extend(json.loads(sys.argv[3])); sys.path.insert(0, sys.argv[1]); "
+                 "from scripts.test.chunked_suite import chunked_dependency_recording_scope; "
+                 "from pathlib import Path; "
+                 "chunked_dependency_recording_scope(lambda argv: Path(sys.argv[2]).touch())()")
+        env = dict(os.environ, SPENDGUARD_TEST_DEPENDENCY_MAP=str(root / 'map.json'))
+        env.pop('SPENDGUARD_COVERAGE', None)
+        for broken in (False, True):
+            if broken:
+                (purelib / hooks[0].name).write_text('import coverage; raise RuntimeError("broken hook")\n')
+            result = subprocess.run([str(interpreter), '-c', probe, str(RECORDING_REPO_ROOT), str(marker), json.dumps(sys.path)],
+                                    env=env, capture_output=True, text=True)
+            assert result.returncode != 0 and str(interpreter) in result.stderr, result
+            assert 'coverage' in result.stderr and 'hook' in result.stderr, result.stderr
+            assert not marker.exists(), 'test started despite missing or broken coverage hook'
+
+
 RECORDING_CONTRACT_CHECKS = (
+    check_recorded_runner_preserves_interpreter_installation,
+    check_missing_or_broken_coverage_hook_refused,
     check_recording_scope_retains_surviving_process,
     check_recording_scope_removes_finished_processes,
     check_recording_has_no_import_shadow_modules,
@@ -601,8 +667,10 @@ RECORDING_CONTRACT_CHECKS = (
 )
 
 if __name__ == "__main__":
+    installation_before = snapshot_recording_interpreter_installation()
     selected = set(sys.argv[1:])
     for check in RECORDING_CONTRACT_CHECKS:
         if not selected or check.__name__ in selected:
             check()
             print(f"{check.__name__}: PASS")
+    assert_recording_installation_unchanged(installation_before)

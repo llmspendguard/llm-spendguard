@@ -624,10 +624,8 @@ def chunked_dependency_recording_scope(run_suite):
             return run_suite(argv)
         if os.environ.get("SPENDGUARD_COVERAGE") == "1":
             raise ValueError("dependency recording cannot run with SPENDGUARD_COVERAGE=1")
-        from test_runner import _enable_startup_coverage
-        if _enable_startup_coverage() is None:
-            raise RuntimeError("dependency recording requires the coverage startup hook")
-        from test_dependency_recording import merge_dependency_process_records
+        from test_dependency_recording import merge_dependency_process_records, require_dependency_coverage_startup
+        require_dependency_coverage_startup()
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
         dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
         previous = DEPENDENCY_RUN_STATE
