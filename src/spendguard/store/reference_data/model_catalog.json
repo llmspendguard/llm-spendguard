@@ -1177,6 +1177,7 @@
       "provider_base": true,
       "vision": true,
       "capabilities": {
+        "dispatch_id": "deepseek-v4-flash",
         "response_schema": true,
         "function_calling": true,
         "prompt_caching": true,
@@ -1184,12 +1185,7 @@
         "tool_choice": true,
         "mode": "chat"
       },
-      "as_of": "2026-11-14",
-      "successor": {
-        "id": "deepseek-flash",
-        "decided": "2026-12-11",
-        "basis": "Owner rule: logical current model; prefer newer generation at equal or higher tier when cheaper. Majority of three judges, live provider lists and LiteLLM/OpenRouter prices, 2026-12-11."
-      }
+      "as_of": "2026-11-14"
     },
     "deepseek-v4-flash-vision-exp": {
       "id": "deepseek-v4-flash-vision-exp",
@@ -1510,7 +1506,7 @@
         "source": "https://ai.google.dev/gemini-api/docs/pricing (Google Gemini published pricing)",
         "verified": "2026-09-12"
       },
-      "price_error": null,
+      "price_error": "Price disputed as of 2026-12-11: LiteLLM reports $0.75/$3.75 input/output per million tokens; OpenRouter reports $0.825/$4.125 input/output per million tokens.",
       "output_ceiling": {
         "value": 65536,
         "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"

@@ -131,7 +131,8 @@ def _preflight_one(spec, correct, *, exact_offline=False):
     note = route_preflight_note(served, corrected, priced, check_id)
     return {"spec": spec, "provider": prov, "model": model, "metered_id": metered_id, "served": served,
             "corrected": corrected, "priced": priced, "usable": usable, "note": note,
-            "successor": retired_successor_disclosure(model, model_record)}
+            "successor": retired_successor_disclosure(model, model_record),
+            "price_error": (model_record(check_id) or {}).get("price_error")}
 
 
 def preflight_models(specs, correct=True):
@@ -189,7 +190,7 @@ def format_preflight(rows):
         mark = "✓" if r["usable"] else "✗"
         lines.append(f"  {(r['spec'] or '(empty)'):<34}{(r['metered_id'] or '—'):<26}{r['served']:<11}"
                      f"{('yes' if r['priced'] else 'NO'):<8}{mark}")
-        lines.extend(filter(None, (format_retired_successor_line(r),)))
+        lines.extend(filter(None, (format_retired_successor_line(r), r.get("price_error"))))
     flagged = [r for r in rows if not r["usable"]]
     if flagged:
         lines.append("\n  ✗ NOT CALLABLE as written — fix before spending:")

@@ -42,6 +42,13 @@ try:
         record_script_check(failures, "successor input and output rates shown", not priced or
                             (str(TARGET_INPUT_RATE) in rendered and str(TARGET_OUTPUT_RATE) in rendered))
         record_script_check(failures, "unpriced successor is explicit", priced or "unpriced" in rendered.lower())
+    old, new = retired_successor_example_record(OTHER_TARGET, False, True)
+    new['price_error'] = 'disputed: LiteLLM versus OpenRouter'
+    retired_preflight.model_record = {RETIRED_ID: old, OTHER_TARGET: new}.get
+    rendered = retired_preflight.format_preflight(retired_preflight.preflight_models([f'example:{RETIRED_ID}'], correct=False))
+    record_script_check(failures, 'successor price dispute disclosed', all(word in rendered for word in ('disputed', 'LiteLLM', 'OpenRouter')))
+    rendered = retired_preflight.format_preflight(retired_preflight.preflight_models([f'example:{OTHER_TARGET}'], correct=False))
+    record_script_check(failures, 'direct price dispute disclosed', all(word in rendered for word in ('disputed', 'LiteLLM', 'OpenRouter')))
 finally:
     retired_preflight.model_record = original_record
     retired_vendor_call.served_check = original_served

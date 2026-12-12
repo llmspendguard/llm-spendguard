@@ -16,10 +16,20 @@ def test_retired_successor_and_history():
     before = json.loads(BASELINE.read_text())['models']
     evidence = json.loads(EVIDENCE.read_text())
     after = model_catalog.catalog_seed_document()['models']
+    disputed = after['gemini-3.8-flash'].get('price_error') or ''
+    assert all(source in disputed for source in ('LiteLLM', 'OpenRouter', '2026-12-11'))
+    dispute_evidence = evidence['target_prices']['gemini-3.8-flash']
+    assert dispute_evidence['two_sources_agree'] is False
+    for source, keys in (('litellm_provider_own', ('in_', 'out')), ('openrouter', ('in', 'out'))):
+        assert all(str(dispute_evidence[source][0][key]) in disputed for key in keys)
+    assert after['gemini-3.8-flash']['price'] == before['gemini-3.8-flash']['price']
     for item in evidence['mapping']:
         model_id = item['stale_id']
         current = after[model_id]
-        assert current.get('successor', {}).get('id') == item['current_target_live_id'], model_id
+        if current.get('retired_alias_of') == item['current_target_live_id']:
+            assert 'successor' not in current, model_id
+        else:
+            assert current.get('successor', {}).get('id') == item['current_target_live_id'], model_id
         if item['same_model_live_id']:
             assert current['retired_alias_of'] == item['same_model_live_id'], model_id
         assert current.get('price') == before[model_id].get('price'), model_id
