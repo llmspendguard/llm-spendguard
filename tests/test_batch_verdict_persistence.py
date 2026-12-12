@@ -16,11 +16,12 @@ else:
     os.execv(sys.executable, [sys.executable, sys.argv[0], ISOLATED_HOME_ARG,
                               os.environ["SPENDGUARD_HOME"], *sys.argv[1:]])
 
-from spendguard.analyze.reconciliation import ledger_sync
+from spendguard.analyze.reconciliation import batch_verdict_storage, ledger_sync
 
 
 def test_batch_verdict_persistence():
-    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)):
+    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)):
         with patch("spendguard.analyze.reconciliation.reconcile_anthropic.CACHE_PATH", Path(home) / "absent"):
             audit = ledger_sync.audit_completeness(since="2026-12-01", batches=[])
         saved = json.loads((Path(home) / "batch_completeness.json").read_text())
@@ -49,6 +50,7 @@ def test_sync_uses_inventory_for_verdict():
              "request_counts": {"completed": 1}}
     with tempfile.TemporaryDirectory() as home, contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(ledger_sync.config, "HOME", Path(home)))
+        stack.enter_context(patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)))
         stack.enter_context(patch.object(reconcile_anthropic, "CACHE_PATH", Path(home) / "absent"))
         stack.enter_context(patch.object(reconcile_openai, "load_key", return_value="key"))
         fetch = stack.enter_context(patch.object(reconcile_openai, "fetch_batches", return_value=[batch]))

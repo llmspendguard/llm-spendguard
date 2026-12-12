@@ -101,7 +101,32 @@ def read_json_cache_entry(path, key):
         return None
 
 
-def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False):
+def _backup_json_before_replace(path, reason, keep_backups):
+    """Keep the previous record and configured history before replacement."""
+    import datetime as _dt
+    # `path~` — the previous version, ALWAYS, before anything replaces it. Cheap, bounded (one copy), and
+    # it is the file you actually want at 2am: not a timestamped archive to hunt through, just "what it was
+    # a moment ago", exactly where Emacs puts it.
+    if path.exists():
+        try:
+            _pathlib.Path(str(path) + "~").write_bytes(path.read_bytes())
+        except Exception:
+            pass                                  # a failed backup must not block a legitimate write
+    if keep_backups is None:
+        keep_backups = keep_backups_default()
+    if keep_backups and path.exists():
+        stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        tag = "".join(c if c.isalnum() or c in "-_" else "-" for c in (reason or "save"))[:32]
+        try:
+            (path.parent / f"{path.stem}.{stamp}.{tag}{path.suffix}").write_text(path.read_text())
+            for old in sorted(path.parent.glob(f"{path.stem}.2*{path.suffix}"))[:-keep_backups]:
+                old.unlink(missing_ok=True)
+        except Exception:
+            pass                                  # a failed backup must not block a legitimate write
+
+
+def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False,
+                replace_existing=False):
     """The ONE way this package rewrites a whole JSON file. Every such write goes through here.
 
     A SWEEP ON 2026-08-10 FOUND 29 WHOLE-FILE JSON WRITES ACROSS 20 MODULES, exactly ONE of them atomic and
@@ -117,8 +142,8 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     receipt cache and the lane state. Each site was individually plausible; the pattern was the defect.
 
     WHAT THIS GUARANTEES
-      * an existing file that will not PARSE is never silently replaced — `required=True` raises,
-        otherwise the caller is told and the file is left alone
+      * unless `replace_existing` explicitly supplies a complete replacement, an existing file that will
+        not PARSE is never silently replaced — `required=True` raises, otherwise the file is left alone
       * the write is ATOMIC (temp file in the same directory + os.replace), so a crash or a full disk
         leaves the previous file whole rather than truncated
       * EMACS-STYLE BACKUP ON EVERY WRITE, not on request. `path~` always holds the immediately-previous
@@ -129,15 +154,22 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         remembered is one that will be forgotten; that is the same failure that lost config.json in the
         first place, one level up. Pass keep_backups=0 to keep only `path~`.
 
-    `mutate(data)` edits in place or returns a new object. Returns the written object, or None if the
-    write was declined."""
+    `mutate(data)` edits in place or returns a new object. With `replace_existing`, the caller supplies
+    a complete replacement and the old contents are not read for mutation. Returns the written object,
+    or None if the write was declined."""
     import json as _json
-    import os as _os
-    import datetime as _dt
     path = _pathlib.Path(path)
 
     cur = {}
-    if path.exists():
+    # A complete replacement does not depend on the previous record parsing.
+    # Leave even corrupt bytes in place until the staged replacement is ready;
+    # the backup below can preserve them and a failed write leaves them intact.
+    # This opt-in is for records whose entire value is supplied by the caller,
+    # not for read-modify-write updates that must retain existing settings.
+    # In particular, quarantining first would create a window with no record
+    # and would lose the old destination if staging or replacement failed.
+    # The ordinary default remains fail-closed on unreadable JSON.
+    if path.exists() and not replace_existing:
         try:
             cur = _json.loads(path.read_text() or "{}")
         except Exception as e:
@@ -152,10 +184,10 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
                 # damaged file is MOVED ASIDE (kept, for forensics) and a fresh one written. Nothing is
                 # destroyed either way; the difference is whether recovery is automatic.
                 import sys as _sys
-                stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 bad = path.with_suffix(path.suffix + f".corrupt.{stamp}")
                 try:
-                    _os.replace(path, bad)
+                    os.replace(path, bad)
                     _sys.stderr.write(f"[spendguard] WARN {path} did not parse — moved to {bad.name} and "
                                       f"rebuilding. Nothing was deleted.\n")
                     # BOUND the quarantine: these are REBUILDABLE caches kept for forensics, not forever. Unpruned,
@@ -185,25 +217,7 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         out = cur
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    # `path~` — the previous version, ALWAYS, before anything replaces it. Cheap, bounded (one copy), and
-    # it is the file you actually want at 2am: not a timestamped archive to hunt through, just "what it was
-    # a moment ago", exactly where Emacs puts it.
-    if path.exists():
-        try:
-            _pathlib.Path(str(path) + "~").write_bytes(path.read_bytes())
-        except Exception:
-            pass                                  # a failed backup must not block a legitimate write
-    if keep_backups is None:
-        keep_backups = keep_backups_default()
-    if keep_backups and path.exists():
-        stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        tag = "".join(c if c.isalnum() or c in "-_" else "-" for c in (reason or "save"))[:32]
-        try:
-            (path.parent / f"{path.stem}.{stamp}.{tag}{path.suffix}").write_text(path.read_text())
-            for old in sorted(path.parent.glob(f"{path.stem}.2*{path.suffix}"))[:-keep_backups]:
-                old.unlink(missing_ok=True)
-        except Exception:
-            pass                                  # a failed backup must not block a legitimate write
+    _backup_json_before_replace(path, reason, keep_backups)
     # UNIQUE staging file per writer. A FIXED `<name>.tmp` was SHARED by every process writing this path, and these
     # state files are written CONCURRENTLY across processes (resource_state._save fires on the hot dispatch path from
     # the scheduled reconcile, lane-drain, MCP servers and hook subprocesses; the per-process threading.Lock does not
@@ -211,10 +225,10 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     # and os.replace then promotes the MIXED bytes → a torn JSON the next reader quarantines. That is what produced
     # 140 resource_state_state.json.corrupt.* copies (2026-10-09). A per-writer staging name (pid + random) makes
     # every os.replace promote a COMPLETE file — last writer wins, every intermediate state parses.
-    tmp = path.parent / f"{path.name}.{_os.getpid()}.{uid(8)}.tmp"
+    tmp = path.parent / f"{path.name}.{os.getpid()}.{uid(8)}.tmp"
     try:
         tmp.write_text(_json.dumps(out, indent=2))
-        _os.replace(tmp, path)                    # atomic: readers never see a half-written file
+        os.replace(tmp, path)                    # atomic: readers never see a half-written file
     finally:
         try:
             tmp.unlink()                          # only still here if write/replace failed — never leak a staging file

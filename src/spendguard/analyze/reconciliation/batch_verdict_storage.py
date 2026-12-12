@@ -1,37 +1,24 @@
 """Persist, validate and render reconciliation batch audit verdicts."""
 
-from ... import config
+from spendguard.store.configuration import active_spendguard_home, update_json
 
 def _store_batch_audit_verdict(verdict):
     """Atomically replace this audit-owned, rebuildable verdict; report any failure."""
-    import json
-    import os
     import sys
-    import tempfile
 
-    path = config.HOME / "batch_completeness.json"
-    temporary = None
+    path = active_spendguard_home() / "batch_completeness.json"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
-            temporary = stream.name
-            json.dump(verdict, stream, indent=2)
-        os.replace(temporary, path)
+        update_json(path, lambda _: verdict, reason="batch completeness verdict", required=True,
+                    replace_existing=True)
     except Exception as exc:
         sys.stderr.write(f"[spendguard] batch completeness verdict was not stored: {type(exc).__name__}: {exc}\n")
-    finally:
-        if temporary is not None:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
 
 
 def read_cached_batch_verdict():
     """Read the last structured batch verdict without provider or ledger access."""
     import json
     try:
-        verdict = json.loads((config.HOME / "batch_completeness.json").read_text())
+        verdict = json.loads((active_spendguard_home() / "batch_completeness.json").read_text())
         return {} if verdict is None else verdict
     except FileNotFoundError:
         return None

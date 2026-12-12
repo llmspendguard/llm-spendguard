@@ -7,10 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from spendguard.analyze.reconciliation import ledger_sync
+from spendguard.analyze.reconciliation import batch_verdict_storage
+from spendguard.store.configuration import update_json
 
 
 def test_audit_only_claims_inventoried_provider():
-    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)):
+    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)):
         audit = ledger_sync.audit_completeness(batches=[])
         assert audit["providers_evaluated"]["openai"]["status"] == "evaluated"
         assert audit["providers_evaluated"]["anthropic"]["status"] == "not evaluated"
@@ -20,7 +23,8 @@ def test_audit_only_claims_inventoried_provider():
 
 
 def test_empty_audit_preserves_owner_verdict():
-    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)):
+    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)):
         ledger_sync.audit_completeness(batches=[])
         before = (Path(home) / "batch_completeness.json").read_bytes()
         with patch("spendguard.egress.saas_accessors.resolve_saas_connection", return_value={}), \
@@ -31,13 +35,14 @@ def test_empty_audit_preserves_owner_verdict():
 
 
 def test_audit_store_recovers_and_reports_failure():
-    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)):
+    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)):
         path = Path(home) / "batch_completeness.json"
         path.write_text("invalid json")
         ledger_sync.audit_completeness(batches=[])
         assert json.loads(path.read_text())["providers_evaluated"]["openai"]["status"] == "evaluated"
         output = io.StringIO()
-        with patch.object(ledger_sync.config, "HOME", path), contextlib.redirect_stderr(output):
+        with patch.object(batch_verdict_storage, "active_spendguard_home", return_value=path), contextlib.redirect_stderr(output):
             audit = ledger_sync.audit_completeness(batches=[])
         assert audit["complete"] is True
         assert "verdict was not stored" in output.getvalue()
@@ -48,6 +53,7 @@ def test_anthropic_read_failure_persists_and_renders_incomplete():
     from spendguard.analyze.reconciliation import reconcile_anthropic
 
     with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)), \
          patch.object(reconcile_anthropic, "CACHE_PATH", Path(home)):
         audit = ledger_sync.audit_completeness(batches=[])
         saved = ledger_sync.cached_batch_verdict()
@@ -59,9 +65,27 @@ def test_anthropic_read_failure_persists_and_renders_incomplete():
         assert "no Anthropic batch audit exists" in rendered
 
 
+def test_verdict_uses_shared_writer_and_failed_replace_preserves_corrupt_record():
+    with tempfile.TemporaryDirectory() as home, patch.object(ledger_sync.config, "HOME", Path(home)), \
+         patch.object(batch_verdict_storage, "active_spendguard_home", return_value=Path(home)):
+        path = Path(home) / "batch_completeness.json"
+        corrupt = "invalid json"
+        path.write_text(corrupt)
+        output = io.StringIO()
+        with patch.object(batch_verdict_storage, "update_json", wraps=update_json, create=True) as writer, \
+             patch("os.replace", side_effect=OSError("replacement failed")), contextlib.redirect_stderr(output):
+            audit = ledger_sync.audit_completeness(batches=[])
+        assert writer.call_count == 1, "verdict storage did not use the configuration writer"
+        assert path.read_text() == corrupt
+        assert audit["complete"] is True
+        assert "verdict was not stored" in output.getvalue()
+        assert "replacement failed" in output.getvalue()
+
+
 if __name__ == "__main__":
     test_audit_only_claims_inventoried_provider()
     test_empty_audit_preserves_owner_verdict()
     test_audit_store_recovers_and_reports_failure()
     test_anthropic_read_failure_persists_and_renders_incomplete()
+    test_verdict_uses_shared_writer_and_failed_replace_preserves_corrupt_record()
     print("batch verdict audit recovery: PASS")
