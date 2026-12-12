@@ -22,8 +22,6 @@ _DEPLOY_PROMOTED_GAPS_EXIT = 3
 _DEPLOY_HOME_ENVIRONMENT_KEY = "SPENDGUARD_HOME"
 _DEPLOY_EDITABLE_INSTALL_ARGUMENTS = ("-m", "pip", "install", "-e", ".", "--no-cache-dir")
 _DEPLOY_GATE_PATH_PARTS = ("scripts", "test", "chunked_suite.py")
-_LANE_LEAK_TRIPWIRE_PATH_PARTS = ("scripts", "protected_lane_leak_tripwire.py")
-_LANE_LEAK_TRIPWIRE_MODULE_NAME = "spendguard_protected_lane_leak_tripwire"
 
 
 def _deploy_execute_subprocess(command, **kwargs):
@@ -267,21 +265,6 @@ def manage_lane_queue_cli(argv):
     return 1 if report.get("error") else 0
 
 
-def load_protected_lane_tripwire_module():
-    """Load the existing checkout-owned tripwire without duplicating its detection logic."""
-    import importlib.util
-    from pathlib import Path
-
-    repository_root = Path(__file__).resolve().parents[3]
-    tripwire_path = repository_root.joinpath(*_LANE_LEAK_TRIPWIRE_PATH_PARTS)
-    module_spec = importlib.util.spec_from_file_location(_LANE_LEAK_TRIPWIRE_MODULE_NAME, tripwire_path)
-    if module_spec is None or module_spec.loader is None:
-        raise RuntimeError(f"cannot load protected-lane tripwire from {tripwire_path}")
-    tripwire_module = importlib.util.module_from_spec(module_spec)
-    module_spec.loader.exec_module(tripwire_module)
-    return tripwire_module
-
-
 def lane_leak_check_cli(argv):
     """Run the existing protected-lane tripwire and preserve every terminal status."""
     import argparse
@@ -306,6 +289,7 @@ def check_protected_lane_leaks(*, protect_executor: str | None = None,
                                bounded_log: str | None = None) -> int:
     """Run the existing protected-lane tripwire with its complete terminal precedence."""
     from .capability_thread_capture import route_capability_thread_streams
+    from ..platform.fleet import load_protected_lane_tripwire_module
     import io
     from types import SimpleNamespace
     from .. import config, lane_catalog
@@ -521,6 +505,28 @@ def mcp_http_cli_dependencies():
             "migrate_http": migrate_mcp_http_to_package_owned}
 
 
+def _deploy_install_periodic_fleet(authority):
+    from .. import fleet as _fleet
+    installed_jobs = []
+    try:
+        if sys.platform == "darwin":
+            from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
+            install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
+        for job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority, installed=installed_jobs):
+            state = "installed" if job["kickstart_rc"] == 0 else "install/kickstart warning"
+            print(f"deploy: fleet job — {state} {job['label']} ({job['path']})")
+    except Exception as job_error:
+        try:
+            installed_labels = {job["label"] for job in installed_jobs if not job.get("install_skipped")}
+            remaining_labels = [job["Label"] for job in _fleet.periodic_launchd_job_registry()
+                                if job["Label"] not in installed_labels]
+            remaining_detail = ", ".join(remaining_labels) or "none"
+        except Exception as registry_error:
+            remaining_detail = "declared list unavailable: " + str(registry_error)
+        return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(job_error) + "): " + remaining_detail)
+    return None
+
+
 def cli_core_deploy(rest, cmd, argv):
         import pathlib as _pl
         from .. import config as _config
@@ -585,21 +591,20 @@ def cli_core_deploy(rest, cmd, argv):
             )
             print(render_consumer_audit_table(_consumer_result))
             if _consumer_result["remaining_gaps"]:
+                from .. import fleet as _fleet
+                print("deploy: did not install or refresh fleet jobs (consumer gaps): " + ", ".join(job["Label"] for job in _fleet.periodic_launchd_job_registry()), file=sys.stderr)
                 print(f"deploy: promoted; armed {_consumer_result['armed']}; "
                       f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
                 return _DEPLOY_PROMOTED_GAPS_EXIT
         from .. import fleet as _fleet
+        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
         try:
-            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
-            authority = HostSchedulerAuthority()
-            if sys.platform == "darwin":
-                from ..manage.token_operations.codex_broker_owner import install_codex_broker_owner_launchd
-                install_codex_broker_owner_launchd(deployed_python=sys.executable, authority=authority)
-            for _job in _fleet.install_periodic_launchd_fleet_jobs(authority=authority):
-                _state = "installed" if _job["kickstart_rc"] == 0 else "install/kickstart warning"
-                print(f"deploy: fleet job — {_state} {_job['label']} ({_job['path']})")
-        except Exception as _job_error:
-            print(f"deploy: ⚠ periodic fleet-job install failed: {_job_error}", file=sys.stderr)
+            _fleet_authority = HostSchedulerAuthority()
+        except Exception as _authority_error:
+            return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_authority_error) + ")")
+        _fleet_install_verdict = _deploy_install_periodic_fleet(_fleet_authority)
+        if _fleet_install_verdict is not None:
+            return _fleet_install_verdict
         # UPDATE PROPAGATION: the MCP fleet self-respawns onto the green commit, but OTHER long-lived consumers
         # (7thsense/honestreview daemons, the drain) load spendguard ONCE at startup and would keep running stale code
         # (measured 2026-10-10: pre-fix daemons false-fired the codex toast for days). Restart the launchd-MANAGED
@@ -770,6 +775,19 @@ def cli_core_fleet(rest, cmd, argv):
         if summ["stale"]:
             print("  → `spendguard fleet --restart` restarts the launchd-managed stale ones; others need a manual restart.")
         return 1 if summ.get("unreviewed") else 0
+
+
+def registered_cli_command_name(semantic_id: str) -> str:
+    """Return the first CLI name for a registered capability, or explain its absence."""
+    from .capability_registry import CAPABILITIES
+
+    for capability in CAPABILITIES:
+        if capability.semantic_id == semantic_id:
+            for surface in capability.surfaces:
+                if surface.surface == 'CLI' and surface.present and surface.names:
+                    return surface.names[0]
+            raise ValueError(f'Capability {semantic_id!r} has no CLI command')
+    raise ValueError(f'Capability {semantic_id!r} is not registered')
 
 
 def cli_release_conflict_review(arguments):

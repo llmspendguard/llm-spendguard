@@ -53,8 +53,8 @@ The following gap-oriented contracts are **PROPOSED** where broader than FR-001 
 - **TRUTH-003-AS-16**
   - Given: `require()` enforcement is active and the gate itself raises before dispatch
   - When: Exercise the action described below.
-  - Then: PROPOSED: attempt one call; provider dispatch count is zero and the error is surfaced.
-  - Oracle: PROPOSED: attempt one call; provider dispatch count is zero and the error is surfaced.
+  - Then: attempt one call; provider dispatch count is zero and the error is surfaced.
+  - Oracle: attempt one call; provider dispatch count is zero and the error is surfaced.
   - Entry point: Not established by this scenario.
   - Proving test: none yet
 - **TRUTH-003-AS-17**
