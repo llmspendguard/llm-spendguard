@@ -242,6 +242,8 @@
       "surface_module": "spendguard.store.spend_search",
       "layer": "L1",
       "backing_modules": [
+        "store.spend_search.call_time_boundary",
+        "store.spend_search.call_time_disclosure",
         "store.spend_search.ledger_read",
         "store.spend_search.ledger_read_accessors",
         "store.spend_search.ledger_read_contracts",
@@ -250,6 +252,10 @@
         "store.spend_search.ledger_deadline_polling"
       ],
       "published_names": [
+        "CALL_TIME_DISCLOSURE_KEY",
+        "CALL_TIME_DISCLOSURE_RULE",
+        "CALL_TIME_NOT_APPLICABLE",
+        "CallTimeDisclosure",
         "LedgerDeadlinePolling",
         "LedgerQueryDeadline",
         "LedgerReadError",
@@ -275,6 +281,7 @@
         "count_recent_call_tests",
         "current_ledger_request_scope",
         "effective_ledger_admission_deadline",
+        "get_call_time_disclosure",
         "intersect_ledger_operation_deadlines",
         "ledger_evidence_persistence_scope",
         "ledger_query_work_scope",
@@ -351,6 +358,7 @@
         "store.call_corpus.content_compression",
         "store.call_corpus.content_compression_backfill",
         "store.call_corpus.content_retention",
+        "store.call_corpus.call_timestamp_resolution",
         "store.call_corpus.batch_output_rows",
         "store.call_corpus.routing_audit",
         "store.call_corpus.batch_result_interpretation",
@@ -366,6 +374,7 @@
         "interpret_embed_batch_body",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
+        "resolve_call_timestamp_contract",
         "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call",
@@ -950,6 +959,9 @@
         "interface.capability_catalog_regeneration",
         "interface.capability_catalog_connection",
         "interface.capability_catalog_records",
+        "interface.capability_declaration_decoding",
+        "interface.capability_reference_contract_rendering",
+        "interface.capability_result_projection",
         "interface.capability_cli_projection_models",
         "interface.capability_cli_parsing",
         "interface.callable_cli_argument_validation",
@@ -965,7 +977,12 @@
         "interface.ui",
         "__init__"
       ],
-      "published_names": ["route_capability_thread_streams"]
+      "published_names": [
+        "print_realized_routing_cli_result",
+        "project_capability_result_disclosure",
+        "render_call_time_disclosure_text",
+        "route_capability_thread_streams"
+      ]
     }
   ],
   "split_modules": {

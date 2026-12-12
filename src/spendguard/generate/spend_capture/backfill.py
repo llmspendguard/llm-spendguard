@@ -13,6 +13,7 @@ from ...capability_cli_parsing import add_registered_cli_argument
 import os, json
 from ... import learn, pricing
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from ...store.call_corpus import resolve_call_timestamp_contract
 
 
 def _openai_rows(batches=None):
@@ -39,7 +40,8 @@ def _openai_rows(batches=None):
             _sys.stderr.write(f"[backfill] UNPRICED {b['model']} in batch {b['id']} ({type(e).__name__}: "
                               f"{str(e)[:60]}) — the row is kept with cost=UNKNOWN, not $0. Price it: "
                               f"`spendguard price {b['model']} --in <$/1M> --out <$/1M> --source '<url>'`\n")
-        out.append(("openai", pricing.normalize(b["model"]), cost, it, ot, day(b), b["id"]))
+        out.append(resolve_call_timestamp_contract().backfill_creation_row(
+            ("openai", pricing.normalize(b["model"]), cost, it, ot, day(b), b["id"]), b["created_at"]))
     return out
 
 
@@ -75,12 +77,16 @@ def _anthropic_rows():
                 _sys.stderr.write(f"[backfill] UNPRICED {mdl} in batch {bid} ({type(e).__name__}: "
                                   f"{str(e)[:60]}) — the row is kept with cost=UNKNOWN, not $0. Price it: "
                                   f"`spendguard price {mdl} --in <$/1M> --out <$/1M> --source '<url>'`\n")
-            out.append(("anthropic", mdl, cost, mm.get("in", 0), mm.get("out", 0), rec.get("created_at"), bid))
+            out.append(resolve_call_timestamp_contract().backfill_cached_row(
+                "anthropic", mdl, cost, mm, rec, bid))
     return out
 
 
 def backfill(intent_map=None, providers=("openai", "anthropic")):
-    """Ingest the real batch ledgers into `calls` + the learning graph. Returns (rows, dollars)."""
+    """Ingest batch ledgers into calls and the learning graph, preserving known creation instants.
+
+    Legacy cache rows retain explicit day resolution. Returns (rows, dollars).
+    """
     intent_map = intent_map or {}
     rows = []
     if "openai" in providers:
@@ -92,7 +98,8 @@ def backfill(intent_map=None, providers=("openai", "anthropic")):
         have = {r[0] for r in ledger_read_handle.execute("SELECT id FROM graph_nodes WHERE type='run'").fetchall()}
     total = 0.0
     added = 0
-    for provider, model, cost, it, ot, ts, bid in rows:
+    for row in rows:
+        provider, model, cost, it, ot, ts, bid = row
         # `have` IS UPDATED AS WE GO. It was loaded once from the graph and never added to, while the row
         # stream emits ONE ROW PER MODEL within a batch — all sharing that batch's id. So a batch with
         # three models inserted three run nodes under one id and counted its cost three times, and only a
@@ -101,8 +108,10 @@ def backfill(intent_map=None, providers=("openai", "anthropic")):
             continue
         have.add(bid)
         intent = intent_map.get(bid)
-        cid = _call_corpus_accessors.resolve_calls_insert(provider, model, "batch", cost, in_tok=it, out_tok=ot,
-                                                          ts=ts, intent=intent, who="backfill:ledger")
+        cid = _call_corpus_accessors.resolve_calls_insert(
+            provider, model, "batch", cost, in_tok=it, out_tok=ot,
+            **resolve_call_timestamp_contract().backfill_timestamp_fields(row, ts),
+            intent=intent, who="backfill:ledger")
         learn.add_node("run", f"{provider}:{model}",
                        attrs={"cost": (round(cost, 4) if cost is not None else None),   # unpriced stays None, never round(None)
                               "intent": intent, "date": ts, "call": cid, "batch": bid},

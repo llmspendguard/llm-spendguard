@@ -2,6 +2,10 @@ from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(
     globals(),
-    {"route_capability_thread_streams":
-     "spendguard.interface.capability_thread_capture:route_capability_thread_streams"},
+    {
+        "print_realized_routing_cli_result": "spendguard.interface.capability_result_projection:print_realized_routing_cli_result",
+        "project_capability_result_disclosure": "spendguard.interface.capability_result_projection:project_capability_result_disclosure",
+        "render_call_time_disclosure_text": "spendguard.interface.capability_result_projection:render_call_time_disclosure_text",
+        "route_capability_thread_streams": "spendguard.interface.capability_thread_capture:route_capability_thread_streams",
+    },
 )

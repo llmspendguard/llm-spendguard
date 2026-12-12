@@ -39,6 +39,10 @@
             "max_cc": 42,
             "mi": 5.393618462153534
           },
+          "src/spendguard/analyze/assurance/consumer_llm_classification.py": {
+            "max_cc": 23,
+            "mi": 33.72395085089067
+          },
           "src/spendguard/analyze/assurance/coverage.py": {
             "max_cc": 16,
             "mi": 44.37619993030752
@@ -62,6 +66,10 @@
           "src/spendguard/analyze/assurance/ledger_performance_benchmark.py": {
             "max_cc": 19,
             "mi": 22.449277155991624
+          },
+          "src/spendguard/analyze/assurance/mcp_freshness_readiness.py": {
+            "max_cc": 17,
+            "mi": 49.565072776466415
           },
           "src/spendguard/analyze/assurance/metadata_audit.py": {
             "max_cc": 18,
@@ -155,6 +163,10 @@
             "max_cc": 8,
             "mi": 62.22649275475687
           },
+          "src/spendguard/analyze/learning/meta_intent_prefix.py": {
+            "max_cc": 0,
+            "mi": 100.0
+          },
           "src/spendguard/analyze/learning/validate.py": {
             "max_cc": 18,
             "mi": 51.727570384414264
@@ -191,6 +203,10 @@
             "max_cc": 12,
             "mi": 59.64239033958754
           },
+          "src/spendguard/analyze/measurement/exact_route_gate_report.py": {
+            "max_cc": 15,
+            "mi": 27.216335858469595
+          },
           "src/spendguard/analyze/measurement/experiment.py": {
             "max_cc": 32,
             "mi": 35.049285852535014
@@ -198,10 +214,6 @@
           "src/spendguard/analyze/measurement/guard.py": {
             "max_cc": 14,
             "mi": 31.495769967324797
-          },
-          "src/spendguard/analyze/measurement/exact_route_gate_report.py": {
-            "max_cc": 15,
-            "mi": 27.216335858469595
           },
           "src/spendguard/analyze/measurement/health_read_only.py": {
             "max_cc": 15,
@@ -218,6 +230,14 @@
           "src/spendguard/analyze/measurement/measurement.py": {
             "max_cc": 19,
             "mi": 36.15367900937047
+          },
+          "src/spendguard/analyze/measurement/measurement_accessors.py": {
+            "max_cc": 6,
+            "mi": 45.18727218102529
+          },
+          "src/spendguard/analyze/measurement/measurement_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
           },
           "src/spendguard/analyze/measurement/model_route_report.py": {
             "max_cc": 9,
@@ -251,6 +271,10 @@
             "max_cc": 31,
             "mi": 63.60816196785601
           },
+          "src/spendguard/analyze/measurement/usage_bank.py": {
+            "max_cc": 21,
+            "mi": 22.79046839083974
+          },
           "src/spendguard/analyze/reconciliation/__init__.py": {
             "max_cc": 0,
             "mi": 100.0
@@ -263,6 +287,10 @@
             "max_cc": 26,
             "mi": 57.67066577534619
           },
+          "src/spendguard/analyze/reconciliation/batch_verdict_storage.py": {
+            "max_cc": 14,
+            "mi": 24.763427411393806
+          },
           "src/spendguard/analyze/reconciliation/cost_integrity.py": {
             "max_cc": 20,
             "mi": 47.43949204925465
@@ -270,6 +298,14 @@
           "src/spendguard/analyze/reconciliation/ledger_sync.py": {
             "max_cc": 56,
             "mi": 5.124436436231715
+          },
+          "src/spendguard/analyze/reconciliation/openai_batch_completeness.py": {
+            "max_cc": 15,
+            "mi": 43.73650919145271
+          },
+          "src/spendguard/analyze/reconciliation/realtime_log_floor.py": {
+            "max_cc": 9,
+            "mi": 79.49802187212032
           },
           "src/spendguard/analyze/reconciliation/realtime_oracle.py": {
             "max_cc": 15,
@@ -303,17 +339,29 @@
             "max_cc": 24,
             "mi": 53.821868942173104
           },
+          "src/spendguard/analyze/reconciliation/reconciliation_accessors.py": {
+            "max_cc": 6,
+            "mi": 45.18727218102529
+          },
+          "src/spendguard/analyze/reconciliation/reconciliation_batch_projection.py": {
+            "max_cc": 10,
+            "mi": 59.091114332626816
+          },
+          "src/spendguard/analyze/reconciliation/reconciliation_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
           "src/spendguard/analyze/reconciliation/tag.py": {
             "max_cc": 7,
             "mi": 66.46276159446803
           },
-          "src/spendguard/analyze/reconciliation/trust_source_split.py": {
-            "max_cc": 7,
-            "mi": 63.226973159891806
-          },
           "src/spendguard/analyze/reconciliation/trust.py": {
             "max_cc": 12,
             "mi": 59.8805925070759
+          },
+          "src/spendguard/analyze/reconciliation/trust_source_split.py": {
+            "max_cc": 7,
+            "mi": 63.226973159891806
           },
           "src/spendguard/analyze/reconciliation/truth.py": {
             "max_cc": 8,
@@ -335,9 +383,37 @@
             "max_cc": 53,
             "mi": 0.0
           },
+          "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
+            "max_cc": 56,
+            "mi": 27.588092502658103
+          },
+          "src/spendguard/analyze/spend_reporting/receipt_emit.py": {
+            "max_cc": 29,
+            "mi": 38.926170651113935
+          },
+          "src/spendguard/analyze/spend_reporting/receipt_render.py": {
+            "max_cc": 28,
+            "mi": 10.545414095924333
+          },
+          "src/spendguard/analyze/spend_reporting/receipt_tally.py": {
+            "max_cc": 47,
+            "mi": 7.122382475667075
+          },
           "src/spendguard/analyze/spend_reporting/report.py": {
             "max_cc": 33,
             "mi": 36.39002879680586
+          },
+          "src/spendguard/analyze/spend_reporting/spend_reporting_accessors.py": {
+            "max_cc": 6,
+            "mi": 48.35372701254431
+          },
+          "src/spendguard/analyze/spend_reporting/spend_reporting_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
+          "src/spendguard/analyze/spend_reporting/stop_receipt_renderer.py": {
+            "max_cc": 10,
+            "mi": 46.51537716264318
           },
           "src/spendguard/analyze/treasury/__init__.py": {
             "max_cc": 0,
@@ -443,6 +519,30 @@
             "max_cc": 25,
             "mi": 8.030329754047223
           },
+          "src/spendguard/generate/execution/embed_batch_collection.py": {
+            "max_cc": 13,
+            "mi": 54.397063469194585
+          },
+          "src/spendguard/generate/execution/embed_batch_indexing.py": {
+            "max_cc": 12,
+            "mi": 45.95365654207294
+          },
+          "src/spendguard/generate/execution/embed_batch_row_judgment.py": {
+            "max_cc": 12,
+            "mi": 38.73854980930619
+          },
+          "src/spendguard/generate/execution/embed_batch_row_validation.py": {
+            "max_cc": 7,
+            "mi": 51.87878607920025
+          },
+          "src/spendguard/generate/execution/embed_batch_verdict.py": {
+            "max_cc": 13,
+            "mi": 39.13412378447316
+          },
+          "src/spendguard/generate/execution/embeddings.py": {
+            "max_cc": 38,
+            "mi": 34.013783164957886
+          },
           "src/spendguard/generate/execution/execution_accessors.py": {
             "max_cc": 6,
             "mi": 6.938032636130275
@@ -451,9 +551,21 @@
             "max_cc": 1,
             "mi": 100.0
           },
+          "src/spendguard/generate/execution/grok_exec.py": {
+            "max_cc": 20,
+            "mi": 35.00831433493859
+          },
           "src/spendguard/generate/execution/kimi_exec.py": {
             "max_cc": 24,
             "mi": 44.95088065727963
+          },
+          "src/spendguard/generate/execution/lane_health.py": {
+            "max_cc": 12,
+            "mi": 56.131490012205546
+          },
+          "src/spendguard/generate/execution/lane_work_directories.py": {
+            "max_cc": 0,
+            "mi": 100.0
           },
           "src/spendguard/generate/execution/openai_batch_cli.py": {
             "max_cc": 11,
@@ -470,6 +582,14 @@
           "src/spendguard/generate/execution/provider_plugins.py": {
             "max_cc": 7,
             "mi": 85.68059769720976
+          },
+          "src/spendguard/generate/execution/providers.py": {
+            "max_cc": 11,
+            "mi": 47.04298134119452
+          },
+          "src/spendguard/generate/execution/schema.py": {
+            "max_cc": 9,
+            "mi": 55.940605061755555
           },
           "src/spendguard/generate/execution/submit.py": {
             "max_cc": 26,
@@ -490,6 +610,10 @@
           "src/spendguard/generate/execution/zai_exec.py": {
             "max_cc": 22,
             "mi": 59.70114549114013
+          },
+          "src/spendguard/generate/execution/zcode_exec.py": {
+            "max_cc": 23,
+            "mi": 38.086885976482485
           },
           "src/spendguard/generate/spend_capture/__init__.py": {
             "max_cc": 0,
@@ -543,6 +667,14 @@
             "max_cc": 15,
             "mi": 47.8920231927494
           },
+          "src/spendguard/generate/spend_capture/realtime_log_append.py": {
+            "max_cc": 7,
+            "mi": 49.83146151979575
+          },
+          "src/spendguard/generate/spend_capture/realtime_spend_recorder.py": {
+            "max_cc": 44,
+            "mi": 23.655213667648244
+          },
           "src/spendguard/generate/spend_capture/resources.py": {
             "max_cc": 45,
             "mi": 0.0
@@ -558,6 +690,18 @@
           "src/spendguard/generate/spend_capture/sources.py": {
             "max_cc": 23,
             "mi": 45.305263949266305
+          },
+          "src/spendguard/generate/spend_capture/spend_capture_accessors.py": {
+            "max_cc": 6,
+            "mi": 45.18727218102529
+          },
+          "src/spendguard/generate/spend_capture/spend_capture_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
+          "src/spendguard/generate/spend_capture/urllib_capture_cleanup.py": {
+            "max_cc": 4,
+            "mi": 71.19030148524578
           },
           "src/spendguard/generate/spend_capture/vertex_adapter.py": {
             "max_cc": 10,
@@ -599,6 +743,42 @@
             "max_cc": 9,
             "mi": 60.03740974244316
           },
+          "src/spendguard/interface/capability_annotation_canonicalization.py": {
+            "max_cc": 9,
+            "mi": 57.79961007640734
+          },
+          "src/spendguard/interface/capability_ast_signature_extraction.py": {
+            "max_cc": 7,
+            "mi": 29.099155819175515
+          },
+          "src/spendguard/interface/capability_ast_source_extraction.py": {
+            "max_cc": 7,
+            "mi": 39.47761985664404
+          },
+          "src/spendguard/interface/capability_binding_resolution.py": {
+            "max_cc": 8,
+            "mi": 48.70956396331524
+          },
+          "src/spendguard/interface/capability_capture_fork_reset.py": {
+            "max_cc": 5,
+            "mi": 45.196113605389456
+          },
+          "src/spendguard/interface/capability_capture_ownership.py": {
+            "max_cc": 5,
+            "mi": 48.30823662446111
+          },
+          "src/spendguard/interface/capability_catalog_connection.py": {
+            "max_cc": 5,
+            "mi": 43.23811807639012
+          },
+          "src/spendguard/interface/capability_catalog_records.py": {
+            "max_cc": 1,
+            "mi": 66.78349033798654
+          },
+          "src/spendguard/interface/capability_catalog_regeneration.py": {
+            "max_cc": 3,
+            "mi": 76.66024467271397
+          },
           "src/spendguard/interface/capability_cli_callable_generation.py": {
             "max_cc": 13,
             "mi": 34.59780241815678
@@ -619,17 +799,77 @@
             "max_cc": 8,
             "mi": 46.85612602890927
           },
+          "src/spendguard/interface/capability_core_classification.py": {
+            "max_cc": 15,
+            "mi": 34.33557028330697
+          },
+          "src/spendguard/interface/capability_declaration_decoding.py": {
+            "max_cc": 4,
+            "mi": 50.456674121420846
+          },
+          "src/spendguard/interface/capability_declaration_rows.py": {
+            "max_cc": 12,
+            "mi": 57.8534162114192
+          },
           "src/spendguard/interface/capability_documentation.py": {
             "max_cc": 15,
             "mi": 38.378263955416635
+          },
+          "src/spendguard/interface/capability_rebinding_analysis.py": {
+            "max_cc": 10,
+            "mi": 51.858767770409166
+          },
+          "src/spendguard/interface/capability_reference_contract_rendering.py": {
+            "max_cc": 15,
+            "mi": 45.11983741058459
           },
           "src/spendguard/interface/capability_registry.py": {
             "max_cc": 7,
             "mi": 49.251639581274205
           },
+          "src/spendguard/interface/capability_result_projection.py": {
+            "max_cc": 18,
+            "mi": 38.823979989849576
+          },
+          "src/spendguard/interface/capability_scorecard_rendering.py": {
+            "max_cc": 2,
+            "mi": 76.55471099040834
+          },
+          "src/spendguard/interface/capability_signature_rows.py": {
+            "max_cc": 14,
+            "mi": 37.340440563594846
+          },
+          "src/spendguard/interface/capability_source_location.py": {
+            "max_cc": 3,
+            "mi": 58.82260646424154
+          },
+          "src/spendguard/interface/capability_sqlite_compiler.py": {
+            "max_cc": 2,
+            "mi": 59.35915854218639
+          },
+          "src/spendguard/interface/capability_sqlite_reader.py": {
+            "max_cc": 2,
+            "mi": 72.10788837284005
+          },
+          "src/spendguard/interface/capability_sqlite_values.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
+          "src/spendguard/interface/capability_static_declarations.py": {
+            "max_cc": 14,
+            "mi": 31.376361391219636
+          },
+          "src/spendguard/interface/capability_static_source_lookup.py": {
+            "max_cc": 8,
+            "mi": 46.24039434107124
+          },
           "src/spendguard/interface/capability_surface_generation.py": {
             "max_cc": 18,
             "mi": 21.647400062518287
+          },
+          "src/spendguard/interface/capability_thread_capture.py": {
+            "max_cc": 4,
+            "mi": 45.50613262784818
           },
           "src/spendguard/interface/cli.py": {
             "max_cc": 47,
@@ -642,6 +882,10 @@
           "src/spendguard/interface/crossllm.py": {
             "max_cc": 27,
             "mi": 38.13307134283026
+          },
+          "src/spendguard/interface/mcp_descriptor_controls.py": {
+            "max_cc": 14,
+            "mi": 41.87004270829597
           },
           "src/spendguard/interface/mcp_fd_lifecycle.py": {
             "max_cc": 14,
@@ -679,9 +923,13 @@
             "max_cc": 23,
             "mi": 25.313654305147914
           },
-          "src/spendguard/manage/admission/budget_cost_kind_repair.py": {
-            "max_cc": 16,
-            "mi": 48.951807557912375
+          "src/spendguard/manage/admission/billed_ceiling_door.py": {
+            "max_cc": 9,
+            "mi": 31.24650940942856
+          },
+          "src/spendguard/manage/admission/billed_ceiling_scope.py": {
+            "max_cc": 7,
+            "mi": 34.59211053885806
           },
           "src/spendguard/manage/admission/budget.py": {
             "max_cc": 35,
@@ -691,17 +939,37 @@
             "max_cc": 2,
             "mi": 92.95791288172309
           },
+          "src/spendguard/manage/admission/budget_cost_kind_repair.py": {
+            "max_cc": 16,
+            "mi": 48.951807557912375
+          },
+          "src/spendguard/manage/admission/budget_ledger_access.py": {
+            "max_cc": 14,
+            "mi": 36.40281098874692
+          },
+          "src/spendguard/manage/admission/budget_quarantine.py": {
+            "max_cc": 12,
+            "mi": 70.30319164775943
+          },
+          "src/spendguard/manage/admission/budget_reattribution.py": {
+            "max_cc": 35,
+            "mi": 67.1095269277271
+          },
+          "src/spendguard/manage/admission/budget_reconciliation.py": {
+            "max_cc": 5,
+            "mi": 75.31738888399397
+          },
+          "src/spendguard/manage/admission/budget_true_down.py": {
+            "max_cc": 17,
+            "mi": 69.65966944835496
+          },
+          "src/spendguard/manage/admission/budget_unpriced.py": {
+            "max_cc": 24,
+            "mi": 64.2840936670879
+          },
           "src/spendguard/manage/admission/budget_unpriced_sink.py": {
             "max_cc": 2,
             "mi": 100.0
-          },
-          "src/spendguard/manage/admission/billed_ceiling_door.py": {
-            "max_cc": 9,
-            "mi": 31.24650940942856
-          },
-          "src/spendguard/manage/admission/billed_ceiling_scope.py": {
-            "max_cc": 7,
-            "mi": 34.59211053885806
           },
           "src/spendguard/manage/admission/bulkgate.py": {
             "max_cc": 35,
@@ -722,6 +990,10 @@
           "src/spendguard/manage/admission/gate_event_sink.py": {
             "max_cc": 2,
             "mi": 100.0
+          },
+          "src/spendguard/manage/admission/intent_family_visibility.py": {
+            "max_cc": 9,
+            "mi": 44.073810249772365
           },
           "src/spendguard/manage/admission/model_preflight.py": {
             "max_cc": 18,
@@ -779,6 +1051,14 @@
             "max_cc": 44,
             "mi": 38.86133900650981
           },
+          "src/spendguard/manage/routing/routing_accessors.py": {
+            "max_cc": 6,
+            "mi": 45.18727218102529
+          },
+          "src/spendguard/manage/routing/routing_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
           "src/spendguard/manage/routing/tier_config.py": {
             "max_cc": 40,
             "mi": 45.94985458820284
@@ -811,6 +1091,10 @@
             "max_cc": 36,
             "mi": 0.0
           },
+          "src/spendguard/manage/token_operations/delegate_phase_evidence.py": {
+            "max_cc": 30,
+            "mi": 37.561117302297546
+          },
           "src/spendguard/manage/token_operations/delegate_router.py": {
             "max_cc": 53,
             "mi": 0.0
@@ -835,6 +1119,10 @@
             "max_cc": 31,
             "mi": 53.12084942475648
           },
+          "src/spendguard/manage/token_operations/lane_orphan_provenance.py": {
+            "max_cc": 13,
+            "mi": 34.57854265092062
+          },
           "src/spendguard/manage/token_operations/lane_queue.py": {
             "max_cc": 56,
             "mi": 0.0
@@ -842,6 +1130,18 @@
           "src/spendguard/manage/token_operations/lane_recovery.py": {
             "max_cc": 12,
             "mi": 48.48459823907403
+          },
+          "src/spendguard/manage/token_operations/mcp_launcher_identity.py": {
+            "max_cc": 14,
+            "mi": 46.38227199107244
+          },
+          "src/spendguard/manage/token_operations/mcp_orphan_inventory.py": {
+            "max_cc": 39,
+            "mi": 8.553680850441987
+          },
+          "src/spendguard/manage/token_operations/owner_liveness.py": {
+            "max_cc": 8,
+            "mi": 55.78
           },
           "src/spendguard/manage/token_operations/process_group_reaper.py": {
             "max_cc": 18,
@@ -859,6 +1159,10 @@
             "max_cc": 24,
             "mi": 29.90763602023225
           },
+          "src/spendguard/manage/token_operations/storm_realtime_wait.py": {
+            "max_cc": 6,
+            "mi": 80.54932382339211
+          },
           "src/spendguard/manage/token_operations/storm_route.py": {
             "max_cc": 11,
             "mi": 59.601865789464526
@@ -866,6 +1170,14 @@
           "src/spendguard/manage/token_operations/storm_submit.py": {
             "max_cc": 31,
             "mi": 57.30976690310537
+          },
+          "src/spendguard/manage/token_operations/token_operations_accessors.py": {
+            "max_cc": 6,
+            "mi": 45.18727218102529
+          },
+          "src/spendguard/manage/token_operations/token_operations_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
           },
           "src/spendguard/manage/token_operations/warm_stdio_daemon.py": {
             "max_cc": 15,
@@ -883,6 +1195,10 @@
             "max_cc": 0,
             "mi": 100.0
           },
+          "src/spendguard/platform/cli_launch_context_detection.py": {
+            "max_cc": 6,
+            "mi": 60.30251282726619
+          },
           "src/spendguard/platform/distribution.py": {
             "max_cc": 78,
             "mi": 0.0
@@ -891,9 +1207,25 @@
             "max_cc": 22,
             "mi": 20.101820562304546
           },
+          "src/spendguard/platform/distribution_daemon_consumers.py": {
+            "max_cc": 8,
+            "mi": 51.58892285077304
+          },
+          "src/spendguard/platform/distribution_user_site.py": {
+            "max_cc": 23,
+            "mi": 0.0
+          },
           "src/spendguard/platform/fleet.py": {
             "max_cc": 26,
             "mi": 0.0
+          },
+          "src/spendguard/platform/home_reclaim.py": {
+            "max_cc": 22,
+            "mi": 36.63312574243071
+          },
+          "src/spendguard/platform/host_scheduler_boundary.py": {
+            "max_cc": 7,
+            "mi": 47.623409217374935
           },
           "src/spendguard/platform/lanes.py": {
             "max_cc": 157,
@@ -906,6 +1238,10 @@
           "src/spendguard/platform/manifest.py": {
             "max_cc": 28,
             "mi": 29.684677503923965
+          },
+          "src/spendguard/platform/mcp_http_launchd.py": {
+            "max_cc": 20,
+            "mi": 24.100030167875357
           },
           "src/spendguard/platform/offline_python_build.py": {
             "max_cc": 9,
@@ -947,10 +1283,6 @@
             "max_cc": 0,
             "mi": 100.0
           },
-          "src/spendguard/store/call_corpus/call_corpus_accessors.py": {
-            "max_cc": 6,
-            "mi": 29.16802351674683
-          },
           "src/spendguard/store/call_corpus/batch_output_rows.py": {
             "max_cc": 13,
             "mi": 80.00341503986746
@@ -959,9 +1291,17 @@
             "max_cc": 11,
             "mi": 45.31748905910149
           },
-          "src/spendguard/store/call_corpus/embed_collection_output.py": {
-            "max_cc": 8,
-            "mi": 70.60132333025805
+          "src/spendguard/store/call_corpus/call_corpus_accessors.py": {
+            "max_cc": 6,
+            "mi": 29.16802351674683
+          },
+          "src/spendguard/store/call_corpus/call_corpus_resolver_bootstrap.py": {
+            "max_cc": 1,
+            "mi": 100.0
+          },
+          "src/spendguard/store/call_corpus/call_timestamp_resolution.py": {
+            "max_cc": 7,
+            "mi": 35.533829477902465
           },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
@@ -983,6 +1323,10 @@
             "max_cc": 8,
             "mi": 52.28099395009641
           },
+          "src/spendguard/store/call_corpus/embed_collection_output.py": {
+            "max_cc": 8,
+            "mi": 70.60132333025805
+          },
           "src/spendguard/store/call_corpus/routing_audit.py": {
             "max_cc": 14,
             "mi": 35.8968961013428
@@ -991,13 +1335,21 @@
             "max_cc": 0,
             "mi": 100.0
           },
-          "src/spendguard/store/configuration/config.py": {
-            "max_cc": 23,
-            "mi": 0.0
-          },
           "src/spendguard/store/configuration/capability_catalog_settings.py": {
             "max_cc": 4,
             "mi": 57.905821450298085
+          },
+          "src/spendguard/store/configuration/cli_resolution.py": {
+            "max_cc": 10,
+            "mi": 86.2
+          },
+          "src/spendguard/store/configuration/codex_mcp_configuration.py": {
+            "max_cc": 19,
+            "mi": 37.9620785111793
+          },
+          "src/spendguard/store/configuration/config.py": {
+            "max_cc": 23,
+            "mi": 0.0
           },
           "src/spendguard/store/configuration/config_accessors.py": {
             "max_cc": 2,
@@ -1007,13 +1359,45 @@
             "max_cc": 4,
             "mi": 67.62844829937225
           },
+          "src/spendguard/store/configuration/config_store.py": {
+            "max_cc": 23,
+            "mi": 11.16025829580301
+          },
+          "src/spendguard/store/configuration/declared_metered_config.py": {
+            "max_cc": 16,
+            "mi": 50.225019517600316
+          },
+          "src/spendguard/store/configuration/isolated_sqlite_audit.py": {
+            "max_cc": 11,
+            "mi": 40.40603913847532
+          },
+          "src/spendguard/store/configuration/lane_subprocess_env.py": {
+            "max_cc": 6,
+            "mi": 83.20587872267912
+          },
+          "src/spendguard/store/configuration/ledger_connection.py": {
+            "max_cc": 17,
+            "mi": 15.12216838634354
+          },
           "src/spendguard/store/configuration/ledger_connection_accessors.py": {
             "max_cc": 3,
             "mi": 46.15548599115478
           },
+          "src/spendguard/store/configuration/ledger_thread_pool_reaper.py": {
+            "max_cc": 8,
+            "mi": 53.44729697531539
+          },
+          "src/spendguard/store/configuration/ledger_transient_connection.py": {
+            "max_cc": 3,
+            "mi": 44.74240583438459
+          },
           "src/spendguard/store/configuration/provider_key_env_registry.py": {
             "max_cc": 3,
             "mi": 59.07945025375009
+          },
+          "src/spendguard/store/configuration/provider_keys.py": {
+            "max_cc": 16,
+            "mi": 45.081007134254314
           },
           "src/spendguard/store/money_ledger/__init__.py": {
             "max_cc": 0,
@@ -1030,6 +1414,14 @@
           "src/spendguard/store/money_ledger/ledger_deadletter.py": {
             "max_cc": 28,
             "mi": 21.93702421172342
+          },
+          "src/spendguard/store/money_ledger/ledger_deadletter_outcomes.py": {
+            "max_cc": 6,
+            "mi": 43.35172526242728
+          },
+          "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
+            "max_cc": 7,
+            "mi": 44.93493492771975
           },
           "src/spendguard/store/money_ledger/ledger_fork_locks.py": {
             "max_cc": 2,
@@ -1079,6 +1471,18 @@
             "max_cc": 27,
             "mi": 38.398466988650554
           },
+          "src/spendguard/store/reference_data/catalog_provenance.py": {
+            "max_cc": 0,
+            "mi": 100.0
+          },
+          "src/spendguard/store/reference_data/catalog_seed_rendering.py": {
+            "max_cc": 19,
+            "mi": 64.9860096638461
+          },
+          "src/spendguard/store/reference_data/catalog_store.py": {
+            "max_cc": 50,
+            "mi": 5.105218188294342
+          },
           "src/spendguard/store/reference_data/lane_catalog.py": {
             "max_cc": 10,
             "mi": 52.25815509564092
@@ -1111,10 +1515,6 @@
             "max_cc": 2,
             "mi": 52.48083475823707
           },
-          "src/spendguard/store/reference_data/request_billed_bound.py": {
-            "max_cc": 10,
-            "mi": 42.27582743045928
-          },
           "src/spendguard/store/reference_data/reasoning_equivalence.py": {
             "max_cc": 18,
             "mi": 46.336385720978825
@@ -1131,6 +1531,10 @@
             "max_cc": 8,
             "mi": 62.13286272494166
           },
+          "src/spendguard/store/reference_data/request_billed_bound.py": {
+            "max_cc": 10,
+            "mi": 42.27582743045928
+          },
           "src/spendguard/store/reference_data/sync.py": {
             "max_cc": 20,
             "mi": 50.999943394196876
@@ -1142,6 +1546,14 @@
           "src/spendguard/store/spend_search/__init__.py": {
             "max_cc": 0,
             "mi": 100.0
+          },
+          "src/spendguard/store/spend_search/call_time_boundary.py": {
+            "max_cc": 7,
+            "mi": 65.80304404947495
+          },
+          "src/spendguard/store/spend_search/call_time_disclosure.py": {
+            "max_cc": 5,
+            "mi": 39.42442060799567
           },
           "src/spendguard/store/spend_search/ledger_deadline_polling.py": {
             "max_cc": 3,
@@ -1166,394 +1578,6 @@
           "src/spendguard/store/spend_search/ledger_request_cursor_accessors.py": {
             "max_cc": 2,
             "mi": 72.27274666021094
-          },
-          "src/spendguard/manage/admission/budget_ledger_access.py": {
-            "max_cc": 14,
-            "mi": 36.40281098874692
-          },
-          "src/spendguard/analyze/learning/meta_intent_prefix.py": {
-            "max_cc": 0,
-            "mi": 100.0
-          },
-          "src/spendguard/analyze/measurement/measurement_accessors.py": {
-            "max_cc": 6,
-            "mi": 45.18727218102529
-          },
-          "src/spendguard/analyze/measurement/measurement_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/analyze/reconciliation/batch_verdict_storage.py": {
-            "max_cc": 14,
-            "mi": 24.763427411393806
-          },
-          "src/spendguard/analyze/reconciliation/reconciliation_batch_projection.py": {
-            "max_cc": 10,
-            "mi": 59.091114332626816
-          },
-          "src/spendguard/analyze/reconciliation/reconciliation_accessors.py": {
-            "max_cc": 6,
-            "mi": 45.18727218102529
-          },
-          "src/spendguard/analyze/reconciliation/reconciliation_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
-            "max_cc": 56,
-            "mi": 27.588092502658103
-          },
-          "src/spendguard/analyze/spend_reporting/receipt_emit.py": {
-            "max_cc": 29,
-            "mi": 38.926170651113935
-          },
-          "src/spendguard/analyze/spend_reporting/receipt_render.py": {
-            "max_cc": 28,
-            "mi": 10.545414095924333
-          },
-          "src/spendguard/analyze/spend_reporting/receipt_tally.py": {
-            "max_cc": 47,
-            "mi": 7.122382475667075
-          },
-          "src/spendguard/analyze/spend_reporting/spend_reporting_accessors.py": {
-            "max_cc": 6,
-            "mi": 48.35372701254431
-          },
-          "src/spendguard/analyze/spend_reporting/spend_reporting_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/generate/execution/embed_batch_collection.py": {
-            "max_cc": 13,
-            "mi": 54.397063469194585
-          },
-          "src/spendguard/generate/execution/embed_batch_indexing.py": {
-            "max_cc": 12,
-            "mi": 45.95365654207294
-          },
-          "src/spendguard/generate/execution/embed_batch_row_judgment.py": {
-            "max_cc": 12,
-            "mi": 38.73854980930619
-          },
-          "src/spendguard/generate/execution/embed_batch_row_validation.py": {
-            "max_cc": 7,
-            "mi": 51.87878607920025
-          },
-          "src/spendguard/generate/execution/embed_batch_verdict.py": {
-            "max_cc": 13,
-            "mi": 39.13412378447316
-          },
-          "src/spendguard/generate/execution/embeddings.py": {
-            "max_cc": 38,
-            "mi": 34.013783164957886
-          },
-          "src/spendguard/generate/execution/lane_health.py": {
-            "max_cc": 12,
-            "mi": 56.131490012205546
-          },
-          "src/spendguard/generate/execution/providers.py": {
-            "max_cc": 11,
-            "mi": 47.04298134119452
-          },
-          "src/spendguard/generate/execution/schema.py": {
-            "max_cc": 9,
-            "mi": 55.940605061755555
-          },
-          "src/spendguard/generate/spend_capture/realtime_spend_recorder.py": {
-            "max_cc": 44,
-            "mi": 23.655213667648244
-          },
-          "src/spendguard/generate/spend_capture/spend_capture_accessors.py": {
-            "max_cc": 6,
-            "mi": 45.18727218102529
-          },
-          "src/spendguard/generate/spend_capture/spend_capture_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/manage/admission/budget_quarantine.py": {
-            "max_cc": 12,
-            "mi": 70.30319164775943
-          },
-          "src/spendguard/manage/admission/budget_reattribution.py": {
-            "max_cc": 35,
-            "mi": 67.1095269277271
-          },
-          "src/spendguard/manage/admission/budget_reconciliation.py": {
-            "max_cc": 5,
-            "mi": 75.31738888399397
-          },
-          "src/spendguard/manage/admission/budget_true_down.py": {
-            "max_cc": 17,
-            "mi": 69.65966944835496
-          },
-          "src/spendguard/manage/admission/budget_unpriced.py": {
-            "max_cc": 24,
-            "mi": 64.2840936670879
-          },
-          "src/spendguard/manage/routing/routing_accessors.py": {
-            "max_cc": 6,
-            "mi": 45.18727218102529
-          },
-          "src/spendguard/manage/routing/routing_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/manage/token_operations/token_operations_accessors.py": {
-            "max_cc": 6,
-            "mi": 45.18727218102529
-          },
-          "src/spendguard/manage/token_operations/token_operations_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/store/call_corpus/call_corpus_resolver_bootstrap.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/store/configuration/cli_resolution.py": {
-            "max_cc": 10,
-            "mi": 86.2
-          },
-          "src/spendguard/store/configuration/config_store.py": {
-            "max_cc": 23,
-            "mi": 11.16025829580301
-          },
-          "src/spendguard/store/configuration/lane_subprocess_env.py": {
-            "max_cc": 6,
-            "mi": 83.20587872267912
-          },
-          "src/spendguard/store/configuration/ledger_connection.py": {
-            "max_cc": 17,
-            "mi": 15.12216838634354
-          },
-          "src/spendguard/store/configuration/provider_keys.py": {
-            "max_cc": 16,
-            "mi": 45.081007134254314
-          },
-          "src/spendguard/store/reference_data/catalog_provenance.py": {
-            "max_cc": 0,
-            "mi": 100.0
-          },
-          "src/spendguard/store/reference_data/catalog_store.py": {
-            "max_cc": 50,
-            "mi": 5.105218188294342
-          },
-          "src/spendguard/store/reference_data/catalog_seed_rendering.py": {
-            "max_cc": 19,
-            "mi": 64.9860096638461
-          },
-          "src/spendguard/generate/execution/grok_exec.py": {
-            "max_cc": 20,
-            "mi": 35.00831433493859
-          },
-          "src/spendguard/platform/home_reclaim.py": {
-            "max_cc": 22,
-            "mi": 36.63312574243071
-          },
-          "src/spendguard/analyze/assurance/mcp_freshness_readiness.py": {
-            "max_cc": 17,
-            "mi": 49.565072776466415
-          },
-          "src/spendguard/platform/mcp_http_launchd.py": {
-            "max_cc": 20,
-            "mi": 24.100030167875357
-          },
-          "src/spendguard/generate/execution/zcode_exec.py": {
-            "max_cc": 23,
-            "mi": 38.086885976482485
-          },
-          "src/spendguard/manage/token_operations/owner_liveness.py": {
-            "max_cc": 8,
-            "mi": 55.78
-          },
-          "src/spendguard/analyze/spend_reporting/stop_receipt_renderer.py": {
-            "max_cc": 10,
-            "mi": 46.51537716264318
-          },
-          "src/spendguard/generate/execution/lane_work_directories.py": {
-            "max_cc": 0,
-            "mi": 100.0
-          },
-          "src/spendguard/manage/token_operations/delegate_phase_evidence.py": {
-            "max_cc": 30,
-            "mi": 37.561117302297546
-          },
-          "src/spendguard/manage/token_operations/lane_orphan_provenance.py": {
-            "max_cc": 13,
-            "mi": 34.57854265092062
-          },
-          "src/spendguard/manage/token_operations/mcp_launcher_identity.py": {
-            "max_cc": 14,
-            "mi": 46.38227199107244
-          },
-          "src/spendguard/manage/token_operations/mcp_orphan_inventory.py": {
-            "max_cc": 39,
-            "mi": 8.553680850441987
-          },
-          "src/spendguard/platform/host_scheduler_boundary.py": {
-            "max_cc": 7,
-            "mi": 47.623409217374935
-          },
-          "src/spendguard/store/configuration/codex_mcp_configuration.py": {
-            "max_cc": 19,
-            "mi": 37.9620785111793
-          },
-          "src/spendguard/store/configuration/declared_metered_config.py": {
-            "max_cc": 16,
-            "mi": 50.225019517600316
-          },
-          "src/spendguard/manage/token_operations/storm_realtime_wait.py": {
-            "max_cc": 6,
-            "mi": 80.54932382339211
-          },
-          "src/spendguard/interface/mcp_descriptor_controls.py": {
-            "max_cc": 14,
-            "mi": 41.87004270829597
-          },
-          "src/spendguard/platform/distribution_daemon_consumers.py": {
-            "max_cc": 8,
-            "mi": 51.58892285077304
-          },
-          "src/spendguard/platform/distribution_user_site.py": {
-            "max_cc": 23,
-            "mi": 0.0
-          },
-          "src/spendguard/store/configuration/ledger_transient_connection.py": {
-            "max_cc": 3,
-            "mi": 44.74240583438459
-          },
-          "src/spendguard/platform/cli_launch_context_detection.py": {
-            "max_cc": 6,
-            "mi": 60.30251282726619
-          },
-          "src/spendguard/analyze/measurement/usage_bank.py": {
-            "max_cc": 21,
-            "mi": 22.79046839083974
-          },
-          "src/spendguard/analyze/assurance/consumer_llm_classification.py": {
-            "max_cc": 23,
-            "mi": 33.72395085089067
-          },
-          "src/spendguard/manage/admission/intent_family_visibility.py": {
-            "max_cc": 9,
-            "mi": 44.073810249772365
-          },
-          "src/spendguard/analyze/reconciliation/realtime_log_floor.py": {
-            "max_cc": 9,
-            "mi": 79.49802187212032
-          },
-          "src/spendguard/generate/spend_capture/realtime_log_append.py": {
-            "max_cc": 7,
-            "mi": 49.83146151979575
-          },
-          "src/spendguard/store/money_ledger/ledger_deadletter_outcomes.py": {
-            "max_cc": 6,
-            "mi": 43.35172526242728
-          },
-          "src/spendguard/generate/spend_capture/urllib_capture_cleanup.py": {
-            "max_cc": 4,
-            "mi": 71.19030148524578
-          },
-          "src/spendguard/store/configuration/isolated_sqlite_audit.py": {
-            "max_cc": 11,
-            "mi": 40.40603913847532
-          },
-          "src/spendguard/store/configuration/ledger_thread_pool_reaper.py": {
-            "max_cc": 8,
-            "mi": 53.44729697531539
-          },
-          "src/spendguard/interface/capability_core_classification.py": {
-            "max_cc": 15,
-            "mi": 34.33557028330697
-          },
-          "src/spendguard/interface/capability_scorecard_rendering.py": {
-            "max_cc": 2,
-            "mi": 76.55471099040834
-          },
-          "src/spendguard/interface/capability_sqlite_compiler.py": {
-            "max_cc": 2,
-            "mi": 59.35915854218639
-          },
-          "src/spendguard/interface/capability_sqlite_reader.py": {
-            "max_cc": 2,
-            "mi": 72.10788837284005
-          },
-          "src/spendguard/interface/capability_sqlite_values.py": {
-            "max_cc": 1,
-            "mi": 100.0
-          },
-          "src/spendguard/interface/capability_annotation_canonicalization.py": {
-            "max_cc": 9,
-            "mi": 57.79961007640734
-          },
-          "src/spendguard/interface/capability_ast_source_extraction.py": {
-            "max_cc": 7,
-            "mi": 39.47761985664404
-          },
-          "src/spendguard/interface/capability_binding_resolution.py": {
-            "max_cc": 8,
-            "mi": 48.70956396331524
-          },
-          "src/spendguard/interface/capability_signature_rows.py": {
-            "max_cc": 14,
-            "mi": 37.340440563594846
-          },
-          "src/spendguard/interface/capability_declaration_rows.py": {
-            "max_cc": 12,
-            "mi": 57.8534162114192
-          },
-          "src/spendguard/interface/capability_catalog_regeneration.py": {
-            "max_cc": 3,
-            "mi": 76.66024467271397
-          },
-          "src/spendguard/interface/capability_catalog_connection.py": {
-            "max_cc": 5,
-            "mi": 43.23811807639012
-          },
-          "src/spendguard/interface/capability_catalog_records.py": {
-            "max_cc": 1,
-            "mi": 66.78349033798654
-          },
-          "src/spendguard/interface/capability_ast_signature_extraction.py": {
-            "max_cc": 7,
-            "mi": 29.099155819175515
-          },
-          "src/spendguard/interface/capability_source_location.py": {
-            "max_cc": 3,
-            "mi": 58.82260646424154
-          },
-          "src/spendguard/interface/capability_static_declarations.py": {
-            "max_cc": 14,
-            "mi": 31.376361391219636
-          },
-          "src/spendguard/interface/capability_static_source_lookup.py": {
-            "max_cc": 8,
-            "mi": 46.24039434107124
-          },
-          "src/spendguard/interface/capability_capture_ownership.py": {
-            "max_cc": 5,
-            "mi": 48.30823662446111
-          },
-          "src/spendguard/interface/capability_thread_capture.py": {
-            "max_cc": 4,
-            "mi": 45.50613262784818
-          },
-          "src/spendguard/interface/capability_capture_fork_reset.py": {
-            "max_cc": 5,
-            "mi": 45.196113605389456
-          },
-          "src/spendguard/interface/capability_rebinding_analysis.py": {
-            "max_cc": 10,
-            "mi": 51.858767770409166
-          },
-          "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
-            "max_cc": 7,
-            "mi": 44.93493492771975
-          },
-          "src/spendguard/analyze/reconciliation/openai_batch_completeness.py": {
-            "max_cc": 15,
-            "mi": 43.73650919145271
           }
         },
         "measured_extremes": {
