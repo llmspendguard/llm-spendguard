@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ from spendguard.ledger_read import (
     RECENT_CALL_READ_COLUMNS,
     LedgerSQLReadRequest,
     read_ledger_sql,
+    normalize_ledger_time_bound, bind_ledger_time_bound,
 )
 
 CLEAN_EXIT = 0
@@ -28,7 +30,7 @@ ZERO_DOLLARS = Decimal("0")
 API_EXECUTORS = (None, "", "api")
 RECENT_PROTECTED_LANE_SQL = (
     f"SELECT {', '.join(RECENT_CALL_READ_COLUMNS)} FROM {LEDGER_CALLS_TABLE} "
-    "WHERE datetime(ts) >= datetime('now', ?) ORDER BY datetime(ts)"
+    "WHERE ts >= ? ORDER BY ts"
 )
 
 
@@ -136,7 +138,10 @@ def print_leak_report(metered_rows, plan_rows, hours: float) -> None:
 
 
 def run_protected_lane_probe(arguments: argparse.Namespace) -> int:
-    request = LedgerSQLReadRequest(RECENT_PROTECTED_LANE_SQL, (f"-{arguments.hours:g} hours",))
+    since = (datetime.now(timezone.utc) - timedelta(hours=arguments.hours)).replace(microsecond=0)
+    comparison_bound = since.date().isoformat() if since.time() == datetime.min.time() else since
+    bound = bind_ledger_time_bound(normalize_ledger_time_bound(comparison_bound, "since"))
+    request = LedgerSQLReadRequest(RECENT_PROTECTED_LANE_SQL, (bound,))
     rows = read_ledger_sql(request, path=arguments.ledger_path)
     metered_rows, plan_rows, other_call_count = protected_billing_groups(
         rows, arguments.protect_executor, arguments.protect_provider)

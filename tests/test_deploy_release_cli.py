@@ -26,6 +26,15 @@ from spendguard import cli, release, config, fleet, platform, gate   # noqa: E40
 from spendguard.interface import cli as deploy_cli_module  # noqa: E402
 from spendguard.platform import distribution_daemon  # noqa: E402
 from spendguard.platform import mcp_http_launchd  # noqa: E402
+from spendguard.analyze.assurance.architectural_fitness import run_architectural_fitness_gate  # noqa: E402
+from spendguard.manage.admission import gate as admission_gate_module  # noqa: E402
+
+_fitness_repository = pathlib.Path(__file__).resolve().parents[1]
+_fitness_result = run_architectural_fitness_gate(context={"repo_root": _fitness_repository}, invariant="complexity")
+_fitness_paths = (deploy_cli_module.__file__, admission_gate_module.__file__)
+_fitness_regressions = [item for item in _fitness_result.evidence
+                        if any(str(pathlib.Path(path).relative_to(_fitness_repository)) in item for path in _fitness_paths)]
+assert not _fitness_regressions, _fitness_regressions
 
 _mcp_fixture = {"verified": True, "loaded_sha": "abc1234", "intended_sha": "abc1234",
                 "package_owned": True, "reason": "verified"}
@@ -159,6 +168,31 @@ distribution_fixture_exit_code = 0
 rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart", "--no-refresh", "--dry-run"])
 record_script_check(fails, "deploy passes dry-run through to final distribution proof",
                     rc == 0 and distribution_invocations[-1] == {"dry_run": True})
+
+print("\n-- fleet installer failures preserve completed jobs --")
+_fleet_declarations = fleet.periodic_launchd_job_registry()
+_fleet_labels = [job["Label"] for job in _fleet_declarations]
+def fixture_partial_fleet_install(*, installed=None, **_kwargs):
+    installed.append({"label": _fleet_labels[0], "kickstart_rc": 0, "path": "fixture"})
+    raise RuntimeError("fixture installer failure")
+with patch.object(fleet, "install_periodic_launchd_fleet_jobs", fixture_partial_fleet_install):
+    _partial_stdout, _partial_stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_partial_stdout), contextlib.redirect_stderr(_partial_stderr):
+        rc = cli._dispatch(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart", "--no-refresh"])
+_partial_error = _partial_stderr.getvalue()
+record_script_check(fails, "partial fleet failure names only uninstalled labels and exits promoted-gap",
+                    rc == EXPECTED_PROMOTED_GAPS_EXIT and "fixture installer failure" in _partial_error
+                    and all(label in _partial_error for label in _fleet_labels[1:])
+                    and _fleet_labels[0] not in _partial_error)
+with patch.object(fleet, "install_periodic_launchd_fleet_jobs", side_effect=RuntimeError("fixture installer failure")), \
+        patch.object(fleet, "periodic_launchd_job_registry", side_effect=RuntimeError("fixture registry failure")):
+    try:
+        rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify", "--no-restart", "--no-refresh"])
+        registry_failure_reported = (rc == EXPECTED_PROMOTED_GAPS_EXIT and "unavailable" in out
+                                     and "fixture registry failure" in out)
+    except Exception:
+        registry_failure_reported = False
+record_script_check(fails, "registry failure is reported without escaping deploy", registry_failure_reported)
 
 print("\n-- failed gate does not promote --")
 _before_gate = promotion_recorder.count

@@ -82,6 +82,33 @@ with patch.object(setup, "_startup_gate_active", return_value=True), contextlib.
     gate._cli("doctor", live=True)
 record_script_check(fails, "doctor --live forces the full computation", "accounted" in buf3.getvalue() and "as of" not in buf3.getvalue())
 
+# A stale cached verdict identifies its absent background owner and its declared installer.
+from pathlib import Path
+from spendguard.platform import fleet as doctor_fleet
+from spendguard.platform import host_scheduler_boundary as doctor_scheduler
+import plistlib
+import spendguard
+assert Path(spendguard.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1] / "src")
+_refresh_job = next(job for job in doctor_fleet.periodic_launchd_job_registry()
+                    if job["Label"] == doctor_fleet.LEAK_CACHE_REFRESH_LAUNCHD_LABEL)
+_cache_path = ledger_sync._leak_cache_path()
+_cache_path.write_text(json.dumps({"line": "old verdict", "ts": time.time() - ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS - 1}))
+_refresh_plist = doctor_scheduler.host_scheduler_redirect() / (_refresh_job["Label"] + ".plist")
+_refresh_plist.unlink(missing_ok=True)
+def capture_doctor_ledger_fixture():
+    output = io.StringIO()
+    with patch.object(setup, "_startup_gate_active", return_value=True), contextlib.redirect_stdout(output):
+        gate._cli("doctor")
+    return next(line for line in output.getvalue().splitlines() if "ledger    :" in line)
+_missing_owner_line = capture_doctor_ledger_fixture()
+record_script_check(fails, "stale ledger names declared missing owner installer",
+                    _refresh_job.get("InstallCommand", "<declaration missing InstallCommand>") in _missing_owner_line)
+_refresh_plist.write_bytes(plistlib.dumps({"Label": _refresh_job["Label"], "ProgramArguments": [sys.executable]}))
+_present_owner_line = capture_doctor_ledger_fixture()
+record_script_check(fails, "stale ledger with installed owner retains doctor --live wording",
+                    "doctor --live" in _present_owner_line)
+_refresh_plist.unlink()
+
 # ── GUARD (deterministic, not a timing proxy): the DEFAULT doctor path must NOT run the networked metadata
 # backbone audit — its capability-completeness leg reaches the org /v1/models — only `--live` does. The timing check
 # above only caught this when that server happened to be slow; a fast/absent server let the live-pull-on-default

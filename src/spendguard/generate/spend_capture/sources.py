@@ -43,7 +43,6 @@ CLAUDE_CHAT_SOURCE = "claude-ai"
 UNATTRIBUTED_EST_SOURCE = "other"
 OVERFLOW_SOURCE_SUFFIX = "-overflow"
 
-
 def receipt_source_family(source):
     """Resolve ledger source identifiers, including the overflow suffix protocol, to a plan lane.
 

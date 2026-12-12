@@ -136,17 +136,53 @@ SQLITE_TABLE_OBJECT_TYPE = "table"
 _registration_failure = None
 
 
+FLEET_INSTALL_COMMAND = "spendguard deploy"
+FLEET_DECLARATION_ONLY_KEYS = frozenset({"ExitMeanings", "LogPath", "CheckCommand", "InstallCommand"})
+_LANE_LEAK_TRIPWIRE_PATH_PARTS = ("scripts", "protected_lane_leak_tripwire.py")
+_LANE_LEAK_TRIPWIRE_MODULE_NAME = "spendguard_protected_lane_leak_tripwire"
+
+
+def load_protected_lane_tripwire_module():
+    """Load the checkout-owned tripwire and its authoritative exit constants."""
+    import importlib.util
+
+    repository_root = pathlib.Path(__file__).resolve().parents[3]
+    tripwire_path = repository_root.joinpath(*_LANE_LEAK_TRIPWIRE_PATH_PARTS)
+    module_spec = importlib.util.spec_from_file_location(_LANE_LEAK_TRIPWIRE_MODULE_NAME, tripwire_path)
+    if module_spec is None or module_spec.loader is None:
+        raise RuntimeError(f"cannot load protected-lane tripwire from {tripwire_path}")
+    tripwire_module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(tripwire_module)
+    return tripwire_module
+
+
+def protected_lane_exit_readiness_status(exit_code, tripwire):
+    """Translate the tripwire contract into readiness evidence."""
+    return {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
+            tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
+                exit_code, "UNREVIEWED")
+
+
 def periodic_launchd_job_registry():
     """Package-owned periodic jobs installed by deploy; paths derive from this interpreter and configured home.
 
     The reaper writes through ``append_bounded_fleet_log_record``; launchd output goes to the null device so its
     append semantics cannot create a second unbounded log.
     """
+    tripwire = load_protected_lane_tripwire_module()
+    exit_meanings = {
+        tripwire.LEAK_EXIT: "protected-lane leak found",
+        tripwire.INCONCLUSIVE_EXIT: "inconclusive",
+        tripwire.PROBE_FAILED_EXIT: "could not determine (probe failed)",
+    }
+    exit_meanings = {code: (protected_lane_exit_readiness_status(code, tripwire), detail)
+                     for code, detail in exit_meanings.items()}
     spendguard_binary = pathlib.Path(sys.executable).with_name("spendguard")
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
     lane_leak_log_path = config.HOME / LANE_LEAK_TRIPWIRE_LOG_BASENAME
-    return ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
+    return tuple({"ExitMeanings": {}, "LogPath": None, "CheckCommand": None,
+                  "InstallCommand": FLEET_INSTALL_COMMAND, **job} for job in ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
              "ProgramArguments": [sys.executable, "-c", LEAK_CACHE_REFRESH_COMMAND],
              "RunAtLoad": True, "StartInterval": LEAK_CACHE_REFRESH_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
@@ -163,8 +199,17 @@ def periodic_launchd_job_registry():
             {"Label": LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL,
              "ProgramArguments": [str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS,
                                   LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG, str(lane_leak_log_path)],
+             "ExitMeanings": exit_meanings, "LogPath": str(lane_leak_log_path),
+             "CheckCommand": " ".join([str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS]),
              "RunAtLoad": True, "StartInterval": LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S,
-             "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull})
+             "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull}))
+
+
+def missing_leak_cache_refresh_job(health):
+    """Return the declared cache-refresh job when its installation is absent."""
+    return next((job for job in health["jobs"]
+                 if job["label"] == LEAK_CACHE_REFRESH_LAUNCHD_LABEL
+                 and job.get("installed") is False), None)
 
 
 def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BYTES, keep=FLEET_LOG_KEEP):
@@ -192,17 +237,18 @@ def append_bounded_fleet_log_record(log_path, record, max_bytes=FLEET_LOG_MAX_BY
         stream.write(encoded)
 
 
-def install_periodic_launchd_fleet_jobs(*, authority=None):
+def install_periodic_launchd_fleet_jobs(*, authority=None, installed=None):
     """Idempotently install and kickstart every registered periodic fleet job on macOS."""
     if sys.platform != "darwin" or os.environ.get(FLEET_TEST_ISOLATION_ENV):
         return []
     host_scheduler.require_host_scheduler_authority(authority, interpreter=sys.executable)
     config.HOME.mkdir(parents=True, exist_ok=True)
     domain = "gui/%d" % os.getuid()
-    installed = []
+    if installed is None:
+        installed = []
     for document in periodic_launchd_job_registry():
         path = host_scheduler.host_scheduler_path(document["Label"] + FLEET_LAUNCHD_PLIST_SUFFIX)
-        encoded = plistlib.dumps(document)
+        encoded = plistlib.dumps({key: value for key, value in document.items() if key not in FLEET_DECLARATION_ONLY_KEYS})
         try:
             current = path.read_bytes()
         except FileNotFoundError:
@@ -1363,12 +1409,12 @@ LAUNCHD_HEALTH_SECONDS_PER_DAY = 24 * LAUNCHD_HEALTH_SECONDS_PER_HOUR
 LAUNCHD_HEALTH_BOUNDED_LOG_OPTION = "--bounded-log"
 
 
-def launchd_health_owned_labels():
+def launchd_health_owned_labels(registry=None):
     """Collect the package's declared labels, including periodic and sync writers."""
     from . import launchd_labels as launchd_health_labels, schedule as launchd_health_schedule
     declared = {value for name, value in vars(launchd_health_labels).items()
                 if name.endswith("_LAUNCHD_LABEL") and isinstance(value, str)}
-    declared.update(job["Label"] for job in periodic_launchd_job_registry())
+    declared.update(job["Label"] for job in (registry if registry is not None else periodic_launchd_job_registry()))
     declared.add(launchd_health_schedule.LABEL)
     return declared
 
@@ -1443,7 +1489,7 @@ def launchd_health_recorded_skip(label, plist):
     return None
 
 
-def launchd_health_inspect_job(label, plist, uid, now, timeout):
+def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None):
     """Inspect one installed plist and report the strongest available evidence."""
     interval = launchd_health_interval(plist)
     result = {"label": label, "interval_seconds": interval, "status": "UNKNOWN"}
@@ -1461,6 +1507,14 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout):
     if skip:
         result["skip"] = skip
     if exit_code != 0:
+        declaration = declaration or {}
+        meaning = declaration.get("ExitMeanings", {}).get(exit_code)
+        if meaning:
+            readiness, description = meaning
+            log_path = declaration["LogPath"]
+            command = declaration["CheckCommand"]
+            status = "RED" if readiness == "FAIL" else "UNKNOWN"
+            return {**result, "status": status, "detail": f"{description}; inspect {log_path}; run {command}"}
         decoded = " (EX_CONFIG: configuration error)" if exit_code == LAUNCHD_HEALTH_EX_CONFIG else ""
         return {**result, "status": "RED", "detail": f"last exit {exit_code}{decoded}",
                 "remediation": "inspect the job output and repair its configuration before restarting it"}
@@ -1490,11 +1544,19 @@ def launchd_health_read_plist(path):
 
 
 def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEALTH_TIMEOUT_SECONDS):
-    """Inventory installed owned launch agents without modifying the host scheduler."""
-    directory = pathlib.Path(agents_dir) if agents_dir is not None else pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS)
+    """Inventory fleet and sync jobs with declared installers, without modifying the host scheduler.
+
+    Labels installed by optional paths are not reported as missing.
+    """
+    directory = pathlib.Path(agents_dir) if agents_dir is not None else (
+        host_scheduler.host_scheduler_redirect() or pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS))
     uid = os.getuid() if uid is None else uid
     now = time.time() if now is None else now
-    labels = launchd_health_owned_labels()
+    from . import schedule as health_schedule
+    registry = periodic_launchd_job_registry()
+    declarations = {job["Label"]: job for job in registry}
+    declarations[health_schedule.LABEL] = {"Label": health_schedule.LABEL, "InstallCommand": "spendguard schedule"}
+    labels = launchd_health_owned_labels(registry)
     prefixes = {label.rpartition(".")[0] + "." for label in labels}
     jobs = []
     try:
@@ -1508,13 +1570,18 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
                 label = plist.get("Label", path.stem)
                 if label not in labels and not any(label.startswith(prefix) for prefix in prefixes):
                     continue
-                jobs.append(launchd_health_inspect_job(label, plist, uid, now, timeout))
+                jobs.append(launchd_health_inspect_job(label, plist, uid, now, timeout, declarations.get(label)))
             except (OSError, ValueError, plistlib.InvalidFileException, TypeError, AttributeError,
                     ExpatError, subprocess.SubprocessError) as error:
                 if filename_owned:
                     jobs.append({"label": path.stem, "status": "UNKNOWN", "detail": f"plist unavailable: {error}"})
     except OSError as error:
         return {"status": "UNKNOWN", "jobs": jobs, "detail": f"inventory unavailable: {error}"}
+    present = {path.stem for path in paths}
+    for label, declaration in declarations.items():
+        if label not in present:
+            jobs.append({"label": label, "status": "RED", "installed": False,
+                         "detail": f"not installed — run `{declaration['InstallCommand']}`"})
     status = "RED" if any(job["status"] == "RED" for job in jobs) else (
         "UNKNOWN" if any(job["status"] == "UNKNOWN" for job in jobs) else "OK")
     return {"status": status, "jobs": jobs}
@@ -1532,4 +1599,5 @@ def launchd_receipt_health():
 
 
 _platform_accessors.set_launchd_host_health_resolver(launchd_host_health)
+_platform_accessors.set_missing_leak_cache_refresh_job_resolver(missing_leak_cache_refresh_job)
 _platform_accessors.set_launchd_receipt_health_resolver(launchd_receipt_health)

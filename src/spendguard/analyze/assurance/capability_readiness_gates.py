@@ -8,6 +8,7 @@ import sys
 import datetime
 
 from .capability_readiness import CapabilityReadinessEvidence
+from ...platform.fleet import protected_lane_exit_readiness_status
 
 READINESS_HASH_CHUNK_BYTES = 1024 * 1024
 # Distinct clean interpreters the env-parity gate requires. Tied to the CI python-version matrix in
@@ -24,6 +25,7 @@ DOCS_DEPRECATED_IMPORT_UNREVIEWED_MARKER = "[UNREVIEWED] docs deprecated-import 
 def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=None, ledger_path=None):
     """Arm the CLI's read-only tripwire on operator ledgers; offline installs have no ledger."""
     from ...interface import route_capability_thread_streams
+    from ...platform.fleet import load_protected_lane_tripwire_module
     import io
     from ... import cli, config
 
@@ -33,14 +35,12 @@ def assess_protected_lane_leak_readiness(*, context, hours=1.0, min_other_calls=
         return CapabilityReadinessEvidence(
             "PASS", "Ledger absent; offline CI has no ledger. This gate checks operator machines via selfcheck.",
             (f"ledger_path={probe_path}; absent; probe not run", "exit_code=not run (ledger absent)", window_evidence))
-    tripwire = cli.load_protected_lane_tripwire_module()
+    tripwire = load_protected_lane_tripwire_module()
     report = io.StringIO()
     with route_capability_thread_streams(report, report):
         exit_code = cli.check_protected_lane_leaks(
             hours=hours, min_other_calls=min_other_calls, ledger_path=str(probe_path))
-    status = {tripwire.CLEAN_EXIT: "PASS", tripwire.LEAK_EXIT: "FAIL",
-              tripwire.INCONCLUSIVE_EXIT: "UNREVIEWED", tripwire.PROBE_FAILED_EXIT: "UNREVIEWED"}.get(
-                  exit_code, "UNREVIEWED")
+    status = protected_lane_exit_readiness_status(exit_code, tripwire)
     return CapabilityReadinessEvidence(
         status, f"Protected-lane tripwire exit {exit_code}; checks operator machines via selfcheck",
         (report.getvalue(), f"exit_code={exit_code}", window_evidence))

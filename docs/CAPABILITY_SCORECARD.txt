@@ -1,20 +1,20 @@
-Capabilities: SINGLE 11/294
-Capabilities: ADAPTED 0/294
-Capabilities: DIVERGENT 21/294
-Capabilities: UNREVIEWED_PARTIAL 32/294
-Capabilities: UNREVIEWED_SPLIT 217/294
-Capabilities: UNREVIEWED_NONE 13/294
-Surface cells: core 23/882
-Surface cells: adapter-of-core 0/882
-Surface cells: distinct 55/882
-Surface cells: absent-deliberate 114/882
-Surface cells: absent-undeclared 0/882
-Surface cells: unreviewed 690/882
-Bindings: resolved 504/820
-Bindings: raw argv 221/820
-Export bindings: API 373/373
-Export bindings: CLI 252/252
-Export bindings: MCP 313/313
+Capabilities: SINGLE 12/295
+Capabilities: ADAPTED 0/295
+Capabilities: DIVERGENT 21/295
+Capabilities: UNREVIEWED_PARTIAL 32/295
+Capabilities: UNREVIEWED_SPLIT 217/295
+Capabilities: UNREVIEWED_NONE 13/295
+Surface cells: core 26/885
+Surface cells: adapter-of-core 0/885
+Surface cells: distinct 55/885
+Surface cells: absent-deliberate 114/885
+Surface cells: absent-undeclared 0/885
+Surface cells: unreviewed 690/885
+Bindings: resolved 505/821
+Bindings: raw argv 221/821
+Export bindings: API 374/374
+Export bindings: CLI 253/253
+Export bindings: MCP 314/314
 Legacy MCP tools: mapped 25/25
 Legacy MCP tools: unmapped 0/25
 Unresolved cells: UNREVIEWED: Invalid star expression (<unknown>, line 1) 33/690

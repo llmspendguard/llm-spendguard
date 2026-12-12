@@ -1542,6 +1542,10 @@
           "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
             "max_cc": 7,
             "mi": 44.93493492771975
+          },
+          "src/spendguard/generate/spend_capture/plan_usage_basis.py": {
+            "max_cc": 12,
+            "mi": 51.25433458770361
           }
         },
         "measured_extremes": {
@@ -1652,7 +1656,8 @@
     "reviewed_capability_extraction_module_split": "Register measured metrics for newly split static capability extraction modules.",
     "reviewed_capability_thread_capture": "Register the new lazily loaded thread stream routing module with its measured complexity.",
     "reviewed_capability_rebinding_analysis": "Measured the new binding analysis module; existing file ratchets remain unchanged.",
-    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged."
+    "reviewed_deadletter_row_shapes": "Reviewed extracted deadletter row-shape checks: preserve existing validation order and retention reasons; measured with Radon on Python 3.11. Existing file ratchets remain unchanged.",
+    "reviewed_plan_usage_basis_owner": "Record the new plan usage basis owner after moving existing branch logic; existing module ratchets remain unchanged."
   },
   "dead_allowlist": [
     {
@@ -1897,6 +1902,10 @@
     [
       "spendguard.analyze.assurance.capability_readiness_gates",
       "spendguard.manage.token_operations.lane_queue"
+    ],
+    [
+      "spendguard.analyze.assurance.capability_readiness_gates",
+      "spendguard.platform.fleet"
     ],
     [
       "spendguard.analyze.assurance.capability_readiness_gates",
@@ -3308,6 +3317,10 @@
     ],
     [
       "spendguard.analyze.spend_reporting.receipt_tally",
+      "spendguard.generate.spend_capture.plan_usage_basis"
+    ],
+    [
+      "spendguard.analyze.spend_reporting.receipt_tally",
       "spendguard.generate.spend_capture.sources"
     ],
     [
@@ -3580,6 +3593,10 @@
     ],
     [
       "spendguard.egress.saas",
+      "spendguard.analyze.spend_reporting.spend_reporting_accessors"
+    ],
+    [
+      "spendguard.egress.saas",
       "spendguard.analyze.treasury.balances"
     ],
     [
@@ -3597,6 +3614,10 @@
     [
       "spendguard.egress.saas",
       "spendguard.generate.spend_capture.chat"
+    ],
+    [
+      "spendguard.egress.saas",
+      "spendguard.generate.spend_capture.plan_usage_basis"
     ],
     [
       "spendguard.egress.saas",
@@ -3955,10 +3976,6 @@
       "spendguard.store.configuration.config"
     ],
     [
-      "spendguard.generate.execution.lane_health",
-      "spendguard.store.reference_data.reference_data_accessors"
-    ],
-    [
       "spendguard.generate.execution.openai_batch_cli",
       "spendguard.interface.capability_cli_parsing"
     ],
@@ -4192,10 +4209,6 @@
     ],
     [
       "spendguard.generate.spend_capture.chat",
-      "spendguard.analyze.spend_reporting.spend_reporting_accessors"
-    ],
-    [
-      "spendguard.generate.spend_capture.chat",
       "spendguard.egress.saas_accessors"
     ],
     [
@@ -4229,10 +4242,6 @@
     [
       "spendguard.generate.spend_capture.claudecode",
       "spendguard.analyze.reconciliation.attribution"
-    ],
-    [
-      "spendguard.generate.spend_capture.claudecode",
-      "spendguard.analyze.spend_reporting.spend_reporting_accessors"
     ],
     [
       "spendguard.generate.spend_capture.claudecode",
@@ -4277,10 +4286,6 @@
     [
       "spendguard.generate.spend_capture.codex",
       "spendguard.analyze.reconciliation.attribution"
-    ],
-    [
-      "spendguard.generate.spend_capture.codex",
-      "spendguard.analyze.spend_reporting.spend_reporting_accessors"
     ],
     [
       "spendguard.generate.spend_capture.codex",
@@ -4361,6 +4366,18 @@
     [
       "spendguard.generate.spend_capture.otel_ingest",
       "spendguard.store.reference_data.pricing"
+    ],
+    [
+      "spendguard.generate.spend_capture.plan_usage_basis",
+      "spendguard.analyze.spend_reporting.spend_reporting_accessors"
+    ],
+    [
+      "spendguard.generate.spend_capture.plan_usage_basis",
+      "spendguard.store.configuration.config"
+    ],
+    [
+      "spendguard.generate.spend_capture.plan_usage_basis",
+      "spendguard.store.spend_search.ledger_read_contracts"
     ],
     [
       "spendguard.generate.spend_capture.realtime_spend_recorder",
@@ -6320,10 +6337,6 @@
     ],
     [
       "spendguard.store.money_ledger.ledger_deadletter",
-      "spendguard.store.spend_search.ledger_read_accessors"
-    ],
-    [
-      "spendguard.store.money_ledger.ledger_deadletter",
       "spendguard.store.spend_search.ledger_read_contracts"
     ],
     [
@@ -6630,5 +6643,6 @@
   "reviewed_owner_liveness_fleet_boundary_edge": "fleet.py imports classify_recorded_owner_liveness from manage/token_operations/owner_liveness to resolve psutil create_time skew when judging recorded owner liveness; this platform->token_operations liveness-classifier edge is deliberate and shared.",
   "reviewed_integration_v17_boundary_edges": "analyze.assurance.consumer_audit \u2192 platform.host_scheduler_boundary: Checks host installation consistency during consumer environment audit.\ngenerate.execution.antigravity_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Antigravity lane process group.\ngenerate.execution.codex_exec \u2192 manage.token_operations.delegate_phase_evidence: Persists phase evidence for the spawned Codex delegate process.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_launcher_identity: Matches captured Codex MCP launchers against configured commands before reaping.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_orphan_inventory: Inventories captured Codex MCP processes before conservative orphan cleanup.\ngenerate.execution.codex_exec \u2192 manage.token_operations.process_group_reaper: Spawns Codex lane processes with tracked ownership and cleanup.\ngenerate.execution.codex_exec \u2192 platform.host_scheduler_boundary: Checks canonical home before mutating Codex host state.\ngenerate.execution.codex_exec \u2192 store.configuration.codex_mcp_configuration: Shares the validated Codex MCP configuration reader with orphan discovery.\ngenerate.execution.grok_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Grok lane process group.\ngenerate.execution.kimi_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Kimi lane process group.\ngenerate.execution.subscription_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned subscription lane process group.\ngenerate.execution.zcode_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned ZCode lane process group.\ninterface.cli \u2192 manage.token_operations.codex_broker_owner: Operator deploy command installs the dedicated Codex broker owner.\ninterface.cli \u2192 platform.host_scheduler_boundary: Operator deploy command obtains scheduler authority and verifies installation consistency.\ninterface.mcp_server \u2192 platform.host_scheduler_boundary: MCP operator initialization obtains scheduler authority for installation.\nmanage.admission.gate \u2192 analyze.spend_reporting.receipt_cli: Gate shutdown stops its receipt upgrade notice.\nmanage.token_operations.codex_broker_owner \u2192 platform.host_scheduler_boundary: Broker owner uses the guarded scheduler API for launchd installation and start.\nmanage.token_operations.lane_orphan_provenance \u2192 store.configuration.config: Stores and reads group provenance under the configured spendguard home.\nmanage.token_operations.mcp_orphan_inventory \u2192 platform.host_scheduler_boundary: Inventory reads protected launchd jobs through the guarded scheduler boundary.\nmanage.token_operations.mcp_orphan_inventory \u2192 store.configuration.codex_mcp_configuration: Inventory uses the same validated Codex MCP configuration reader as execution.\nplatform.host_scheduler_boundary \u2192 store.configuration.config: Validates configured and default homes before authorizing host scheduler changes.",
   "reviewed_pr374_cli_launch_detection_boundaries": "PR #374 ungated-CI fix: (1) package __init__ imports platform.cli_launch_context_detection, the CLI-launch detector moved out of __init__ for the MI ratchet. Reviewed.",
-  "reviewed_usage_bank_measurement_boundaries": "Reviewed usage-bank measurement dependencies: gate enforcement, retained call corpus and scrubbing, provider catalogs and pricing, execution adapters and schema validation, and output contract checks are needed for faithful, gated reliability replay. These existing internal APIs are currently the available integration points."
+  "reviewed_usage_bank_measurement_boundaries": "Reviewed usage-bank measurement dependencies: gate enforcement, retained call corpus and scrubbing, provider catalogs and pricing, execution adapters and schema validation, and output contract checks are needed for faithful, gated reliability replay. These existing internal APIs are currently the available integration points.",
+  "reviewed_plan_usage_basis_owner_boundary_edges": "analyze.assurance.capability_readiness_gates \u2192 platform.fleet: The platform layer loads tripwire exit constants for the launchd job declarations that carry their meanings. analyze.spend_reporting.receipt_tally \u2192 generate.spend_capture.plan_usage_basis: The receipt reads freshness and no-writer classification from the single plan-usage basis owner moved out of receipt_tally, sources and codex for the MI ratchet. egress.saas \u2192 analyze.spend_reporting.spend_reporting_accessors: SaaS sync reads spend reporting through its existing accessors. egress.saas \u2192 generate.spend_capture.plan_usage_basis: SaaS sync scheduled phase invokes the basis owner as its single background writer. generate.spend_capture.plan_usage_basis \u2192 analyze.spend_reporting.spend_reporting_accessors: The basis owner stamps through the existing spend reporting accessor seam. generate.spend_capture.plan_usage_basis \u2192 store.configuration.config: The basis owner reads saved state paths through configuration. generate.spend_capture.plan_usage_basis \u2192 store.spend_search.ledger_read_contracts: The basis owner names ledger-read failures so a timeout is not reported as a missing basis."
 }

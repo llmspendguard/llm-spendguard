@@ -389,6 +389,7 @@
         "generate.spend_capture.otel_ingest",
         "generate.spend_capture.claudecode",
         "generate.spend_capture.codex",
+        "generate.spend_capture.plan_usage_basis",
         "generate.spend_capture.chat",
         "generate.spend_capture.realtime_spend_recorder",
         "generate.spend_capture.realtime_log_append",
@@ -958,7 +959,7 @@
         "interface.ui",
         "__init__"
       ],
-      "published_names": ["route_capability_thread_streams"]
+      "published_names": ["registered_cli_command_name", "route_capability_thread_streams"]
     }
   ],
   "split_modules": {
