@@ -1,4 +1,8 @@
 """The residency diagnostic exposes its actual refresh command."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-residency-refresh-capability-")
+
 import contextlib
 import io
 import json
