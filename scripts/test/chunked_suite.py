@@ -627,12 +627,7 @@ def chunked_dependency_recording_scope(run_suite):
         from test_runner import _enable_startup_coverage
         if _enable_startup_coverage() is None:
             raise RuntimeError("dependency recording requires the coverage startup hook")
-        from test_dependency_recording import DEPENDENCY_SHIM_NAME, DEPENDENCY_START_SUFFIX, merge_dependency_process_records
-        if (os.path.isdir(output)
-                and os.path.isfile(os.path.join(output, DEPENDENCY_SHIM_NAME))
-                and glob.glob(os.path.join(output, f"{os.getpid()}-*{DEPENDENCY_START_SUFFIX}"))
-                and os.path.realpath(output) in {os.path.realpath(entry or os.curdir) for entry in sys.path}):
-            return run_suite(argv)
+        from test_dependency_recording import merge_dependency_process_records
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
         dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
         previous = DEPENDENCY_RUN_STATE

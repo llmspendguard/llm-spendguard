@@ -8,9 +8,18 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import threading
 import uuid
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+DEPENDENCY_PROCESS_DIR_ENV = "SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR"
+DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer size
+DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPENDENCY_INTERPRETER_ROOTS = tuple(Path(prefix).resolve() for prefix in (sys.prefix, sys.base_prefix))
 DEPENDENCY_START_SUFFIX = ".start.json"
@@ -34,12 +43,13 @@ def dependency_recording_environment(env, record_dir):
     shim.write_text(
         "import importlib.util, importlib.machinery, os, sys\n"
         "try:\n"
-        f" if os.environ.get({DEPENDENCY_RECORD_ENV!r}):\n"
+        f" if os.environ.get({DEPENDENCY_PROCESS_DIR_ENV!r}):\n"
         "  import coverage\n"
         "  _tracer = coverage.Coverage.current()\n"
         "  _startup_gap = _tracer is None or __name__ != 'sitecustomize'\n"
         f"  _spec = importlib.util.spec_from_file_location({DEPENDENCY_MODULE_NAME!r}, {__file__!r})\n"
         "  _recorder = importlib.util.module_from_spec(_spec)\n"
+        f"  sys.modules[{DEPENDENCY_MODULE_NAME!r}] = _recorder\n"
         "  _spec.loader.exec_module(_recorder)\n"
         "  _recorder.start_dependency_process_record(_tracer, _startup_gap)\n"
         "except BaseException as _error:\n"
@@ -57,6 +67,7 @@ def dependency_recording_environment(env, record_dir):
         "  _original.loader.exec_module(_module)\n"
     )
     child_env = dict(env)
+    child_env.pop(DEPENDENCY_RECORD_ENV, None)
     child_env.pop("COVERAGE_FILE", None)
     child_env.pop("COVERAGE_PROCESS_CONFIG", None)
     coverage_config = Path(__file__).with_name(DEPENDENCY_COVERAGE_CONFIG_NAME)
@@ -64,8 +75,12 @@ def dependency_recording_environment(env, record_dir):
     child_env[DEPENDENCY_COVERAGE_ROOT_ENV] = str(DEPENDENCY_REPO_ROOT)
     child_env[DEPENDENCY_COVERAGE_DATA_ENV] = str((directory / DEPENDENCY_COVERAGE_DATA_NAME).resolve())
     child_env[DEPENDENCY_COVERAGE_CONFIG_ENV] = str(coverage_config)
-    child_env[DEPENDENCY_RECORD_ENV] = str(directory.resolve())
+    previous_directory = child_env.get(DEPENDENCY_PROCESS_DIR_ENV)
+    child_env[DEPENDENCY_PROCESS_DIR_ENV] = str(directory.resolve())
     existing = child_env.get("PYTHONPATH")
+    if existing and previous_directory:
+        existing = os.pathsep.join(entry for entry in existing.split(os.pathsep)
+                                   if os.path.realpath(entry or os.curdir) != os.path.realpath(previous_directory))
     child_env["PYTHONPATH"] = os.pathsep.join(
         filter(None, (str(directory.resolve()), existing))
     )
@@ -115,10 +130,38 @@ def dependency_is_python_executable(executable):
         return False
 
 
+def dependency_descriptor_path(descriptor):
+    """Resolve a directory descriptor using the operating system's descriptor facility."""
+    try:
+        if fcntl is not None and hasattr(fcntl, 'F_GETPATH'):
+            value = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(DEPENDENCY_DESCRIPTOR_BUFFER_SIZE))
+            path = os.fsdecode(value.split(b'\0', 1)[0])
+        elif sys.platform.startswith('linux'):
+            path = os.readlink(os.path.join(DEPENDENCY_LINUX_DESCRIPTOR_DIR, str(descriptor)))
+        else:
+            return None
+        return path if os.path.isabs(path) and os.path.isdir(path) else None
+    except (OSError, ValueError):
+        return None
+
+
 def start_dependency_process_record(tracer, startup_gap):
     """Write START, install the audit hook, and dump this process's evidence at exit."""
-    directory = Path(os.environ[DEPENDENCY_RECORD_ENV])
+    directory = Path(os.environ[DEPENDENCY_PROCESS_DIR_ENV])
     state = {"opened": set(), "launches": [], "non_python_launches": [], "gaps": set(), "active": True}
+    open_context = threading.local()
+    original_open = os.open
+
+    def dependency_open_with_descriptor(path, flags, mode=0o777, *, dir_fd=None):
+        open_context.dir_fd = dir_fd
+        try:
+            return original_open(path, flags, mode, dir_fd=dir_fd)
+        finally:
+            open_context.dir_fd = None
+
+    if original_open in os.supports_dir_fd:
+        os.supports_dir_fd.add(dependency_open_with_descriptor)
+    os.open = dependency_open_with_descriptor
 
     def begin_dependency_process_record():
         if not directory.is_dir():
@@ -145,11 +188,18 @@ def start_dependency_process_record(tracer, startup_gap):
         if event == "open" and args:
             value = args[0]
             if isinstance(value, (str, bytes, os.PathLike)) and not os.path.isabs(value):
-                state['gaps'].add('relative open not resolvable')
-            else:
-                path = dependency_repository_path(value)
-                if path:
-                    state["opened"].add(path)
+                descriptor = getattr(open_context, 'dir_fd', None)
+                try:
+                    base = dependency_descriptor_path(descriptor) if descriptor is not None else os.getcwd()
+                except OSError:
+                    base = None
+                if base is None:
+                    state['gaps'].add('relative open not resolvable')
+                    return
+                value = os.path.join(base, os.fsdecode(value))
+            path = dependency_repository_path(value)
+            if path:
+                state["opened"].add(path)
         elif event == "subprocess.Popen" and args:
             target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
             target.append(os.fsdecode(args[0]))

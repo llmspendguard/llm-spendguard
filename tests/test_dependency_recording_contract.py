@@ -412,15 +412,33 @@ def check_malformed_process_records_are_incomplete():
 
 
 def check_directory_descriptor_open_evidence():
-    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records, tempfile.TemporaryDirectory() as outside:
         data = Path(fixture) / 'descriptor_data.json'
         data.write_text('{}')
+        external = Path(outside) / 'external_data.json'
+        external.write_text('{}')
         program = (f"import os; d = os.open({fixture!r}, os.O_RDONLY); "
+                   f"f = os.open({data.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d); "
+                   f"d = os.open({outside!r}, os.O_RDONLY); "
+                   f"f = os.open({external.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d)")
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        assert str(data.relative_to(RECORDING_REPO_ROOT)) in evidence['opened_paths'], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
+
+
+def check_directory_descriptor_resolution_failure_is_incomplete():
+    with tempfile.TemporaryDirectory() as fixture, tempfile.TemporaryDirectory() as records:
+        data = Path(fixture) / 'descriptor_failure.json'
+        data.write_text('{}')
+        program = ("import os, sys; "
+                   "recorder = sys.modules['spendguard_test_dependency_startup']; "
+                   "recorder.dependency_descriptor_path = lambda fd: None; "
+                   f"d = os.open({fixture!r}, os.O_RDONLY); "
                    f"f = os.open({data.name!r}, os.O_RDONLY, dir_fd=d); os.close(f); os.close(d)")
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
-        assert (str(data.relative_to(RECORDING_REPO_ROOT)) in evidence['opened_paths'] or
-                any('relative open not resolvable' in reason for reason in evidence['reasons']))
+        assert any('relative open not resolvable' in reason for reason in evidence['reasons']), evidence
 
 
 def check_recording_has_no_import_shadow_modules():
@@ -434,7 +452,9 @@ def check_recording_has_no_import_shadow_modules():
 def check_recording_uses_static_coverage_startup():
     from scripts.test.test_dependency_recording import dependency_recording_environment
     with tempfile.TemporaryDirectory() as records:
-        env = dependency_recording_environment({**os.environ, 'COVERAGE_PROCESS_START': 'inherited'}, records)
+        env = dependency_recording_environment({**os.environ, 'COVERAGE_PROCESS_START': 'inherited',
+                                                RECORDING_ENV_KEY: 'map-instruction'}, records)
+        assert RECORDING_ENV_KEY not in env
         config = Path(env['COVERAGE_PROCESS_START'])
         assert config.is_file()
         import configparser
@@ -552,6 +572,7 @@ RECORDING_CONTRACT_CHECKS = (
     check_alternate_python_and_non_python_launches,
     check_malformed_process_records_are_incomplete,
     check_directory_descriptor_open_evidence,
+    check_directory_descriptor_resolution_failure_is_incomplete,
     check_recorded_lazy_and_data_dependencies,
     check_recorded_python_descendant_dependencies,
     check_recorded_child_function_execution,
