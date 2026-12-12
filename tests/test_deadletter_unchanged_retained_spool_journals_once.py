@@ -1,0 +1,131 @@
+"""Retained deadletter evidence produces durable, non-redundant outcomes."""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+if not os.environ.get("DEADLETTER_ONCE_TEST_HOME"):
+    isolated = tempfile.mkdtemp(prefix="deadletter-once-test-")
+    os.environ["DEADLETTER_ONCE_TEST_HOME"] = isolated
+    os.environ["SPENDGUARD_HOME"] = isolated
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+align_test_startup_home(prefix=__name__)
+
+from spendguard.store.money_ledger.ledger_deadletter import (
+    LEDGER_DEADLETTER_OUTCOME_SUFFIX, drain_spend_deadletter_events,
+)
+from spendguard.store.money_ledger.ledger_deadletter_outcomes import (
+    LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD, LEDGER_OUTCOME_TAIL_CHUNK_BYTES,
+    read_spend_deadletter_outcome_tail,
+)
+
+DEADLETTER_ONCE_DRAINS = 5
+DEADLETTER_ONCE_SPOOL_NAME = "retained-once.jsonl"
+DEADLETTER_CHANGED_SPOOL_NAME = "retained-changed.jsonl"
+DEADLETTER_MISSING_JOURNAL_SPOOL_NAME = "retained-missing-journal.jsonl"
+DEADLETTER_DAMAGED_SPOOL_NAME = "retained-damaged-journal.jsonl"
+DEADLETTER_RECOVERED_SPOOL_NAME = "retained-with-recovery.jsonl"
+DEADLETTER_TAIL_FILE_NAME = "journal-tail-boundaries.jsonl"
+DEADLETTER_ONCE_INITIAL_LINES = ['{"realtime_log_gap": true}\n', '{"realtime_log_gap": true, "detail": "first"}\n']
+DEADLETTER_ONCE_CHANGED_LINES = [DEADLETTER_ONCE_INITIAL_LINES[0], '{"realtime_log_gap": true, "detail": "changed"}\n']
+DEADLETTER_ONCE_PARTIAL = b'{"partial":'
+DEADLETTER_ONCE_LEGACY = b'{"outcome": "retained"}\n'
+DEADLETTER_REPLAY_ROW = {"provider": "offline-replay-provider", "model": "offline-replay-model",
+                         "kind": "realtime", "cost": "0.017", "intent": "offline:replay",
+                         "project": "offline-replay-project"}
+
+
+def test_deadletter_unchanged_retained_spool_once_preserves_inode_and_bytes():
+    spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_ONCE_SPOOL_NAME
+    journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    spool.write_text("".join(DEADLETTER_ONCE_INITIAL_LINES))
+    original_bytes, original_inode = spool.read_bytes(), spool.stat().st_ino
+    expected_reasons = None
+    for _ in range(DEADLETTER_ONCE_DRAINS):
+        report = drain_spend_deadletter_events(paths=[spool])
+        assert report["errors"] == [] and report["retained"] == len(DEADLETTER_ONCE_INITIAL_LINES)
+        if expected_reasons is None:
+            expected_reasons = report["retained_reasons"]
+        assert report["retained_reasons"] == expected_reasons
+        assert spool.read_bytes() == original_bytes
+    records = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert sum(record["outcome"] == "retained" for record in records) == 1
+    assert spool.stat().st_ino == original_inode
+
+
+def test_deadletter_changed_retained_row_journals_once_more():
+    spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_CHANGED_SPOOL_NAME
+    journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    spool.write_text("".join(DEADLETTER_ONCE_INITIAL_LINES))
+    initial_report = drain_spend_deadletter_events(paths=[spool])
+    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
+    for _ in range(DEADLETTER_ONCE_DRAINS):
+        report = drain_spend_deadletter_events(paths=[spool])
+        assert report["errors"] == [] and report["retained"] == len(DEADLETTER_ONCE_CHANGED_LINES)
+        assert report["retained_reasons"] == initial_report["retained_reasons"]
+        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+    records = [json.loads(line) for line in journal.read_text().splitlines()]
+    retained = [record for record in records if record["outcome"] == "retained"]
+    assert len(retained) == 2
+    assert all(LEDGER_RETAINED_EVIDENCE_DIGEST_FIELD in record for record in retained)
+
+
+def test_deadletter_missing_journal_is_recreated():
+    spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_MISSING_JOURNAL_SPOOL_NAME
+    journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
+    drain_spend_deadletter_events(paths=[spool])
+    journal.unlink()
+    drain_spend_deadletter_events(paths=[spool])
+    assert len(journal.read_text().splitlines()) == 1
+    assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+
+
+def test_deadletter_damaged_tail_journals_then_stops():
+    spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_DAMAGED_SPOOL_NAME
+    journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    spool.write_text("".join(DEADLETTER_ONCE_CHANGED_LINES))
+    drain_spend_deadletter_events(paths=[spool])
+    for damaged_tail in (DEADLETTER_ONCE_PARTIAL, DEADLETTER_ONCE_LEGACY):
+        with journal.open("ab") as output:
+            output.write(damaged_tail)
+        before = journal.read_bytes()
+        drain_spend_deadletter_events(paths=[spool])
+        after = journal.read_bytes()
+        assert after.startswith(before + b"\n" if damaged_tail == DEADLETTER_ONCE_PARTIAL else before)
+        assert len(after) > len(before)
+        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+        drain_spend_deadletter_events(paths=[spool])
+        assert journal.read_bytes() == after
+        assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_CHANGED_LINES
+
+
+def test_deadletter_replay_journals_recovered_and_retained_rows():
+    spool = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_RECOVERED_SPOOL_NAME
+    journal = spool.with_name(spool.name + LEDGER_DEADLETTER_OUTCOME_SUFFIX)
+    spool.write_text(DEADLETTER_ONCE_INITIAL_LINES[0] + json.dumps(DEADLETTER_REPLAY_ROW) + "\n" + DEADLETTER_ONCE_INITIAL_LINES[1])
+    report = drain_spend_deadletter_events(paths=[spool])
+    assert report["errors"] == [] and report["committed"] == 1
+    assert spool.read_text().splitlines(keepends=True) == DEADLETTER_ONCE_INITIAL_LINES
+    records = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert any(record["outcome"] == "recovered" and record["count"] == 1 for record in records)
+    assert any(record["outcome"] == "retained" and record["count"] == len(DEADLETTER_ONCE_INITIAL_LINES) for record in records)
+
+
+def test_deadletter_outcome_tail_chunk_boundaries():
+    path = Path(os.environ["DEADLETTER_ONCE_TEST_HOME"]) / DEADLETTER_TAIL_FILE_NAME
+    chunk = LEDGER_OUTCOME_TAIL_CHUNK_BYTES
+    for contents, expected in ((b"x" * chunk, b"x" * chunk),
+                               (b"prefix\n" + b"x" * (chunk - 1) + b"\n", b"x" * (chunk - 1) + b"\n"),
+                               (b"x", b"x"),
+                               (b"prefix\n" + b"x" * (chunk * 3) + b"\n", b"x" * (chunk * 3) + b"\n")):
+        path.write_bytes(contents)
+        assert read_spend_deadletter_outcome_tail(path) == expected
+
+
+if __name__ == "__main__":
+    from _pytest_fixture_bridge import run_pytest_style
+    raise SystemExit(run_pytest_style(globals()))
