@@ -153,10 +153,12 @@ backfill._anthropic_rows = lambda: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_M
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_OTHER_MODEL)]
 conv.batch_project_map = lambda: {}
 saas.saas_connection = lambda: {"owns_account": True, "project": GAP_OWNER_PROJECT}
-ledger_sync.audit_completeness = lambda: {"complete": True}
+gap_owner_audit_periods = []
+ledger_sync.audit_completeness = lambda since=None: gap_owner_audit_periods.append(since) or {"complete": True}
 gap_owner_preserved = [tuple(row) for row in gap_owner_connection.execute(
     "SELECT * FROM spend_events WHERE reconciled=1 AND provider=?", (GAP_OWNER_OTHER_PROVIDER,))]
 gap_owner_rebuild = ledger_sync.reconcile_into_ledger(GAP_OWNER_SINCE)
+assert gap_owner_audit_periods == [GAP_OWNER_SINCE]
 assert "gap_rebuild_refused" not in gap_owner_rebuild
 assert gap_owner_rebuild["errors"]["ledger_read"]
 assert not gap_owner_rebuild["complete"]

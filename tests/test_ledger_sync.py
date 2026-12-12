@@ -12,6 +12,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 import json
+from datetime import datetime, timezone
 from spendguard import ledger_sync as LS, budget
 
 # Offline tests must never scan the operator's real conversation archive.
@@ -155,10 +156,13 @@ from spendguard import reconcile_openai as ro, reconcile_anthropic as ra
 ro.load_key = lambda: "sk-test"
 ro.fetch_batches = lambda k: [
     {"id": "b-counted", "status": "completed", "model": "gpt-5.5",
+     "created_at": datetime.fromisoformat(DAYS[1]).replace(tzinfo=timezone.utc).timestamp(),
      "usage": {"input_tokens": 1_000_000, "output_tokens": 0}, "request_counts": {"completed": 5}},
     {"id": "b-zero", "status": "cancelled", "model": "gpt-5.5",
+     "created_at": datetime.fromisoformat(DAYS[1]).replace(tzinfo=timezone.utc).timestamp(),
      "usage": {}, "request_counts": {"completed": 0}},
     {"id": "b-unaccounted", "status": "completed", "model": "gpt-5.5",
+     "created_at": datetime.fromisoformat(DAYS[1]).replace(tzinfo=timezone.utc).timestamp(),
      "usage": {}, "request_counts": {"completed": 3}},   # completed but no usage → REAL gap
 ]
 # seed an anthropic usage cache the audit reads off disk
@@ -178,6 +182,7 @@ check("complete = False (an unaccounted batch exists)", audit["complete"] is Fal
 print("-- audit_completeness: complete=True when no unaccounted --")
 ro.fetch_batches = lambda k: [
     {"id": "b1", "status": "completed", "model": "gpt-5.5",
+     "created_at": datetime.fromisoformat(DAYS[1]).replace(tzinfo=timezone.utc).timestamp(),
      "usage": {"input_tokens": 1_000_000, "output_tokens": 0}, "request_counts": {"completed": 1}},
 ]
 audit2 = LS.audit_completeness()

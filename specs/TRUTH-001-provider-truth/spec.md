@@ -6,7 +6,8 @@
 
 ## Decision
 
-- The owner-maintained `spendguard-reconcile/SKILL.md`, sections 1 and 1b, requires reporting provider errors as partial and accounting for every batch before claiming completeness. Treating all unavailable evidence as unknown is a broader **PROPOSED** rule.
+- The owner-maintained `spendguard-reconcile/SKILL.md`, sections 1 and 1b, requires reporting provider errors as partial and accounting for batches before claiming completeness. Treating all unavailable evidence as unknown is a broader **PROPOSED** rule.
+- **Owner decision, 2026-12-11:** Batch completeness is judged for the reconciled period. Unaccounted batches outside it remain visible as standing named gaps with unknown cost and do not make that period incomplete.
 - Keep residuals visible, and distinguish measurement mechanisms and their confidence (README.md:31–32; docs/ACCURACY.md:17–21, 34–35).
 - INTENT.md § What it does requires conversation-token reconstruction without an admin key; lower-priority conflicting descriptions do not defer that requirement.
 - **Owner delegated; orchestrator’s choice, 2026-12-11:** Label a reconstructed record as reconstructed and name its sources; attach numeric confidence only when a consumer needs it.
@@ -16,7 +17,7 @@
 
 - **TRUTH-001-FR-01**: Reconciliation must compare recorded spend against provider billing across batch and remote compute; for realtime the promise is an estimate where provider billing evidence is unavailable. (INTENT.md:54–55; docs/AGENTIC.md:21–35)
 - **TRUTH-001-FR-02**: The comparison must show the residual between provider truth and accounted spend rather than absorbing it silently. (README.md:31–32; docs/ACCURACY.md:27–35)
-- **TRUTH-001-FR-03**: Provider errors must be reported as partial, and batch completeness must account for every batch, including silent omissions. (Owner-maintained `spendguard-reconcile/SKILL.md`, sections 1 and 1b.) **PROPOSED broader rule:** no incomplete provider fetch of any kind is presented as a complete comparison.
+- **TRUTH-001-FR-03**: Provider errors must be reported as partial, and batch completeness must account for every batch within the reconciled period, including silent omissions. Use the same UTC placement day for completeness and dollars, with both boundary days included. An unaccounted batch in the period makes it incomplete and totals are withheld; an all-time reconciliation includes every batch. Each result separately reports out-of-period unaccounted batches as standing named gaps, including count, earliest and latest placement days, completed request count, provider and endpoint/model where known. Their cost is UNKNOWN, never zero or included in a total. A legacy stored result without this structure reports the standing gap as not evaluated. (Owner decision, 2026-12-11; owner-maintained `spendguard-reconcile/SKILL.md`, sections 1 and 1b.) **PROPOSED broader rule:** no incomplete provider fetch of any kind is presented as a complete comparison.
 - **TRUTH-001-FR-04**: Other-machine realtime without available evidence must be UNKNOWN rather than zero (`docs/ACCURACY.md:63-64`); missing admin access alone does not preclude reconstruction from available conversation tokens. **PROPOSED broader rule:** report all unavailable provider evidence as unknown rather than zero.
 - **TRUTH-001-FR-05**: Reconciliation must identify the mechanism of a reported amount. Label reconstructed records as reconstructed and name their sources; attach numeric confidence only when a consumer needs it. (Owner delegated; orchestrator’s choice, 2026-12-11.)
 - **TRUTH-001-FR-06**: Captured spend plus additional attribution must not exceed independent provider truth for the same provider, source and period or duplicate captured spend. (docs/AGENTIC.md:34–35,63–65)
@@ -153,6 +154,46 @@
   - Entry point: realtime capture and `spendguard reconcile all`; FR-01, FR-10
   - Proving test: none yet
 
+- **TRUTH-001-AS-16**
+  - Given: A batch placed inside the reconciled period has completed requests but no usable usage.
+  - When: Reconcile the period.
+  - Then: The period is incomplete and totals are withheld.
+  - Oracle: (FR-003) The in-period batch is unaccounted, completeness is false and totals are not reported as complete.
+  - Entry point: `spendguard saas reconcile`
+  - Proving test: none yet
+
+- **TRUTH-001-AS-17**
+  - Given: All batches inside a period are accounted for, and an out-of-period batch has completed requests but no usable usage.
+  - When: Reconcile the period.
+  - Then: The period is complete and the out-of-period batch is a standing named gap.
+  - Oracle: (FR-003) The gap reports its count, placement-day range, completed requests, provider, known endpoint/model and UNKNOWN cost; no total includes the gap or renders its cost as zero.
+  - Entry point: `spendguard saas reconcile`
+  - Proving test: none yet
+
+- **TRUTH-001-AS-18**
+  - Given: Unaccounted batches are placed on the first and last UTC days of a period.
+  - When: Reconcile that period.
+  - Then: Both boundary batches are inside the period and completeness is false.
+  - Oracle: (FR-003) Both placement days are included using the same rule as dollar placement.
+  - Entry point: `spendguard saas reconcile`
+  - Proving test: none yet
+
+- **TRUTH-001-AS-19**
+  - Given: An unaccounted batch exists.
+  - When: Reconcile all time without period bounds.
+  - Then: The reconciliation is incomplete and totals are withheld.
+  - Oracle: (FR-003) The batch is in scope for all time and cannot become an out-of-period standing gap.
+  - Entry point: `spendguard saas reconcile`
+  - Proving test: none yet
+
+- **TRUTH-001-AS-20**
+  - Given: A stored reconciliation predates the standing-gap structure.
+  - When: Read its completeness result.
+  - Then: The standing gap is reported as not evaluated.
+  - Oracle: (FR-003) Missing standing-gap evidence is not presented as an empty gap or zero cost.
+  - Entry point: reconciliation result readers
+  - Proving test: none yet
+
 ## Known Gaps
 
 - **TRUTH-001-KG-01** `docs/ARCHITECTURE.md:296`, reconcile **PARTIAL**: “not every cost category has a truth adapter.” — TRUTH-001-AS-07 — UNPROVEN: categories without an adapter remain unknown.
@@ -194,6 +235,7 @@ Registry associations are descriptive, not proof of behavior: **C025** (`reconci
 | TRUTH-001-AS-04 | NONE — UNPROVEN | `tests/test_reconcile_e2e.py:69` stubs the external bill and does not establish user-visible mechanism and confidence labels. |
 | TRUTH-001-AS-05 | NONE — UNPROVEN | `tests/test_ledger_sync.py:242-279` includes independent attribution checks and a cross-classifier duplication regression; it does not prove this named CLI scenario. `tests/test_reconcile_e2e.py:69` derives the LLM bill. |
 | TRUTH-001-AS-06 | NONE — UNPROVEN | No end-to-end successful omission audit identified. |
+| TRUTH-001-AS-16–20 | NONE — UNPROVEN | Period-scoped batch completeness, standing gaps, boundaries, all-time and legacy result handling require independent proving tests. |
 
 These classifications are evidence assessments, not claims that the cited tests were executed for this spec.
 
@@ -231,7 +273,7 @@ Provider billing is the magnitude to compare against recorded spend; attribution
 
 ### Edge Cases
 
-- One provider fails after another succeeds; all providers fail; a provider returns an incomplete page or omits usage for a completed batch. The fetch must not be described as complete (FR-003).
+- One provider fails after another succeeds; all providers fail; a provider returns an incomplete page or omits usage for a completed batch. Provider fetch failures remain partial; an unaccounted batch makes its placement period incomplete and is otherwise a standing named gap (FR-003).
 - Realtime on another machine with no accessible conversation or billing evidence: report unknown; absence of an admin key alone is not sufficient.
 - In-flight batch spend remains an estimate until billed and reconciled (docs/ACCURACY.md:68–69).
 
