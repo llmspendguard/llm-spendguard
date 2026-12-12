@@ -65,7 +65,7 @@ class LedgerWriteExpiredAmbientScopeGuards(unittest.TestCase):
         with ledger_read.ledger_request_scope() as ambient:
             self.expire_write_ambient_scope(ambient)
             replay = ledger_deadletter.drain_spend_deadletter_events((self.write_spool,))
-        self.assertEqual(replay, {"committed": 1, "retained": 0, "errors": [], "retained_reasons": {}})
+        self.assertEqual(replay, {"committed": 1, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}})
         self.assertEqual(self.count_write_ambient_committed_rows(WRITE_AMBIENT_COUNT_SQL), 1)
         self.assertEqual(self.write_spool.read_bytes(), b"")
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import platformdirs
+import pytest
 
 from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
 
@@ -30,6 +31,7 @@ RETRY_TEST_LEGACY_PREFIX = "spendguard-capture-gap-"
 RETRY_TEST_SPOOL_SUFFIX = ".jsonl"
 RETRY_TEST_PRIVATE_DIR_MODE = 0o700
 DURABLE_RETRY_ROOT_ENV_CONTRACT = "SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT"
+PROMOTION_TEST_MALFORMED_LINE = "not JSON\n"
 
 
 class RejectRetryTestLedger:
@@ -140,6 +142,112 @@ def test_capture_gap_in_os_temp_is_announced_as_not_durable(monkeypatch, tmp_pat
     assert json.loads(paths[-1].read_text())["event"]["model"] == RETRY_TEST_MODEL
     assert str(paths[-1]) in stderr.getvalue()
     assert "NOT durable" in stderr.getvalue()
+
+
+def isolated_legacy_promotion_paths(monkeypatch, tmp_path):
+    temp_root = tmp_path / RETRY_TEST_TEMP_NAME
+    temp_root.mkdir()
+    monkeypatch.setattr(config, "HOME", tmp_path / RETRY_TEST_HOME_NAME)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    monkeypatch.setenv(DURABLE_RETRY_ROOT_ENV_CONTRACT, str(tmp_path / RETRY_TEST_STATE_NAME))
+    return tuple(path.resolve() for path in budget_ledger_access.spend_event_retry_paths())
+
+
+def test_retained_row_in_legacy_temp_spool_is_promoted_to_home_spool(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE)
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[0].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert paths[-1].read_text() == ""
+    assert report["promoted"] == 1
+    outcome = json.loads(paths[-1].with_name(paths[-1].name + ledger_deadletter.LEDGER_DEADLETTER_OUTCOME_SUFFIX).read_text().splitlines()[-1])
+    assert outcome["outcome"] == "promoted"
+    assert outcome["reason"] == f"moved to {paths[0]}"
+
+
+def test_legacy_temp_spool_reached_through_a_symlinked_temp_dir_is_still_promoted(monkeypatch, tmp_path):
+    real_temp = tmp_path / RETRY_TEST_TEMP_NAME
+    real_temp.mkdir()
+    linked_temp = tmp_path / "linked-temp"
+    linked_temp.symlink_to(real_temp, target_is_directory=True)
+    monkeypatch.setattr(config, "HOME", tmp_path / RETRY_TEST_HOME_NAME)
+    monkeypatch.setattr(tempfile, "tempdir", str(linked_temp))
+    monkeypatch.setenv(DURABLE_RETRY_ROOT_ENV_CONTRACT, str(tmp_path / RETRY_TEST_STATE_NAME))
+    paths = budget_ledger_access.spend_event_retry_paths()
+    legacy_path = paths[-1].resolve()
+    legacy_path.write_text(PROMOTION_TEST_MALFORMED_LINE)
+    assert budget_ledger_access.spend_event_retry_spool_durability(legacy_path) is False
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[0].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert legacy_path.read_text() == ""
+    assert report["promoted"] == 1
+
+
+def test_retained_row_promotes_to_durable_fallback_when_home_spool_unwritable(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE)
+    original_append = ledger_deadletter.append_promoted_spend_deadletter_lines
+
+    def reject_home_promotion(path, lines):
+        if path == paths[0]:
+            raise PermissionError("injected unwritable home spool")
+        return original_append(path, lines)
+
+    monkeypatch.setattr(ledger_deadletter, "append_promoted_spend_deadletter_lines", reject_home_promotion)
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[1].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert paths[-1].read_text() == ""
+    assert report["promoted"] == 1
+
+
+def test_promoted_legacy_charge_keeps_its_original_dedup_key(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    payload = {"provider": RETRY_TEST_PROVIDER, "model": RETRY_TEST_MODEL, "kind": "realtime",
+               "cost": RETRY_TEST_COST, "retry_attempts": ledger_deadletter.LEDGER_DEADLETTER_RETRY_LIMIT}
+    line = json.dumps(payload) + "\n"
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE + line)
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    promoted = json.loads(paths[0].read_text().splitlines()[1])
+    expected = hashlib.sha256((str(paths[-1]) + str(1) + line).encode()).hexdigest()
+    assert promoted["event"]["dedup_key"] == expected
+    assert report["promoted"] == 2
+
+
+def test_legacy_promotion_is_idempotent_when_target_already_holds_the_line(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    paths[0].parent.mkdir(parents=True)
+    paths[0].write_text(PROMOTION_TEST_MALFORMED_LINE)
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE)
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[0].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert paths[-1].read_text() == ""
+    assert report["promoted"] == 1
+
+
+def test_legacy_promotion_failure_keeps_rows_in_temp_with_named_reason(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE)
+
+    def reject_all_durable_promotions(path, lines):
+        raise PermissionError("injected durable spool failure")
+
+    monkeypatch.setattr(ledger_deadletter, "append_promoted_spend_deadletter_lines", reject_all_durable_promotions)
+    report = ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[-1].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert report["promoted"] == 0
+    assert any("promotion to durable spool failed" in reason for reason in report["retained_reasons"])
+
+
+def test_uncommitted_drain_promotes_nothing(monkeypatch, tmp_path):
+    paths = isolated_legacy_promotion_paths(monkeypatch, tmp_path)
+    paths[-1].write_text(PROMOTION_TEST_MALFORMED_LINE)
+    with patch.object(ledger_deadletter, "require_ledger_writer_request_live",
+                      side_effect=[None, RuntimeError("injected finalization failure")]), \
+            pytest.raises(RuntimeError, match="injected finalization failure"):
+        ledger_deadletter.drain_spend_deadletter_events()
+    assert paths[-1].read_text() == PROMOTION_TEST_MALFORMED_LINE
+    assert not paths[0].exists()
+    assert not paths[1].exists()
 
 
 if __name__ == "__main__":

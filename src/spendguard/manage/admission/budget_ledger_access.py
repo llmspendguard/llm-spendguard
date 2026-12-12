@@ -190,7 +190,7 @@ def spend_event_retry_paths():
 
 def spend_event_retry_spool_durability(path):
     """Identify the legacy temp tier by its exact configured path."""
-    return pathlib.Path(path) != spend_event_retry_paths()[-1]
+    return pathlib.Path(path).resolve() != spend_event_retry_paths()[-1].resolve()
 
 
 def describe_spend_event_retry_spool(path):

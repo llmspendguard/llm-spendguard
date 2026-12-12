@@ -37,6 +37,22 @@ def drain_spend_deadletter_events(paths=None):
         return stage_and_commit_spend_deadletters(paths, spool_locks)
 
 
+def lock_durable_promotion_targets(candidates, all_paths, spool_locks, spool_durability):
+    """Lock earlier durable tiers in order before locking a nonempty temp tier."""
+    targets, unavailable = [], set()
+    if any(not spool_durability(path) and path.is_file() and path.stat().st_size for path in candidates):
+        for path in (Path(item).resolve() for item in all_paths):
+            if not spool_durability(path):
+                break
+            try:
+                spool_locks.enter_context(locked_spend_deadletter_path(path))
+            except OSError:
+                unavailable.add(path)
+                continue
+            targets.append(path)
+    return targets, unavailable
+
+
 def stage_and_commit_spend_deadletters(paths, spool_locks):
     """Keep every spool locked until the one authoritative replay commit."""
     from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_paths as spend_event_retry_paths
@@ -48,15 +64,25 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
     if retry_limit <= 0:
         raise ValueError("ledger.deadletter_retry_limit must be positive")
-    report = {"committed": 0, "retained": 0, "errors": [], "retained_reasons": {}}
+    from spendguard.manage.admission.admission_accessors import resolve_spend_event_retry_spool_durability as spool_durability
+    report = {"committed": 0, "retained": 0, "promoted": 0, "errors": [], "retained_reasons": {}}
     staged_spools = []
     locked_spool_paths = set()
-    for candidate in paths if paths is not None else spend_event_retry_paths():
+    candidates = [Path(path).resolve() for path in (paths if paths is not None else spend_event_retry_paths())]
+    candidates.sort(key=lambda path: not spool_durability(path))
+    durable_targets, unavailable_targets = lock_durable_promotion_targets(
+        candidates, spend_event_retry_paths(), spool_locks, spool_durability)
+    locked_spool_paths.update(durable_targets)
+    processed_paths = set()
+    for candidate in candidates:
         candidate = Path(candidate).resolve()
-        if candidate in locked_spool_paths or not candidate.exists():
+        if candidate in processed_paths or candidate in unavailable_targets or not candidate.exists():
             continue
+        processed_paths.add(candidate)
+        if candidate not in locked_spool_paths:
+            spool_locks.enter_context(locked_spend_deadletter_path(candidate))
         locked_spool_paths.add(candidate)
-        with contextlib.nullcontext(spool_locks.enter_context(locked_spend_deadletter_path(candidate))) as retry_path:
+        with contextlib.nullcontext(candidate) as retry_path:
             retained = []
             recovered_events = []
             retention_reasons = []
@@ -71,7 +97,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     if retention_reason is None:
                         retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
-                        retained.append(line)
+                        retained.append((line_number, line))
                         retention_reasons.append(retention_reason)
                         continue
                     failure = payload.get("billed_violation_delivery_failure")
@@ -104,21 +130,21 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                 except LedgerQueryDeadline as deadline_error:
                     report["errors"].append(repr(deadline_error))
                     retention_reasons.extend([repr(deadline_error)] * (len(spool_lines) - line_number))
-                    retained.extend(spool_lines[line_number:])
+                    retained.extend(enumerate(spool_lines[line_number:], start=line_number))
                     break
                 except Exception as retry_error:
                     report["errors"].append(repr(retry_error))
                     retention_reasons.append(repr(retry_error))
                     try:
                         if not retry_chargeable_failure:
-                            retained.append(line)
+                            retained.append((line_number, line))
                             continue
                         payload["retry_attempts"] = int(payload.get("retry_attempts", 0)) + 1
                         payload["retry_error"] = repr(retry_error)
                         rollback_lines[line_number] = json.dumps(payload) + "\n"
-                        retained.append(rollback_lines[line_number])
+                        retained.append((line_number, rollback_lines[line_number]))
                     except (UnboundLocalError, TypeError, AttributeError, ValueError):
-                        retained.append(line)
+                        retained.append((line_number, line))
             staged_spools.append((retry_path, retained, rollback_lines, recovered_events, retention_reasons))
     committed = False
     finalization_error = None
@@ -133,14 +159,35 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
         finalization_error = commit_error
         from .ledger_writer import abort_current_ledger_writer_transaction
         abort_current_ledger_writer_transaction()
+    finalize_spend_deadletter_spools(staged_spools, committed, finalization_error, durable_targets,
+                                     spool_durability, report)
+    if not committed:
+        report["committed"] = 0
+    if finalization_error is not None:
+        raise finalization_error
+    return report
+
+
+def finalize_spend_deadletter_spools(staged_spools, committed, finalization_error, durable_targets,
+                                     spool_durability, report):
+    """Journal and publish staged spools in tier order after the replay outcome."""
     for retry_path, retained, rollback_lines, recovered_events, retention_reasons in staged_spools:
         if not committed:
-            retained = rollback_lines
+            retained = list(enumerate(rollback_lines))
         # Record the outcome before shrinking the queue; failed journaling leaves
         # original evidence available for a safe, deduplicated replay.
         if committed and recovered_events:
             persist_spend_deadletter_outcome(append_spend_deadletter_event, retry_path, "recovered", recovered_events,
                                              "ledger replay committed")
+        if committed and retained and not spool_durability(retry_path):
+            retained, promoted, promotion_error = promote_retained_spend_deadletters(
+                retry_path, retained, durable_targets)
+            report["promoted"] += promoted
+            if promotion_error:
+                retention_reasons.extend([promotion_error] * len(retained))
+            else:
+                retention_reasons = []
+        retained = [line for _, line in retained]
         if retained:
             persist_spend_deadletter_outcome(
                 append_spend_deadletter_event, retry_path, "retained", retained,
@@ -149,11 +196,6 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
         for reason in retention_reasons:
             report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1
         replace_spend_deadletter_spool(retry_path, retained)
-    if not committed:
-        report["committed"] = 0
-    if finalization_error is not None:
-        raise finalization_error
-    return report
 
 
 def decode_spend_deadletter_spool_line(line):
@@ -183,6 +225,57 @@ def build_spend_deadletter_event(payload, retry_path, line_number, line):
             (str(retry_path) + str(line_number) + line).encode()).hexdigest()
         payload["event"] = event
     return event
+
+
+def materialize_promoted_spend_deadletter_line(retry_path, line_number, line):
+    """Preserve the original identity of a legacy charge before moving it."""
+    try:
+        payload = json.loads(line)
+        if (isinstance(payload, dict) and "event" not in payload
+                and all(field in payload for field in SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS)):
+            build_spend_deadletter_event(payload, retry_path, line_number, line)
+            return json.dumps(payload) + "\n"
+    except Exception:
+        pass
+    return line
+
+
+def append_promoted_spend_deadletter_lines(path, lines):
+    """Append under the caller's existing spool lock and make the append durable."""
+    created = not path.exists()
+    with path.open("a", encoding="utf-8", errors="surrogateescape", newline="") as spool:
+        spool.writelines(lines)
+        spool.flush()
+        os.fsync(spool.fileno())
+    if created:
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+
+def promote_retained_spend_deadletters(source, retained, targets):
+    """Publish retained evidence before allowing the source spool to shrink."""
+    lines = [materialize_promoted_spend_deadletter_line(source, number, line)
+             for number, line in retained]
+    failure = RuntimeError("no durable spool lock available")
+    for target in targets:
+        try:
+            existing = set(read_spend_deadletter_lines(target)) if target.exists() else set()
+            missing = []
+            for line in lines:
+                if line not in existing:
+                    missing.append(line)
+                    existing.add(line)
+            if missing:
+                append_promoted_spend_deadletter_lines(target, missing)
+            persist_spend_deadletter_outcome(append_spend_deadletter_event, source, "promoted", lines,
+                                             f"moved to {target}")
+            return [], len(lines), None
+        except Exception as error:
+            failure = error
+    return retained, 0, f"promotion to durable spool failed: {failure!r}"
 
 
 def read_spend_deadletter_lines(retry_path):
