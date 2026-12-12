@@ -645,7 +645,9 @@ def chunked_dependency_recording_scope(run_suite):
                         "commit": commit, "dirty": dirty,
                         "scope": ("Python processes only; non-Python children are outside this map's claim. "
                                   "Launches through non-Python intermediaries, other interpreter images, "
-                                  "or a child-specific PATH may escape launch accounting. Dynamic exec/eval "
+                                  "or a child-specific PATH may escape launch accounting. "
+                                  "Process creation by native code that bypasses the interpreter's own launch functions "
+                                  "(ctypes, extension modules) is not observable and is outside launch accounting. Dynamic exec/eval "
                                   "strings and generated code are outside the line-execution claim; aliases "
                                   "and indirect calls are not counted by the static scan."),
                         "dynamic_code_direct_call_sites": dynamic_calls,
