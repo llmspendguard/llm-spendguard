@@ -127,6 +127,8 @@ def verify_selected_runtime_real_base_startup():
                  mock.patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host')), \
                  mock.patch.object(distribution, 'prepare_distribution_checkout', return_value=root), \
                  mock.patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel), \
+                 mock.patch.object(distribution, 'evaluate_distribution_preflight', return_value=(wheel, {
+                     'evaluated': True, 'passed': True, 'failures': [], 'surfaces': []})), \
                  mock.patch.object(distribution.fleet, '_refresh_editable_install', side_effect=RuntimeError('injected install failure')), \
                  mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
                  mock.patch.object(distribution, 'distribution_config_value', side_effect=lambda key: str(root / 'state') if key == distribution_user_site.USER_SITE_QUARANTINE_SETTING else original_distribution_config_value(key)), \

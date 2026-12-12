@@ -20,7 +20,6 @@ import sys
 
 _DEPLOY_PROMOTED_GAPS_EXIT = 3
 _DEPLOY_HOME_ENVIRONMENT_KEY = "SPENDGUARD_HOME"
-_DEPLOY_EDITABLE_INSTALL_ARGUMENTS = ("-m", "pip", "install", "-e", ".", "--no-cache-dir")
 _DEPLOY_GATE_PATH_PARTS = ("scripts", "test", "chunked_suite.py")
 _LANE_LEAK_TRIPWIRE_PATH_PARTS = ("scripts", "protected_lane_leak_tripwire.py")
 _LANE_LEAK_TRIPWIRE_MODULE_NAME = "spendguard_protected_lane_leak_tripwire"
@@ -38,19 +37,23 @@ def _deploy_align_active_editable_install(repo_root):
     stale, code_version, metadata_version = gate._stale_editable_install()
     if not stale:
         return True, ""
-    command = [sys.executable, *_DEPLOY_EDITABLE_INSTALL_ARGUMENTS]
+    from ..platform.setup import refresh_consumer_editable_package
+    from ..platform.fleet import _CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
     remediation = f"`{sys.executable} -m pip install -e . --no-cache-dir`"
-    print("deploy: editable-install drift detected "
-          f"(running code {code_version} != metadata {metadata_version}); self-healing with {remediation}…")
+    records = gate._editable_install_record_paths()
+    detail = (f"duplicate install records: {', '.join(records)}" if len(records) > 1 else
+              f"running code {code_version} != metadata {metadata_version}")
+    print(f"deploy: editable-install drift detected ({detail}); self-healing with {remediation}…")
     try:
-        completed = _deploy_execute_subprocess(command, cwd=str(repo_root), capture_output=True, text=True)
+        refresh_consumer_editable_package(sys.executable, repo_root, _CONSUMER_EDITABLE_REFRESH_TIMEOUT_S,
+                                          execute=_deploy_execute_subprocess, expected_version=code_version)
     except Exception as exc:
-        return False, f"editable-install self-heal could not run; run {remediation}: {exc}"
-    if completed.returncode:
-        detail = (completed.stderr or completed.stdout or "pip install failed").strip().replace("\n", " ")
-        return False, f"editable-install self-heal failed; run {remediation}: {detail}"
+        return False, f"editable-install self-heal failed; run {remediation}: {exc}"
     still_stale, repaired_code_version, repaired_metadata_version = gate._stale_editable_install()
     if still_stale:
+        records = gate._editable_install_record_paths()
+        if len(records) > 1:
+            return False, f"duplicate install records remain: {', '.join(records)}; run {remediation}"
         return False, ("editable-install version drift remains after self-heal "
                        f"(running code {repaired_code_version} != metadata {repaired_metadata_version}); "
                        f"run {remediation}")

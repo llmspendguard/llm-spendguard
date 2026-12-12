@@ -20,6 +20,7 @@ from functools import lru_cache
 
 from .. import config, fleet, setup
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
+from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME as MANIFEST_PROJECT_CONFIGURATION_NAME
 
 MANIFEST_FILENAME = "surface-manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
@@ -36,7 +37,6 @@ MANIFEST_RUNNING_CONSUMER_SURFACE_KIND = "consumer"
 MANIFEST_UNREPRESENTABLE_CONSUMER_REASON = "missing_executable_and_supervision_identity"
 MANIFEST_DIST_INFO_UNSTATTABLE_SENTINEL = "unstattable-dist-info"
 MANIFEST_EGG_METADATA_SUFFIX = ".egg-info"
-MANIFEST_PROJECT_CONFIGURATION_NAME = "pyproject.toml"
 
 
 manifest_egg_link_exists = setup.manifest_egg_link_exists

@@ -9,6 +9,7 @@ from spendguard.platform import distribution, distribution_user_site
 def verify_distribution_base_python_routing(externally_managed=True, fail_install=False):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
+        (root / distribution.DISTRIBUTION_BUILD_PROJECT_FILENAME).write_text('[project]\ndependencies = []\n')
         site = root / 'site'
         site.mkdir()
         stale = site / 'stale'
@@ -26,11 +27,14 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
              mock.patch.object(distribution.setup, 'discover_distribution_interpreters', return_value=inventory), \
              mock.patch.object(distribution, 'inspect_distribution_install', return_value={}), \
              mock.patch.object(distribution, 'probe_distribution_interpreter', return_value=probe), \
-             mock.patch.object(distribution, 'attest_distribution_api_consumers', return_value=[]), \
-             mock.patch.object(distribution, 'attest_distribution_daemons', return_value=[]), \
+             mock.patch.multiple(distribution, attest_distribution_api_consumers=mock.Mock(return_value=[]), attest_distribution_daemons=mock.Mock(return_value=[])), \
              mock.patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host')), \
              mock.patch.object(distribution, 'prepare_distribution_checkout', return_value=root), \
              mock.patch.object(distribution, 'ensure_distribution_wheel', return_value=root / 'selected.whl'), \
+             mock.patch.object(distribution, 'distribution_preflight_requirements', return_value=[]), \
+             mock.patch.object(distribution.release, '_git_src', return_value='[project]\nname = "fixture"\nversion = "1"\ndependencies = []\n[build-system]\nrequires = ["setuptools"]\n'), \
+             mock.patch.object(distribution, 'distribution_preflight_consumer', side_effect=lambda interpreter, *_, **kwargs: {'surface': interpreter, 'evaluated': True, 'unprovidable_requirements': [], 'pip': {'returncode': 0}}), \
+             mock.patch.object(distribution.setup, '_consumer_editable_install_command', return_value=['fixture']), \
              mock.patch.object(distribution.fleet, '_refresh_editable_install') as pip, \
              mock.patch.object(distribution.setup, 'install_hook', return_value=0) as arm, \
              mock.patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
@@ -54,7 +58,7 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
                 pip.side_effect = RuntimeError('injected install failure')
             result = distribution.distribute_fleet(settings={})
             if fail_install:
-                user_site.restore_quarantined_distribution_user_artifacts.assert_called_once()
+                assert user_site.restore_quarantined_distribution_user_artifacts.call_count == 1, result
             assert user_site.quarantine_distribution_user_artifacts.call_count == 1, result
             if externally_managed:
                 arm.assert_not_called()

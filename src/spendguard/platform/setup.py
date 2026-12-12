@@ -5,6 +5,8 @@ runs the interview and writes ~/.spendguard/config.json (+ email.json), leaving 
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import platform_accessors as _platform_accessors
 from .platform_accessors import _PTH_SENTINEL, _SENTINEL
+from .distribution_user_site import USER_SITE_DISTRIBUTION_NAME as _SPENDGUARD_DISTRIBUTION_NAME
+from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME
 
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
@@ -63,19 +65,15 @@ _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
 _GATED_SDKS = ("openai", "anthropic", "httpx")
 _STARTUP_GATE_PROBE_HOME_PREFIX = "spendguard-startup-probe-"
 _SPENDGUARD_HOME_ENVIRONMENT_VARIABLE = "SPENDGUARD_HOME"
-_EDITABLE_METADATA_PROBE = (
-    "import importlib.metadata as m,json;"
-    "print(int(any((d.metadata.get('Name') or '').lower().replace('_','-')=='llm-spendguard' "
-    "and (lambda u: bool(u and json.loads(u).get('dir_info',{}).get('editable')))"
-    "(d.read_text('direct_url.json')) for d in m.distributions())))")
+_EDITABLE_SITE_PROBE = "import json,sysconfig;print(json.dumps(sysconfig.get_paths()))"
 _EDITABLE_INSTALL_OPTIONS = ("--no-cache-dir",)
 _WHEEL_UPGRADE_OPTION = "-U"
 _WHEEL_NO_INDEX_OPTION = "--no-index"
 _WHEEL_FIND_LINKS_OPTION = "--find-links"
-_SPENDGUARD_DISTRIBUTION_NAME = "llm-spendguard"
 _PEP517_EDITABLE_INSTALL_OPTION = "--use-pep517"
 _NO_BUILD_ISOLATION_OPTION = "--no-build-isolation"
 _PIP_NO_INDEX_ENVIRONMENT_VARIABLE = "PIP_NO_INDEX"
+_PIP_NO_INDEX_ENABLED_VALUE = "1"
 _PIP_FALSE_ENVIRONMENT_VALUES = frozenset(("", "0", "false", "no", "off"))
 _SETUPTOOLS_DISTRIBUTION_NAME = "setuptools"
 _CONSUMER_PIP_TIMEOUT_ATTEMPTS = 2
@@ -111,7 +109,7 @@ def _declared_setuptools_build_requirement(repo_root):
     except ModuleNotFoundError:
         from pip._vendor.packaging.requirements import Requirement
 
-    build_configuration = tomllib.loads((Path(repo_root) / "pyproject.toml").read_text())
+    build_configuration = tomllib.loads((Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())
     build_requirements = build_configuration["build-system"]["requires"]
     for requirement_text in build_requirements:
         parsed_requirement = Requirement(requirement_text)
@@ -136,8 +134,17 @@ def _pip_index_is_disabled(environment):
             and configured_value.strip().lower() not in _PIP_FALSE_ENVIRONMENT_VALUES)
 
 
-def _consumer_editable_install_command(python_executable, repo_root, timeout, environment=None):
-    """Build the pip argv, reusing a satisfactory target backend or retaining online isolation."""
+def consumer_editable_install_options(backend_is_importable, *, wheel_cache=None):
+    """Return editable pip options for the available build backend."""
+    isolation_options = (_NO_BUILD_ISOLATION_OPTION,) if backend_is_importable else ()
+    options = [_PEP517_EDITABLE_INSTALL_OPTION, *isolation_options, *_EDITABLE_INSTALL_OPTIONS]
+    if wheel_cache is not None:
+        options.extend((_WHEEL_NO_INDEX_OPTION, _WHEEL_FIND_LINKS_OPTION, str(wheel_cache)))
+    return options
+
+
+def _consumer_editable_install_command(python_executable, repo_root, timeout, environment=None, *, wheel_cache=None):
+    """Build the editable consumer pip command."""
     setuptools_requirement = _declared_setuptools_build_requirement(repo_root)
     backend_is_importable = _consumer_has_satisfying_setuptools(
         python_executable, setuptools_requirement, timeout)
@@ -145,17 +152,16 @@ def _consumer_editable_install_command(python_executable, repo_root, timeout, en
         raise RuntimeError(
             "editable build backend unavailable offline: "
             f"{setuptools_requirement} not importable in {python_executable} and no index")
-    isolation_options = (_NO_BUILD_ISOLATION_OPTION,) if backend_is_importable else ()
-    return [str(python_executable), "-m", "pip", "install", "-e", str(repo_root),
-            _PEP517_EDITABLE_INSTALL_OPTION, *isolation_options, *_EDITABLE_INSTALL_OPTIONS]
+    options = consumer_editable_install_options(backend_is_importable, wheel_cache=wheel_cache)
+    return [str(python_executable), "-m", "pip", "install", "-e", str(repo_root), *options]
 
 
-def run_consumer_pip_with_timeout_retry(command, timeout):
+def run_consumer_pip_with_timeout_retry(command, timeout, *, environment=None, execute=None):
     """Retry a timed-out pip process once; name exhaustion as retryable."""
     import subprocess
     for attempt in range(_CONSUMER_PIP_TIMEOUT_ATTEMPTS):
         try:
-            return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            return (execute or subprocess.run)(command, capture_output=True, text=True, timeout=timeout, **({"env": environment} if environment is not None else {}))
         except subprocess.TimeoutExpired as exc:
             if attempt + 1 == _CONSUMER_PIP_TIMEOUT_ATTEMPTS:
                 raise RuntimeError(
@@ -163,40 +169,135 @@ def run_consumer_pip_with_timeout_retry(command, timeout):
                     f"attempts of {timeout} seconds each") from exc
 
 
-def refresh_consumer_editable_package(python_executable, repo_root, timeout):
-    """Install this checkout into a consumer interpreter; shared by install-hook and fleet promotion."""
+def verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment, *, execute=None):
+    """Quarantine stale records transactionally and verify the remaining installation."""
+    import subprocess
+    import tomllib
+    from importlib.metadata import PathDistribution
+    from . import distribution_user_site
+    project = tomllib.loads((Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())["project"]["name"]
+    result = (execute or subprocess.run)([str(python_executable), "-c", _EDITABLE_SITE_PROBE], env=environment,
+                                        capture_output=True, text=True, timeout=timeout, check=True)
+    paths = json.loads(result.stdout)
+    sites = sorted({Path(paths[key]).resolve() for key in ("purelib", "platlib")})
+    quarantine_root = _platform_accessors.resolve_distribution_config_value(
+        distribution_user_site.USER_SITE_QUARANTINE_SETTING)
+    with contextlib.ExitStack() as locks:
+        for site in sites:
+            locks.enter_context(distribution_user_site.lock_distribution_user_site_processes(site, quarantine_root))
+        records = []
+        seen = set()
+        for site in sites:
+            artifacts = distribution_user_site.recorded_distribution_user_artifacts(site, project)
+            for path in artifacts:
+                resolved = path.resolve()
+                if path.suffix == ".dist-info" and resolved not in seen:
+                    seen.add(resolved)
+                    records.append((site, path, PathDistribution(path).version, artifacts))
+        matching = [record for record in records if record[2] == expected_version]
+        purelib = Path(paths["purelib"]).resolve()
+        purelib_matching = [record for record in matching if record[0] == purelib]
+        if len(matching) > 1 and len(purelib_matching) == 1:
+            matching = purelib_matching
+        quarantines = []
+        committed_quarantines = []
+        stale_by_site = {}
+        try:
+            if len(matching) == 1:
+                current_record = PathDistribution(matching[0][1])
+                current_owned = {matching[0][0] / str(item) for item in current_record.files or ()}
+                for site, path, version, artifacts in records:
+                    if path == matching[0][1]:
+                        continue
+                    owned = {path}
+                    for item in PathDistribution(path).files or ():
+                        candidate = site / str(item)
+                        if candidate in artifacts and candidate not in current_owned:
+                            owned.add(candidate)
+                    stale_by_site.setdefault(site, set()).update(owned)
+                for site, owned in stale_by_site.items():
+                    quarantines.append(distribution_user_site.quarantine_distribution_user_artifacts(
+                        site, sorted(owned), quarantine_root))
+            remaining = {(path.resolve(), PathDistribution(path).version)
+                         for site in sites
+                         for path in distribution_user_site.recorded_distribution_user_artifacts(site, project)
+                         if path.suffix == ".dist-info"}
+            if len(remaining) != 1 or next(iter(remaining))[1] != expected_version:
+                raise RuntimeError(f"editable install records do not match source version {expected_version}: {remaining}")
+            for quarantine in quarantines:
+                distribution_user_site.commit_distribution_user_quarantine(quarantine)
+                committed_quarantines.append(quarantine)
+        except BaseException as failure:
+            if committed_quarantines:
+                def quarantine_site(quarantine):
+                    audit = Path(quarantine) / distribution_user_site.USER_SITE_AUDIT_FILENAME
+                    return json.loads(audit.read_text())["site"]
+                committed_sites = [quarantine_site(item) for item in committed_quarantines]
+                pending_sites = [quarantine_site(item) for item in quarantines if item not in committed_quarantines]
+                raise RuntimeError(f"PARTIAL-COMMIT: committed sites: {committed_sites}; pending sites: {pending_sites}") from failure
+            for quarantine in reversed(quarantines):
+                try:
+                    distribution_user_site.restore_quarantined_distribution_user_artifacts(quarantine)
+                except BaseException as restore_failure:
+                    failure.add_note(f"quarantine restoration failed: {restore_failure}")
+            raise
+        for site in stale_by_site:
+            distribution_user_site.prune_distribution_user_site_backups(
+                site, quarantine_root,
+                int(_platform_accessors.resolve_distribution_config_value(
+                    distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
+
+
+def refresh_consumer_editable_package(python_executable, repo_root, timeout, *, execute=None, expected_version=None, wheel_cache=None):
+    """Install this checkout into a consumer interpreter and remove shadowing source metadata."""
     import subprocess
     from .offline_python_build import ensure_python_build_backend, ensure_python_build_pip
+    from .distribution_user_site import distribution_clean_environment
+    environment = distribution_clean_environment()
+    if wheel_cache is not None:
+        environment[_PIP_NO_INDEX_ENVIRONMENT_VARIABLE] = _PIP_NO_INDEX_ENABLED_VALUE
     pip_was_seeded = ensure_python_build_pip(python_executable=python_executable, timeout=timeout)
-    # CPython's bundled setuptools can satisfy the floor but still lack bdist_wheel.
-    # A newly seeded interpreter needs the complete shipped build backend.
-    if (pip_was_seeded or (_pip_index_is_disabled(os.environ)
+    if (pip_was_seeded or (_pip_index_is_disabled(environment)
             and not _consumer_has_satisfying_setuptools(
                 python_executable, _declared_setuptools_build_requirement(repo_root), timeout))):
         ensure_python_build_backend(repo_root, python_executable=python_executable, timeout=timeout)
-    install_command = _consumer_editable_install_command(python_executable, repo_root, timeout)
-    result = run_consumer_pip_with_timeout_retry(install_command, timeout)
+    install_command = _consumer_editable_install_command(
+        python_executable, repo_root, timeout, environment, wheel_cache=wheel_cache)
+    result = run_consumer_pip_with_timeout_retry(install_command, timeout, environment=environment, execute=execute)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "pip install failed").strip())
-    metadata_probe = subprocess.run([str(python_executable), "-c", _EDITABLE_METADATA_PROBE],
-                                    capture_output=True, text=True, timeout=timeout)
-    if metadata_probe.returncode == 0 and metadata_probe.stdout.strip() == "1":
-        purge_shadowing_in_tree_egg_info(repo_root)
+    purge_shadowing_in_tree_egg_info(repo_root)
+    if expected_version is not None:
+        verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment, execute=execute)
+
+
+def consumer_wheel_install_options(wheel_cache):
+    """Return the options used for an offline wheel installation."""
+    return [_WHEEL_UPGRADE_OPTION, _WHEEL_NO_INDEX_OPTION, _WHEEL_FIND_LINKS_OPTION, str(wheel_cache)]
 
 
 def consumer_wheel_install_command(python_executable, wheel_cache, version):
     """Build the pinned, offline consumer install command."""
     requirement = f"{_SPENDGUARD_DISTRIBUTION_NAME}=={version}"
-    return [str(python_executable), "-m", "pip", "install", _WHEEL_UPGRADE_OPTION,
-            _WHEEL_NO_INDEX_OPTION, _WHEEL_FIND_LINKS_OPTION, str(wheel_cache), requirement]
+    return [str(python_executable), "-m", "pip", "install", *consumer_wheel_install_options(wheel_cache), requirement]
+
+
+class ConsumerWheelPipFailure(RuntimeError):
+    """Preserve complete pip evidence for fleet reporting."""
+
+    def __init__(self, command, result):
+        self.pip_result = {"command": command, "returncode": result.returncode,
+                           "stdout": result.stdout, "stderr": result.stderr}
+        super().__init__((result.stderr or result.stdout or "pip wheel install failed").strip())
 
 
 def refresh_consumer_wheel_package(python_executable, wheel_cache, version, timeout):
     """Install one cached wheel without consulting an index."""
     command = consumer_wheel_install_command(python_executable, wheel_cache, version)
-    result = run_consumer_pip_with_timeout_retry(command, timeout)
+    from .distribution_user_site import distribution_clean_environment
+    result = run_consumer_pip_with_timeout_retry(command, timeout, environment=distribution_clean_environment())
     if result.returncode:
-        raise RuntimeError((result.stderr or result.stdout or "pip wheel install failed").strip())
+        raise ConsumerWheelPipFailure(command, result)
 
 _FAILCLOSED_FINDER_SOURCE = '''class _SpendguardGateFailclosedFinder:
     _spendguard_gate_failclosed = True

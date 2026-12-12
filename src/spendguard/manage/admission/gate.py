@@ -2653,6 +2653,21 @@ def _render_key_status_lines(statuses, down):
     return lines
 
 
+def _editable_install_record_paths():
+    """Return distinct RECORD-owned installation paths for this interpreter."""
+    try:
+        from spendguard.platform.distribution_user_site import USER_SITE_DISTRIBUTION_NAME
+        import site
+        from pathlib import Path
+        from importlib.metadata import distributions
+        sites = {str(Path(path).resolve()) for path in site.getsitepackages()}
+        return sorted({str(Path(record._path).resolve()) for record in distributions(path=sorted(sites))
+                       if (record.metadata.get("Name") or "").lower().replace("_", "-") == USER_SITE_DISTRIBUTION_NAME
+                       and str(record._path).endswith(".dist-info") and record.read_text("RECORD")})
+    except (OSError, ValueError):
+        return []
+
+
 def _stale_editable_install():
     """(stale, code_v, meta_v) — is this a STALE EDITABLE INSTALL? True when the RUNNING code's version (`_version`
     SSOT, read live from source) != this venv's INSTALL-time metadata (importlib.metadata, frozen at `pip install -e`
@@ -2668,7 +2683,8 @@ def _stale_editable_install():
         meta_v = _mv("llm-spendguard")
     except Exception:
         meta_v = None
-    return bool(meta_v and meta_v != code_v), code_v, meta_v
+    records = _editable_install_record_paths()
+    return bool(len(records) > 1 or (meta_v and meta_v != code_v)), code_v, meta_v
 
 
 def validate_advisor():
@@ -2773,9 +2789,14 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         # 0.10.0 code). Surface the drift here so a stale editable install is visible, not silent.
         _stale_install, _code_v, _meta_v = _stale_editable_install()
         if _stale_install:
-            print(f"  version   : 🟡 {_code_v} (running code) ≠ {_meta_v} (install metadata) — "
-                  "editable metadata lags source. Dependencies may also need refresh; run `spendguard deploy` "
-                  "to align the active editable install.")
+            _duplicate_records = _editable_install_record_paths()
+            if len(_duplicate_records) > 1:
+                print(f"  version   : 🟡 duplicate install records: {', '.join(_duplicate_records)}; "
+                      "run `spendguard deploy` to align the active editable install.")
+            else:
+                print(f"  version   : 🟡 {_code_v} (running code) ≠ {_meta_v} (install metadata) — "
+                      "editable metadata lags source. Dependencies may also need refresh; run `spendguard deploy` "
+                      "to align the active editable install.")
         elif _code_v:
             print(f"  version   : 🟢 {_code_v}")
         if cmd == "doctor":

@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from .. import config, consumer_audit, fleet, release, setup
 from . import platform_accessors as _platform_accessors
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
+from .fleet import distribution_declared_module_versions
 from . import offline_python_build
 from . import distribution_user_site
 
@@ -44,7 +45,6 @@ DISTRIBUTION_CONFIG_SECTION = "distribute"
 DISTRIBUTION_PROBE_TIMEOUT_S = consumer_audit.CONSUMER_AUDIT_PROBE_TIMEOUT_SECONDS
 DISTRIBUTION_INSTALL_TIMEOUT_S = fleet._CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
 DISTRIBUTION_CHECKOUT_DIRECTORY = "distribution-checkouts"
-DISTRIBUTION_VERSION_SYMBOL = "__version__"
 DISTRIBUTION_PYTHON_MODULE_SUFFIX = ".py"
 DISTRIBUTION_GIT_TREE_LIST_ARGUMENTS = ("ls-tree", "-r", "--name-only", "--full-tree")
 DISTRIBUTION_GIT_REPOSITORY_ROOT_ARGUMENTS = ("rev-parse", "--show-toplevel")
@@ -83,6 +83,15 @@ DISTRIBUTION_PROBE_HOME_HASH_LENGTH = 16
 DISTRIBUTION_PROBE_OWNER_PID_KEY = "owner_pid"
 DISTRIBUTION_PROBE_OWNER_CREATE_TIME_KEY = "owner_create_time"
 DISTRIBUTION_PROBE_OWNER_PSUTIL_VERSION_KEY = "owner_psutil_version"
+DISTRIBUTION_PIP_DRY_RUN_OPTION = "--dry-run"
+DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION = "22.3"
+DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION = "23.0.1"
+DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION = "--break-system-packages"
+DISTRIBUTION_PIP_NO_INDEX_OPTION = "--no-index"
+DISTRIBUTION_PIP_FIND_LINKS_OPTION = "--find-links"
+DISTRIBUTION_HOST_PIP_PREFIX = ("-m", "pip", "--python")
+DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-m", "pip", "--version")
+DISTRIBUTION_PIP_NO_MATCH_MESSAGE = "No matching distribution found for "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
 from pathlib import Path
 preloaded = 'spendguard' in sys.modules
@@ -146,19 +155,8 @@ def distribution_version_candidates_at_commit(sha):
         source = release._git_src("show", f"{sha}:{tree_path.as_posix()}")
         if source is None:
             raise ValueError(f"cannot read deployed module {tree_path.as_posix()!r}")
-        try:
-            assignments = ast.parse(source, filename=tree_path.as_posix()).body
-        except SyntaxError as exc:
-            raise ValueError(f"cannot parse deployed module {tree_path.as_posix()!r}") from exc
-        for node in assignments:
-            if not isinstance(node, ast.Assign) or not any(
-                    isinstance(name, ast.Name) and name.id == DISTRIBUTION_VERSION_SYMBOL for name in node.targets):
-                continue
-            try:
-                candidate_version = ast.literal_eval(node.value)
-            except (ValueError, TypeError) as exc:
-                raise ValueError("deployed version is not uniquely established") from exc
-            candidates.append((tree_path.as_posix(), candidate_version))
+        candidates.extend((tree_path.as_posix(), version) for version in
+                          distribution_declared_module_versions(source, tree_path.as_posix()))
     return candidates
 
 
@@ -264,11 +262,7 @@ def ensure_distribution_wheel(target, checkout, settings):
     return built[0]
 
 
-def distribution_clean_environment():
-    """Prevent the caller's PYTHONPATH from disguising the target installation."""
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
-    return environment
+distribution_clean_environment = distribution_user_site.distribution_clean_environment
 
 
 def distribution_config_value(key):
@@ -1052,6 +1046,15 @@ def install_distribution_wheel_after_live_probe(python, item, install, policy, t
     return action, hook_code
 
 
+def distribution_editable_install_already_on_target(probe, target, *, user_plan=None, artifacts=(), committed=False, early_only=False):
+    """Share the editable install's live no-refresh decisions with preflight."""
+    if user_plan and (not artifacts or committed) and distribution_framework_on_target(probe, target)[0] and probe.get("gate_enforcing"):
+        return True
+    if early_only or (user_plan and user_plan.get("externally_managed")):
+        return False
+    return not (user_plan and artifacts) and distribution_interpreter_on_target(probe, target)
+
+
 def converge_editable_dev_venv_after_live_probe(python, item, classification_error, user_site_plans, selected_wheel, target, policy, checkout):
     action = "none"
     error = classification_error
@@ -1060,6 +1063,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
     if error:
         return action, error, live_probe, moved
     user_plan = user_site_plans.get(python)
+    artifacts = ()
     process_lock = (distribution_user_site.lock_distribution_user_site_processes(
         user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
         if user_plan else contextlib.nullcontext())
@@ -1076,7 +1080,9 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 live_probe = probe_distribution_interpreter(python, policy)
                 committed = distribution_user_site.has_committed_distribution_user_backup(
                     user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
-                if (not artifacts or committed) and distribution_framework_on_target(live_probe, target)[0] and live_probe.get("gate_enforcing"):
+                if distribution_editable_install_already_on_target(
+                        live_probe, target, user_plan=user_plan, artifacts=artifacts, committed=committed,
+                        early_only=True):
                     try:
                         distribution_user_site.prune_distribution_user_site_backups(
                             user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
@@ -1100,10 +1106,12 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                     raise ValueError(source_error)
             if user_plan and user_plan["externally_managed"]:
                 action = "user-hook-no-pip"
-            elif not (user_plan and artifacts) and distribution_interpreter_on_target(live_probe, target):
+            elif distribution_editable_install_already_on_target(
+                    live_probe, target, user_plan=user_plan, artifacts=artifacts):
                 action = DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION
             else:
-                fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"])
+                fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"],
+                                                wheel_cache=distribution_wheel_cache_path())
                 action = "editable-reinstalled"
             if user_plan and user_plan["externally_managed"]:
                 hook_code = distribution_user_site.install_selected_distribution_user_hook(
@@ -1323,8 +1331,283 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
     return planned
 
 
+def distribution_preflight_requirements(wheel_path):
+    """Read declared requirement strings and their parsed names from the release wheel."""
+    from email.parser import BytesParser
+    try:
+        from packaging.requirements import Requirement
+    except ModuleNotFoundError:
+        from pip._vendor.packaging.requirements import Requirement
+    with zipfile.ZipFile(wheel_path) as wheel:
+        entries = [name for name in wheel.namelist() if name.endswith(distribution_user_site.USER_RUNTIME_METADATA_SUFFIX)]
+        if len(entries) != 1:
+            raise ValueError("wheel must contain exactly one METADATA")
+        metadata = BytesParser().parsebytes(wheel.read(entries[0]))
+    return [(text, Requirement(text).name) for text in metadata.get_all("Requires-Dist", [])]
+
+
+def distribution_editable_preflight_requirements(checkout):
+    """Read the dependencies that an editable install resolves from its checkout."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+    try:
+        from packaging.requirements import Requirement
+    except ModuleNotFoundError:
+        from pip._vendor.packaging.requirements import Requirement
+    with (Path(checkout) / DISTRIBUTION_BUILD_PROJECT_FILENAME).open("rb") as manifest:
+        dependencies = tomllib.load(manifest)["project"].get("dependencies", [])
+    return [(text, Requirement(text).name) for text in dependencies]
+
+
+DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON = (
+    "this runtime receives no dependencies from the cache; install the dependency into that interpreter")
+DISTRIBUTION_CONSUMER_PIP_MISSING_REASON = (
+    "consumer interpreter has no pip; the wheel install runs the consumer's own pip")
+
+
+def distribution_host_pip_capability():
+    """Check the distributor's pip once, before inspecting consumer interpreters."""
+    try:
+        import pip
+        try:
+            from packaging.version import Version
+        except ModuleNotFoundError:
+            from pip._vendor.packaging.version import Version
+        version = Version(pip.__version__)
+        minimum = max(Version(DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION),
+                      Version(DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION))
+        if version < minimum:
+            return f"host pip {pip.__version__} ({sys.executable}) is too old; upgrade host pip to at least {minimum}"
+    except Exception as exc:
+        return f"host pip ({sys.executable}) unavailable or invalid: {exc}; install or upgrade host pip"
+    return None
+
+
+def distribution_preflight_consumer(python, policy, requirements, options, *, install_arguments=None, require_consumer_pip=False):
+    """Resolve offline with host pip, retaining complete output for every run."""
+    prefix = [sys.executable, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "install",
+              *options, DISTRIBUTION_PIP_DRY_RUN_OPTION]
+    outcome = {"surface": python, "unprovidable_requirements": [], "probes": [], "evaluated": False}
+    def run_distribution_resolver(command):
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(command, capture_output=True, text=True, cwd=directory,
+                                        timeout=policy["install_timeout_s"], env=distribution_clean_environment())
+            return {"command": command, "returncode": result.returncode,
+                    "stdout": result.stdout, "stderr": result.stderr}
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"command": command, "returncode": None, "stdout": "", "stderr": "",
+                    "error": f"{type(exc).__name__}: {exc}"}
+    drive_command = [sys.executable, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "--version"]
+    outcome["drive"] = run_distribution_resolver(drive_command)
+    if outcome["drive"]["returncode"] != 0:
+        outcome["error"] = "host pip could not drive the consumer interpreter"
+        return outcome
+    if require_consumer_pip:
+        outcome["consumer_pip"] = run_distribution_resolver([str(python), *DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND])
+        if outcome["consumer_pip"]["returncode"] != 0:
+            outcome["evaluated"] = outcome["consumer_pip"]["returncode"] is not None
+            outcome["error"] = DISTRIBUTION_CONSUMER_PIP_MISSING_REASON
+            outcome["consumer_pip_failed"] = True
+            return outcome
+    arguments = install_arguments if install_arguments is not None else [text for text, _ in requirements]
+    if not arguments:
+        outcome["evaluated"] = True
+        return outcome
+    outcome["pip"] = run_distribution_resolver([*prefix, *arguments])
+    outcome["evaluated"] = outcome["pip"]["returncode"] is not None
+    if outcome["pip"]["returncode"] != 0:
+        for requirement, name in requirements:
+            probe = run_distribution_resolver([*prefix, requirement])
+            probe.update(requirement=requirement, name=name)
+            if probe["returncode"] != 0:
+                outcome["unprovidable_requirements"].append(name)
+                try:
+                    from packaging.requirements import Requirement
+                except ModuleNotFoundError:
+                    from pip._vendor.packaging.requirements import Requirement
+                for line in probe["stderr"].splitlines():
+                    marker = DISTRIBUTION_PIP_NO_MATCH_MESSAGE
+                    if marker in line:
+                        try:
+                            missing_name = Requirement(line.split(marker, 1)[1]).name
+                            if missing_name not in outcome["unprovidable_requirements"]:
+                                outcome["unprovidable_requirements"].append(missing_name)
+                        except ValueError:
+                            pass
+            if probe["returncode"] is None:
+                outcome["evaluated"] = False
+            outcome["probes"].append(probe)
+    return outcome
+
+
+def distribution_preflight_allows_install(check, dry_run, checkout, refused):
+    """Allow mutation only after a successful preflight and prepared checkout."""
+    return not check and not dry_run and bool(checkout) and not refused
+
+
+def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, policy, wheel_candidates,
+                                    editable_candidates=(), checkout=None, user_site_plans=None):
+    """Resolve every candidate using its own offline installation command."""
+    preflight = {"evaluated": False, "passed": False, "failures": [], "surfaces": []}
+    if selected_wheel is None and (check or dry_run):
+        cached_wheels = cached_distribution_wheels(target["version"])
+        selected_wheel = cached_wheels[0] if len(cached_wheels) == 1 else None
+        if len(cached_wheels) > 1:
+            preflight["reason"] = "multiple cached wheels match the target"
+    candidates = [(entry, False) for entry in wheel_candidates] + [(entry, True) for entry in editable_candidates]
+    if not candidates:
+        preflight["reason"] = "no install candidates"
+        return selected_wheel, preflight
+    requirements = []
+    if selected_wheel:
+        try:
+            requirements = distribution_preflight_requirements(selected_wheel)
+        except Exception as exc:
+            preflight["failures"].append({"surface": "release-wheel", "unprovidable_requirements": [], "error": str(exc)})
+    for entry, editable in candidates:
+        python, item, _ = entry
+        try:
+            live_probe = probe_distribution_interpreter(python, policy)
+            user_plan = (user_site_plans or {}).get(python)
+            artifacts = user_plan.get("artifacts", ()) if user_plan else ()
+            committed = (distribution_user_site.has_committed_distribution_user_backup(
+                user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
+                         if user_plan and artifacts else False)
+            on_target = (distribution_editable_install_already_on_target(
+                live_probe, target, user_plan=user_plan, artifacts=artifacts, committed=committed) if editable
+                         else distribution_wheel_interpreter_on_target(live_probe, target))
+        except Exception:
+            on_target = False
+        if on_target:
+            preflight["surfaces"].append({"surface": python, "evaluated": True,
+                                          "status": "skipped (already on target)", "unprovidable_requirements": []})
+            continue
+        external = (user_site_plans or {}).get(python, {}).get("externally_managed", False)
+        if (not editable or external) and not selected_wheel:
+            outcome = {"surface": python, "unprovidable_requirements": [], "evaluated": False,
+                       "error": preflight.get("reason", "release wheel unavailable")}
+        else:
+            try:
+                if editable and not external:
+                    manifest_text = release._git_src("show", f"{target['sha']}:{DISTRIBUTION_BUILD_PROJECT_FILENAME}")
+                    if manifest_text is None:
+                        raise RuntimeError("target pyproject.toml unavailable")
+                    with tempfile.TemporaryDirectory() as snapshot:
+                        (Path(snapshot) / DISTRIBUTION_BUILD_PROJECT_FILENAME).write_text(manifest_text)
+                        editable_requirements = distribution_editable_preflight_requirements(snapshot)
+                        build_requirement = setup._declared_setuptools_build_requirement(snapshot)
+                        # The offline editable installer provisions the backend before building its command.
+                        editable_options = setup.consumer_editable_install_options(
+                            True, wheel_cache=distribution_wheel_cache_path())
+                    outcome = distribution_preflight_consumer(python, policy, editable_requirements, editable_options)
+                    build_options = [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_FIND_LINKS_OPTION,
+                                     str(Path(offline_python_build.__file__).with_name(DISTRIBUTION_BUILD_WHEELHOUSE_DIRECTORY))]
+                    build_outcome = distribution_preflight_consumer(
+                        python, policy, [(str(build_requirement), build_requirement.name)], build_options)
+                    outcome["build"] = build_outcome
+                    outcome["evaluated"] = outcome["evaluated"] and build_outcome["evaluated"]
+                    outcome["unprovidable_requirements"].extend(build_outcome["unprovidable_requirements"])
+                    if build_outcome.get("pip", {}).get("returncode"):
+                        outcome["build_failed"] = True
+                elif external:
+                    outcome = distribution_preflight_consumer(
+                        python, policy, requirements,
+                        [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION])
+                    if outcome.get("pip", {}).get("returncode"):
+                        outcome["error"] = DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
+                else:
+                    wheel_options = setup.consumer_wheel_install_options(distribution_wheel_cache_path())
+                    wheel_requirement = f"{distribution_user_site.USER_SITE_DISTRIBUTION_NAME}=={target['version']}"
+                    outcome = distribution_preflight_consumer(
+                        python, policy, requirements, wheel_options, install_arguments=[wheel_requirement],
+                        require_consumer_pip=True)
+            except Exception as exc:
+                outcome = {"surface": python, "unprovidable_requirements": [], "evaluated": False,
+                           "error": f"{type(exc).__name__}: {exc}"}
+        preflight["surfaces"].append(outcome)
+        if outcome.get("consumer_pip_failed"):
+            preflight["failures"].append(outcome)
+        if not outcome.get("evaluated"):
+            outcome["status"] = "not_evaluated"
+            if not (check or dry_run) and not outcome.get("consumer_pip_failed"):
+                preflight["failures"].append(outcome)
+        elif not outcome.get("consumer_pip_failed") and (outcome.get("pip", {}).get("returncode") or outcome.get("build_failed") or outcome.get("unprovidable_requirements")):
+            preflight["failures"].append(outcome)
+    preflight["evaluated"] = all(outcome.get("evaluated") for outcome in preflight["surfaces"])
+    preflight["passed"] = preflight["evaluated"] and not preflight["failures"]
+    if not preflight["evaluated"] and not preflight.get("reason"):
+        preflight["reason"] = "; ".join(outcome.get("error", "not evaluated") for outcome in preflight["surfaces"] if not outcome.get("evaluated"))
+    return selected_wheel, preflight
+
+
+def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable_candidates,
+                                            install_results, editable_results, rows):
+    """Mark all candidate installations refused, retaining a specific remediation."""
+    if not preflight["failures"]:
+        return None
+    if any(failure["surface"] == "release-wheel" for failure in preflight["failures"]):
+        rows.append(distribution_surface_row("release-wheel", "enumeration", action="preflight-refused",
+                                             reason="refused by preflight: wheel metadata unavailable"))
+    names = sorted({name for failure in preflight["failures"] for name in failure["unprovidable_requirements"]})
+    user_runtime_failures = [failure for failure in preflight["failures"]
+                             if failure.get("error") == DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON]
+    pip_failures = [failure for failure in preflight["failures"] if failure.get("consumer_pip_failed")]
+    remedy = (DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON if user_runtime_failures
+              else DISTRIBUTION_CONSUMER_PIP_MISSING_REASON if pip_failures
+              else f"place a compatible wheel in {distribution_wheel_cache_path()}")
+    refusal = "refused by preflight: " + (", ".join(names) if names else "resolution failed") + "; " + remedy
+    for python, _item, _install in wheel_candidates:
+        install_results[python] = ("preflight-refused", refusal)
+    for python, _item, _error in editable_candidates:
+        editable_results[python] = ("preflight-refused", refusal, None, [])
+    return refusal
+
+
+def annotate_distribution_preflight_rows(rows, pip_failures, preflight, refusal, wheel_candidates, editable_candidates):
+    """Attach unabridged pip evidence and refusal status to affected surfaces."""
+    candidate_surfaces = {entry[0] for entry in wheel_candidates + editable_candidates}
+    for row in rows:
+        if row["surface"] in pip_failures:
+            row["pip"] = pip_failures[row["surface"]]
+        if refusal and row["surface"] in candidate_surfaces:
+            row.update(action_taken="preflight-refused", straggler_reason=refusal, on_version=False, healthy=False)
+            failure = next((f for f in preflight["failures"] if f["surface"] == row["surface"]), None)
+            if failure and "pip" in failure:
+                row["pip"] = failure["pip"]
+
+
+def select_distribution_install_candidates(planned):
+    """Separate installable wheel and editable consumers from the inventory."""
+    wheels = [(python, item, install) for python, item, install, dev_status, error in planned
+              if dev_status is False and error is None]
+    editables = [(python, item, error) for python, item, _install, dev_status, error in planned
+                 if dev_status is True and error is None]
+    return wheels, editables
+
+
+def preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_results):
+    """Keep the wheel-build failure visible when preflight cannot inspect that wheel."""
+    if wheel_error:
+        for python, _item, _install in wheel_candidates:
+            install_results[python] = ("wheel-install-failed", wheel_error)
+
+
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
+    host_pip_error = distribution_host_pip_capability()
+    if host_pip_error:
+        failure = {"surface": "host-pip", "unprovidable_requirements": [], "error": host_pip_error}
+        return {"target": None, "check": check, "dry_run": dry_run,
+                "surfaces": [distribution_surface_row("host-pip", "enumeration", reason=host_pip_error)],
+                "preflight": {"evaluated": False, "passed": False, "failures": [failure], "reason": host_pip_error},
+                "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
+                "summary": {"converged": 0, "total": 1, "coverage_denominator": 1,
+                            "stragglers": ["host-pip"], "retired_dead": None,
+                            "unreviewed": [], "declared_non_probeable": 0, "development_checkouts": 0},
+                "exit_code": 1}
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
         require_host_installation_consistency(sys.executable)
@@ -1349,6 +1632,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     target = None
     audit_pruning = []
     manifest_cache = None
+    preflight = {"evaluated": False, "passed": False, "failures": []}
+    pip_failures = {}
     try:
         target = resolve_distribution_target(version=version)
         policy = distribution_policy()
@@ -1409,13 +1694,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                    for python, item, install, dev_status, error in planned]
 
         install_results = {}
-        wheel_candidates = [(python, item, install) for python, item, install, dev_status, classification_error in planned
-                            if dev_status is False and classification_error is None]
+        wheel_candidates, editable_candidates = select_distribution_install_candidates(planned)
         editable_results = {}
-        editable_candidates = [(python, item, classification_error)
-                               for python, item, _install, dev_status, classification_error in planned
-                               if dev_status is True and classification_error is None]
-        if not check and not dry_run and checkout:
+        selected_wheel, preflight = evaluate_distribution_preflight(
+            selected_wheel, check, dry_run, target, policy, wheel_candidates,
+            editable_candidates, checkout, user_site_plans)
+        refused = bool(preflight["failures"])
+        if distribution_preflight_allows_install(check, dry_run, checkout, refused):
             configured_workers = int(config._cfg_get(
                 DISTRIBUTION_CONFIG_SECTION, DISTRIBUTION_MAX_WORKERS_SETTING,
                 DISTRIBUTION_DEFAULT_MAX_WORKERS))
@@ -1431,6 +1716,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                         install_results[python] = (action, None if not hook_code else f"gate arm exited {hook_code}")
                     except Exception as exc:
                         install_results[python] = ("wheel-install-failed", f"convergence failed: {exc}")
+                        if hasattr(exc, "pip_result"):
+                            pip_failures[python] = exc.pip_result
 
             worker_count = max(1, min(configured_workers, len(editable_candidates) or 1))
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -1445,11 +1732,17 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     except Exception as exc:
                         editable_results[python] = ("none", f"convergence failed: {exc}", None, [])
 
+        refusal = (None if check or dry_run else prepare_distribution_preflight_refusal(
+            preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows))
+        preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_results)
+
         append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                              user_site_plans, install_results, wheel_error, checkout_error,
                                              policy, target, rows)
+        annotate_distribution_preflight_rows(rows, pip_failures, preflight, refusal,
+                                             [] if wheel_error else wheel_candidates, editable_candidates)
         # Retain audit arming rather than growing a parallel workspace policy.
-        if not check and not dry_run:
+        if not check and not dry_run and not refused:
             try:
                 consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=True,
                                                           dry_run=False, settings=audit_settings,
@@ -1484,12 +1777,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout") for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
+            "preflight": preflight,
             "would_retire": retirement_candidates if dry_run else [],
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
             "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                         "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
                         "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts},
-            "exit_code": int(bool(stragglers or unreviewed) or not rows)}
+            "exit_code": int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)}
 
 
 def render_distribution_table(result):
@@ -1498,6 +1792,16 @@ def render_distribution_table(result):
     lines = (["manifest/cache writer-version={} timestamp={} authoritative={}{}".format(
         cache.get("writer_version"), cache.get("timestamp"), cache.get("authoritative"),
         f" reason={cache.get('reason')}" if cache.get("reason") else "")] if cache else [])
+    preflight = result.get("preflight")
+    if preflight is not None:
+        status = ("passed" if preflight.get("passed") else "failed") if preflight.get("evaluated") else "not evaluated"
+        lines.append(f"preflight: {status}" + (f" — {preflight['reason']}" if preflight.get("reason") else ""))
+        for surface in preflight.get("surfaces", []):
+            if surface.get("status") or surface.get("method"):
+                lines.append(f"  {surface['surface']}: preflight: {surface.get('status', surface.get('method'))}" +
+                             (f" — {surface['error']}" if surface.get("error") else ""))
+        for failure in preflight.get("failures", []):
+            lines.append(f"  {failure['surface']}: {failure.get('error', 'resolution failed')}")
     lines.append(" | ".join(fields))
     lines.extend(" | ".join(str(row.get(field, (row.get("probe") or {}).get(field))) for field in fields)
                  for row in result["surfaces"])

@@ -955,18 +955,18 @@ _INSTALL_FINGERPRINT_MARKER = ".spendguard_dep_fingerprint"
 _CONSUMER_INSTALL_PROBE_TIMEOUT_S = 15
 _CONSUMER_EDITABLE_REFRESH_TIMEOUT_S = 180
 _CONSUMER_INSTALL_PROBE = (
-    "import importlib.metadata as m,json,pathlib,spendguard;from spendguard import pricing;"
+    "import importlib.metadata as m,json,pathlib,site,spendguard;from spendguard import pricing;"
     "d=None;"
     "exec(\"try:\\n d=m.distribution('llm-spendguard')\\n"
     "except (m.PackageNotFoundError,StopIteration):\\n pass\");"
     "u=d.read_text('direct_url.json') if d else None;"
-    "a=[];"
+    "a=[];r=set();s={pathlib.Path(p).resolve() for p in site.getsitepackages()};"
     "exec(\"if d:\\n for x in m.distributions():\\n  n=(x.metadata.get('Name') or '').lower().replace('_','-')\\n"
-    "  if n=='llm-spendguard':\\n   q=x.read_text('direct_url.json')\\n"
+    "  if n=='llm-spendguard':\\n   p=pathlib.Path(x._path).resolve()\\n   if p.suffix=='.dist-info' and p.parent in s and x.read_text('RECORD'): r.add(str(p))\\n   q=x.read_text('direct_url.json')\\n"
     "   if q and json.loads(q).get('dir_info',{}).get('editable'): a.append(str(x._path))\");"
     "print(json.dumps({'code_version':spendguard.__version__,'metadata_version':d.version if d else None,"
     "'module_path':str(pathlib.Path(spendguard.__file__).resolve()),"
-    "'selected_metadata_path':str(d._path) if d else None,'editable_metadata_paths':a,"
+    "'selected_metadata_path':str(d._path) if d else None,'editable_metadata_paths':a,'install_records':sorted(r),"
     "'catalog_verified':pricing.PRICING_VERIFIED,"
     "'editable':bool(u and json.loads(u).get('dir_info',{}).get('editable')),"
     "'distribution_present':d is not None}))"
@@ -989,10 +989,49 @@ def _dependency_fingerprint(pyproject_path=None):
     return hashlib.sha256("\n".join(sorted(normalized)).encode("utf-8")).hexdigest()
 
 
-def _refresh_editable_install(python_executable, repo_root, timeout=_CONSUMER_EDITABLE_REFRESH_TIMEOUT_S):
+DISTRIBUTION_VERSION_SYMBOL = "__version__"
+
+
+def distribution_declared_module_versions(source, filename):
+    """Parse literal version assignments without executing checkout code."""
+    try:
+        assignments = ast.parse(source, filename=str(filename)).body
+    except SyntaxError as exc:
+        raise ValueError(f"cannot parse deployed module {str(filename)!r}") from exc
+    versions = []
+    for node in assignments:
+        if not isinstance(node, ast.Assign) or not any(
+                isinstance(name, ast.Name) and name.id == DISTRIBUTION_VERSION_SYMBOL for name in node.targets):
+            continue
+        try:
+            versions.append(ast.literal_eval(node.value))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("deployed version is not uniquely established") from exc
+    return versions
+
+
+def _refresh_editable_install(python_executable, repo_root, timeout=_CONSUMER_EDITABLE_REFRESH_TIMEOUT_S, *, wheel_cache=None):
     """Compatibility boundary for tests; installation behavior lives in setup.install-hook machinery."""
     from .setup import refresh_consumer_editable_package
-    refresh_consumer_editable_package(python_executable, repo_root, timeout)
+    import tomllib
+    from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME
+    project = tomllib.loads((pathlib.Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())
+    setuptools_config = project["tool"]["setuptools"]
+    attribute = setuptools_config["dynamic"]["version"]["attr"].split(".")
+    if attribute[-1] != DISTRIBUTION_VERSION_SYMBOL:
+        raise ValueError("checkout version attribute is unsupported")
+    roots = setuptools_config["packages"]["find"]["where"]
+    modules = [pathlib.Path(repo_root, root, *attribute[:-1]).with_suffix(".py") for root in roots]
+    modules = [module for module in modules if module.is_file()]
+    if len(modules) != 1:
+        raise ValueError("checkout version module is not uniquely established")
+    versions = distribution_declared_module_versions(modules[0].read_text(), modules[0])
+    if len(versions) != 1 or not isinstance(versions[0], str) or not versions[0]:
+        raise ValueError(f"checkout version is not uniquely established: {modules[0]}")
+    options = {"expected_version": versions[0]}
+    if wheel_cache is not None:
+        options["wheel_cache"] = wheel_cache
+    refresh_consumer_editable_package(python_executable, repo_root, timeout, **options)
 
 
 def _consumer_install_state(python_executable, repo_root, source_version,
@@ -1015,7 +1054,8 @@ def _consumer_install_state(python_executable, repo_root, source_version,
     shadowed_editable = (not details["editable"] and module_path.is_relative_to(source_root)
                          and bool(details.get("editable_metadata_paths")))
     details["state"] = (
-        "editable_current" if details["editable"] and module_path.is_relative_to(source_root)
+        "editable_duplicate_records" if len(details.get("install_records", [])) > 1
+        else "editable_current" if details["editable"] and module_path.is_relative_to(source_root)
         and details["code_version"] == source_version and details["metadata_version"] == source_version
         else "editable_shadowed_by_egg_info" if shadowed_editable
         else "editable_stale" if details["editable"] else "noneditable_pinned"
@@ -1031,7 +1071,7 @@ def _consumer_install_is_verified_fresh(install_state, source_version, catalog_v
             and install_state.get("catalog_verified") == catalog_version
         )
     return (
-        install_state.get("state") != "editable_shadowed_by_egg_info"
+        install_state.get("state") not in ("editable_shadowed_by_egg_info", "editable_duplicate_records")
         and install_state.get("code_version") == source_version
         and install_state.get("metadata_version") == source_version
         and install_state.get("catalog_verified") == catalog_version
