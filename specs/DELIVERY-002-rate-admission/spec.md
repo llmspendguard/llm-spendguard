@@ -123,8 +123,8 @@ No additional owner decision is recorded for this guarantee.
 - **DELIVERY-002-AS-13** (formerly AS-G37 — PROPOSED, UNPROVEN)
   - Given: Required enforcement is active and the rate store fails; consider separately the absence of required enforcement.
   - When: Reserve through the rate window.
-  - Then: Required mode refuses; the proposed nonrequired policy warns and proceeds.
-  - Oracle: With `require()` enforcement and a rate-store infrastructure failure, `xp_rate_window.reserve` refuses and sends zero provider calls; absent required enforcement the proposed policy warns and proceeds (SAFE-002).
+  - Then: Required mode refuses; the nonrequired policy warns and proceeds.
+  - Oracle: With `require()` enforcement and a rate-store infrastructure failure, `xp_rate_window.reserve` refuses and sends zero provider calls; absent required enforcement the policy warns and proceeds (SAFE-002). Cross-process propagation remains proposed.
   - Entry point: `xp_rate_window.reserve`
   - Proving test: none yet
 
@@ -161,6 +161,6 @@ None recorded.
 ## Other Context
 
 - **PROPOSED — deadline/coalescing policy:** Agentic coalescing and per-call deadline flush are design in flight, not established by FR-001 (docs/ARCHITECTURE.md:387). An impossible deadline must yield an explicit late or refused outcome; the choice is proposed.
-- **PROPOSED — infrastructure errors:** Block if enforcement was required and otherwise warn and proceed; see SAFE-002. Owner delegated the choice; this is not an owner decision adopting that policy.
+- **Decided under owner delegation, 2026-12-11 — infrastructure errors:** Block if enforcement was required and otherwise warn and proceed; see SAFE-002. Cross-process propagation remains proposed.
 
 The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.
