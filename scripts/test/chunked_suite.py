@@ -6,17 +6,21 @@ or --write-manifest --shard-count N to promote complete local timing evidence.
 Full runs atomically record durations without modifying the committed manifest.
 """
 import argparse
+import contextlib
+import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import glob
 import json
 import os
+import pwd
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +75,132 @@ CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
 CHUNKED_CHAOS_DIRECTORY = os.path.join(TESTS, "chaos")
 CHUNKED_CATALOG_DIRECTORY_PREFIX = "spendguard-suite-catalog-"
+HOST_TEST_SLOTS_ENV = "SPENDGUARD_TEST_HOST_SLOTS"
+HOST_TEST_POOL_OVERRIDE_ENV = "SPENDGUARD_TEST_HOST_SLOT_DIRECTORY"
+HOST_TEST_INHERITED_SLOT_ENV = "SPENDGUARD_TEST_INHERITED_SLOT"
+HOST_TEST_INHERITED_FD_ENV = "SPENDGUARD_TEST_INHERITED_SLOT_FD"
+HOST_TEST_ACCOUNT_DIRECTORY = ".spendguard"
+HOST_TEST_SLOTS_DIRECTORY = "test-subprocess-slots"
+HOST_TEST_SLOT_FILE_TEMPLATE = "slot-{}.lock"
+HOST_TEST_SLOT_POLL_SECONDS = 0.1
+HOST_TEST_SLOT_REPORT_SECONDS = 10.0
+HOST_TEST_TIMING_CONTEXT = threading.local()
+HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
+HOST_TEST_POOL_WARNED_PATHS = set()
+
+
+def host_test_slot_is_locked(path):
+    """Probe a slot through a fresh open file description."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
+def inherited_host_test_slot():
+    path = os.environ.get(HOST_TEST_INHERITED_SLOT_ENV)
+    try:
+        fd = int(os.environ.get(HOST_TEST_INHERITED_FD_ENV, ""))
+        if path and os.path.samestat(os.stat(path), os.fstat(fd)) and host_test_slot_is_locked(path):
+            return (fd,), path
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def set_host_test_slot_environment(env, slot_fds, slot_name):
+    if slot_name:
+        env[HOST_TEST_INHERITED_SLOT_ENV] = slot_name
+        env[HOST_TEST_INHERITED_FD_ENV] = str(slot_fds[0])
+    else:
+        env.pop(HOST_TEST_INHERITED_SLOT_ENV, None)
+        env.pop(HOST_TEST_INHERITED_FD_ENV, None)
+
+
+def warn_unavailable_host_test_pool(path, error):
+    with HOST_TEST_POOL_WARNING_LOCK:
+        if str(path) not in HOST_TEST_POOL_WARNED_PATHS:
+            HOST_TEST_POOL_WARNED_PATHS.add(str(path))
+            print(f"[test slots] running uncapped: {path}: {error}", file=sys.stderr, flush=True)
+
+
+def host_test_pool_holders(directory, count):
+    holders = []
+    for index in range(count):
+        path = directory / HOST_TEST_SLOT_FILE_TEMPLATE.format(index)
+        try:
+            holders.append(f"{path}: {path.read_text().strip()}")
+        except OSError as error:
+            holders.append(f"{path}: {error}")
+    return "; ".join(holders)
+
+
+@contextlib.contextmanager
+def host_test_subprocess_slot(test_name="unknown test"):
+    """Hold a host-shared advisory slot for one test child, until it exits.
+
+    Direct scripts on single-tenant CI are outside the runners' host-wide pool.
+    """
+    inherited = inherited_host_test_slot()
+    if inherited:
+        yield inherited
+        return
+    count = int(os.environ.get(HOST_TEST_SLOTS_ENV) or (os.cpu_count() or 1))
+    if count < 1:
+        raise ValueError(f"{HOST_TEST_SLOTS_ENV} must be a positive integer")
+    from pathlib import Path
+    directory = Path(os.environ.get(HOST_TEST_POOL_OVERRIDE_ENV) or
+                     (Path(pwd.getpwuid(os.getuid()).pw_dir) / HOST_TEST_ACCOUNT_DIRECTORY /
+                      HOST_TEST_SLOTS_DIRECTORY))
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        warn_unavailable_host_test_pool(directory, error)
+        yield (), None
+        return
+    started = time.perf_counter()
+    next_report = started
+    while True:
+        for index in range(count):
+            path = directory / HOST_TEST_SLOT_FILE_TEMPLATE.format(index)
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError as error:
+                warn_unavailable_host_test_pool(path, error)
+                yield (), None
+                return
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            except BaseException:
+                os.close(fd)
+                raise
+            metadata = f"pid={os.getpid()} test={test_name}\n"
+            try:
+                os.ftruncate(fd, 0)
+                os.write(fd, metadata.encode())
+                yield (fd,), str(path)
+            finally:
+                os.close(fd)
+                try:
+                    if host_test_slot_is_locked(path) and path.read_text() == metadata:
+                        print(f"[test slots] {test_name} left a process holding its slot", file=sys.stderr, flush=True)
+                except OSError as error:
+                    print(f"[test slots] cannot check {path}: {error}", file=sys.stderr, flush=True)
+            return
+        now = time.perf_counter()
+        if now >= next_report:
+            print(f"[test slots] waiting for {count} host slots; waited {now - started:.1f}s; "
+                  f"holders: {host_test_pool_holders(directory, count)}", file=sys.stderr, flush=True)
+            next_report = now + HOST_TEST_SLOT_REPORT_SECONDS
+        time.sleep(HOST_TEST_SLOT_POLL_SECONDS)
 
 
 def run_chunked_chaos_stage(runner_budget_scale):
@@ -78,8 +208,10 @@ def run_chunked_chaos_stage(runner_budget_scale):
     with tempfile.TemporaryDirectory(prefix=SCRATCH_HOME_PREFIX, dir=GATE_SHORT_TMPDIR_BASE) as home:
         env = _child_env(home, home, runner_budget_scale)
         try:
-            return subprocess.run([sys.executable, "-m", "pytest", "-q", CHUNKED_CHAOS_DIRECTORY],
-                                  cwd=REPO, env=env, stdin=subprocess.DEVNULL).returncode
+            with host_test_subprocess_slot(CHUNKED_CHAOS_DIRECTORY) as (slot_fds, slot_name):
+                set_host_test_slot_environment(env, slot_fds, slot_name)
+                return subprocess.run([sys.executable, "-m", "pytest", "-q", CHUNKED_CHAOS_DIRECTORY],
+                                      cwd=REPO, env=env, stdin=subprocess.DEVNULL, pass_fds=slot_fds).returncode
         finally:
             assert_no_home_fleet_registry(home)
 
@@ -158,9 +290,12 @@ def _chunked_promote_cache(files, shard_count):
 
 
 def _chunked_timed_file(path, runner_budget_scale):
+    HOST_TEST_TIMING_CONTEXT.elapsed = None
     started = time.perf_counter()
     result = _run_one(path, runner_budget_scale)
-    return result, time.perf_counter() - started
+    elapsed = HOST_TEST_TIMING_CONTEXT.elapsed
+    return result, time.perf_counter() - started if elapsed is None else elapsed
+
 TIMEOUT_DUMP_GRACE_S = 5
 TIMEOUT_DUMP_SIGNAL = signal.SIGUSR1
 TIMEOUT_CHILD_BOOTSTRAP = (
@@ -314,6 +449,15 @@ def validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir):
 
 
 def _run_one(path, runner_budget_scale):
+    with host_test_subprocess_slot(path) as (slot_fds, slot_name):
+        started = time.perf_counter()
+        try:
+            return _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name)
+        finally:
+            HOST_TEST_TIMING_CONTEXT.elapsed = time.perf_counter() - started
+
+
+def _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name):
     # Only files under tests/ are ever spawned (symlink-resolved), so a stray path can never escape the repo.
     real = os.path.realpath(path)
     tests_root = os.path.realpath(TESTS) + os.sep
@@ -324,10 +468,12 @@ def _run_one(path, runner_budget_scale):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        set_host_test_slot_environment(env, slot_fds, slot_name)
         command = [sys.executable, "-X", "faulthandler", "-c", TIMEOUT_CHILD_BOOTSTRAP,
                    TIMEOUT_DUMP_SIGNAL.name, real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                   pass_fds=slot_fds)
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
