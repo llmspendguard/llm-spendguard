@@ -7,6 +7,10 @@ default). Pins the reuse + self-healing contract that a durable queue must never
   · _queue_db() is a FRESH, closeable connection — closing it (a test/CLI does) never corrupts the pool;
   · a config.db_path() switch (a test repointing SPENDGUARD_HOME) reopens the pool on the new file (staleness handled).
 Hermetic: pure sqlite through the pooled connection; no lanes, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-conn-pool-")
 import os
 import sys
 import contextlib

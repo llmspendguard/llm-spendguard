@@ -1,4 +1,8 @@
 """Bounded shutdown coverage for a ledger writer stuck in an admitted callback."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-writer-shutdown-drain-")
 import contextlib
 import faulthandler
 import io

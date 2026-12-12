@@ -1,4 +1,8 @@
 """Offline durability, handoff, dedup, and compatibility contracts for delegate jobs."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-jobs-")
 import contextlib
 import datetime
 import io

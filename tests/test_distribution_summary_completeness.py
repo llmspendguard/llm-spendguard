@@ -1,4 +1,8 @@
 """Every failed surface survives both capstone output formats, without sampling."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-summary-completeness-")
 import contextlib
 import io
 import json

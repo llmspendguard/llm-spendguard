@@ -1,4 +1,8 @@
 """The metered request timer excludes SDK import and exposes its cold-start duration."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adapter-sdk-import-timing-guard-")
 import builtins
 import os
 from pathlib import Path

@@ -1,4 +1,8 @@
 """Offline proof that explicit billed refusal cannot be overridden by routing options."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-absolute-billing-refusal-")
 import os
 import tempfile
 

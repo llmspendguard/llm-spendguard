@@ -23,15 +23,15 @@ import sys
 import tempfile
 import traceback
 
-from _pytest.monkeypatch import MonkeyPatch
-
-
 BRIDGE_OWNED_STARTUP_HOME_ENV = "SPENDGUARD_BRIDGE_OWNED_STARTUP_HOME"
+BRIDGE_OWNED_STARTUP_HOME_PID_ENV = "SPENDGUARD_BRIDGE_OWNED_STARTUP_HOME_PID"
 
 
 def remove_bridge_owned_startup_home(owned_home):
     """Remove only the exact startup home this bridge recorded as its own."""
-    if owned_home and os.environ.get(BRIDGE_OWNED_STARTUP_HOME_ENV) == owned_home:
+    if (owned_home and os.environ.get("SPENDGUARD_HOME") == owned_home
+            and os.environ.get(BRIDGE_OWNED_STARTUP_HOME_ENV) == owned_home
+            and os.environ.get(BRIDGE_OWNED_STARTUP_HOME_PID_ENV) == str(os.getpid())):
         shutil.rmtree(owned_home, ignore_errors=True)
 
 
@@ -44,8 +44,9 @@ def align_test_startup_home(prefix, *, enabled=True):
         test_home = tempfile.mkdtemp(prefix=prefix)
         os.environ["SPENDGUARD_HOME"] = test_home
         os.environ[BRIDGE_OWNED_STARTUP_HOME_ENV] = test_home
+        os.environ[BRIDGE_OWNED_STARTUP_HOME_PID_ENV] = str(os.getpid())
     owned_home = os.environ.get(BRIDGE_OWNED_STARTUP_HOME_ENV)
-    if owned_home == test_home:
+    if owned_home == test_home and os.environ.get(BRIDGE_OWNED_STARTUP_HOME_PID_ENV) == str(os.getpid()):
         import atexit
         atexit.register(remove_bridge_owned_startup_home, owned_home)
     cached_config = sys.modules.get("spendguard.config")
@@ -92,6 +93,8 @@ def _call_kwargs(fn, bound, teardowns, unknown_sink):
         if name in bound:
             kwargs[name] = bound[name]
         elif name == "monkeypatch":
+            from _pytest.monkeypatch import MonkeyPatch
+
             mp = MonkeyPatch()
             teardowns.append(mp.undo)
             kwargs[name] = mp

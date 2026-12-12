@@ -3,6 +3,10 @@
 The equivalence metric must be GRADED (fraction of fields matching), not all-or-nothing — exact match
 scores 0% on any rich nested output (even a model vs itself), which is uninformative.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-experiment-")
 from spendguard import experiment
 
 

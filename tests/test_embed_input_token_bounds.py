@@ -1,4 +1,8 @@
 """Embedding input bounds are catalog-token based, with a configured conservative character fallback; offline/$0."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-input-token-bounds-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Guard metadata and destination safety for all shared publisher callers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-publish-metadata-v20b-")
 import os
 import stat
 import tempfile

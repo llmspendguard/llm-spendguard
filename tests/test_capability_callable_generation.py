@@ -1,4 +1,8 @@
 """Generated surfaces preserve bound cores, omissions and honest JSON transport."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-callable-generation-")
 from decimal import Decimal
 from inspect import signature
 from unittest.mock import patch

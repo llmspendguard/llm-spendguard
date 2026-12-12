@@ -7,6 +7,10 @@ bulk_delegate is proved separately by tests/test_incident_replay_storm.py.
 Every check is un-fakeable the same way the harness is: the FakeProvider 429s a real burst (so "paced => 0 429" has
 teeth), echoes each request's canary (so demux is checkable), and counts realtime-vs-batch at the provider.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-coalescer-")
 import concurrent.futures as cf
 import os
 import random

@@ -1,4 +1,8 @@
 """Self-bounded regression guard for bulk_delegate's fan and hedge coordinator deadlines."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-balance-fan-coordinator-deadline-")
 import json
 import os
 import subprocess

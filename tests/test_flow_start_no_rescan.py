@@ -10,6 +10,10 @@ Invariants:
   • opening K empty flow contexts triggers ZERO full-ledger rescans after the first read (not K) — the regression;
   • the memoized baseline stays CORRECT: it reflects a new charge exactly and equals the live un-memoized sum.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-flow-start-no-rescan-")
 import os, sys, tempfile
 from unittest.mock import patch
 

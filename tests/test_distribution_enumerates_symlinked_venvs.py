@@ -1,4 +1,8 @@
 """Distribution discovery resolves venv aliases without inventing consumers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-enumerates-symlinked-venvs-")
 import os
 import sys
 import tempfile

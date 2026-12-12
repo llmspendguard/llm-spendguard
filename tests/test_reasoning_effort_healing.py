@@ -12,6 +12,10 @@ builder (no per-request retry) also gets the right value, via resolve_effort. Gu
   • resolve_effort (batch path) corrects a family value the endpoint does not actually accept.
 Offline: discover_efforts + the model-fact store are stubbed; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-effort-healing-")
 import os
 import sys
 import tempfile

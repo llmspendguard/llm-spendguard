@@ -25,6 +25,10 @@ A TAMPER LOG THAT CANNOT SAY WHICH KIND OF BROKEN IT IS
   The hashes are NOT recomputed to make the chain look whole. A tamper-evidence record that repairs
   itself is not evidence of anything.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-a-correction-is-a-difference-")
 import os
 import sys
 import tempfile

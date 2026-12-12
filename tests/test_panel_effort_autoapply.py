@@ -12,6 +12,10 @@ Pins:
   · each member keeps its own vendor/model (no collapse)
   · a member with no learned effort runs at its family floor (reasoning stays None → the family default downstream)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-panel-effort-autoapply-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

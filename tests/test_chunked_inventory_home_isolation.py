@@ -1,4 +1,8 @@
 """A real chunked-suite child cannot alter an already existing host inventory."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-inventory-home-isolation-")
 import os
 from pathlib import Path
 import sqlite3

@@ -1,4 +1,8 @@
 """Importing the pytest runner must spare shared site-packages; only the hook's creator removes it."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pytest-runner-import-spares-site-packages-")
 import json
 import os
 from pathlib import Path

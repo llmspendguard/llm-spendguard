@@ -1,4 +1,8 @@
 """Offline data-preservation guards for ledger copy/verify/swap reclamation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-reclaim-")
 import contextlib
 import importlib.util
 import io

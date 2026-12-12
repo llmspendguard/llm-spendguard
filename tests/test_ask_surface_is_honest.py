@@ -12,6 +12,10 @@ ask → fan_out → call → _classify → AskResult, mocking only adapters.call
 
 Offline, isolated home, zero network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ask-surface-is-honest-")
 import os
 import sys
 import tempfile

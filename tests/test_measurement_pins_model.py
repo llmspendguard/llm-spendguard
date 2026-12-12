@@ -13,6 +13,10 @@ LOCKS that a measurement-shaped intent alone does NOT pin.
 Offline: _call_once and vendor_call.served_substitute are stubbed; no network, no spend. Isolated SPENDGUARD_HOME, and
 the queue + dispatch governor are disabled so the call reaches _call_once directly.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-measurement-pins-model-")
 import os
 import sys
 import tempfile

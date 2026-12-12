@@ -1,4 +1,8 @@
 """Always-on ingest -> record -> read -> reconcile performance invariants."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-data-flow-performance-")
 import os
 import sqlite3
 import tempfile

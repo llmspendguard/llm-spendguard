@@ -1,4 +1,8 @@
 """Guards for bounded, cached, isolated distribution observation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-snapshot-cache-guards-")
 import atexit
 from datetime import datetime, timedelta, timezone
 import errno

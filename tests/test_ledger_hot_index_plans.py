@@ -1,4 +1,8 @@
 """Hermetic plan and migration checks for hot ledger indexes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-hot-index-plans-")
 import os
 import sqlite3
 import sys

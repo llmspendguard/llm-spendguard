@@ -4,6 +4,10 @@ CONFIRMED logout (authed=False) → reliability.note_lane_auth_down → the macO
 was valid. Fix: the TOKEN on disk is authoritative; an UNREADABLE (mid-refresh) token is INCONCLUSIVE (None), never a
 confirmed logout. authed is False ONLY for a present-and-expired token or a genuinely ABSENT auth file. Offline — the
 token state, the status subprocess, and auth.json presence are all controlled; zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-auth-refresh-race-")
 import atexit
 import os
 import shutil

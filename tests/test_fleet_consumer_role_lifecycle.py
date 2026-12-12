@@ -1,4 +1,8 @@
 """Offline fleet consumer-role lifecycle coverage with a throwaway registry."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-consumer-role-lifecycle-")
 import sqlite3
 import os
 import pathlib

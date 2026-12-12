@@ -5,6 +5,10 @@ while the local ledger reads $0. Both kimi-k3 and glm-5.3 failed that way on a r
 through adapters.deadline_for (the ONE measured-latency home) and takes the MAX across the panel, because bulk_delegate
 bounds the whole batch with a single deadline. This guard fails if the hardcode ever creeps back or the sizing stops
 being measured. Offline: adapters.deadline_for is stubbed; build_payload only reads repo files; no network, no call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-panel-deadline-measured-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Regression guards for health sweep scheduling and deadline metadata."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-health-sweep-phase-contract-")
 import time
 import queue
 import threading

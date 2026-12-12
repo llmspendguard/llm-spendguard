@@ -1,4 +1,8 @@
 """Catalog sync writes through the gateway while the legacy provider remains resolvable."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-price-authoring-update-json-provider-")
 import pytest
 
 from spendguard.store.reference_data import catalog_price_authoring

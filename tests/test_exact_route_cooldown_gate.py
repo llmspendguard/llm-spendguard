@@ -1,4 +1,8 @@
 """A positive historical outcome does not override dispatch's active cooldown."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-exact-route-cooldown-gate-")
 from unittest.mock import patch
 
 

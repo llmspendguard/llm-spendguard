@@ -5,6 +5,10 @@
   3. run=True returns the parsed verdict — should_compact/reason/compact_command all come FROM the model.
   4. the verdict parse is tolerant (JSON embedded in prose).
 Hermetic: isolated home, adapters.call + calls.context monkeypatched — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-compaction-agentic-advise-")
 import os, sys, tempfile, json, contextlib
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

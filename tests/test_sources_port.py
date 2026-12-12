@@ -13,6 +13,10 @@ Invariants pinned here:
   • LLM vs remote-compute stay separate, as they are everywhere else in spendguard;
   • the `scan` empty state does not dead-end: it falls back to this discovery.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-sources-port-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

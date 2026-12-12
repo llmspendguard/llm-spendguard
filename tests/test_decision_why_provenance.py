@@ -3,6 +3,10 @@ figure out to improve"). The decisions table records requested_model → chosen_
 the SPECIFIC routing reason (bandit → codex, tier-3 base, best-value, …), so "a cheap intent ran on an expensive model
 because <X>" is a queryable fact — the exact Warden #1 failover. Guards: the column + migration exist; record_decision
 stores `why`; _book_substitution passes the substitution's specific reason (not just the coarse basis)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-decision-why-provenance-")
 import os
 import sys
 import tempfile

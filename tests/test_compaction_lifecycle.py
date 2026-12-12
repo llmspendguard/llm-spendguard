@@ -6,6 +6,10 @@
   4. the installer wires BOTH hooks into settings.json and removes ONLY ours (a user's other hooks in the same group
      survive).
 Hermetic: isolated SPENDGUARD_HOME + a monkeypatched ~/.claude for the installer. Zero spend, never touches real config."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-compaction-lifecycle-")
 import os, sys, tempfile, json, pathlib, io, contextlib
 
 os.environ["OPENAI_API_KEY"] = "sk-test-compaction-offline"

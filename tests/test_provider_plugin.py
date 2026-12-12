@@ -2,6 +2,10 @@
 Guards: plugins activate exactly once (idempotent across load() calls); a RAISING plugin is warned +
 skipped without breaking the loader, other plugins, or install(); the conformance kit passes for a
 well-formed toy provider and FAILS one that never registers. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-provider-plugin-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

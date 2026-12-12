@@ -1,4 +1,8 @@
 """Resource-specific refusal guards for descriptor exhaustion."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-resource-emfile-attribution-")
 import errno
 from unittest.mock import patch
 

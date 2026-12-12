@@ -1,4 +1,8 @@
 """Offline Codex entrypoint: warm broker only, no cold process after refusal."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-exec-")
 import json
 import os
 import tempfile

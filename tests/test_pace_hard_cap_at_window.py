@@ -10,6 +10,10 @@ Pins:
   4. a positive reserve holds back a margin (stop before 100%).
 
 Hermetic: synthetic rows + explicit cooling/protect/pace; the reserve reader is monkeypatched. Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pace-hard-cap-at-window-")
 import sys
 
 from _script_checks import record_script_check

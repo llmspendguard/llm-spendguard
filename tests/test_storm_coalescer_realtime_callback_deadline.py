@@ -4,6 +4,10 @@ The child process is intentional: the callback blocks forever, so process contai
 Both the in-child faulthandler and the parent subprocess timeout derive from the same realtime horizon exercised by
 the coalescer. Removing the bounded ``Future.result`` therefore fails by a bounded watchdog instead of hanging CI.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-coalescer-realtime-callback-deadline-")
 import contextlib
 import faulthandler
 import io

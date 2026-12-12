@@ -9,6 +9,10 @@ nobody spent. A guard that does that teaches you to switch it off, which costs f
 
 The invariant: recording is for money that MOVED. A projection about bytes you are merely reading is not that.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reading-history-is-not-spending-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

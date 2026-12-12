@@ -6,6 +6,10 @@ crontab / schtasks — including the Windows /tr quoting (a python path with spa
 
 Script-style (ck + sys.exit), like the rest of the suite: test_runner.py runs it as `python tests/test_schedule.py`
 in an isolated SPENDGUARD_HOME, so pytest fixtures are NOT available — we patch + restore by hand."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-schedule-")
 import os, sys, types, plistlib, pathlib, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

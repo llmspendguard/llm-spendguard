@@ -6,6 +6,10 @@ the prompt for the target. Guards, all offline (stubbed utilisation + a fake inn
   • dispatch (_call_guarded) actually runs the substitute, RECORDS it as the model that answered + substituted_from;
   • Stage 3: a recorded adapted system is applied to the substitute (mechanically), flagged prompt_adapted.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-substitution-")
 import os
 import sys
 import tempfile

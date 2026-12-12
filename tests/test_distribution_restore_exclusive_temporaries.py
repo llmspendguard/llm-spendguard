@@ -1,4 +1,8 @@
 """Restore must preserve user-owned paths resembling legacy staging names."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-restore-exclusive-temporaries-")
 import json
 import tempfile
 from pathlib import Path

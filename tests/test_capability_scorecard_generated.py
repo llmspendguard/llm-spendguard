@@ -1,4 +1,8 @@
 """Keep the committed scorecard synchronized with the compiled catalog."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-scorecard-generated-")
 import os
 from pathlib import Path
 import sqlite3

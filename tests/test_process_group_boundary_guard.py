@@ -1,4 +1,8 @@
 """Keep operating-system process-group calls inside their platform boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-process-group-boundary-guard-")
 import ast
 from pathlib import Path
 

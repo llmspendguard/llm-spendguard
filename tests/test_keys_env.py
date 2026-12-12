@@ -7,6 +7,10 @@ Guards:
   • `spendguard init` scaffolds keys.env with one placeholder per secret (LLM + vast + org key), chmod 600, idempotent;
   • gate.enforce (off|warn|block) + VAST_API_KEY are in the documented schema, and gate.enforce actually drives bulkgate.
 Offline, no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-keys-env-")
 import os, sys, tempfile, io, contextlib
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

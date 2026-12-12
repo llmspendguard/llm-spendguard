@@ -7,6 +7,10 @@ as governed while it burns thousands of reasoning tokens (the $45 warden overspe
 Faithful end-to-end: drives the REAL effort resolution in adapters._call_once through a fake OpenAI client and reads
 BOTH the reasoning_effort that reached the wire AND bulkgate.unhonored_efforts(). Acceptance test from
 docs/GUARDRAILS_reasoning_overspend.md §1. Offline (no network)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-effort-pin-honored-or-refused-")
 import os
 import sys
 import tempfile

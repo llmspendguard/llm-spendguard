@@ -11,6 +11,10 @@ This test fakes the Anthropic SDK client (no network, no spend) and pins BOTH ha
 SUCCEEDS (not None / not "Connection error.") and its client is built WITHOUT `timeout`; a text call with the same
 timeout_s still passes `timeout` (unchanged). Offline, isolated home.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-anthropic-vision-timeout-")
 import os
 import sys
 import tempfile

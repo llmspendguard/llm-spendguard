@@ -1,4 +1,8 @@
 """Trust must distinguish provider billing from the local realtime capture floor."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-trust-realtime-capture-floor-")
 from unittest.mock import patch
 
 from spendguard.analyze.reconciliation import trust

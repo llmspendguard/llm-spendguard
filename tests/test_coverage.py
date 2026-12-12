@@ -1,6 +1,10 @@
 """Coverage audit — flags LLM-calling venvs that aren't gated (the ungated realtime sources). Offline: builds mock
 venv site-packages (openai/anthropic dirs + a spendguard sitecustomize) and asserts the audit classifies each
 correctly. Zero spend, no real venvs touched."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-coverage-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

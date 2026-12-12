@@ -8,6 +8,10 @@ This test forces maximum overlap with a barrier: N threads each create their own
 schema-ensure) and enqueue at the same instant onto ONE fresh db. The invariant: EVERY enqueue returns a row id and
 the queue holds N rows — no row lost to a schema race. Offline, $0.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-schema-race-")
 import os
 import sys
 import tempfile

@@ -2,6 +2,10 @@
 screen stability that temperature=0 cannot give. Offline — adapters.call is stubbed to return controlled per-run
 outputs (a STABLE prompt that answers the same every run, and a FLIPPY prompt that varies), so the variance maths is
 asserted without any network or spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stability-")
 import os
 import sys
 import tempfile

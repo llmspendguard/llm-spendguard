@@ -21,6 +21,10 @@ is the exact shape of the original defect, and no test that reads the tables can
 is the streaming-helper sweep below, which asks the installed SDKs which methods look like spending
 surfaces and fails on any that no table claims.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-every-sdk-surface-that-spends-is-gated-")
 import pathlib
 import sys
 

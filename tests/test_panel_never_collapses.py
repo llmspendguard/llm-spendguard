@@ -6,6 +6,10 @@ printed all-ok — a "consensus" that was one model agreeing with itself. The st
 `first_ok` route EVERY arm through `call`. That guarantee EXISTS in the code but was untested — a refactor could
 silently re-open the collapse. This guard LOCKS it. Offline + hermetic: `adapters.call` is stubbed to capture what
 each arm dispatched — no network, no bandit, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-panel-never-collapses-")
 import os
 import sys
 import tempfile

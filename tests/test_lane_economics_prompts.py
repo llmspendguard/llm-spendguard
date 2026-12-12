@@ -7,6 +7,10 @@ stops-dead prompt budget. These lock the properties that make #2 correct:
   3. once spendguard's own consumption reaches the self-use cap, the lane is RESERVED, and the router drops it from
      discretionary routing so the rest of the budget is left for real coding.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-economics-prompts-")
 from spendguard import lane_economics as le
 
 

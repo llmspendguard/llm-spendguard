@@ -1,12 +1,15 @@
 """Offline proof of measurements' additive nano mirror and unchanged REAL reader."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sqlite3
 from decimal import Decimal, localcontext
 from unittest.mock import patch
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 import spendguard
 spendguard.require()

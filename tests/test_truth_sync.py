@@ -1,5 +1,9 @@
 """Provider-truth sync (truth.py) — day totals from the report's own fetchers; keys never leave the
 machine; push honors visibility and tolerates a server without /v1/truth. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-truth-sync-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

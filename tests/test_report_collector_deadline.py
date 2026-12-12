@@ -1,5 +1,9 @@
 """The report's concurrent provider collector must abort loudly without joining a wedged worker."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-report-collector-deadline-")
+
 import faulthandler
 import os
 from pathlib import Path

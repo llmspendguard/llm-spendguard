@@ -1,4 +1,8 @@
 """Offline regression proof for the shared gate child environment and CLI barrier."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-hermeticity-isolation-")
 import os
 from pathlib import Path
 import sqlite3

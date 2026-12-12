@@ -10,6 +10,10 @@ mocked — zero spend):
   • a SpendGateRefused from the ranker PROPAGATES (never swallowed into an empty prior).
 
 Offline, isolated SPENDGUARD_HOME, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cold-start-prior-")
 import os
 import sys
 import tempfile

@@ -4,6 +4,10 @@ EVERY path a call is issued: a single adapters.call, a hand-rolled ThreadPoolExe
 the hole that let warden's 2026-09-23/24 fan spend ~$96 on gpt-5.5 before anything stopped it: guardrail D lived only
 INSIDE bulk_delegate, which a hand-rolled fan never enters. Offline: no network, no model call — drives the door helper
 directly against a ledger the test populates."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-guardrail-d-path-independence-")
 import datetime
 import contextlib
 import os

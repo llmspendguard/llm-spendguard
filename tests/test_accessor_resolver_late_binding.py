@@ -1,5 +1,9 @@
 """Every resolver seam retains live dispatch through canonical module attributes."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-accessor-resolver-late-binding-")
+
 import functools
 import importlib
 import inspect

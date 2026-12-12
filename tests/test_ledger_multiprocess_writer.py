@@ -1,4 +1,8 @@
 """Offline cross-process writer admission with SQLite contention tolerance disabled."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-multiprocess-writer-")
 import os
 import pathlib
 import subprocess

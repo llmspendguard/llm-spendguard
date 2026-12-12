@@ -1,4 +1,8 @@
 """Null telemetry remains unknown across counterfactual and prompt readers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-valuation-unknown-readers-")
 from types import SimpleNamespace
 from unittest.mock import patch
 import sqlite3

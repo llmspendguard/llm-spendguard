@@ -13,6 +13,10 @@ reset) ran on paid credit = REAL PAID tokens. Pins:
 
 Hermetic: isolated SPENDGUARD_HOME + a fabricated transcript carrying the provider limit signals + seeded est_chat
 rows straddling the window. Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-overflow-reconcile-")
 import os, sys, tempfile, json, datetime, sqlite3
 from decimal import Decimal
 

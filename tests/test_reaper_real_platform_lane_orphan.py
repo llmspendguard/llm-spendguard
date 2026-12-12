@@ -1,4 +1,8 @@
 """Exercise lane provenance and scoped reaping against real reparented processes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import json
 import os
 from pathlib import Path
@@ -11,9 +15,7 @@ from unittest.mock import patch
 
 import psutil
 
-from _pytest_fixture_bridge import align_test_startup_home
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config
 from spendguard.manage.token_operations.lane_orphan_provenance import (

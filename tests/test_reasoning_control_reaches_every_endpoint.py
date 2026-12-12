@@ -36,6 +36,10 @@ Every check below now makes a real call against a recording transport and looks 
 The drop-and-retry is exercised by an endpoint that actually refuses the parameter, rather than asserted
 about. No source text is inspected anywhere in this file.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-control-reaches-every-endpoint-")
 import os
 import sys
 

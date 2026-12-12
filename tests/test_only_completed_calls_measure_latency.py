@@ -13,6 +13,10 @@ DEADLINE HITS ARE THE ONE EXCEPTION and are recorded, censored: they set a FLOOR
 least that long. Everything else is counted in the call log for the reliability rate and contributes nothing
 to the timing distribution.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-only-completed-calls-measure-latency-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,4 +1,8 @@
 """Dynamic module namespaces cannot supply statically proven bindings."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-dynamic-namespace-")
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace

@@ -2,6 +2,10 @@
 NO network: main() is stubbed, and fetch_batches is exercised only with urllib.request.urlopen stubbed to RAISE
 (no real socket) — proving a provider HTTP error surfaces as a typed BatchFetchError, not a raw urllib traceback.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-openai-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

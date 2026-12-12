@@ -5,6 +5,10 @@ fell through to a caller-cap / the 128k published ceiling / unknown, never a rea
 (gpt-5.5 estimated at per_out=160, ~9x under). This adds a cold-reasoning-floor rung using the SAME seed maxtokens uses.
 Acceptance test from docs/GUARDRAILS_reasoning_overspend.md §3. Offline (no network; expect() reads only the local DB).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-estimate-coldfloor-")
 import os
 import sys
 import tempfile

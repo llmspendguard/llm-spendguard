@@ -8,6 +8,10 @@
 
 Offline, isolated home; the provider tools' main()/report() are stubbed so nothing hits the network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-reconcile-dispatch-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Prove a clean offline wheel contains exactly the recursive source module set."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-wheel-ships-every-source-subpackage-")
 from pathlib import Path
 import shutil
 import subprocess

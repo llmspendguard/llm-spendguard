@@ -4,6 +4,10 @@ The review denominator is routing edges, not all calls (embeddings, explicit pai
 capability-only API work are distinct). Dynamic **kwargs are exercised by chaos, not claimed
 statically proven. Changed forwarding expressions or new edges require review here.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-recovery-axis4-")
 import ast
 import pathlib
 

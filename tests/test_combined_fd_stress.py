@@ -1,4 +1,8 @@
 """Combined descriptor pressure and worker-lifetime regression exercise."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-combined-fd-stress-")
 import errno
 import fcntl
 import json

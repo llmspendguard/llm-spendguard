@@ -1,3 +1,7 @@
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-ledger-scan-bounded-")
 from unittest import mock
 
 from spendguard.analyze.reconciliation import cost_integrity

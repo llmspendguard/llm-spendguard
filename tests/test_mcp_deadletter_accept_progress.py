@@ -1,11 +1,14 @@
 """Periodic retry work cannot occupy the HTTP accept thread, offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sys
 import threading
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger_writer, mcp_fd_lifecycle as lifecycle
 from spendguard import budget

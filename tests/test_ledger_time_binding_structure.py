@@ -4,6 +4,10 @@ Inventories comparisons, including reversed operands and BETWEEN, and traces
 bound calls to SQL parameters. It does not prove individual placeholder-to-bound
 association or operator compatibility. Dynamic SQL sites are inventoried.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-time-binding-structure-")
 import ast
 import re
 from collections import Counter

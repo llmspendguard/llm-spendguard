@@ -5,6 +5,10 @@ the original nano (working OpenAI key) was never tried — even though the same 
 missed" outcome (the reactive path). This guards the proactive path: substitute fails → shed its arm → run the
 original. AND it guards that a DELIBERATE spend-stop (SpendGateRefused) from the substitute still PROPAGATES (it must
 never be swallowed into a substitute-error and then continued on the original). Offline: adapters.call is stubbed."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-substitute-failure-fallback-")
 import os
 import sys
 import tempfile

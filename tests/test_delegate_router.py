@@ -2,6 +2,10 @@
 
 The lane classifier and Codex executor are stubbed; no provider CLI, network, or paid API can run.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-router-")
 import json
 import datetime
 import importlib.util

@@ -1,4 +1,8 @@
 """Computed recommendations survive optional dispatch failures; refusals do not."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cache-writer-optional-boundaries-")
 from contextlib import ExitStack
 from unittest.mock import patch
 

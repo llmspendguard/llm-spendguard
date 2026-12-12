@@ -1,4 +1,8 @@
 """Detect test cases hidden from the chunked suite's file collector."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-collection-case-coverage-")
 import ast
 import importlib.util
 from pathlib import Path

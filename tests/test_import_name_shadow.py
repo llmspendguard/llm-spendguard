@@ -10,6 +10,10 @@ turned out to be a stale build artifact. Diagnostics belong in `spendguard docto
 The first run of this check found a REAL problem: a stale `src/spendguard.egg-info` left over from before the
 v0.2.0 rename was still claiming the name in the dev tree. Deleted; this test keeps it deleted.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-import-name-shadow-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

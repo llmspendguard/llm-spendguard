@@ -1,4 +1,8 @@
 """Aggregates must consume a full ledger even when detail reads refuse it."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-streamed-advisor-measurement-aggregates-")
 from unittest.mock import patch
 
 from spendguard import calls, config

@@ -6,6 +6,10 @@ check fails:
   F4 — a TRANSIENT-failed retry gets a defer_until backoff (not an instant re-lease churn to failed).
   F7 — a 'queued_batch' reason with NO handle PARKS for re-mark, never realtime-retries (batch may be billed).
 Offline, isolated HOME, no provider calls (bulk_delegate / submit_offload monkeypatched for the drain case)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-review-fixes-")
 import os
 import sys
 import json

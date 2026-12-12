@@ -1,4 +1,8 @@
 """Queue admission and drain preserve the same fresh, free-only gate contract."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-gate-consistency-")
 from unittest import mock
 
 from spendguard.manage.admission import bulkgate

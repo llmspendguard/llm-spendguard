@@ -11,6 +11,10 @@ End-to-end + offline: writes real .jsonl transcripts into a temp projects dir (S
 function. No monkeypatching of internals, no network, no LLM. SPENDGUARD_TEST_ISOLATED is deliberately NOT set, so the
 cache path is exercised (it is bypassed under isolation).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-overage-events-incremental-cache-")
 import json
 import sqlite3
 import os

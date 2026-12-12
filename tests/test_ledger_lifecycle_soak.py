@@ -1,4 +1,8 @@
 """Offline operation-owned connection regression; retained handles expose real leaks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-lifecycle-soak-")
 import os
 import faulthandler
 import subprocess

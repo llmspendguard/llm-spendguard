@@ -12,6 +12,10 @@ recharges from a card, so every dollar is fresh spend and there is no "use it fi
 
 Offline: the balance GET and the agentic read are stubbed; no network, no key, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-balances-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Pre-fix failure: reaping changed the job to reclaimed and discarded its terminal result."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-reap-recovers-terminal-result-")
 import datetime
 import json
 import os

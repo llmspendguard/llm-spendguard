@@ -1,4 +1,8 @@
 """Offline guards for required spend-event attribution captured from the running venv."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-attribution-venv-capture-")
 import os
 import sqlite3
 import sys

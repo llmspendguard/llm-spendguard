@@ -1,4 +1,8 @@
 """Offline proofs for cached wheels, dev preservation, and kind-aware attestation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-wheel-convergence-")
 from datetime import datetime, timezone
 from contextlib import ExitStack
 from pathlib import Path

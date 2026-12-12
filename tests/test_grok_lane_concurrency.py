@@ -1,4 +1,8 @@
 """Offline proof that Grok admission and warm leader sockets share one bounded capacity."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-grok-lane-concurrency-")
 from concurrent.futures import ThreadPoolExecutor
 import os
 import pathlib

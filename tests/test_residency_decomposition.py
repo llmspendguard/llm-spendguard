@@ -5,6 +5,10 @@ Pins: a resident item costs tokens × turns-it-stayed × the cache-read rate; ac
 PER TOOL (via tool_use_id→name) and dominates; the measured recurring cost is SPLIT by resident token-turn weight so
 the decomposition RECONCILES with the measured total; and the instruction count is EXPLICIT + provenance-recorded,
 never sourced ambiently from the host."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-residency-decomposition-")
 import os
 import sys
 import tempfile

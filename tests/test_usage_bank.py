@@ -1,4 +1,8 @@
 """Zero-spend guard tests for the usage-shaped reliability bank."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-usage-bank-")
 import os
 import sys
 import tempfile

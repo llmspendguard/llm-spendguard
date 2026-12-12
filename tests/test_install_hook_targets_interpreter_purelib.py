@@ -2,6 +2,10 @@
 
 Offline and hermetic: every subprocess boundary is faked; no interpreter, pip, network, or LLM runs.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-install-hook-targets-interpreter-purelib-")
 import os
 import subprocess
 import sys

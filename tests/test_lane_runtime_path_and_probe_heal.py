@@ -1,4 +1,8 @@
 """Resolved lane CLIs expose co-located runtimes, and newer successful probes heal stale sweep reds. Offline/$0."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-runtime-path-and-probe-heal-")
 import datetime
 import os
 from unittest.mock import patch

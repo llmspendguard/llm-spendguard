@@ -1,4 +1,8 @@
 """Guard the independent storage and hold budgets in free-lane recovery."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-hold-free-recovery-admission-budget-")
 import atexit
 import os
 import pathlib

@@ -21,6 +21,10 @@ regression is already un-regressable without a fragile source-scan here.
 
 Offline, no network, no spend. Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-anthropic-vision-hang-bounded-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Install-aware release identity and idle MCP recovery without a live service."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-source-freshness-")
 import io
 import os
 import threading

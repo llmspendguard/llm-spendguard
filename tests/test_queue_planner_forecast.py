@@ -8,6 +8,10 @@ The scenarios are the real shapes: a saturated vendor (backlog > 1 min of tpm �
 approaching vendor (→ PACE), a vendor with headroom (→ OK), and a vendor with NO known tpm (→ UNKNOWN_TPM, the exact
 place the first burst 429s — reported at_risk, never a confident ok).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-planner-forecast-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

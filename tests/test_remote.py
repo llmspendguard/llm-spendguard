@@ -3,6 +3,10 @@
 Guards: onstart snippet installs+hooks+verifies; verify is FAIL-CLOSED (error/uncertainty → not-ok); sync pulls the
 box's realtime log and rolls it into the local ledger scoped to the project, IDEMPOTENTLY (re-sync replaces, never
 double-counts — the API-spend protocol's no-double-count rule for remote spend)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-remote-")
 import os, sys, tempfile, datetime
 import contextlib
 import sqlite3

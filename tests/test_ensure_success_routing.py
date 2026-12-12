@@ -3,6 +3,10 @@
 Offline: every lane/API is a fake; the metered twin is intercepted before any SDK/network call. The fake metered
 success records through calls.record_call so fell_from is verified on the durable ledger, not merely on a dict.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ensure-success-routing-")
 import contextlib
 import io
 import os

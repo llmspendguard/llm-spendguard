@@ -2,6 +2,10 @@
 
 Offline: daemon enablement and startup are monkeypatched, so no HTTP server, network, LLM, or real daemon starts.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-prewarm-codex-daemon-")
 import os
 import sys
 import tempfile

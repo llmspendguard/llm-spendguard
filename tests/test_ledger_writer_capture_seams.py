@@ -1,4 +1,8 @@
 """Trace exercised event writers; named omissions remain UNREVIEWED."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-writer-capture-seams-")
 import re
 import os
 import importlib.util

@@ -1,4 +1,8 @@
 """The MCP construction door rejects undeclared tools and preserves the frozen public contracts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-registration-door-")
 import json
 import os
 from pathlib import Path

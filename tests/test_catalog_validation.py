@@ -16,6 +16,10 @@ mirroring the input-window pre-flight already in vendor_call.call. Pins:
 
 Offline: vendor_call.list_models and the agentic resolver are stubbed; no network, no key, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-validation-")
 import os
 import sys
 import types

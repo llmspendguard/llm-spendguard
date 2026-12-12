@@ -1,5 +1,9 @@
 """The subprocess reason is carried by exception identity, never provider prose."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-refusal-contract-")
+
 from spendguard.manage.admission.gate import PlanQuotaExhaustedRefusal, PlanQuotaRefusal
 from spendguard.manage.admission.spend_refusal_error import (
     GateBlocked, LaneUnavailableRefusal, MeteredCallRefused,

@@ -8,6 +8,10 @@ fresh temp dir BEFORE importing the module. Covers:
   * a BANNED literal (old-Opus (15,75)) -> flagged.
   * the self-exclusion list (pricing.py et al. are skipped even when they contain wrong literals).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-audit-")
 import os
 import sys
 import tempfile

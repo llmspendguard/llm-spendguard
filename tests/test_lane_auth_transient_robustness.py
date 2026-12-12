@@ -2,6 +2,10 @@
 racing a concurrent token refresh) is NOT a logout — the token's own exp is authoritative — and a positive auth
 retracts a stale 'logged out' banner. Without this, a valid 10-day token still produced hourly false re-login toasts
 and phantom metered fallback. Offline: subprocess, exec and the token reader are monkeypatched; no codex CLI, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-auth-transient-robustness-")
 import base64
 import atexit
 import json

@@ -5,6 +5,10 @@ the whole class to a ~7-token budget (51% truncation) until the fact was cleared
 `_MIN_LEARNED_MAX_OUTPUT` and never records below it; `clear_fact` removes a poisoned learning. Offline: fakes the
 create() at the boundary and captures models.add_fact — no OpenAI, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-token-budget-heal-floor-")
 import os
 import sys
 import tempfile

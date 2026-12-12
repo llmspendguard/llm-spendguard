@@ -13,6 +13,10 @@ never over. Four things must hold, and stay held:
      asserts no model capability; a fungible caller asks for a group NAME the user declared, not a pinned model.
 
 Everything here is pure/logic — no network, no spend. Isolated home, self-re-exec like the rest of the suite."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pace-and-tiers-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

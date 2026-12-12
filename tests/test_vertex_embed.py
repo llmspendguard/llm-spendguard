@@ -2,6 +2,10 @@
 realtime ledger as generate_content (provider='google'), fail-open. The real SDK is heavy/optional, so a
 STUB google.genai module stands in — but the response shapes mirror the documented SDK (per-embedding
 statistics.token_count; usage_metadata fallback). Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vertex-embed-")
 import os
 import sys
 import tempfile

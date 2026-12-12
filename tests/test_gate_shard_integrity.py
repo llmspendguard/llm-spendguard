@@ -1,4 +1,8 @@
 """Exact-once shard inventory, slow-case faults, artifact gaps, and mutation proof."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-shard-integrity-")
 import copy
 import importlib.util
 import json

@@ -4,6 +4,10 @@ claude-code lane miss → metered gpt-5.6-sol / claude-opus-4-8). Unless the cal
 metered_only wants it, or model_for pins the model as the measurement), an expensive arm's miss becomes a $0 error row
 (retried on a cheaper lane), exactly like refuse_billed. A cheap arm (gemini/glm/luna) is unaffected. Offline: the arm
 selection, dispatch governor, and adapters.call are stubbed — no network, no threads-that-need-real-lanes, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-cost-aware-fallback-")
 import os
 import sys
 import tempfile

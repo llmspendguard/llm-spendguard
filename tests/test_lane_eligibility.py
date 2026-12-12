@@ -6,6 +6,10 @@ per-intent verdict cache writes to an isolated temp HOME. Zero real spend.
 Pins the contract: eligibility is an AGENTIC per-intent judgement (never a regex/prefix allowlist), the verdict is
 CACHED so a $0 surface never re-pays, spend is OPT-IN (execute=True) and estimated first, and the figure folds across
 models per intent."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-eligibility-")
 import os
 import sys
 import tempfile

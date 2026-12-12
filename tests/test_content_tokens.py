@@ -18,6 +18,10 @@ Invariants pinned here:
   • every estimator path (realtime chat, OpenAI batch jsonl, Anthropic batch requests, the submit gate)
     goes through this one counter, so the bug cannot come back in a path someone forgot.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-content-tokens-")
 import os, sys, tempfile, json, struct, base64, io, contextlib
 from unittest.mock import patch
 

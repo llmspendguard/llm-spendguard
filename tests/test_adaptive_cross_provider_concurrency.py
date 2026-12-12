@@ -12,6 +12,10 @@ Four proofs, all offline (no live model calls):
   4. END-TO-END — a tolerant mock vendor under a sustained burst reaches LIVE concurrency above the old cap of 8,
      bounded by its ceiling, with ZERO 429s (a clean ramp, not a storm).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adaptive-cross-provider-concurrency-")
 import os
 import sys
 import tempfile

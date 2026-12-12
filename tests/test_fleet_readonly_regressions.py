@@ -1,4 +1,8 @@
 """Regression guards for fleet read-only state and volume identity."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-readonly-regressions-")
 import os
 from pathlib import Path
 import tempfile

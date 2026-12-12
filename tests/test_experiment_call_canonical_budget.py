@@ -9,6 +9,10 @@ future hand-picked cap or raw-effort literal fails loudly.
 
 Offline, $0: the OpenAI SDK is faked to capture the wire kwargs. Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-experiment-call-canonical-budget-")
 import os
 import sys
 import tempfile

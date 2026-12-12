@@ -2,6 +2,10 @@
 
 The catalog is shipped and its price projection is derived only in memory.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-catalog-ssot-")
 import os
 import sys
 import tempfile

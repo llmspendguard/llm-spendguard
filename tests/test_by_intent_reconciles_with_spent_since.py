@@ -10,6 +10,10 @@ a blank-intent row must group under '(unlabelled)', never be dropped.
 
 Offline, isolated SPENDGUARD_HOME, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-by-intent-reconciles-with-spent-since-")
 import os
 import sys
 import tempfile

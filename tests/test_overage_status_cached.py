@@ -13,6 +13,10 @@ Offline + deterministic: _compute_overage_status is replaced (at module scope) w
 computation with a UNIQUE marker, so "was it recomputed?" is read from the marker (same marker across calls = the
 scan was skipped) WITHOUT a mutable call-counter. The cache path is a temp file. No transcripts, no DB, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-overage-status-cached-")
 import os
 import sys
 import tempfile

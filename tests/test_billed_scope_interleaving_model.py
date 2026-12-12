@@ -1,5 +1,9 @@
 """Compare deterministic scope/context schedules with an independent admission model."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-scope-interleaving-model-")
+
 import asyncio
 import contextvars
 import json

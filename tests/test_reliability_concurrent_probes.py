@@ -4,6 +4,10 @@ on b4ddcd3, which added the raw-key metered_only sweep); concurrent, the sweep i
 probe, so N providers fit the same window one does. Pins: (a) every provider is still probed with the right
 result shape, (b) every probe rendezvous overlaps. Hermetic: adapters.call is stubbed; no
 network, no spend, no ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reliability-concurrent-probes-")
 import os
 import sys
 import tempfile

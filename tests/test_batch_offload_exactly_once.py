@@ -13,6 +13,10 @@ callio.find_live_batch_by_metadata reconcile, with only the OpenAI CLIENT faked 
 passed INTO the fake client, never a module global) that create appends to and list/retrieve read. No network, no spend.
 models.resolve_effort is stubbed so no live effort probe fires. Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-offload-exactly-once-", enabled=__name__ == "__main__")
 import atexit
 import os
 import sys

@@ -1,4 +1,8 @@
 """Offline exact-money, grain, mutation and snapshot guards for daily memoization."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import contextlib
 import datetime
 import os
@@ -11,12 +15,10 @@ import time
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from _pytest_fixture_bridge import align_test_startup_home
 from _runner_budget_calibration import measure_isolated_runner_budget_scale
 
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
-align_test_startup_home(prefix=__name__)
 
 import spendguard
 from spendguard import budget, config, ledger

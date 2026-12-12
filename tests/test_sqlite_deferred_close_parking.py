@@ -1,5 +1,9 @@
 """Guard SQLite's bounded, same-process deferred-close behavior in WAL mode."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-sqlite-deferred-close-parking-")
+
 import errno
 import fcntl
 import resource

@@ -7,6 +7,10 @@ confirms True; otherwise it keeps the caller's own (already-vision) model. A NON
 Data-INDEPENDENT: the catalog's `vision` flags are populated agentically (seed_vision_capability.py --run), so this
 test controls capability by monkeypatching, proving the MECHANISM regardless of which models are currently flagged.
 Offline (dispatch + image-load + capability monkeypatched), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vision-bestvalue-guard-")
 import os
 import sys
 import tempfile

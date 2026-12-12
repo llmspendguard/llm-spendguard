@@ -5,6 +5,10 @@ provider's published cap, the MB-at-avg-tokens cap (so a chunk never 413s), the 
 Ash's validated STAGE ceiling (never-large-batches) — and NAMES the binding constraint so the plan is auditable. The
 provider caps are the real published numbers (OpenAI 50k/200MB, Anthropic 100k/256MB), config-overridable.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-planner-chunking-")
 import json, os, pathlib, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

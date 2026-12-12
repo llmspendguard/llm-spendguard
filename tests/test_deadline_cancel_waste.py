@@ -5,6 +5,10 @@ spendguard must SURFACE it. bulkgate.note_deadline_cancel counts per model + ann
 _call_once fires it on a real timeout cancel.
 
 Offline: a fake OpenAI client yields past a synthetic deadline (mirrors test_call_deadline_bounds_hang)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deadline-cancel-waste-")
 import io
 import os
 import sys

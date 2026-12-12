@@ -5,6 +5,10 @@ loosens: an unrecognised policy, or downgrade-set-but-no-lane, both resolve to r
 
 Guards route_utility.breach_policy/breach_decision AND that the gate's budget refusal carries the downgrade hint.
 Offline, isolated home, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-breach-policy-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

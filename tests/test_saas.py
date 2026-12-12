@@ -1,5 +1,9 @@
 """Offline test for the SaaS client seam + config resolution + coverage probe. No network:
 all paths exercised are the not-connected / graceful ones."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-")
 import os, sys, json, tempfile, io
 from contextlib import redirect_stdout
 

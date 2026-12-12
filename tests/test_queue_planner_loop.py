@@ -7,6 +7,10 @@ DELIBERATE stop from tick OR from the observer PROPAGATES, never swallowed into 
 
 Offline + deterministic ($0). Isolation: SPENDGUARD_HOME → tempfile.mkdtemp before importing spendguard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-planner-loop-")
 import os, sys, tempfile, threading
 from functools import partial
 from _script_checks import raise_test_exception, ScriptCheckAccumulator as Checks

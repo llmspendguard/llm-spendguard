@@ -16,6 +16,10 @@ guarded_submit stubbed so it stays offline).
 
 Isolation: SPENDGUARD_HOME/SPENDGUARD_TEST_ISOLATED are set at the top BEFORE spendguard is imported (the chunked
 suite already sets them in the child env); no self-re-exec, so nothing is stubbed against a real home."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-submit-chat-tasks-")
 import os
 import sys
 import json

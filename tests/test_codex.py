@@ -8,6 +8,10 @@ Guards:
   • the gate's Responses-API estimator/actual read input/output_tokens + input_tokens_details.cached_tokens
     (the modern OpenAI surface Codex and newer SDK code use — previously an un-gated realtime gap).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-")
 import os, sys, io, json, tempfile, contextlib, pathlib
 
 # CODEX_DIR must exist whether THIS script self-isolates OR test_runner.py provides isolation (it sets SPENDGUARD_HOME

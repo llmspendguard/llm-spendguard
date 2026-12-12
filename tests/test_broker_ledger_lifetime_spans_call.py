@@ -21,6 +21,10 @@ control therefore exhausts an actual ledger operation budget, preserving refusal
 Offline only; no provider/network/paid call; isolated tmp ledger. The broker retains its explicit failure control;
 accounting verifies both direct central persistence and the delegate's terminal persistence scope.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-broker-ledger-lifetime-spans-call-")
 import contextlib
 import os
 import socket

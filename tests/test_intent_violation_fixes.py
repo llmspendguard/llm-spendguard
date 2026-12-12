@@ -14,6 +14,10 @@ INTENT.md invariants. Each fix here is locked so it cannot silently regress:
 
 Offline + deterministic ($0). Isolation: SPENDGUARD_HOME → mkdtemp before importing spendguard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-intent-violation-fixes-")
 import os, sys, tempfile, warnings
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-intentfix-")

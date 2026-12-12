@@ -10,6 +10,10 @@ copies (2026-10-09). A per-writer staging name (pid + random) makes every os.rep
 Guards: (1) two writes to one path use DISTINCT staging files, not the old fixed `<name>.tmp`; (2) many concurrent
 writers never yield a torn/unparseable read, produce no `.corrupt` quarantine copy, and leak no `.tmp`. Offline,
 isolated HOME, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-update-json-concurrent-tmp-isolation-")
 import os
 import sys
 import json

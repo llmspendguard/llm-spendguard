@@ -1,4 +1,8 @@
 """Bulk quota admission reads the job's SQLite measurements and refuses before transport."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-intent-quota-sizing-")
 import inspect
 import sqlite3
 from functools import partial

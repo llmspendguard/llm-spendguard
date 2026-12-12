@@ -4,6 +4,10 @@
   • provider_base — exactly one reliable, priced BASE model per cloud provider (the tier-3 last-resort fallback
     target); kimi is Moonshot-only (no self-hosted kimi), so kimi-k3's provider must be moonshot.
 Guards the accessors, the provenance, the one-base-per-provider invariant, and the kimi provider fix."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-context-window-and-base-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Offline whole-catalog completeness proof through the public gateway."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-catalog-completeness-")
 import datetime
 import copy
 import math

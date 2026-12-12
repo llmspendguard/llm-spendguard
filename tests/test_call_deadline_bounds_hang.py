@@ -8,6 +8,10 @@ Pins on a controlled worker timeline (no real sleeps or wall-clock margins):
     error, and the client was CLOSED (request cancelled → billing stops)
   · a fast create() → returns normally with EXACT usage (no streaming, no token-count guess, no cost regression)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-call-deadline-bounds-hang-")
 import os, sys, tempfile, types
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

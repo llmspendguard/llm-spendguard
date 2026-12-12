@@ -1,13 +1,16 @@
 """Adversarial persisted membership corruption must rebuild from transcripts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home("sg-index-corruption-")
 import json
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home("sg-index-corruption-")
 
 from spendguard import claudecode, config
 

@@ -8,6 +8,10 @@
     over call() otherwise has no running ceiling. budget_usd=0 → every call is skipped (gate_refused), nothing spent.
 
 Offline: adapters.call / catalog / models / time_budget / call are stubbed; zero real spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fan-budget-and-resolver-parse-")
 import os
 import sys
 import tempfile

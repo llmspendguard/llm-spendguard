@@ -7,6 +7,10 @@ meter — zai/kimi/deepseek) also stays on the lane (there is no strict path to 
 Offline, isolated home: a fake lane records whether it was CALLED; the metered leg fails fast with no key, so we read
 whether the LANE was skipped, never a live success (mirrors tests/test_lane_fallback_is_error_aware.py's harness).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-auto-route-")
 import os
 import sys
 import tempfile

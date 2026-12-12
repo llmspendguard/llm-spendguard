@@ -1,4 +1,8 @@
 """Offline guard for the unnamed-model selection contract."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-selection-contract-refusal-")
 import os
 import sys
 import tempfile

@@ -3,6 +3,10 @@ at ONE shared rate db; the AGGREGATE egress over any sliding 1s window must stay
 request must eventually admit (conservation). An in-process test cannot prove this — the whole point is that two
 coalescer/governor instances in different processes must share ONE budget. This is the un-fakeable cross-process check.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-xp-rate-window-multiprocess-")
 import json
 import os
 import subprocess

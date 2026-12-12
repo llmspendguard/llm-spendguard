@@ -8,6 +8,10 @@ submit and RESTORED after. A second check monkeypatches build+guarded_submit to 
 intent. A third checks the control-plane path classifier directly. This locks the fix (anti-amnesia): remove the
 context-set, drop the intent forward, or mis-classify a generation endpoint, and one of these fails.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-submit-attribution-")
 import os, sys, tempfile, types, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

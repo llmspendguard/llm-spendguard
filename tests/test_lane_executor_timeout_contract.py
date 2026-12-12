@@ -1,5 +1,9 @@
 """Offline regression for subprocess timeout metadata across lane executors."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-executor-timeout-contract-")
+
 import subprocess
 import unittest
 from unittest.mock import patch

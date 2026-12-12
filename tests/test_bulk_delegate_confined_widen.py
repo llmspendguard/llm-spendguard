@@ -12,6 +12,10 @@ by hand with lanes=None, automated. This pins:
   (c) an UNCONFINED caller (lanes=None) is UNCHANGED — the widen branch is confined-only.
 Hermetic: _bulk_arms / adapters.call / dispatch / lane_catalog / lane_economics stubbed; isolated home; no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-confined-widen-")
 import os
 import sys
 import tempfile

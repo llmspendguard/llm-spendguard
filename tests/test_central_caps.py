@@ -2,6 +2,10 @@
 `policy`) and class_cap() applies them. The contract: an ENFORCED cap is a hard ceiling (effective = min(local,
 enforced), applies even with no local cap, local may only tighten); an ADVISORY cap is a suggestion only and never
 changes the effective cap (partner, not supervisor). Offline, no network (pull mocked), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-central-caps-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,4 +1,8 @@
 """Spend refusals must escape budget healing, discovery, and worker boundaries."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-refusals-survive-healing-")
 from unittest.mock import patch
 from contextvars import ContextVar
 

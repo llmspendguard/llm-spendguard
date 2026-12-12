@@ -3,6 +3,10 @@
 This data is the PROACTIVE cold-cap the dispatch governor paces against before any response header — so it must
 live in the catalog (the one SSOT), be resolvable per model, and never silently vanish. The repeated pain was
 re-researching published limits every time; this pins that they are now IN the catalog and queryable."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-vendor-rate-limits-")
 import os
 import sys
 import tempfile

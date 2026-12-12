@@ -2,6 +2,10 @@
 FULL-DB copy on every run, so a backup landed ~every 45 min and keep=4 rotated through in ~3h. A ROUTINE mutation now
 REUSES the newest snapshot within safety.snapshot_min_interval_hours (default 24 → one/day); a destructive op forces a
 fresh one; keep bounds local copies to a day or two. Offline: a tiny real sqlite ledger in SPENDGUARD_HOME, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-snapshot-throttle-")
 import os
 import sqlite3
 import sys

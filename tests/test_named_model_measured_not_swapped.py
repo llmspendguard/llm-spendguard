@@ -15,6 +15,10 @@ This locks four things so it can't regress:
 Offline + hermetic: adapters.call is stubbed (no real model call, no network, no spend); _plan is stubbed so the
 run proceeds without the pricing/tokenizer path.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-named-model-measured-not-swapped-")
 import os
 import sqlite3
 import sys

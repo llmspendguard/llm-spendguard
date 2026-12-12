@@ -8,6 +8,10 @@ and that survives a further restart.
 
 Offline, isolated SPENDGUARD_HOME, zero spend (pure file I/O + arithmetic).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-item-ledger-completeness-")
 import os
 import sys
 import tempfile

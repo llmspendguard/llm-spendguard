@@ -11,6 +11,10 @@ quality labels the same way a text intent does. A task is EITHER a plain STRING 
 Hermetic: adapters.call, the image-token estimator, and the judge results are stubbed; a REAL 1x1 PNG data-url so
 _load_image runs; isolated home; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bakeoff-vision-")
 import os
 import sys
 import tempfile

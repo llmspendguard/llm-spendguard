@@ -1,4 +1,8 @@
 """Exercise the real detached launcher boundary with an offline executor."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-detached-lifetime-", enabled=__name__ == "__main__")
 import datetime
 import json
 import os

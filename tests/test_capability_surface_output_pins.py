@@ -1,4 +1,8 @@
 """Freeze complete generated surface projections at the baseline commit."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-surface-output-pins-", enabled=__name__ == "__main__")
 import argparse
 from dataclasses import asdict, is_dataclass
 from functools import partial

@@ -3,6 +3,10 @@
 The reasoner can wrap its JSON in ```json fences and can be truncated at max_tokens; the parser
 must tolerate both (salvage complete objects, drop a trailing partial). Pure function — no db needed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-advisor-")
 from spendguard.advisor import _parse_insights
 
 

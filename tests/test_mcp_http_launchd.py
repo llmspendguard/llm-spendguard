@@ -1,4 +1,8 @@
 """Offline coverage for MCP launchd installation and migration safety."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-http-launchd-")
 import ast
 import pathlib
 import plistlib

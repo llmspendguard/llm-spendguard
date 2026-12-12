@@ -11,6 +11,10 @@ bulk_delegate → adapters.call as `_route=False`, which forces `_routed`=False 
       drain/submit-driven fan never double-records; the default (record_route=True) threads _route=True.
 
 Hermetic: _call_guarded, the resolver, dispatch admission, and lane_queue.record_* are stubbed — no network, no db."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-suppression-")
 import os
 import sys
 import tempfile

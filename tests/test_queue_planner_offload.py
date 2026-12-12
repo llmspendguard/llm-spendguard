@@ -6,6 +6,10 @@ says batch is cheaper is planned for offload (chunked); a healthy vendor stays r
 price is a NAMED gap in `skipped`, never silently dropped. Proves the vendor↔intent map (the wrinkle) resolves via
 route_report.resolved.lane, and that no batch_model configured => nothing offloaded (no auto-submit by omission).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-planner-offload-")
 import json, os, pathlib, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

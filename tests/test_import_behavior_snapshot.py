@@ -1,5 +1,9 @@
 """Golden import-order equivalence and mutation proofs for the spend gate."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-import-behavior-snapshot-")
+
 import copy
 from pathlib import Path
 

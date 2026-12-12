@@ -8,6 +8,10 @@ summed with the registered `dec_sum` aggregate. This test is the guard that keep
 
 Each check states the input that fails under the OLD representation and passes under Decimal.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-money-is-exact-decimal-")
 import pathlib
 import sys
 import tempfile

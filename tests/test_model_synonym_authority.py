@@ -1,4 +1,8 @@
 """Offline catalog spelling resolution through the model capability authority."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-synonym-authority-")
 from unittest.mock import patch
 
 from spendguard import models

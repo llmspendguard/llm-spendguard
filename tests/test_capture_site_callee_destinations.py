@@ -1,4 +1,8 @@
 """Each capture site retains output written by a called function."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capture-site-callee-destinations-")
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from types import SimpleNamespace

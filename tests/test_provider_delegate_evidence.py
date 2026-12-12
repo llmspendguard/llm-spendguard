@@ -1,4 +1,8 @@
 """Offline provider transport evidence survives malformed provider envelopes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-provider-delegate-evidence-")
 import importlib
 import io
 import json

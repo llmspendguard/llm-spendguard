@@ -11,6 +11,10 @@ Two lessons, both pinned here:
 
 This test reads the workflow, so it fails if either pin is dropped.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ci-pins-")
 import sys, re, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent

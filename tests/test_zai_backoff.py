@@ -7,6 +7,10 @@ hard miss that spills every over-cap call to the metered API is wrong. Pins:
   · a NON-429 error (500) fails FAST — no rate-limit retry (only 429 is treated as transient);
   · 429 is read from the STRUCTURED HTTPError.code, not error prose.
 Offline: urllib is stubbed — no network, no spend; backoff sleeps are zeroed so it runs instantly."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-zai-backoff-")
 import os, sys, tempfile, json, io
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

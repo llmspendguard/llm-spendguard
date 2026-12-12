@@ -10,6 +10,10 @@ response is to SEE the scale AT SUBMISSION and divert the whole fan to the Batch
 and these fans are non-interactive = batchable). These 11 mechanical guards cover the governor backstops. DONE = every
 guard GREEN, 5 runs in a row, in CI. Offline + $0: the real planner/governor primitives are driven; no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-no-429-storm-")
 import os
 import sys
 import tempfile

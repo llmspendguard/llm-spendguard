@@ -1,4 +1,8 @@
 """Failures in one inventory section cannot suppress the other."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reaper-section-independence-")
 from spendguard.manage.token_operations.mcp_orphan_inventory import scan_configured_mcp_orphans
 from unittest.mock import patch
 

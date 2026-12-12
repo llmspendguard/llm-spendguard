@@ -1,4 +1,8 @@
 """Offline proof that the session temp-leak classifier fails closed without flagging legitimate caches."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-temp-leak-tripwire-")
 import pytest
 
 from conftest import assert_no_new_owned_temp_entries

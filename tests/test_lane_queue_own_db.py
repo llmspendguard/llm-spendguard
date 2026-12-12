@@ -7,6 +7,10 @@ ledger write lock every cycle, bloated every snapshot/backup, and starved the WA
   • the drain takes a single-instance flock (a second drain is refused, not run concurrently),
   • migrate_from_ledger() moves NON-terminal rows out of spend.db and drops the old table (idempotent).
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-own-db-")
 import os
 import sys
 import sqlite3

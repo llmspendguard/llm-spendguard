@@ -5,6 +5,10 @@ the estimate is wrong: the cap is truth (actual cost), not a projection. It neve
 request still bills). Acceptance test from docs/GUARDRAILS_reasoning_overspend.md §4.
 
 Hermetic: adapters.call + dispatch stubbed to a fixed $0.10/call; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-budget-running-cap-")
 import os
 import sys
 import tempfile

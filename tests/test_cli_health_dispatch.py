@@ -1,4 +1,8 @@
 """Offline regression: the CLI exposes the exact MCP health result and callable."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-health-dispatch-")
 import contextlib
 import io
 import json

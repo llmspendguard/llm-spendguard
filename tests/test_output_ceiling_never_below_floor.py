@@ -9,6 +9,10 @@ live-catalog) maximum may be lower, because there the model truly cannot produce
 This gate makes that 100%: it sweeps EVERY priced model and asserts the resolved ceiling clears the floor unless the model
 publishes a lower max. A regression (a new poison path, a caller value reaching the ceiling) fails HERE, at the suite,
 before it can truncate anything in production. Offline (stubs the network catalog tier; pure resolver arithmetic)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-output-ceiling-never-below-floor-")
 import os
 import sys
 import tempfile

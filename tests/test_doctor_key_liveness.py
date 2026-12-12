@@ -3,6 +3,10 @@
 🟢 all-green while only the footer warned. The line must render such a provider 🟡 with the REASON (so a stale key
 is distinguishable from a transient outage), and any OTHER down metered provider (gemini / zai / kimi) gets its own
 liveness line, not only the footer. Pure render function → tested with plain dicts; no CLI, db, or network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-key-liveness-")
 import os
 import sys
 import tempfile

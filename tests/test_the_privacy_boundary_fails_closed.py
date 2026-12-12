@@ -25,6 +25,10 @@ THE VERIFICATION MATTERS AS MUCH AS THE FIX. The first attempt at this fix silen
 edit script raised before writing — and the run that proved it printed `PII leaked: True`. A fix reported
 without being exercised is a claim, not a change.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-the-privacy-boundary-fails-closed-")
 import os
 import sys
 import tempfile

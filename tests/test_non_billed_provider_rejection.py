@@ -1,4 +1,8 @@
 """A provider payload rejection is observable without becoming money or a reconcile leak."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-non-billed-provider-rejection-")
 import json
 import sys
 import types

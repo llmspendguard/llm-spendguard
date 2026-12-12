@@ -9,6 +9,10 @@ Pins:
   · an unavailable screen → good=None (UNLABELED), never a guessed label.
 Offline: adapters.call is stubbed and dispatches on the sig — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-requirement-judge-")
 import os, sys, tempfile, json
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

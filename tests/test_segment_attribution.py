@@ -10,6 +10,10 @@ fixtures were rigged to match the regex. These tests are the never-again guard:
 
 Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-segment-attribution-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

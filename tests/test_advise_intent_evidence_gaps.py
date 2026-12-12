@@ -1,4 +1,8 @@
 """Per-intent catalog evidence gaps surface without changing measured rankings. Offline and isolated."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-advise-intent-evidence-gaps-")
 import contextlib
 import io
 import os

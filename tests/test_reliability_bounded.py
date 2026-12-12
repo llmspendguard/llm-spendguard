@@ -12,6 +12,10 @@ metered API. Guards:
   • the per-lane floor: antigravity_exec.MIN_TIMEOUT_S is short (agy fails fast) while the global floor stays high.
 Offline: lane mods, lanes.probe, and adapters.call are stubbed; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reliability-bounded-")
 import os
 import sys
 import tempfile

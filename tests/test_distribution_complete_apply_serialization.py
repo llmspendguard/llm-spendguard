@@ -1,4 +1,8 @@
 """Concurrent fleet applies serialize the whole shared user-site transaction."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-complete-apply-serialization-")
 import contextlib
 import multiprocessing
 import os

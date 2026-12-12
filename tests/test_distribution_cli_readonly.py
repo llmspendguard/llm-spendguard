@@ -1,4 +1,8 @@
 """Exercise read-only commands against a populated registry through the CLI."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-cli-readonly-")
 import json
 import os
 from pathlib import Path

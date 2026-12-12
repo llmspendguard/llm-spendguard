@@ -9,6 +9,10 @@ a reconciliation MARKER row, a meta row) and asserts the migration into spend_ev
 
 Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-charges-migration-")
 import hashlib
 import os, sys, tempfile
 from decimal import Decimal

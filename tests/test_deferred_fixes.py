@@ -12,6 +12,10 @@
 3. **`--help` / `--version` didn't exist.** The module docstring (10 of 60+ commands) printed for every help
    request, every version request AND every typo, always exiting 1.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deferred-fixes-")
 import os, sys, tempfile, datetime
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

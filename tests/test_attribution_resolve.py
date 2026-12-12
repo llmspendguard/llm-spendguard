@@ -4,6 +4,10 @@ Step-1 wiring tests (deterministic — they READ a recorded agentic decision; th
 attribute_segments). Proves all three cost paths resolve via the SAME engine, and that an unclassified segment falls to
 the cwd PRIOR (never a regex guess, never blanket 'unattributed').
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-attribution-resolve-")
 from spendguard import conv
 
 _SEG = {"seg_id": "S1", "sid": "conv1", "cwd": "/Users/x/Documents/claude/lmm", "project_prior": "lmm",

@@ -5,6 +5,10 @@ model becomes priceable it must FOLD INTO the total AND drop out of that view; a
 unpriced — never a guessed number. Dry-run changes nothing.
 
 Hermetic: isolated home, a model priced in-test vs one left unpriceable; no network, no real ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reprice-unpriced-")
 import os
 import sys
 import tempfile

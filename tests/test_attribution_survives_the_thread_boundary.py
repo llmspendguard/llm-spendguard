@@ -16,6 +16,10 @@ Two causes, and both were mine:
 
 Concurrency added for SPEED silently destroyed the only attribution there was.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-attribution-survives-the-thread-boundary-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Offline checks for project backfill from captured virtual environments."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-venv-determiner-backfill-")
 import os
 import sys
 import tempfile

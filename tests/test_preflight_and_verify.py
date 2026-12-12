@@ -10,6 +10,10 @@ them halt correctly. Pins three things so they can't silently rot:
      SpendGateRefused (no enumeration hole), and DispatchTimeout is enumerated as the one non-refusal deliberate stop.
 
 Hermetic: the catalog/pricing/sub-checks are monkeypatched — no network, no isolated home, no re-exec, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-preflight-and-verify-")
 import sys
 
 from _script_checks import record_script_check

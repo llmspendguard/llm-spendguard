@@ -1,4 +1,8 @@
 """Live-process regression for distinct-path writer descriptor/thread retirement."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sys
 import contextlib
 import faulthandler
@@ -6,9 +10,8 @@ import threading
 import time
 import types
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger, ledger_read, ledger_writer
 

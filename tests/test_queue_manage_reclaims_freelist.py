@@ -1,4 +1,8 @@
 """Real SQLite legacy-file regression; never uses an operator database."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-manage-reclaims-freelist-")
 import sqlite3
 import tempfile
 import datetime

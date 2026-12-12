@@ -10,6 +10,10 @@ Pins:
   · the inference is CACHED per prompt-hash (classifier called once per distinct prompt).
 Offline: calls.recorded_intents, adapters.call (the classifier), advisor.recommend_models are stubbed — no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-best-value-intent-inference-")
 import os, sys, tempfile, json
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

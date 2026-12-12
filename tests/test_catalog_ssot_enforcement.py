@@ -1,4 +1,8 @@
 """Structural source and observed-ledger guards, including deliberate fault mutations."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import ast
 import json
 import os
@@ -12,9 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, distribution, model_catalog, pricing  # noqa: E402
 from spendguard.store.configuration import config_store  # noqa: E402  — CONFIG_JSON moved here; _cfg reads it bare

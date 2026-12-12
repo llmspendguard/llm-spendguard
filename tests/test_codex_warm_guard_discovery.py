@@ -1,4 +1,8 @@
 """The suite must discover and execute both codex warm regression guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-warm-guard-discovery-")
 import os
 from pathlib import Path
 import subprocess

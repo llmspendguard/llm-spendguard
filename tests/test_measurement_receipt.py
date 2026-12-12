@@ -5,6 +5,10 @@ Grounds the fix: bakeoff's judge was RETURN-ONLY (never persisted), so a past sc
 Now bakeoff STAMPS a receipt; `inspect` reads it; `reconstruct` rebuilds a best-effort reading for a PAST run from
 the calls corpus with the judge marked 'unknown' (never guessed). Offline: adapters/pricing stubbed, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-measurement-receipt-")
 import os
 import sys
 import tempfile

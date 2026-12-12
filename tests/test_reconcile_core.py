@@ -1,5 +1,9 @@
 """The shared reconcile core (reconcile.py) — the ONE loop LLM + GPU + subscription + storage all plug into via a
 Source adapter. Pure, deterministic, no network. Isolated SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-core-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

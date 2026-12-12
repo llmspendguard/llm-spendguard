@@ -9,6 +9,10 @@ provider's own x-ratelimit-limit-* headers (+ Retry-After) on the one 429 it tak
   (3) a 429's Retry-After cools the vendor — an acquire within a deadline shorter than the cooldown queues out;
   (4) an EXPLICIT dispatch.tpm_<vendor> config still wins over the learned value.
 Hermetic: fake response objects + direct dispatch calls; XP flock off; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-rate-limit-selfcalibrate-")
 import os
 import sys
 import tempfile

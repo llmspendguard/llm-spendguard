@@ -1,13 +1,16 @@
 """Busy managed-read expiry stays observable without breaking doctor silence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import contextlib
 import io
 import logging
 import sys
 import threading
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 import spendguard
 from spendguard import config

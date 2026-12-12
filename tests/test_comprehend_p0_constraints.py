@@ -1,4 +1,8 @@
 """P0 regressions: incremental comprehend persistence and fail-closed bulk constraints."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-comprehend-p0-constraints-")
 import json
 from contextlib import nullcontext
 from pathlib import Path

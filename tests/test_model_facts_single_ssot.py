@@ -1,4 +1,8 @@
 """Offline repo-scan guard against competing authored model fact sources."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-facts-single-ssot-")
 import ast
 import json
 import os

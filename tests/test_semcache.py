@@ -3,6 +3,10 @@
 Verifies a true-duplicate prompt is served from cache (the call fn is NOT invoked the second time),
 which is the zero-risk cost saver.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-semcache-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

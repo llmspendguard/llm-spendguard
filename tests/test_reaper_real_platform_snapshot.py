@@ -1,4 +1,8 @@
 """Real-platform ps inventory guard; sandbox syscall denial is explicitly reported."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reaper-real-platform-snapshot-")
 import errno
 import os
 import subprocess

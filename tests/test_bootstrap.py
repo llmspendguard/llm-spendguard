@@ -2,6 +2,10 @@
 NOT spend a cent. Every network/LLM-touching step is stubbed; the paid reasoning step (6/6) is asserted
 to be called with run=False, and we verify the meta ledger stays at $0 across the whole dry run.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bootstrap-")
 import atexit, os, shutil, sys, tempfile
 
 BOOTSTRAP_OWNED_HOME_ENV = "SPENDGUARD_BOOTSTRAP_OWNED_HOME"

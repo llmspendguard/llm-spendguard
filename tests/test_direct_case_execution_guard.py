@@ -1,4 +1,8 @@
 """Mutation proof for the direct-script case-execution guard."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-direct-case-execution-guard-")
 from pathlib import Path
 import sys
 import tempfile

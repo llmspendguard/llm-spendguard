@@ -5,6 +5,10 @@ price an arm as hugely (falsely) expensive. This guards the fix (WHERE … AND s
 reconcile_calls already applies.
 
 Offline, isolated SPENDGUARD_HOME, zero spend (direct ledger inserts; no LLM)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mean-out-excludes-suspect-")
 import os
 import sys
 import tempfile

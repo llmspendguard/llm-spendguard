@@ -3,6 +3,10 @@ physically impossible for one request (it is a per-shard/packed total taught as 
 DISCARD it — not silently degrade the inflated value to the ceiling, which over-states the batch estimate ~shard_size×
 and false-refuses every shard. And note_response normalizes a packed/batch total to per-item so it never contaminates.
 Offline (stubbed maxtokens/pricing for the expect path; isolated gate db for note_response). Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-output-contamination-")
 import os
 import sys
 import tempfile

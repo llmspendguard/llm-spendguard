@@ -10,6 +10,10 @@ Pins the design that answers three honestreview doctrine findings:
 
 Nothing spends; prices come from the real offline pricing table, and the ledger read is monkeypatched for the
 render cases."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cost-integrity-crosscheck-")
 import os
 import sys
 import tempfile
