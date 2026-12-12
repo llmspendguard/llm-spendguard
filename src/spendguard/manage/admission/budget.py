@@ -690,6 +690,27 @@ from .budget_reconciliation import (  # noqa: F401  (compat re-exports: tail res
 )
 
 
+@_consumer_aggregate_snapshot
+def _read_receipt_reconciliation(windows, gate_api, project=None, conv=None):
+    """Read signed reconciliation totals for the receipt's windows and scope."""
+    where = {}
+    if project is not None:
+        where["project_primary"] = normalize_ledger_project_id(project)
+    if conv is not None:
+        where["conv_id"] = str(conv)
+    return _ledger().receipt_reconciliation_totals(
+        windows, gate_api, where=where, unattributed_project=_admission_accessors.UNATTRIBUTED_PROJECT)
+
+
+def receipt_reconciliation(windows, gate_api, gaps, project=None, conv=None):
+    """Report an unavailable reconciliation read as a named receipt gap."""
+    try:
+        return _read_receipt_reconciliation(windows, gate_api, project=project, conv=conv)
+    except Exception as error:
+        gaps.append(f"CAPTURE GAP: reconciliation provenance unavailable: {error!r}")
+        return {}
+
+
 # ── estimate→actual true-down (ledger_sync.true_down writes these; the gate's batch rows are PRE-SUBMIT
 #    estimates, so once the provider bills the actuals the ledger must come down to the billed truth) ──
 from .budget_true_down import (  # noqa: F401  (compat re-exports: resolver lambdas + test/callers resolve bare names)
@@ -970,6 +991,7 @@ _admission_accessors.set_reading_history_resolver(lambda *a, **k: reading_histor
 _admission_accessors.set_reattribute_providers_resolver(lambda *a, **k: reattribute_providers(*a, **k))
 _admission_accessors.set_reconcile_money_batch_estimate_resolver(lambda *a, **k: reconcile_money_batch_estimate(*a, **k))
 _admission_accessors.set_reconciled_by_project_resolver(lambda *a, **k: reconciled_by_project(*a, **k))
+_admission_accessors.set_receipt_reconciliation_resolver(receipt_reconciliation)
 _admission_accessors.set_record_rejected_provider_call_event_resolver(record_rejected_provider_call_event)
 _admission_accessors.set_record_reconciled_resolver(lambda *a, **k: record_reconciled(*a, **k))
 _admission_accessors.set_record_true_down_resolver(lambda *a, **k: record_true_down(*a, **k))

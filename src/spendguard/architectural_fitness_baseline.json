@@ -1207,7 +1207,11 @@
             "max_cc": 29,
             "mi": 38.926170651113935
           },
-          "src/spendguard/analyze/spend_reporting/receipt_render.py": {
+          "src/spendguard/analyze/spend_reporting/receipt_display_components.py": {
+          "max_cc": 14,
+          "mi": 64.61999020379338
+        },
+        "src/spendguard/analyze/spend_reporting/receipt_render.py": {
             "max_cc": 28,
             "mi": 10.545414095924333
           },

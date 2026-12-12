@@ -75,6 +75,7 @@ def _tally_lines(t: dict) -> list:
     (per-token) + Subscription (flat plan fee) + Remote (GPU/compute) + External (MCP/tool + external APIs, only when
     present) — then est-value (plan usage, NOT billed) on a SEPARATE line after '::'. The two axes are never combined
     into one number (that mixed total is the confusion this exists to prevent)."""
+    from .receipt_display_components import _receipt_reconciliation_lines
     api = t.get("api") or t.get("actual") or {}
     rem = t.get("remote") or {}
     ext = t.get("external") or {}
@@ -89,6 +90,7 @@ def _tally_lines(t: dict) -> list:
         parts.append(f"external {_money(xm)}")
     extra = "" if (am is None) else f"  (billed; API today {_money(api.get('today'))} · 7d {_money(api.get('week'))})"
     lines = [f"real $ this month: {_money(real)}  =  " + "  +  ".join(parts) + extra]
+    lines += _receipt_reconciliation_lines(t)
     ev = t.get("est_value")
     if ev:
         asof = _asof_label(ev)
@@ -171,6 +173,7 @@ def _k(x: Optional[float]) -> str:
 
 def render_line(t: Optional[dict] = None) -> str:
     """One compact status-bar line — REAL $ (API + subs + remote + external) then est-value, SEPARATE, never summed."""
+    from .receipt_display_components import _receipt_reconciliation_line
     t = t or tally()
     api = t.get("api") or t.get("actual") or {}
     rem = t.get("remote") or {}
@@ -179,6 +182,9 @@ def render_line(t: Optional[dict] = None) -> str:
     real = (api.get("month") or 0) + (sub or 0) + ((rem.get("month")) or 0) + ((ext.get("month")) or 0)
     scope = f"[{t['scope']}] " if t.get("scope") else ""
     bits = [f"API {_k(api.get('month'))}"]
+    provenance_line = _receipt_reconciliation_line(t)
+    if provenance_line:
+        bits[0] += f" ({provenance_line})"
     if sub:
         bits.append(f"subs {_k(sub)}")
     if rem.get("month") is not None:
@@ -333,6 +339,7 @@ def _two_axis_table(t: dict) -> list:
     """The two axes as a TABLE — `Actual $` and `Est value $` in SEPARATE columns. Each row sits in ONE column (the
     other shows —); the columns total INDEPENDENTLY and are NEVER added into one number. This is the hard rule: an
     est-value row is $0 in the Actual column, so the two can never be silently mixed."""
+    from .receipt_display_components import _receipt_reconciliation_lines
     api = (t.get("api") or {}).get("month")
     rem = (t.get("remote") or {}).get("month")
     ext = (t.get("external") or {}).get("month")   # non-token external (MCP/tool/API) — a 4th REAL-$ component
@@ -359,6 +366,7 @@ def _two_axis_table(t: dict) -> list:
     out.append("─" * (LW + 26))
     total = f"{_money((api or 0) + (rem or 0) + (sub or 0) + (ext or 0))}{star}"
     out.append(f"{'TOTAL':<{LW}}{total:>12}{cell(evm):>14}")
+    out += _receipt_reconciliation_lines(t)
     # The as-of / STALE caption belongs to the EST-VALUE column only. Actual $ is read live from the ledger on
     # every render; hanging a staleness marker off TOTAL would smear the est-value cache's age onto numbers that
     # are current, which is its own kind of lie.
@@ -396,37 +404,12 @@ def _two_axis_table(t: dict) -> list:
 
 
 def _saved_lines(t: dict) -> list:
-    """The THIRD axis — GUARDED SAVINGS (avoided $), shown SEPARATELY and NEVER added into Actual $ or Est value $.
-    Measured sources (cache·block·cascade·realized) and counterfactual ones (advisor·compaction) are kept apart so a
-    counterfactual is never blurred into a measured number, and a sanity ratio vs the (real + est-value) baseline
-    FLAGS a vanity figure rather than hiding it. Empty when nothing has been guarded yet."""
     try:
         from ... import guard
-        month = _windows()[2]
-        s = guard.saved_since(month)
     except Exception:
         return []
-    if not s or (s.get("total") or 0) <= 0:
-        return []
-    ev = (t.get("est_value") or {}).get("month") or 0
-    baseline = (t.get("real_month") or ((t.get("api") or {}).get("month") or 0)) + ev
-    try:
-        cx = guard.savings_crosscheck(baseline, since=month)
-    except Exception:
-        cx = {}
-    out = ["guarded savings this month (avoided $ — a 3rd axis, NEVER added to Actual or Est value):"]
-    if s.get("certain"):
-        out.append(f"   measured (cache·prompt-cache·block·cascade·realized)   {_money(s['certain'])}")
-        _pc = (s.get("by_source") or {}).get("prompt_cache")
-        if _pc:                                    # name the prompt-cache slice when present (system-prompt cache reads)
-            out.append(f"     └ prompt-cache (system read at the cache discount)   {_money(_pc)}")
-    if s.get("counterfactual"):
-        out.append(f"   counterfactual (advisor·compaction)       {_money(s['counterfactual'])}  (estimated)")
-    # ratio vs the (real + est-value) baseline is shown as a FACT, not judged by a threshold — the reader decides
-    # whether a big number is legitimate (a blocked batch can dwarf a low month). The number is auditable by source.
-    tail = f"   [{cx['ratio']}× the {_money(cx['baseline'])} baseline]" if cx.get("ratio") is not None else ""
-    out.append(f"   Σ saved ~{_money(s['total'])}{tail}")
-    return out
+    from .receipt_display_components import _receipt_guarded_savings_lines
+    return _receipt_guarded_savings_lines(t, guard)
 
 
 def render_tree(scope_org=None, project=None) -> str:
