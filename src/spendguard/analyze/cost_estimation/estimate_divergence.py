@@ -26,6 +26,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 import json
 import sqlite3
 from contextlib import closing
+from ...store.money_ledger.ledger_schema_migrations import LEDGER_TIMESTAMP_UTC_MS_COLUMN
 
 
 class EstimateNotGrounded(Exception):
@@ -71,7 +72,10 @@ def _pairs():
             cursor = connection.execute(
                 "SELECT * FROM cost_predictions WHERE paired_ts IS NOT NULL AND actual_calls > 0")
             cursor.row_factory = sqlite3.Row
-            return list(map(dict, cursor))
+            rows = list(map(dict, cursor))
+            for row in rows:
+                row.pop(LEDGER_TIMESTAMP_UTC_MS_COLUMN, None)
+            return rows
     except Exception as e:
         raise EstimateNotGrounded(
             f"cannot read estimate/actual pairs ({e}) — a spend guard that cannot check its own quotes "

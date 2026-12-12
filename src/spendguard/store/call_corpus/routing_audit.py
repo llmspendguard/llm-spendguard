@@ -10,6 +10,8 @@ from decimal import Decimal, localcontext
 from ..configuration import encode_audit_json as encode_audit_json
 from ...schema_indexes import ensure_ordered_index_coverage
 from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
+from ..money_ledger.ledger_schema_migrations import (ensure_ledger_utc_ms_column,
+    LEDGER_TIMESTAMP_UTC_MS_COLUMN, DECISIONS_TIMESTAMP_UTC_MS_INDEX)
 
 
 ROUTING_SNAPSHOT_COLUMN = "routing_snapshot_json"
@@ -179,6 +181,8 @@ def _initialize_decision_nano_fk_schema(connection):
             f"ALTER TABLE {DECISIONS_MIGRATION_TABLE} RENAME TO {DECISIONS_TABLE}"
         )
         _backfill_decision_nano_columns(connection, missing_nano_columns)
+    ensure_ledger_utc_ms_column(connection, DECISIONS_TABLE, "ts", LEDGER_TIMESTAMP_UTC_MS_COLUMN,
+                                DECISIONS_TIMESTAMP_UTC_MS_INDEX)
     ensure_ordered_index_coverage(connection, DECISIONS_TABLE, ("day",))
     ensure_ordered_index_coverage(connection, DECISIONS_TABLE, ("intent",))
     ensure_ordered_index_coverage(connection, DECISIONS_TABLE, ("call_id",))

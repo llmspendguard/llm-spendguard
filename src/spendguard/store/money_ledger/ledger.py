@@ -33,7 +33,9 @@ from .schema_indexes import ensure_ordered_indexes_coverage
 from decimal import Decimal, InvalidOperation, getcontext
 from ... import config
 from .ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
-                                      record_nano_schema_migration_completion, SPEND_NANO_SCHEMA_MIGRATION)
+                                      record_nano_schema_migration_completion, SPEND_NANO_SCHEMA_MIGRATION,
+                                      ensure_ledger_utc_ms_column, LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
+                                      SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches, real_usd_to_nano_usd
 
 getcontext().prec = 34   # ample for exact money arithmetic (28 is the default; money never needs more than this)
@@ -620,6 +622,8 @@ class SpendLedger:
         initialize_spend_daily_rollup(self._conn, SPEND_EVENT_NANO_COLUMNS)
         for ddl in (_DDL_EVENTS, _DDL_AUDIT, _DDL_LOCKS):
             self._conn.execute(ddl)
+        ensure_ledger_utc_ms_column(self._conn, "spend_events", "occurred_at", LEDGER_OCCURRED_AT_UTC_MS_COLUMN,
+                                    SPEND_EVENTS_OCCURRED_AT_UTC_MS_INDEX)
         # Forward-only additive migration: CREATE TABLE IF NOT EXISTS leaves an existing table's columns as
         # they were, so a column added after v5 must be ALTER-ADDed here or record_event() silently drops it (it
         # only writes columns present in self._cols). Idempotent — skips a column that already exists.
@@ -910,7 +914,7 @@ class SpendLedger:
         row = self._conn.execute("SELECT * FROM spend_events WHERE id=?", (eid,)).fetchone()
         if not row:
             raise ValueError(f"no spend event {eid!r}")
-        ev = {k: row[k] for k in row.keys()}
+        ev = {k: row[k] for k in self._cols}
         for jc in _JSON_COLS:                                 # deserialise so record_event() re-serialises cleanly
             if ev.get(jc):
                 try:
@@ -1010,6 +1014,7 @@ class SpendLedger:
     @staticmethod
     def _row(r):
         d = {k: r[k] for k in r.keys()}
+        d.pop(LEDGER_OCCURRED_AT_UTC_MS_COLUMN, None)
         for jc in _JSON_COLS:
             if d.get(jc):
                 try:
