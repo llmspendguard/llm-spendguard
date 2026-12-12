@@ -12,6 +12,10 @@ Synthetic fixture: a claude-code-like token lane (remaining_abs 1M, eff $4.58/Mt
   plus honest degradation: an unconverged lane is NOT priced and the recommendation falls to batch.
 Hermetic: pure arithmetic on the injected binding + real pricing.batch_cost; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-economics-")
 import datetime
 import os
 import sys

@@ -1,4 +1,8 @@
 """Compare stamp bytes and resolution counts with frozen historical implementations."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-stamp-revision-equivalence-")
 import datetime
 import hashlib
 import json
@@ -251,6 +255,7 @@ from pathlib import Path
 from unittest.mock import patch
 link, timing, replacement_kind, home = sys.argv[1:]
 helper_path = Path("tests/test_lane_stamp_drain_retry_regressions.py")
+sys.path.insert(0, str(helper_path.parent))
 sys.argv = [str(helper_path), "--owned-temp-home", home]
 helper = runpy.run_path(str(helper_path), run_name="stamp_matrix_helpers")
 from spendguard.store.reference_data import lane_catalog, pricing, reference_data_accessors as accessors

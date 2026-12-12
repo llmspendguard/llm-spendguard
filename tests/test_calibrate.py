@@ -4,6 +4,10 @@ cells toward their parent, pair predictions to actuals idempotently, and pass th
 on a corpus with realistic error shapes (30% cap fill, batch discount, caching residual).
 Offline, isolated SPENDGUARD_HOME, zero LLM spend — prices come from the REAL pricing.py table
 (never hardcoded here: expectations are computed FROM price())."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-calibrate-")
 import os
 import sys
 import tempfile

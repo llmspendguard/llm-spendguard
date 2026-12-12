@@ -1,4 +1,8 @@
 """Owned corruption rebuild, legacy metadata migration, and atomic fault guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-gap-ownership-")
 import os
 import sys
 import tempfile

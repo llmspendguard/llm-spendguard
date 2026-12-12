@@ -13,6 +13,10 @@ Same class of error as reading a context window as an output ceiling: two things
 different things. After the fix the `strict` rung went from 1 of 4 vendors passing to 4 of 4 — so three
 "vendor failures" were ours.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-provider-schema-dialect-")
 import json
 import sys
 

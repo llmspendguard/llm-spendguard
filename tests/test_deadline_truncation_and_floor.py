@@ -19,6 +19,10 @@ Each of these was a real way the panel lied about coverage, and each is pinned h
 
 Offline, isolated home, zero spend — adapters.call is monkeypatched to return canned transport outcomes.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deadline-truncation-and-floor-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

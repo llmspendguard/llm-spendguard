@@ -6,6 +6,10 @@ per-model. GAP 4 — `billed` is cost>0 (true for a costing key-lane too), which
 `served_by_metered_api` is. GAP 6 — a PAID call with no intent lands in '(none)' silently; now it warns (once per
 site) and, under SPENDGUARD_REQUIRE_INTENT=1, raises on EVERY such call. Offline: adapters internals stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-rp7-surface-")
 import os
 import sys
 import tempfile

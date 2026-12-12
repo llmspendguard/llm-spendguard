@@ -4,6 +4,10 @@ realtime_cost raise → silently read as 'unpriced' → the whole estimate INDET
 blocked a live panel). And an unpriceable model records WHY per row (price_error), never swallowed to a bare None
 (honestreview I1 silent-drop). pricing is STUBBED so the guard tests the FIX itself and is host-independent (it does not
 depend on which models the local catalogue happens to hold). Offline: no network, no model call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-panel-estimate-provider-pricing-")
 import os
 import sys
 import tempfile

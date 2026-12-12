@@ -1,4 +1,8 @@
 """An owned terminated group is reaped without a false descendant warning."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reaper-real-platform-zombie-group-")
 import errno
 import os
 import subprocess

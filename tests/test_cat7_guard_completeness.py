@@ -10,6 +10,10 @@
 
 Offline, isolated home; token_caps scans a temp file we write.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cat7-guard-completeness-")
 import os
 import sys
 import tempfile

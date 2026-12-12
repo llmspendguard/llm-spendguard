@@ -1,4 +1,8 @@
 """Regression checks for registry-derived CLI help."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-help-registry-contract-")
 from spendguard.interface.capability_cli_help_generation import render_capability_cli_help
 from spendguard.interface.capability_registry import CLI_ARGUMENT_PROJECTIONS, MCP_CONTRACTS
 

@@ -8,6 +8,10 @@ call (never memoized), so a model revoked/unpriced mid-process is caught the nex
 
 Hermetic: preflight + fan_out are stubbed, so no network and zero spend; the point is that a bad model is never
 handed to fan_out, an all-bad set refuses before fan_out, and a mixed set fans out only the usable models."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ask-preflights-before-spend-")
 import sys
 
 from _script_checks import record_script_check  # noqa: E402

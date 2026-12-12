@@ -1,4 +1,8 @@
 """Offline guards against consuming an incomplete settlement as cheap evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-incomplete-settlement-read-guard-")
 import os
 import sqlite3
 import tempfile

@@ -1,5 +1,9 @@
 """The declared-metered validator belongs to its configuration module."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-declared-metered-config-ownership-")
+
 from spendguard.store.configuration import config, config_store, declared_metered_config
 
 

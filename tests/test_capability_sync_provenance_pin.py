@@ -1,4 +1,8 @@
 """Offline regression for capability sync preserving independently authored facts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-sync-provenance-pin-")
 import copy
 import contextlib
 import io

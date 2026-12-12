@@ -1,6 +1,10 @@
 """gate.py — the realtime-by-day aggregation + the `spendguard` gate CLI surface (status/doctor/off/on). The core
 enforcement DECISIONS are covered by test_gate.py; this covers the reporting + control surface (the biggest still-
 uncovered block). Offline, isolated home. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-cli-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

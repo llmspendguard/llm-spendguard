@@ -1,4 +1,8 @@
 """Offline guards: refused batches book nothing; collect revises the accepted estimate to measured actuals."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-booking-collect-reconcile-")
 import os
 import sqlite3
 import sys

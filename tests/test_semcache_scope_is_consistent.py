@@ -7,6 +7,10 @@ get() now matches the given model OR the wildcard (_SCOPE_ANY), the same toleran
 
 Offline, isolated home.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-semcache-scope-is-consistent-")
 import os
 import sys
 import tempfile

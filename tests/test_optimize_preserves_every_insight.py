@@ -3,6 +3,10 @@
 The adapter is mocked: assertions verify evidence transport, not semantic judgement.
 Restoring optimize's ins[:12] mutation must fail this guard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-optimize-preserves-every-insight-")
 from unittest.mock import patch
 
 from spendguard import advisor

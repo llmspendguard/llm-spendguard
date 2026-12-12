@@ -7,6 +7,10 @@ decides), results keyed, durable, and every metered call bounded per-vendor by t
 Pins: each task lands on its pinned model; no_substitution reaches the call; served_by_metered_api per row; keyed
 results; per-task error containment; dispatch.acquire governs EVERY task. Offline: adapters.call + dispatch stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-pinned-matrix-")
 import os
 import sys
 import tempfile

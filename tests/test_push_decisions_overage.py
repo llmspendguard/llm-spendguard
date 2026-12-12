@@ -1,4 +1,8 @@
 """Phase-2 status aggregates: bounded, scrubbed, reconciled, and offline. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-push-decisions-overage-")
 import os
 import sys
 import tempfile

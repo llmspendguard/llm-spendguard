@@ -1,6 +1,10 @@
 """Auto-fresh Learnings (#49, review.auto_fresh) — cadence-gated caged refresh: runs only when due per
 advisor.auto_fresh (off|weekly|daily), records state, never raises into the report. Offline (review()
 mocked — the real one spends caged meta-$), zero spend. Also: close --account prints the account axis."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-auto-fresh-")
 import os, sys, tempfile, json, time
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

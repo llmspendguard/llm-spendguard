@@ -1,4 +1,8 @@
 """Offline floating Flash alias contract, including malformed-catalog fault injection."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gflash-floating-alias-")
 import copy
 from unittest.mock import patch
 

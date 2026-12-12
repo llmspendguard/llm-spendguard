@@ -1,5 +1,9 @@
 """Every architectural detector must reject its own complete scratch violation."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-architectural-fitness-guards-")
+
 import json
 from pathlib import Path
 import sys

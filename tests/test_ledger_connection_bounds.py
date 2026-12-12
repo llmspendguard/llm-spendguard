@@ -1,4 +1,8 @@
 """Offline script guards for process admission, per-open schema repair and isolation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-connection-bounds-")
 import concurrent.futures
 import gc
 import os

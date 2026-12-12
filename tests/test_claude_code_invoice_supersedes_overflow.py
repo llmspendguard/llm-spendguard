@@ -8,6 +8,10 @@ by provider+month), not hardcoded to claude-code/anthropic. Pins:
   4. The overflow rows are NOT deleted — overflow_by_conversation still reads them for per-conversation attribution.
   5. Idempotent: a second run supersedes nothing more.
 Hermetic: isolated SPENDGUARD_HOME + seeded ledger rows across two lanes/providers, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-invoice-supersedes-overflow-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Offline regression guards for resolved effort and whole executable request shape."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-callio-effort-shape-fidelity-")
 import json
 import os
 import sqlite3

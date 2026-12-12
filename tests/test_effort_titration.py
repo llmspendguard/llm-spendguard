@@ -7,6 +7,10 @@ Pins the whole loop:
   · titrate(): A/Bs the effort ladder, scores 1-10 (graded), takes the AGENTIC verdict, records the cheapest
     holding effort as the effort:<intent> fact, and checkpoints (resumable) — estimate-first
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-effort-titration-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

@@ -12,6 +12,10 @@ mechanical try/except+close and are covered by their modules' suites staying gre
 
 Offline, isolated home.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-medium-closure-batchC-")
 import os
 import sys
 import tempfile

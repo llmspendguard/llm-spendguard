@@ -12,6 +12,10 @@ a schema call bypassed it. This pins the fix (adapters._call_guarded):
       error, so vendor_call classifies it TRUNCATED (whose .text RAISES) — 'truncated, retry larger', not 'no answer'.
 
 Hermetic: adapters.call (the _no_guard inner call) is stubbed to capture the budget / force a truncation — no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-structured-output-floor-")
 import os
 import sys
 import tempfile

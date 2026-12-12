@@ -5,6 +5,10 @@ opaque wrapper. Regression guard for the masked-error class that cost a consumer
 Offline: the anthropic SDK is replaced with a stub whose client raises a WRAPPED connection error (a generic
 outer with a real inner cause), so we exercise the real _call_once except-path without a network call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adapters-error-transparency-")
 import os
 import sys
 import types

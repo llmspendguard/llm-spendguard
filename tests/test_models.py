@@ -3,6 +3,10 @@
 Locks the empirically-verified family rules (the reasoning literal differs per model and the wrong one
 is a hard 400) and the self-heal decision logic.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-models-")
 from spendguard import models
 from uuid import uuid4
 

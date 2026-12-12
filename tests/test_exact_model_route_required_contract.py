@@ -1,4 +1,8 @@
 """The exact-model route requires a typed model on every generated surface."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-exact-model-route-required-contract-")
 import inspect
 from pathlib import Path
 

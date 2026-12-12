@@ -1,6 +1,10 @@
 """Offline script-style contract tests for the protected-lane leak tripwire."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-protected-lane-leak-tripwire-", enabled=__name__ == "__main__")
+
 import contextlib
 import importlib.util
 import io

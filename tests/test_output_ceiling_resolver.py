@@ -10,6 +10,10 @@ Pins, directly on the resolver (offline; the three tier sources are stubbed, no 
       and the floor never lowers a healthy fact nor touches a published/catalog ceiling;
   (d) the GATE-HOLE regression — a model known ONLY via a learned fact resolves to the FACT, not the backstop.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-output-ceiling-resolver-")
 import os
 import sys
 import tempfile

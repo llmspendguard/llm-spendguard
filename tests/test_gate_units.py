@@ -3,6 +3,10 @@ never guessed. Unit prices are INJECTED into pricing.UNIT_PRICES (the table ship
 entries or `sync-prices` provide sourced numbers); an unpriced unit records the call at $0 with a loud
 warn. Fine-tune jobs are recorded as UNESTIMATED submissions (their $ lands at reconcile). Offline
 (stubbed SDK methods), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-units-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_GATE_UNITS_CORE_SDK_PACKAGES = ('openai',)

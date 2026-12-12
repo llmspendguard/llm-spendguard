@@ -24,6 +24,10 @@
 Offline, no network, no spend, isolated SPENDGUARD_HOME. Lane detection AND the installers are monkeypatched, so the
 test asserts the WIRING DECISIONS — never a live host lane state or a real ~/.claude / venv write.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-init-autowire-and-installers-")
 import contextlib
 import io
 import os

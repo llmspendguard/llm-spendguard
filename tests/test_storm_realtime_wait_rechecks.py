@@ -1,4 +1,8 @@
 """The coordinator keeps waiting when a timeout precedes the current deadline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-realtime-wait-rechecks-")
 import threading
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from unittest.mock import patch

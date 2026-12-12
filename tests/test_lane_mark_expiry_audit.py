@@ -1,4 +1,8 @@
 """Expired marks are audited before removal, and fresh marks survive."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-mark-expiry-audit-")
 import datetime as dt
 import os
 import tempfile

@@ -12,6 +12,10 @@ lane and takes whichever returns text FIRST. Pins the contract that matters:
   · the config/env path still works when the param is omitted (hedge_ms=None → dispatch.lane_hedge_ms).
 Offline: adapters.call sleeps a controllable amount, dispatch/catalog stubbed — no LLM, no subprocess, no network.
 The primary vs hedge LANE and the spare capacity are made deterministic by stubbing dispatch.lane_free."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-hedging-")
 import os
 import sys
 import time

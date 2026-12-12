@@ -9,6 +9,10 @@ finished work. This locks in:
   • dedup=False forces an independent row (deliberate repeats);
   • a FAILED row is never coalesced onto (new work gets a fresh attempt); distinct inputs never collide.
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-content-addressed-dedup-")
 import os
 import sys
 import tempfile

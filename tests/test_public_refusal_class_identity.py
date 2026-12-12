@@ -1,5 +1,9 @@
 """Top-level refusal types retain the identities raised by admission."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-public-refusal-class-identity-")
+
 from spendguard import LaneUnavailableRefusal, MeteredCallRefused, SpendGateRefused
 from spendguard.manage.admission import spend_refusal_error
 

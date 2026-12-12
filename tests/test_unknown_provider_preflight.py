@@ -7,6 +7,10 @@ actionable error naming the registered providers, MARKED preflight so vendor_cal
 Offline + deterministic ($0 — the guard returns BEFORE any provider client is built or any call is made).
 Isolation: SPENDGUARD_HOME → tempfile.mkdtemp before importing spendguard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-unknown-provider-preflight-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-unkprov-")

@@ -3,6 +3,10 @@
 Each scenario owns a fresh interpreter. Only the SDK transport is replaced; gate
 wrappers, prechecks, pricing, and SQLite recording remain real. No network is used.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lazy-sdk-enforcement-")
 import importlib
 import importlib.machinery
 import os

@@ -1,4 +1,8 @@
 """Non-vacuous script guard for whole chat evidence and complete structured replies."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chat-whole-evidence-")
 import contextlib
 import os
 import sys

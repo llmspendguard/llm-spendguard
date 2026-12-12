@@ -4,6 +4,10 @@ Mutation proof, run before the final green verification:
 1. Making ``_lane_for`` ignore its ``executor`` argument reddens the two ambient-override assertions.
 2. Removing ``executor=executor`` from either ``bulk_delegate`` task runner reddens its forwarding assertions.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-executor-param-scopes-per-call-")
 import os
 import sys
 import types

@@ -5,6 +5,10 @@ lane_utilization's idle/warm/HOT state (reused, not a new threshold) + the reser
 on_miss='batch'. Pins: a HOT plan is never fanned; a RESERVED lane is never fanned; the overflow degrades to batch;
 an unknown strategy raises. Offline: fan + economics stubbed, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-strategy-auto-")
 import os
 import sys
 import tempfile

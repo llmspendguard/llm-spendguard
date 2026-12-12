@@ -6,6 +6,10 @@ was still computed and written to the results file. The report then counted thos
 against themselves. Same failure family as counting base64 as tokens: nothing about the output said it was
 meaningless. `score()` is the single place the decision is made, so it cannot diverge again.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-calibration-scoring-")
 import importlib.util
 import pathlib
 import sys

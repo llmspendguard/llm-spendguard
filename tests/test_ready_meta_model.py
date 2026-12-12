@@ -6,6 +6,10 @@ lanes, per-lane models, readiness, ranking) is stubbed with declared fixtures; z
 Contract pinned: healthy default plan → keep the default; capped default + a ready alternative → route to it
 (provider-agnostic, because a meta judgement's model is not a measurement); capped default + NO ready alternative →
 degrade to the default rather than refuse (a meta judgement must still run)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ready-meta-model-")
 import os
 import sys
 import tempfile

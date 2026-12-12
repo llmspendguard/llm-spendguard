@@ -13,6 +13,10 @@ THE FIX. _usage_bearer parses through a raw-response wrapper so the act extracto
 fabricated one). This asserts all three shapes: chat (prompt/completion), responses (input/output), anthropic
 (input/output). Offline — fake SDK objects, no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-usage-from-raw-response-")
 import os
 import sys
 import tempfile

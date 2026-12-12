@@ -5,6 +5,10 @@ serial call exactly; the LANE fan applies the CLI's OWN reasoning scale (which n
 rows are flagged served_by_metered_api=False and carry the requested reasoning for audit. Offline: adapters.call
 records what it received — no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-reasoning-parity-")
 import os
 import sys
 import tempfile

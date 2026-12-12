@@ -1,4 +1,8 @@
 """Isolated, offline guards for raw call totals and process read accounting."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-recorded-call-total-metrics-")
 import os
 import tempfile
 import concurrent.futures

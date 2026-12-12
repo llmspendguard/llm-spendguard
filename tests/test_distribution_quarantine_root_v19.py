@@ -1,4 +1,8 @@
 """Retention only mutates quarantines anchored to a private owned root."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-quarantine-root-v19-")
 import json
 import tempfile
 import time

@@ -1,4 +1,8 @@
 """Offline bounded repro: governed non-admission returns a typed deadline result without dispatching."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-governed-nonadmission-is-bounded-")
 import os
 import sys
 import tempfile

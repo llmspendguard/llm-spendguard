@@ -9,6 +9,10 @@
 
 Isolation: SPENDGUARD_HOME → mkdtemp before importing spendguard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-amber-edge-and-shape-fixes-")
 import os, sys, json, tempfile, pathlib
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-amber-")

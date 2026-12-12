@@ -7,6 +7,10 @@ rewire (codex 0.160.1 removed `codex mcp-server`): _spawn degrades (never raises
 daemon is default-on with an env opt-out; and codex_exec.run_prompt refuses uncounted cold execution when
 warm admission fails.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-daemon-")
 import os
 import sys
 import tempfile

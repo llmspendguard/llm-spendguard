@@ -4,6 +4,10 @@ session/new → session/prompt, session/update (agent_message_chunk) demux by se
 property (N prompts, ONE cold-start), a wedged turn that fails only itself, a hard refusal, the no-hang reply to a
 server-initiated request, and dead-pipe wakeups. Offline, no real kimi, no model spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-kimi-daemon-acp-server-")
 import os
 from unittest.mock import patch
 import sys

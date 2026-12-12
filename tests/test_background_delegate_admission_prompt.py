@@ -1,4 +1,8 @@
 """Background delegate admission refuses without reading process-global stdin."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-background-delegate-admission-prompt-")
 import builtins
 import os
 import sys

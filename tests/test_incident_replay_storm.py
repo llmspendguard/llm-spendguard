@@ -28,6 +28,10 @@ PROVABLY cannot keep up without an unbounded backlog, so (5)/(6) RED means exact
 incident requires is unwired. Today (5) and (6) are RED by construction. This file is the contract the storm fix must
 turn green — not a green that pretends.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-incident-replay-storm-")
 import concurrent.futures as cf
 import os
 import sys

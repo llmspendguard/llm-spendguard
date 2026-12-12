@@ -1,4 +1,8 @@
 """CLI lifecycle controls use registered declarations and isolate result stdout."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-cli-governed-lifecycle-")
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json

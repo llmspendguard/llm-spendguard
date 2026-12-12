@@ -17,6 +17,10 @@ panel-reviewed in any run.
 The invariant, stated so it cannot regress: for ANY class, the number the advisor is permitted to return must be
 one the guard accepts. Offline — pure arithmetic over the two module constants, no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-the-deadline-advisor-and-guard-agree-")
 import os
 import sys
 import tempfile

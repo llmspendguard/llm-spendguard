@@ -1,4 +1,8 @@
 """Zero-spend regression tests for usage bank estimate freshness."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-usage-bank-estimate-freshness-")
 import datetime
 import json
 import os

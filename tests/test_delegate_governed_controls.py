@@ -1,4 +1,8 @@
 """Target the governed lifecycle using real local workers; no provider calls."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-governed-controls-")
 import contextlib
 import json
 import os
@@ -12,7 +16,6 @@ import threading
 import time
 from unittest import mock
 
-from _pytest_fixture_bridge import align_test_startup_home
 
 CONTROLS_TEST_HOME = Path(align_test_startup_home("sg-governed-controls-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")

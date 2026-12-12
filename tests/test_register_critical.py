@@ -2,6 +2,10 @@
 advisor.bandit_denylist, drift-proof AND attributed, so `doctor` reads a not-yet-run REGISTERED pin as
 "registered by <source>" instead of a possible typo. The REAL guarantee stays the per-call no_substitution;
 this is the belt-and-suspenders layer made drift-proof. Offline + hermetic: config under a temp SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-register-critical-")
 import os
 import sqlite3
 import sys

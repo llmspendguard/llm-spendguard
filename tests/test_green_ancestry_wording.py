@@ -1,4 +1,8 @@
 """The green warning distinguishes ancestry from a mere SHA mismatch."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-green-ancestry-wording-")
 from types import SimpleNamespace
 from unittest.mock import patch
 import contextlib

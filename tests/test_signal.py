@@ -1,6 +1,10 @@
 """signal.py — the efficiency roll-up (per project · intent · model: cost / good-rate / waste + a recommendation).
 Tests the pure recommend() rules + build()'s aggregation math (batch cost counted ONCE per group, good-rate, waste)
 with seeded call_io + stubbed provider/conv helpers. Offline, isolated home. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-signal-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

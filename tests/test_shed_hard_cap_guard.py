@@ -1,4 +1,8 @@
 """Soft shedding must never re-admit a hard-capped lane. Offline, config-driven boundary guard."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-shed-hard-cap-guard-")
 from unittest.mock import patch
 
 from spendguard import config, lane_economics, lane_quota_cost, lanes, route_utility

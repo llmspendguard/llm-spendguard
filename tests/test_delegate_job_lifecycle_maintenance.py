@@ -1,4 +1,8 @@
 """Guard-failure contracts for delegate-job lifecycle maintenance."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-job-lifecycle-maintenance-")
 import datetime, json, os, psutil, socket, subprocess, sys, tempfile
 from unittest import mock
 

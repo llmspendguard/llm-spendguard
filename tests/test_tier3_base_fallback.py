@@ -10,6 +10,10 @@ OFF for a pinned/measurement call (no_substitution/metered_only), and a no-op wh
   (c) no provider_base_model entry for the provider -> tier-3 is a no-op even with base_fallback (config-gated).
 Hermetic: adapters._call_guarded (the lane->metered core) + config._cfg_get are stubbed; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-tier3-base-fallback-")
 import os
 import sys
 import tempfile

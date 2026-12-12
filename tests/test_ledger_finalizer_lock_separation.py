@@ -1,4 +1,8 @@
 """Finalizer releases never wait for admission or accounting locks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-finalizer-lock-separation-")
 import gc
 import threading
 from pathlib import Path

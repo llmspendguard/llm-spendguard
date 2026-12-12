@@ -6,6 +6,10 @@ it (including a finished stream), and falls back to the projection ONLY when a s
 Offline ($0): peripheral extractors are stubbed so the test isolates the actual-vs-estimate DECISION (the fix).
 Isolation: SPENDGUARD_HOME → mkdtemp before import.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stream-cost-actual-usage-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-stream-cost-")

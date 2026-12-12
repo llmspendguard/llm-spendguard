@@ -5,6 +5,10 @@ subtractions (including assignment aliases) and elapsed/duration/took variables
 are recognized. Deadline forcing exempts only the enclosing lexical scope.
 """
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-no-raced-wallclock-timing-bounds-")
+
 import ast
 from pathlib import Path
 

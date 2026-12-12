@@ -1,4 +1,8 @@
 """Regression guards for remediation cache identity, expiry and bounded parallel execution."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-remediation-deadline-cache-guard-")
 import datetime
 import hashlib
 import threading

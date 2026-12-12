@@ -1,4 +1,8 @@
 """Offline guard for fleet editable-install metadata refreshes: no network, real pip, git, or LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-refresh-stale-installs-")
 import contextlib
 import io
 import os

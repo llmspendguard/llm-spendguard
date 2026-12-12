@@ -1,4 +1,8 @@
 """Provider-declared truncation is authoritative BAD quality for new call records. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-truncation-quality-signal-")
 import os
 import sys
 import tempfile

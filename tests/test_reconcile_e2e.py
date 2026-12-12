@@ -14,6 +14,10 @@ The invariants asserted (the "it adds up" properties):
   • PORTFOLIO:        Σ truth − Σ captured − Σ attributed == Σ residual across LLM+GPU (the grand total reconciles)
   • UNKNOWN safety:   a source whose external bill can't be read yields residual None (never a silent $0/100%-covered)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-e2e-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

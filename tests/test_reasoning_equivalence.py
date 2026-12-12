@@ -12,6 +12,10 @@ PINS (the invariants Ash required):
 Offline + hermetic: config.lane_models, the served catalog, served_check and pricing are STUBBED, so the test does
 not depend on the live config/catalog and makes no LLM call and no network call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-equivalence-")
 import os
 import sys
 import tempfile

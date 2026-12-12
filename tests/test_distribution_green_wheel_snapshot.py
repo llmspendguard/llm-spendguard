@@ -1,4 +1,8 @@
 """A wheel must be built from the promoted Git tree, not the checkout."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-green-wheel-snapshot-")
 from pathlib import Path
 import subprocess
 import tempfile

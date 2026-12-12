@@ -17,6 +17,10 @@ switch it off.
 A raw `SUM(cost) FROM charges` is not banned — quarantine listings and audits legitimately need every row —
 but it must SAY it is deliberate. An undeclared one is how the marker set gets forgotten again.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-one-definition-of-countable-spend-")
 import pathlib
 import sys
 

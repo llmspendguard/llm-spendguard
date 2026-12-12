@@ -1,4 +1,8 @@
 """Load regression for production-posture SQLite writes on a disposable shared database."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import math
 import multiprocessing
 import os
@@ -8,9 +12,8 @@ import sys
 import tempfile
 import time
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config
 

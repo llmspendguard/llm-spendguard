@@ -12,6 +12,10 @@ This test FORCES the race — many threads hammering record + dec_sum reads at o
 watchdog so a regression ABORTS with every thread's stack, never hangs silently. It also proves the money is
 still exact under contention and the hash-chained audit log survives concurrent writers.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-concurrent-recording-never-deadlocks-")
 import os, sys, tempfile, threading, faulthandler, time, datetime
 import importlib.util
 from decimal import Decimal

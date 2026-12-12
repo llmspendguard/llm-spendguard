@@ -1,4 +1,8 @@
 """Decision aggregates consume the complete ledger without changing bounded forensic reads."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-decision-aggregate-complete-stream-")
 import os
 import tempfile
 

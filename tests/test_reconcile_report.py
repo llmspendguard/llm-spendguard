@@ -1,6 +1,10 @@
 """reconcile.py — the unified multi-source view: the base Source defaults, all_sources() (run the one loop for
 every spend source), and report() (the printed source-of-truth). Complements test_reconcile_core (run/residual)
 and test_reconcile_e2e (does-it-add-up). Offline, isolated home, stubbed provider/account I/O. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-report-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

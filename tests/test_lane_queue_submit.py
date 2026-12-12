@@ -10,6 +10,10 @@ the sync fast-path) or is left for the drain daemon (wait=False). Pins:
 Hermetic: lane_balance.bulk_delegate stubbed (the engine is exercised elsewhere); the REAL durable queue in an
 isolated home; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-submit-")
 import os
 import sqlite3
 import sys

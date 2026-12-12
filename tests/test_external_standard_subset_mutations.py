@@ -1,4 +1,8 @@
 """Prove reviewed offline gates reject missing evidence and changed exceptions."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-external-standard-subset-mutations-")
 from copy import deepcopy
 from pathlib import Path
 import shutil

@@ -1,4 +1,8 @@
 """Offline behavioral coverage of authorized running budgets at the existing call door."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-scoped-budget-ceiling-")
 import os
 import tempfile
 import threading

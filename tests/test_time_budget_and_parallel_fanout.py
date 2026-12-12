@@ -14,6 +14,10 @@ WHY THIS GUARD EXISTS. Two defects made a four-LLM panel neither reliable nor ti
 `first_ok` exists for the third case: when the job needs an answer rather than agreement, waiting on the
 straggler buys nothing.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-time-budget-and-parallel-fanout-")
 import os, sys, tempfile
 import threading
 

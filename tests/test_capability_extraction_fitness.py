@@ -1,4 +1,8 @@
 """Keep new capability extraction modules within the architectural fitness floor."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-extraction-fitness-")
 from pathlib import Path
 
 from radon.complexity import add_inner_blocks, cc_visit

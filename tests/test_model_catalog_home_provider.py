@@ -1,6 +1,10 @@
 """model_catalog resolves its HOME directory through an injected provider (architectural acyclicity: the leaf
 imports no config). The provider is wired on `import spendguard` by pricing; the resolver returns the wired
 home; an unset provider fails loud."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-catalog-home-provider-")
 from spendguard.store.reference_data import model_catalog
 from spendguard.store.configuration import config
 

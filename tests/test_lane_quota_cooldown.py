@@ -8,6 +8,10 @@ API-outcome signal can't see quota (the metered twin answers fine). Now:
   • the cooldown PERSISTS, so a fresh bulk process honors it, and _bulk_arms then excludes the lane.
 Offline: the lane executor is stubbed; no network, no subprocess.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-quota-cooldown-")
 import os
 import sys
 import tempfile

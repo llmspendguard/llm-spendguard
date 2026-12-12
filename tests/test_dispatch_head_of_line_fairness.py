@@ -9,6 +9,10 @@ Construction (hermetic, no live calls): global ceiling = 2. Vendor A's connectio
 holds it; another A-call is held at the connection window. Under the fix the waiting A-call holds no global slot,
 so vendor B (healthy) gets the remaining slot. Under the old global-first order the waiting call held that slot and
 B timed out."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-head-of-line-fairness-")
 import os
 import sys
 import tempfile

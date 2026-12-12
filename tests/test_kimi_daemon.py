@@ -7,6 +7,10 @@ degrades (never raises) on an unstartable binary; the warm daemon is default-on 
 kimi_exec.run_prompt falls back to a cold `kimi -p` when the warm daemon path FAILS — so enabling the daemon changes
 LATENCY, never AVAILABILITY.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-kimi-daemon-")
 import os
 from unittest.mock import patch
 import sys

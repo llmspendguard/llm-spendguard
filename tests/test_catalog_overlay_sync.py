@@ -8,6 +8,10 @@ leaves any existing overlay untouched — never wipes a good overlay with nothin
 overwrite a good overlay; a deliberate spend/deadline stop PROPAGATES (never a silent skip). Offline: saas._request is
 mocked (no network, no key, no spend); isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-overlay-sync-")
 import os
 import sys
 import tempfile

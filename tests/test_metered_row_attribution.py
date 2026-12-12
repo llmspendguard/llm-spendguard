@@ -16,6 +16,10 @@ Offline + hermetic — no network, no LLM. GAP 1 drives gate._record_rt with an 
 pricing) and reads the row back out of the calls ledger. GAP 2 stubs adapters.call to CAPTURE the ambient intent at
 probe time, and also proves the tag NESTS (the caller's intent is restored on exit).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-row-attribution-")
 import os
 import sys
 import sqlite3

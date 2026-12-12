@@ -1,4 +1,8 @@
 """D15: registry capability must dispatch a tool-enabled CLI in the supplied workspace."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-crossprovider-agentic-")
 import importlib
 import json
 from pathlib import Path

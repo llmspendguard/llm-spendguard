@@ -1,4 +1,8 @@
 """Regression: model=None resolves from config/catalog before provider routing. Hermetic and offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-none-defaults-to-cheapest-chat-")
 import os
 import sys
 import tempfile

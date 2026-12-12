@@ -12,6 +12,10 @@ Pins:
   · an unconfirmed 'submitting' record + an IN-PROGRESS matching batch → HOLD ({error: inflight-hold}, no submit);
   · an unconfirmed 'submitting' record + NO matching provider batch → the create never happened → submit FRESH.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-offload-exactly-once-anthropic-")
 import os
 import sys
 import tempfile

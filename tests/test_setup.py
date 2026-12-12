@@ -1,5 +1,9 @@
 """Offline test for setup.py — install_rule (CLAUDE.md) + the cross-interpreter (path-injecting) hook body.
 No network, no pip, no subprocess interpreter gating: pure string/file logic."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-setup-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

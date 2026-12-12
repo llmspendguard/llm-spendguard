@@ -1,4 +1,8 @@
 """Unknown readiness evidence must stay unknown and keep the readiness exit red."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-readiness-fail-closed-")
 import ast
 import datetime
 from contextlib import chdir, redirect_stdout

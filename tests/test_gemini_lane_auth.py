@@ -15,6 +15,10 @@ ANY known artifact and to honour a successful probe (like _claude_auth). Pins:
 
 Offline: the artifact paths and the probe cache are redirected into an isolated home; no agy, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gemini-lane-auth-")
 import os
 import sys
 import tempfile

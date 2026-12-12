@@ -23,6 +23,10 @@ WHAT IS ALLOWED. Variables, measured values, fields off a usage object, sampled 
 from somewhere. The rule is about provenance, not about arithmetic: `realtime_cost(m, in_tok, out_tok)` is
 exactly right when those came from a real call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-estimates-come-from-measurement-")
 import ast
 import pathlib
 import sys

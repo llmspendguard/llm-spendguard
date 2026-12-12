@@ -1,4 +1,8 @@
 """Catalog section readers must preserve explicit corruption refusal signals."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-corruption-refusal-preserved-")
 from unittest.mock import patch
 
 from spendguard import model_catalog

@@ -6,6 +6,10 @@ preempts a batch backfill within the same capacity. This pins the total order by
 checking the sequence — and it enqueues the LEAST-urgent item FIRST (lowest id) so a correct result can NOT be mere
 insertion order. Hermetic: the REAL durable queue in an isolated home; lease() only orders (runs no task); no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-scheduler-")
 import os
 import sys
 import tempfile

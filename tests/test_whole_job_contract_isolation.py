@@ -3,6 +3,10 @@
 The original first-non-null group schema/system assignment must fail this guard.
 Distinct budgets, quality choices and deadlines are execution contracts, not routing hints.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-whole-job-contract-isolation-")
 import copy
 import os
 import tempfile

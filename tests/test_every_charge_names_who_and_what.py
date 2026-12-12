@@ -30,6 +30,10 @@ WHY EACH OF THESE EXISTS, MEASURED
 UNKNOWN IS A VALID ANSWER AND "openai" IS NOT. A row that names no vendor can be found and fixed. A row
 that names the WRONG vendor cannot even be seen — which is why this ran for months.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-every-charge-names-who-and-what-")
 import os
 import sys
 import tempfile

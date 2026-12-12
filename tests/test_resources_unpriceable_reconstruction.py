@@ -1,4 +1,8 @@
 """Unknown realtime reconstruction prices refuse spend and preserve missing evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-resources-unpriceable-reconstruction-")
 import contextlib
 import json
 from unittest.mock import patch

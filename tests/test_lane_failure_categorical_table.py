@@ -13,6 +13,10 @@ deadline and retry backoff are declared dimensions. Before step 2 changes a
 function, every arc of that function must be taken by a cell or decided. This
 is a local rule, not a gate for this pin.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-failure-categorical-table-", enabled=__name__ == "__main__")
 import difflib
 import itertools
 import json

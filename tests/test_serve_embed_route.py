@@ -9,6 +9,10 @@
 Offline + hermetic: isolated SPENDGUARD_HOME set before import (no re-exec); adapters.embed is mocked; the server runs
 on an ephemeral port in a thread.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-serve-embed-route-")
 import os
 import sys
 import tempfile

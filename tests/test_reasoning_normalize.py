@@ -4,6 +4,10 @@ Only the FLOOR varies; low/medium/high are the OpenAI API's universal values. No
 Anthropic thinking / Gemini suffix use different mechanisms and are normalised once MEASURED, not guessed — so those
 models return None here (honest), never a guessed effort. Offline: pure family-fact lookup, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-normalize-")
 import os
 import sys
 import tempfile

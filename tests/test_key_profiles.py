@@ -6,6 +6,10 @@ a repo's `key_profile` (or $SPENDGUARD_KEY_PROFILE) selects them. Precedence: re
 stamps sha256[:8]:last4 of the env-resolved provider key on every charge (local-only); by_key rolls up
 $ per (provider, key); reconcile/true-down marker rows carry no key. Offline, zero network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-key-profiles-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

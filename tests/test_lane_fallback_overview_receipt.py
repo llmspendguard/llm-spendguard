@@ -4,6 +4,10 @@ Network transport and recovery queue waiting are mocked; lane dispatch, fell_fro
 recording, and the existing ledger rollup are real.
 The tiny fallback is deliberately below the former overview display threshold.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-fallback-overview-receipt-")
 import contextlib
 import io
 import os

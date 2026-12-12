@@ -1,4 +1,8 @@
 """Prove the persisted manifest is complete and records real install kinds."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-surface-manifest-complete-")
 from datetime import datetime, timezone
 import json
 import os

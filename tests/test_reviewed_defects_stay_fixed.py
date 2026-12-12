@@ -10,6 +10,10 @@ The pattern in the first two is worth naming: BOTH are the project's core invari
 code written to enforce it. That is not irony, it is the reason external review is worth paying for — the
 author is the last person able to see it.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reviewed-defects-stay-fixed-")
 import contextlib
 import datetime
 import io

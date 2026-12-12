@@ -6,6 +6,10 @@ human 4.5x low (measured: 56 real out-tok/item vs an assumed 10). predict_cost n
 to stderr) in that case, while STILL returning the number (a usable floor). Offline + hermetic: an empty ledger under an
 isolated SPENDGUARD_HOME, so every cell is no-history.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-predict-cost-output-basis-warning-")
 import os
 import sys
 import tempfile

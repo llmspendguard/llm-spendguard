@@ -6,6 +6,10 @@ must too, or the two disagree). This guards that the recorder no longer drops th
 
 Offline: fake provider result shapes, no API call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-output-text-captures-tool-use-")
 import os
 import sys
 import json

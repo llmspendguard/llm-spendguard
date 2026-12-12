@@ -1,4 +1,8 @@
 """Fault-inject offline ownership deadlines without weakening request readers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-maintenance-deadline-")
 import os
 from pathlib import Path
 import sqlite3

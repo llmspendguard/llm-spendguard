@@ -11,6 +11,10 @@ Pins (offline; no CLI, no network — CLIs/subprocess stubbed):
   (c) the claude-code parser — '<label>: N% used · resets <date>' → remaining = 100 - N, with the human date parsed;
   (d) lanes.lane_headroom — aggregates enabled lanes, marks known vs UNKNOWN, never breaks on one lane's error.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-quota-")
 import os
 import sys
 import time

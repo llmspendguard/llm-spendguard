@@ -1,4 +1,8 @@
 """Deterministic guards for cancellation's bounded whole-session reap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-cancel-process-group-", enabled=__name__ == "__main__")
 import errno
 import functools
 import os
@@ -13,7 +17,6 @@ from unittest.mock import Mock, patch
 
 import psutil
 
-from _pytest_fixture_bridge import align_test_startup_home
 
 PROCESS_GROUP_TEST_HOME = Path(align_test_startup_home("sg-delegate-group-reap-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")

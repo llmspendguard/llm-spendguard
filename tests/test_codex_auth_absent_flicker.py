@@ -4,6 +4,10 @@ and at the hourly refresh, the 'codex lane LOGGED OUT' toast fired repeatedly wh
 ~8 more days — because an ABSENT auth.json (refresh rewrite in flight) escalated straight to {'authed': False}, which
 is the sole trigger for reliability.note_lane_auth_down's toast (adapters.py). A real logout (present-but-EXPIRED
 token, or a PERSISTENTLY absent file) must still surface. Offline, no network, no real codex binary, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-auth-absent-flicker-")
 import atexit
 import os
 import shutil

@@ -3,6 +3,10 @@ runs SHARE ONE per-vendor cap and don't 429-storm the account. Proves Governor.a
 call through the cross-process slot (before this change metered skipped that layer): hold the single vendor slot and
 a fresh metered acquire for that vendor TIMES OUT. Also pins the per-vendor limit override. Isolated home; skips
 cleanly where fcntl is unavailable (the guarantee is too)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-metered-cross-process-")
 import os
 import sys
 import tempfile

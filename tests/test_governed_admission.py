@@ -8,6 +8,10 @@ adapters.call's contract). Pins the policy directly:
   - deadline<=0 / governor-off → ungoverned admit (ok, not held), release() a no-op.
 
 Hermetic: in-process governor only (XP_OFF), adapters._lane_for stubbed — no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-governed-admission-")
 import os
 import sys
 import tempfile

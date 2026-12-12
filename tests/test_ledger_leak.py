@@ -7,6 +7,10 @@ day-spread artifact (reconcile caps accounted ≤ provider at the TOTAL but spre
 days, so an under-covered day is offset by an over-covered one). The fix: per-axis cutoff · leak vs ACCOUNTED ·
 leak = NET (provider − accounted) total, not per-day sum · alarm points to reconcile (staleness) + coverage (ungated
 sources), never "install the gate." Offline; provider side mocked; 0 spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-leak-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

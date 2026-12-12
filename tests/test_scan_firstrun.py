@@ -11,6 +11,10 @@ Invariants pinned here (they are the promises printed on the command's first lin
   • empty machine → a helpful message, never a crash or a fake $0 headline;
   • it presents the EXISTING readers rather than re-implementing transcript parsing.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-scan-firstrun-")
 import os, sys, tempfile
 from unittest.mock import patch
 

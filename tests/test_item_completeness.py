@@ -6,6 +6,10 @@ per-item check, so a lane returning it was accepted as a $0 success and the item
 output_contract.check_envelope (the owned arity primitive) + bulk_delegate(expect_ids=…), which turns an incomplete
 envelope into a retried MISS rather than a silent success. Offline: adapters.call + dispatch stubbed, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-item-completeness-")
 import os
 import sys
 import tempfile

@@ -12,6 +12,10 @@ from a hand-typed STUB that under-priced the real z.ai 5-series by ~40%. Rules u
   • an unpriced id still fails LOUD.
 Offline: PRICING is stubbed, no network, no cache dependency.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pricing-vendor-ids-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

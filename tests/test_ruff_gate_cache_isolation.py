@@ -1,4 +1,8 @@
 """Ruff verification gates must not depend on persistent repository caches."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ruff-gate-cache-isolation-")
 import ast
 from pathlib import Path
 

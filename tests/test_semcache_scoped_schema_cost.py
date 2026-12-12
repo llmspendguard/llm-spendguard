@@ -1,4 +1,8 @@
 """Offline deterministic bound on migration work across operation-scoped cache reads."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-semcache-scoped-schema-cost-")
 import json
 import os
 from pathlib import Path

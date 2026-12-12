@@ -1,5 +1,9 @@
 """CLI router (cli.main) dispatch — the single point every command flows through, previously untested. Stubs the
 dispatch targets; no network/LLM. Isolated SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-")
 import os, pathlib, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

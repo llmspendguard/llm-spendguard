@@ -2,6 +2,10 @@
 Guards: a doubled TOTAL trips even when each source looks tame (the exact P0 shape); robust to a prior
 legit spike (median/MAD, not mean/std); never flags penny days, short histories, or normal variation;
 report.py is actually wired through it. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-anomaly-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

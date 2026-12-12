@@ -1,4 +1,8 @@
 """Restore publication and retention preserve unowned data across interruptions."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-user-site-ownership-v18-")
 import hashlib
 import json
 import tempfile

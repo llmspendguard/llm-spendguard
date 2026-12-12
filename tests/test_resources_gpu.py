@@ -1,5 +1,9 @@
 """vast.ai GPU reconstruction — per-UTC-day cost split, snapshot → history, and live∪history merge so DESTROYED
 instances (gone from the API) stay reconstructable. Pure given injected instance dicts; no network. Isolated home."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-resources-gpu-")
 import os, sys, tempfile, datetime
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

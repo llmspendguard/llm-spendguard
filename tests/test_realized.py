@@ -2,6 +2,10 @@
 Guards: the before/after math on a seeded corpus; regressions shown (negative), never synced as savings;
 sync into guarded(source=realized) is INCREMENTAL and idempotent (re-runs never double-record); thin
 sides (<5 calls) not judged; report + CLI wiring. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realized-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

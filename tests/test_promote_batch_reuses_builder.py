@@ -12,6 +12,10 @@ a hardcoded max_tokens=1500). It now routes through those shared primitives, and
 
 Offline, $0: the shared primitives + the gate estimator are stubbed (no network, no spend). Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-promote-batch-reuses-builder-")
 import json
 import os
 import sys

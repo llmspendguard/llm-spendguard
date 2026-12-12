@@ -1,4 +1,8 @@
 """Retention must preserve live history on either durability barrier failure."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-retention-barrier-")
 import datetime
 import json
 import builtins
@@ -10,9 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix="sg-retention-barrier-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 

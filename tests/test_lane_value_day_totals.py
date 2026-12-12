@@ -5,6 +5,10 @@ kind=workload, per-(project,day,model,lane) aggregation with call counts, an unp
 work (not dropped), and a day-less row excluded (never silently — it's counted/warned). Offline: _subscription_rows
 + pricing stubbed, no DB, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-value-day-totals-")
 import os
 import sys
 import tempfile

@@ -4,6 +4,10 @@ registration must be ADDITIVE and the write parse-safe — its failure mode (sil
 servers, or replacing an unparseable config with an empty one) is exactly the class config.update_json exists to
 prevent, so this pins that install() actually routes through it. Hermetic: Path.home is redirected to a tmpdir,
 so nothing touches the real ~/.claude.json; no network, no ledger, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-install-")
 import os
 import sys
 import json

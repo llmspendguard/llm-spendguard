@@ -1,4 +1,8 @@
 """Regression guards for transient snapshot entries and complete interpreter reports."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-transient-snapshot-reporting-")
 import os
 from pathlib import Path
 import tempfile

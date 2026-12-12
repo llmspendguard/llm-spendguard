@@ -9,6 +9,10 @@ This guards both fixes: adapters.vision (an explicit entry that REQUIRES a non-e
 and strict_map_violation / json_schema_request refusing a map schema on the OpenAI strict path with a typed
 SchemaNotStrictExpressible instead of returning the empty object. Offline: no network, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vision-entry-and-strict-map-")
 import os
 import sys
 import tempfile

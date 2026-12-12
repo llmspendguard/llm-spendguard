@@ -2,6 +2,10 @@
 ONE assembler (dispatch.admission_state) feeds BOTH the CLI (`spendguard dispatch`) and the MCP tool
 (spendguard_dispatch_state), so the three surfaces cannot drift; the MCP spendguard_config tool exposes every
 config_schema knob (incl. the new rate-admission / reasoning-economics ones) with its current value and NO secrets."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-parity-")
 import contextlib
 import io
 import json

@@ -4,6 +4,10 @@ Every provider/network entry point is stubbed (no network, no LLM, no Admin key)
 batch rows via the budget ledger under an isolated SPENDGUARD_HOME, feed canned per-day provider
 totals, and assert the diff / leak / coverage figures.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-sync-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

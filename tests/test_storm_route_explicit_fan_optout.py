@@ -9,6 +9,10 @@ UNSET (proving the default is ON), an eligible raw fan is routed through a coale
 
 Offline ($0): the realtime wall is tests/storm_harness.FakeProvider; nothing hits a network or a real Batch API.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-route-explicit-fan-optout-")
 import concurrent.futures as cf
 import os
 import sys

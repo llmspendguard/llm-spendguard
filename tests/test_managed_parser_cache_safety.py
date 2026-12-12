@@ -1,4 +1,8 @@
 """Parser-fact reuse preserves write ownership and bounded read cancellation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import pathlib
 import sqlite3
 import sys
@@ -7,9 +11,8 @@ import time
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger_read, ledger_request_cursor
 from spendguard.ledger_read import LedgerQueryDeadline, LedgerRequestAbandoned, ledger_request_scope

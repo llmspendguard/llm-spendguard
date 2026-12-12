@@ -1,4 +1,8 @@
 """Call-corpus work-done windows use the shared absolute-time boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-workdone-time-bound-")
 from contextlib import contextmanager
 import sqlite3
 from unittest.mock import patch

@@ -16,6 +16,10 @@ that already makes an LLM call and already runs only occasionally — the bake-o
   • run_bakeoff computes those realized costs and HANDS them to the judge (the wiring).
 
 Offline, isolated SPENDGUARD_HOME, zero spend (no LLM is called — the judge is monkeypatched where exercised)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bandit-value-judge-weighs-cost-")
 import os
 import sys
 import tempfile

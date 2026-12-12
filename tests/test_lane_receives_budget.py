@@ -6,6 +6,10 @@ ladder, so a truncated lane reply could not be retried larger the way a metered 
 lane run_prompt protocol accepts max_tokens uniformly, and (2) _call_once forwards the guarded budget to it.
 
 Hermetic: adapters._lane_for is stubbed to a fake lane that records the max_tokens it was handed — no network, no CLI."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-receives-budget-")
 import inspect
 import os
 import sys

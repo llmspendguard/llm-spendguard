@@ -1,4 +1,8 @@
 """Offline guards for the trustworthy delegated-subagent substrate."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-subagent-substrate-")
 import json
 import subprocess
 import tempfile

@@ -4,6 +4,10 @@ behind the observed "one bad reply killed the other 11 requests" / "ValueError: 
   · a judge exception is contained — that run is UNLABELED (verdict None), the error is surfaced, the loop continues,
     and every arm already measured still lands.
 Offline: adapters.call is stubbed (arm replies only) and _judge_one is stubbed to raise on one output; no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bakeoff-arm-resilience-")
 import os
 import sys
 import tempfile

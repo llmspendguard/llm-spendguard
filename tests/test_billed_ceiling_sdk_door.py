@@ -1,4 +1,8 @@
 """Exercise scoped admission through the real SDK client with an offline transport."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-ceiling-sdk-door-")
 import json
 import uuid
 from unittest.mock import patch

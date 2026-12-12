@@ -1,4 +1,8 @@
 """Audit the compiler child for application execution and network use."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-compiler-child-audit-")
 import os
 from pathlib import Path
 import shutil

@@ -1,4 +1,8 @@
 """Offline structural and transactional proofs for the one model-catalog port."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-gateway-integrity-")
 import ast
 import copy
 import importlib.util

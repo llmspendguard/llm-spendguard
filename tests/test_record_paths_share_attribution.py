@@ -4,6 +4,10 @@ map found (insert used to skip the paid-call-no-intent enforcement AND never rec
 
 Pins: (1) both paths ENFORCE intent on a paid row (raise under SPENDGUARD_REQUIRE_INTENT); (2) insert RECORDS the
 project, exactly like record_call. Offline, isolated home, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-record-paths-share-attribution-")
 import os
 import sys
 import tempfile

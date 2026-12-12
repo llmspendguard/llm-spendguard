@@ -6,6 +6,10 @@ or stop promoting.
 
 Hermetic: isolated home; release.{_tracked_dirty,promote_release,release_status} stubbed; --no-gate so the real
 suite never runs; stdout/stderr captured. No network, no ledger, no git writes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deploy-release-cli-")
 import contextlib
 import io
 import json

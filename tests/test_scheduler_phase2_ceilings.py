@@ -1,4 +1,8 @@
 """Offline guards for the canonical warm default and conservative Codex execution cap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-scheduler-phase2-ceilings-")
 import os
 import unittest
 from types import SimpleNamespace

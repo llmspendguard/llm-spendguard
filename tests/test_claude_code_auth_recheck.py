@@ -3,6 +3,10 @@ the Claude OAuth token refreshes — it must be CONFIRMED by one re-check before
 never false-fires the 'claude-code lane LOGGED OUT' banner (the same class the codex fix closed). A real logout stays
 false on the re-check; True is authoritative on the first read; an unreadable loggedIn is inconclusive (None), never a
 false logout. Offline: the `claude auth status` subprocess is scripted; no CLI, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-auth-recheck-")
 import json
 import os
 from unittest.mock import patch

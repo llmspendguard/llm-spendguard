@@ -1,4 +1,8 @@
 """Failures leave durable diagnostic evidence without retrying uncertain writes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-capture-gap-")
 import builtins
 import json
 import os

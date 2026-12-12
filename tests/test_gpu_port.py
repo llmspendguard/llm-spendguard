@@ -6,6 +6,10 @@ never $0-clean), and registry inclusion in reconcile.all_sources.
 OFFLINE-TESTED against the providers' DOCUMENTED response shapes (fixture doc URLs cited inline), NOT
 live-verified against real RunPod/Modal/Lambda accounts — no accounts, no network (dead proxy), no spend.
 Isolated SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gpu-port-")
 import atexit, datetime, os, shutil, sys, tempfile
 
 GPU_PORT_OWNED_HOME_ENV = "SPENDGUARD_GPU_PORT_OWNED_HOME"

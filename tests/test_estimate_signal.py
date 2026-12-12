@@ -9,6 +9,10 @@
    Users were sent to create a file nothing creates ("I thought we moved to keys.env?").
 Offline: calibrate is stubbed; no network, no model calls.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-estimate-signal-")
 import os, sys, tempfile
 from unittest.mock import patch
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

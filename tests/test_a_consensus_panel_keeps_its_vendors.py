@@ -13,6 +13,10 @@ file in every repo forever. The channel did not exist for the caller that most n
 
 Offline: pure list matching and an isolated configuration fixture. No LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-a-consensus-panel-keeps-its-vendors-")
 import os
 import sys
 import tempfile

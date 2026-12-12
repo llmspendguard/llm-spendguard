@@ -1,4 +1,8 @@
 """Regression cases for exact-route evidence and unchecked catalogues."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-exact-route-recent-provenance-")
 import os
 import sys
 from unittest.mock import patch

@@ -5,6 +5,10 @@ OAuth token that won't refresh). The hedge itself (spare-capacity gate, always-$
 bulk_delegate/_hedged_attempt and is proven by test_lane_hedging; THIS guards the CLI plumbing: the flag parses,
 forwards, defaults OFF (None → the config default), and a malformed value fails LOUD instead of silently arming.
 Offline (bulk_delegate spied), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-hedge-ms-flag-")
 import contextlib
 import io
 import os

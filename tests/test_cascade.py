@@ -1,4 +1,8 @@
 """Offline test for cascade routing logic — stub caller + verify, NO network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cascade-")
 from spendguard import cascade
 
 

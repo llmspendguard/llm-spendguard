@@ -1,4 +1,8 @@
 """Exact numeric rounding and provenance of ledger time bounds."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-numeric-bound-precision-")
 import datetime
 import math
 import operator

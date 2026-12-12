@@ -1,4 +1,8 @@
 """Delegate-boundary visibility for serving state and governed-route failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-boundary-visibility-")
 import contextlib
 import io
 from unittest.mock import patch

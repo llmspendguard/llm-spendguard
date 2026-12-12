@@ -1,4 +1,8 @@
 """Permanent routing audit metadata reconstructs calls without retaining permanent bodies."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-routing-audit-reconstruction-")
 import datetime
 import json
 import os

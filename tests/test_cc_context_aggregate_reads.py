@@ -1,4 +1,8 @@
 """Context reports remain complete when raw turns exceed the ledger read cap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cc-context-aggregate-reads-")
 import contextlib
 import io
 import statistics

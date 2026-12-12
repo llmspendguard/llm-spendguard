@@ -14,6 +14,10 @@ pattern) — calls.set_context now takes who=, and record_call prefers ctx['who'
 This reproduces it hermetically: a fake OpenAI client whose create() runs inside the daemon and records via the gate
 exactly where the real bug lands. GROUNDED against the ledger (the calls table), not a fixture. No network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-daemon-attribution-")
 import os
 import sys
 import types

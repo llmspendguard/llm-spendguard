@@ -1,5 +1,9 @@
 """Guard the shared CLI resolver bindings and pin precedence for all CLI lanes."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-bin-resolver-is-merged-")
+
 import ast
 import importlib
 import os

@@ -16,6 +16,10 @@ Invariants pinned here:
   • provider-truth comparison excludes it too, so reconcile compares like with like;
   • the receipt SHOWS the exclusion — a number that quietly vanishes is its own dishonesty.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-estimate-plausibility-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

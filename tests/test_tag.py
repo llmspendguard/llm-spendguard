@@ -1,5 +1,9 @@
 """tag.py — the project-attribution cascade (the FREE deterministic pass + move/estimate). Money-relevant: wrong
 tags = wrong P&L. Pure, offline, isolated SPENDGUARD_HOME. Script-style (ck + sys.exit) like the rest of the suite."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-tag-")
 import os, sys, tempfile, atexit, shutil
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

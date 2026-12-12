@@ -1,4 +1,8 @@
 """Tests must not depend on mutable remote-tracking refs or checkout history."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-no-git-remote-revision-reads-")
 import ast
 import sys
 from pathlib import Path

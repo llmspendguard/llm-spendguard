@@ -1,4 +1,8 @@
 """Regression: editable-package metadata purge accepts install-hook's string repo root."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-purge-shadowing-in-tree-egg-info-accepts-str-root-")
 import os
 import tempfile
 from pathlib import Path

@@ -1,4 +1,8 @@
 """A live importer cannot borrow governance from a fresh interpreter."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-running-api-proof-")
 import contextlib
 import inspect
 import json

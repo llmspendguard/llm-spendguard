@@ -4,6 +4,10 @@ bounded and the overflow diverts to batch — exactly like the explicit submit_s
 that actually caused the incident. Offline ($0): realtime → the FakeProvider wall; the anthropic Batch API is mocked
 (submit_message_batch/collect_message_batch) with per-batch canary echo so demux is checkable.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-route-both-doors-")
 import concurrent.futures as cf
 import os
 import sys

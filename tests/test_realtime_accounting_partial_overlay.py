@@ -8,6 +8,10 @@ through the complete ``_rt_account -> _record_rt -> calls.record_call`` path.
 
 Offline and hermetic: the money writer is captured in memory and the calls ledger is SQLite memory.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-accounting-partial-overlay-")
 import contextlib
 import io
 import os

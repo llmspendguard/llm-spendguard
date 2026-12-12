@@ -1,4 +1,8 @@
 """Resource failures propagate through the file API, CLI subprocess, and MCP."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-batch-resource-surfaces-")
 import json
 import os
 import runpy

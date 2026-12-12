@@ -3,6 +3,10 @@
 Covers: per-turn cost from usage × pricing · project from cwd · work-done (tools + files) · the watermark
 (re-run with no new lines = no double-count; append a turn = only the new line read + accumulated).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claudecode-")
 import os, sys, json, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,4 +1,8 @@
 """Receipt display must retain complete residency totals beyond the ordinary read cap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-residency-display-containment-")
 import contextlib
 import io
 import math

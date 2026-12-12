@@ -8,6 +8,10 @@ Two guards, both un-regressable:
    unless the query is a whole-table aggregate registered in ALLOWED_SCANS. A future query on a big
    table without an index turns red HERE, not as a mystery slowdown in the daily report.
 Offline, isolated, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-sql-index-audit-")
 import os
 import sys
 import tempfile

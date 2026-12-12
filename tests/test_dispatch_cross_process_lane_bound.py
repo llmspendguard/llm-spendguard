@@ -8,6 +8,10 @@ take the same slot, and SUCCEED once the helper releases (proving the OS frees t
 
 Offline, isolated home. Skips cleanly where fcntl is unavailable (non-POSIX), because the guarantee is too.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-cross-process-lane-bound-")
 import os
 import sys
 import tempfile

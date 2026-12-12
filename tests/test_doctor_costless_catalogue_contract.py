@@ -1,4 +1,8 @@
 """Doctor pricing UNKNOWNs are named and do not weaken enforcement exits."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-costless-catalogue-contract-")
 from unittest.mock import patch
 
 from spendguard.analyze.reconciliation import cost_integrity

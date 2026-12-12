@@ -2,6 +2,10 @@
 but previously untested: project resolution, the conversation→digest, and the per-(conv,day,PROJECT) allocation
 SPLIT (money-critical: a conversation's day-value is divided across the projects it touched so per-project sums
 stay additive — no double-count). Offline, isolated home. Script-style. (Token math is in test_chat_value.py.)"""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chat-digest-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

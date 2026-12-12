@@ -1,4 +1,8 @@
 """Gate judge admission must precede every preview call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-gate-judge-preflight-")
 import contextlib
 import io
 import json

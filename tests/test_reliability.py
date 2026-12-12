@@ -6,6 +6,10 @@ reachability matrix, and (d) derive a metered target without a blind hardcode
 Offline: adapters.call, the lane probe, config.api_key, and the catalog/pricing are stubbed — no network, no
 spend. The load-bearing guarantee is ESTIMATE-FIRST: sweep(run=False) must make ZERO calls.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reliability-")
 import os
 import sys
 import tempfile

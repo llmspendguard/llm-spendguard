@@ -1,4 +1,8 @@
 """Offline contract tests for structural queue cleanup and bounded conditional processing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-manager-")
 import contextlib
 import datetime
 import functools

@@ -11,6 +11,10 @@ Two gaps this guards against, both found by grounding the warm-daemon path (code
 
 Offline: the real timeout path runs (the waiter event is never set), with ensure_running/_write_rpc stubbed so no
 codex process is spawned. Zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-timeout-kill-")
 import os
 import sys
 import tempfile

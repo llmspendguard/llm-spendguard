@@ -1,3 +1,7 @@
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-remediation-matches-install-type-")
 from unittest import mock
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -8,6 +8,10 @@ coalescers whose shape has gone quiet. This pins the three properties that make 
 Offline ($0): no dispatch, no network — `_rate_for` is stubbed so a coalescer can be created for a bare shape, and
 the clock is injected so age is deterministic.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-route-eviction-")
 import os
 import sys
 import tempfile

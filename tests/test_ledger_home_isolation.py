@@ -4,6 +4,10 @@ The child starts with a disposable original home, just as sitecustomize starts
 with the user's home. It then changes only the environment, as the leaking
 fixture did. Every attempted write must refuse before changing original bytes.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import os
 import pathlib
 import subprocess
@@ -12,9 +16,8 @@ import tempfile
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard.store.configuration import ledger_connection
 

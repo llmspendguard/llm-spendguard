@@ -7,6 +7,10 @@
 
 Offline: isolated SPENDGUARD_HOME, calls-logging forced on, pricing stubbed deterministic, no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-visibility-")
 import os
 import sys
 import json

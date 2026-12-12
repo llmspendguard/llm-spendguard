@@ -1,5 +1,9 @@
 """Phase 2a domain-context skeleton, registry, and lazy-surface proofs."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-domain-context-skeleton-")
+
 import importlib
 import json
 from pathlib import Path

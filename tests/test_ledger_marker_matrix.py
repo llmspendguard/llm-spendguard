@@ -21,6 +21,10 @@ or exclude rows by some other mechanism, and neither would be visible to a scan.
 seeded with a DISTINCT power-of-two amount, so the total returned by any aggregator decomposes to exactly one
 subset: the arithmetic says which rows it counted, whatever the SQL looks like.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-marker-matrix-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

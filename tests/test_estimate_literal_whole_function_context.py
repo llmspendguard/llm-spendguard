@@ -5,6 +5,10 @@ the surrounding code". The old `site['code']` was lines[lineno-4 : lineno+3] —
 the call (e.g. `est = realtime_cost(...)` then `print(f"${est}")` ten lines down) was invisible to the judge, i.e.
 evidence truncated before a decision. Now the enclosing function body is sent; a module-level call (no def around it)
 keeps the local window since there is no function to show. Offline: a temp source tree, no model, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-estimate-literal-whole-function-context-")
 import os
 import sys
 import tempfile

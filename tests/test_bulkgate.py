@@ -5,6 +5,10 @@ test. These lock the spec's contract: block w/o flags · pass w/ fresh estimate+
 re-block on stale flags · re-block when the sig changes (model / template-version) · unverified test doesn't unblock ·
 force + warn + off behave + log. Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulkgate-")
 import os, sys, tempfile, time, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

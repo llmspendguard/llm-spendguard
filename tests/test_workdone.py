@@ -4,6 +4,10 @@ NO network, NO git shell-out (we monkeypatch _git_commits), NO LLM. _batch_inten
 call_io corpus, which we seed directly via callio._callio_db(). Pairs git commit subjects + batch intents per
 (day, project), then rolls them up by day | week | month.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-workdone-")
 import atexit, json, os, shutil, sys, tempfile
 
 WORKDONE_OWNED_HOME_ENV = "SPENDGUARD_WORKDONE_OWNED_HOME"

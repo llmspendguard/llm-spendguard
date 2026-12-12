@@ -1,4 +1,8 @@
 """Operator declarations remain explicit, reasoned, and path-specific."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-consumer-declaration-config-")
 import os
 import json
 from pathlib import Path

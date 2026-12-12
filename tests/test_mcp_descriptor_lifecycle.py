@@ -1,4 +1,8 @@
 """Offline descriptor policy, recovery, and fail-closed restart guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-descriptor-lifecycle-")
 from unittest.mock import Mock, patch
 
 from spendguard import mcp_fd_lifecycle as lifecycle

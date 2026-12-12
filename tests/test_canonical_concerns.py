@@ -9,6 +9,10 @@ DECISIONS-ALWAYS-AGENTIC doctrine forbids, in tests too). Correctness of the fla
 the floor) is proven behaviourally in test_output_ceiling_never_below_floor.
 
 Offline; pure JSON + import. No network, no model call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-canonical-concerns-")
 import importlib
 import json
 import os

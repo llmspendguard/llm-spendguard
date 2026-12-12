@@ -1,6 +1,10 @@
 """Prompt-efficiency lint (prompts.py) + the pluggable judge seam (equivalence mode='custom:…').
 Seeds a real calls table in the isolated HOME and checks each finding class fires on the shape it
 hunts — and stays silent below thresholds. Offline, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-prompt-lint-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

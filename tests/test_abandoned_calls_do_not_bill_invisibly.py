@@ -13,6 +13,10 @@ were billed. Two independent defects, and each alone makes a budget unenforceabl
 Both are the same failure in different clothes: money moved, and the number the caller reads did not.
 That is the exact thing this whole project exists to prevent, and it was in our own call layer.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-abandoned-calls-do-not-bill-invisibly-")
 import inspect
 import os
 import sys

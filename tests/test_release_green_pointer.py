@@ -10,6 +10,10 @@ atomically through config.update_json (leaving a `~` backup), and a later promot
 reports the up-to-date / stale / no-pointer / unknown cases faithfully.
 
 Hermetic: isolated SPENDGUARD_HOME; git is stubbed via release._git_src; no network, no real repo, no ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-release-green-pointer-")
 import os
 import pathlib
 import stat

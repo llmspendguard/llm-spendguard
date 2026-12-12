@@ -1,4 +1,8 @@
 """CLI help is an offline, side-effect-free bootstrap path, not a command execution path."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-help-is-cheap-and-lazy-")
 import json
 import os
 import pathlib

@@ -1,4 +1,8 @@
 """A quota-less subscription lane remains usable while retaining preflight visibility."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-quota-preflight-quotaless-lane-allows-")
 import sys
 
 from spendguard import lane_quota_cost as quota

@@ -7,6 +7,10 @@ Covers:
     network), the no-key short-circuit, the n/a-cost path (model not in price table), and the
     exception-is-captured-never-raised contract.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adapters-")
 import os
 import sys
 import tempfile

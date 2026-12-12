@@ -3,6 +3,10 @@ wire. Guards: (1) the floor masks every high-confidence identifier class; (2) ge
 model names) SURVIVES; (3) Presidio-absent degrades to the floor and never raises; (4) engine=off / entities /
 config+env knobs behave; (5) the WIRING — share._scrub_text AND the work-done egress builder actually route
 through deid (so a future edit that bypasses it fails here). Offline, no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deid-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

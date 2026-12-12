@@ -1,4 +1,8 @@
 """Offline regression checks for binding evals to the exact tested sample."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-eval-test-identity-binding-")
 import os
 import sqlite3
 import threading

@@ -1,4 +1,8 @@
 """Timeouts preserve the blocked child thread's faulthandler traceback."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-timeout-stack-diagnostics-")
 import os
 from pathlib import Path
 import sys

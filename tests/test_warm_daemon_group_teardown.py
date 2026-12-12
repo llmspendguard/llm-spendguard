@@ -1,4 +1,8 @@
 """Offline lifecycle guards: session spawn, descendant signalling, races and fallback."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-warm-daemon-group-teardown-")
 import os
 import signal
 import subprocess

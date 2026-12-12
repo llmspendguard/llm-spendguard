@@ -8,6 +8,10 @@ copy would rot), and the view shows est-value and REAL overflow $ as SEPARATE co
      column once overflow has been reconciled — and never adds it into the est-value.
 
 Hermetic: isolated SPENDGUARD_HOME + a fabricated session store + seeded ledger rows. Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-conversations-titles-")
 import os, sys, tempfile, json, io, contextlib
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,4 +1,8 @@
 """Offline test for reconcile cost-from-usage helpers (no network — pure functions)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-")
 from spendguard import reconcile_openai as ro, reconcile_anthropic as ra, pricing
 
 

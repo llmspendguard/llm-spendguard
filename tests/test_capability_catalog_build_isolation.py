@@ -1,4 +1,8 @@
 """Build the catalog with clean homes, no network, and no package bootstrap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-catalog-build-isolation-")
 import os
 import json
 import runpy

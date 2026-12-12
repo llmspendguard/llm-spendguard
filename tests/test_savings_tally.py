@@ -9,6 +9,10 @@ Guards the five pieces wired 2026-09-03:
   5. savings_sanity — a saving many times the baseline is FLAGGED, not hidden; baseline 0 = unjudgeable, not flagged.
 Plus a wiring check: the credit helpers are actually CALLED from the public paths (adapters.call / record_sessionstart).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-savings-tally-")
 import os
 import sys
 import tempfile

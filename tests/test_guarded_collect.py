@@ -13,6 +13,10 @@ consumer (symgrep describing ~60k functions) needs every row. This pins:
 Offline: the OpenAI client is fully stubbed (batches.retrieve + files.with_streaming_response.content); no network,
 no key, no spend — which is also the point ($0: collect is a file download, not generation).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-guarded-collect-")
 import os
 import sys
 import json

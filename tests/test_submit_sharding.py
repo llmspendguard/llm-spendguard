@@ -6,6 +6,10 @@ Contract pinned: shard_size fans the task list into shards, each its OWN batch, 
 stall in one shard never blocks the others); the caller's cap_dollars is DIVIDED across shards (never n×); a failed
 shard is named, the rest still submit; and collect settles the ready shards' results while NAMING the not-yet-ready
 shard ids for re-poll."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-submit-sharding-")
 import os
 import sys
 import tempfile

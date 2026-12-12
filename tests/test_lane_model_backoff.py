@@ -4,6 +4,10 @@ codex) and WITHOUT mistaking a genuine SIZE limit for a model rejection. The dec
 OUTCOME (did the API answer the same prompt?), never from parsing the lane's error text. Offline: exercises the
 in-process learning primitives directly — no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-model-backoff-")
 import os
 import sys
 import tempfile

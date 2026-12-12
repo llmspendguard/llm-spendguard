@@ -10,6 +10,10 @@ Guards _call_once directly, on STRUCTURAL signals (which branch produced the row
 
 Offline: the lane is stubbed to miss/err, the metered key and reactive substitute are stubbed out — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-refuse-billed-")
 import os
 import sys
 import tempfile

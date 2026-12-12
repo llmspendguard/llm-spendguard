@@ -1,4 +1,8 @@
 """Fingerprint-only corrections require a snapshot and a stable locked plan."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reattribution-snapshot-plan-")
 import os
 import sqlite3
 import tempfile

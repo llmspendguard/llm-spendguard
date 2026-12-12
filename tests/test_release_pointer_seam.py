@@ -1,6 +1,10 @@
 """Mutation guards for the release-pointer writer/reader contract."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-release-pointer-seam-")
+
 import os
 from pathlib import Path
 import subprocess

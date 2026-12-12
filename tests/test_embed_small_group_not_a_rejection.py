@@ -4,6 +4,10 @@ Guards the fix for the false "batches of N were rejected; the workable size here
 embed, or any partial final chunk, succeeds WHOLE at w < _n and is NOT a rejection. A real rejection is w < len(grp)
 (the group had to bisect). No live calls — the OpenAI-compat client is faked; offline, carries its own fake key.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-small-group-not-a-rejection-")
 import os
 import pathlib
 import sys

@@ -3,6 +3,10 @@
 The mutation assertion deliberately removes the callback before the positive import path. That proves the
 fail-closed probe can reject the exact missing-hook regression, rather than only observing a passing setup.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adapter-sdk-lazy-enforcement-")
 import importlib
 import importlib.abc
 import importlib.machinery

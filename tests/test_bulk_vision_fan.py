@@ -6,6 +6,10 @@ bulk_delegate(images_for=…, vision_model=…) routes each task to adapters.cal
 durable core (checkpoint/resume/governor) as the lane fan. Error rows carry a STRUCTURED `reason` code (asserted
 here and branchable by callers), not free-form text. Offline: adapters.call + dispatch stubbed, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-vision-fan-")
 import os
 import sys
 import tempfile

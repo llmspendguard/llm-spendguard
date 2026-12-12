@@ -10,6 +10,10 @@ no fallback because litellm carries no embedding batch-cap data. It worked only 
 This pins that runtime data files in the package root and interface subtree are declared in package-data, including
 interface resources read on import. Pure: reads pyproject + the dirs, no build.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-packaging-data-files-")
 import os
 import sys
 from _script_checks import record_script_check

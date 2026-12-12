@@ -10,6 +10,10 @@ size), API failed too ⇒ genuinely down (cool it). One signal, every lane, no e
 Offline, isolated home. The 'API answered' branch is unit-tested directly (a live API success can't run offline);
 the 'API failed' branch runs end-to-end through the real recursion (lane errors + no key → API fails → cooled).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-fallback-is-error-aware-")
 import os
 import sys
 import tempfile

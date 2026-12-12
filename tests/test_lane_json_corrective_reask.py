@@ -1,4 +1,8 @@
 """Offline shape correction preserves the full evidence and the pinned vendor."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-json-corrective-reask-")
 import os
 import sys
 import tempfile

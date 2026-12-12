@@ -1,6 +1,10 @@
 """guard.py — quantifying GUARDED spend (cache/block/cascade/advisor/plan) as a lognormal distribution via
 cumulants that ADD over the independent sum (so per-(day,project,source) cumulant sums roll up to any scope).
 Pure math + a local SQLite `savings` table. Offline, isolated home. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-guard-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
