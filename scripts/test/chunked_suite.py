@@ -90,6 +90,7 @@ HOST_TEST_TIMING_CONTEXT = threading.local()
 HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
 HOST_TEST_POOL_WARNED_PATHS = set()
 DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+SHADOW_RESULT_ENV = "SPENDGUARD_TEST_SHADOW_RESULT"
 DEPENDENCY_RUN_STATE = None
 DEPENDENCY_RUN_LOCK = threading.Lock()
 DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
@@ -788,6 +789,14 @@ def main(argv=None):
         for nodeid, elapsed in sorted(durations.items(), key=lambda item: (-item[1], item[0]))[:SLOWEST_FILE_COUNT]:
             print(f"    {nodeid}: {elapsed:.2f}s", flush=True)
 
+    result_path = os.environ.get(SHADOW_RESULT_ENV)
+    if result_path:
+        try:
+            _chunked_atomic_json(result_path, {"failing_files": [
+                name if name.startswith("tests/") else f"tests/{name}" for name, _, _, _ in total_fail
+            ]})
+        except (OSError, ValueError, TypeError):
+            pass  # The shadow observer reports a missing side channel; the suite verdict is unchanged.
     print(f"\n{'FAIL' if total_fail else 'OK'}: {total_run - len(total_fail)}/{total_run} files passed"
           f"{' — ' + ', '.join(f[0] for f in total_fail) if total_fail else ''}")
     return 1 if total_fail else 0

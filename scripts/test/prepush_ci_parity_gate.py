@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import uuid
 from tempfile import TemporaryDirectory
 
 PREPUSH_ROOT = Path(__file__).resolve().parents[2]
@@ -60,9 +61,48 @@ def prepare_prepush_clean_interpreter(env):
 
 def run_prepush_suite_leg(label, python, env):
     print(f'[{label}] starting', flush=True)
-    result = subprocess.run([str(python), str(PREPUSH_RUNNER)], cwd=PREPUSH_ROOT, env=env)
+    shadow_path = None
+    shadow_error = None
+    shadow_enabled = not env.get('SPENDGUARD_TEST_SHADOW_DISABLED')
+    child_env = env.copy()
+    if shadow_enabled:
+        try:
+            if __package__:
+                from . import shadow_test_selection as shadow
+            else:
+                import shadow_test_selection as shadow
+            state = shadow.shadow_state_directory()
+            state.mkdir(parents=True, exist_ok=True)
+            shadow_path = state / (uuid.uuid4().hex + '.result.json')
+            child_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(shadow_path)
+        except Exception as error:
+            shadow_error = error
+    result = subprocess.run([str(python), str(PREPUSH_RUNNER)], cwd=PREPUSH_ROOT, env=child_env)
     print(f'[{label}] {"PASS" if result.returncode == 0 else "FAIL"}: '
           f'{"all files passed" if result.returncode == 0 else "see failing files above"}', flush=True)
+    if shadow_enabled:
+        try:
+            if shadow_error:
+                raise shadow_error
+            if shadow_path is None or not shadow_path.is_file():
+                raise RuntimeError('suite result unavailable')
+            failing = json.loads(shadow_path.read_text())['failing_files']
+            shadow.shadow_observe_leg(label, failing)
+        except Exception as error:
+            detail = f'{type(error).__name__}: {error}'
+            try:
+                shadow.shadow_append_observation(shadow.shadow_state_directory(), {
+                    'time': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
+                    'mode': label, 'error': f'{type(error).__name__}: {error}'})
+            except Exception as log_error:
+                detail += f'; log unavailable: {type(log_error).__name__}: {log_error}'
+            print(f'[shadow {label}] {detail}', flush=True)
+        finally:
+            if shadow_path is not None:
+                try:
+                    shadow_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     return result.returncode
 
 
