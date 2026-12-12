@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
 from _runner_budget_calibration import measure_isolated_runner_budget_scale
@@ -15,8 +15,10 @@ _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
 align_test_startup_home(prefix=__name__)
 
-from spendguard import budget, config, ledger, ledger_read
+from spendguard import budget, config, ledger, ledger_read, ledger_writer
 from spendguard.store.configuration import ledger_connection
+from spendguard.manage.admission import budget_ledger_access
+from spendguard.store.spend_search import ledger_request_cursor
 import spendguard
 from spendguard.money_scale import NANO_USD_PER_USD
 
@@ -29,6 +31,7 @@ CONVERSATION_FAULT_BOUND_S = CONVERSATION_FAULT_DEADLINE_S * CONVERSATION_FAULT_
 CONVERSATION_FAULT_STEP_S = 0.001
 CONVERSATION_COVERAGE_DELAY_MULTIPLIER = 2
 CONVERSATION_FAULT_FAST_S = 5.0
+CONVERSATION_HARNESS_WATCHDOG_S = 30.0
 CONVERSATION_LOCK_EARLY_BUSY_TIMEOUT_S = 0.0
 CONVERSATION_NON_BUSY_OPEN_CODES = (sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN)
 CONVERSATION_FAULT_INVALID_DEADLINES = (float("nan"), float("inf"), 0.0, -1.0)
@@ -122,10 +125,52 @@ def test_unscoped_consumer_snapshot_while_writer_transaction_is_open():
                 assert budget.spent_all_time(deadline_s=CONVERSATION_FAULT_FAST_S) == automatic
                 assert sum(budget.by_day().values()) == automatic
                 assert budget.input_cache_split()["input_tok"] == 0
+                original_coverage = budget.require_complete_metered_settlements
+
+                def expire_snapshot_during_coverage(*args, **kwargs):
+                    result = original_coverage(*args, **kwargs)
+                    clock.monotonic.return_value += CONVERSATION_FAULT_BOUND_S
+                    return result
+
+                with patch.object(budget, "require_complete_metered_settlements",
+                                  side_effect=expire_snapshot_during_coverage):
+                    try:
+                        budget.spent_since(CONVERSATION_FAULT_DAY,
+                                           deadline_s=CONVERSATION_FAULT_DEADLINE_S)
+                    except ledger_read.LedgerQueryDeadline:
+                        pass
+                    else:
+                        raise AssertionError("expired snapshot must refuse")
             assert getattr(budget._LEDGER_TL, "led", None) is None
 
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            pool.submit(query_cold_consumer_snapshot).result(timeout=CONVERSATION_FAULT_FAST_S)
+        # This case tests snapshot ownership while the writer holds its transaction;
+        # real elapsed time is unrelated to that claim. Freeze every reader of the
+        # shared absolute deadline, without changing the executor's own clock.
+        clock = Mock(wraps=time)
+        clock.monotonic.return_value = time.monotonic()
+        completed = threading.Event()
+        errors = []
+
+        def run_snapshot_with_watchdog():
+            try:
+                query_cold_consumer_snapshot()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                completed.set()
+
+        with (patch.object(budget, "time", clock),
+              patch.object(budget_ledger_access, "time", clock),
+              patch.object(ledger_read, "time", clock),
+              patch.object(ledger_connection, "time", clock),
+              patch.object(ledger_request_cursor, "time", clock),
+              patch.object(ledger_writer, "time", clock)):
+            worker = threading.Thread(target=run_snapshot_with_watchdog, daemon=True)
+            worker.start()
+            if not completed.wait(CONVERSATION_HARNESS_WATCHDOG_S):
+                raise AssertionError("CONVERSATION_HARNESS_WATCHDOG_S expired waiting for snapshot")
+            if errors:
+                raise errors[0]
         assert writer.in_transaction
     finally:
         writer.rollback()
