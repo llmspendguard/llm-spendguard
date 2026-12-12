@@ -264,6 +264,8 @@
         "LedgerRequestReadScope",
         "LedgerSQLReadRequest",
         "LedgerSettlementIncomplete",
+        "LedgerTimeBoundError",
+        "LedgerTimeBoundRequired",
         "ManagedReadExpiryCoordinator",
         "ManagedRequestCursorState",
         "ManagedStatementParserFactsCoordinator",
