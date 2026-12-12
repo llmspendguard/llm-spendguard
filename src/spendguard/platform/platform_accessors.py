@@ -41,6 +41,9 @@ FLEET_RESTARTS_ENABLED_DEFAULT = True
 FLEET_RESTARTS_ENABLED_ENV = "SPENDGUARD_FLEET_RESTARTS_ENABLED"
 _SENTINEL = "spendguard-gate-hook/v1"
 _PTH_SENTINEL = "spendguard-gate-hook/v2"
+# Shared by installation checks and user-site management without importing
+# the latter during package startup, preserving the package's import order.
+USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}

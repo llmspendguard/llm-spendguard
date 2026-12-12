@@ -28,7 +28,7 @@ import tempfile
 import time
 import uuid
 
-USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
+from .platform_accessors import USER_SITE_DISTRIBUTION_NAME
 
 USER_SITE_PROBE = "import json,site,sysconfig;print(json.dumps({'site':site.getusersitepackages(),'stdlib':sysconfig.get_path('stdlib')}))"
 EXTERNALLY_MANAGED_MARKER = 'EXTERNALLY-MANAGED'

@@ -5,7 +5,7 @@ runs the interview and writes ~/.spendguard/config.json (+ email.json), leaving 
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 from . import platform_accessors as _platform_accessors
 from .platform_accessors import _PTH_SENTINEL, _SENTINEL
-from .distribution_user_site import USER_SITE_DISTRIBUTION_NAME as _SPENDGUARD_DISTRIBUTION_NAME
+from .platform_accessors import USER_SITE_DISTRIBUTION_NAME as _SPENDGUARD_DISTRIBUTION_NAME
 from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME
 
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token

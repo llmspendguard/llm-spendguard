@@ -2656,7 +2656,7 @@ def _render_key_status_lines(statuses, down):
 def _editable_install_record_paths():
     """Return distinct RECORD-owned installation paths for this interpreter."""
     try:
-        from spendguard.platform.distribution_user_site import USER_SITE_DISTRIBUTION_NAME
+        from spendguard.platform.platform_accessors import USER_SITE_DISTRIBUTION_NAME
         import site
         from pathlib import Path
         from importlib.metadata import distributions
