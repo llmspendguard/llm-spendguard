@@ -71,6 +71,8 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "capabilities.embed_max_batch.value": ("positive_int", "required"),
     "capabilities.function_calling": ("bool", "optional"),
     "capabilities.mode": ("str", "required"),
+    "capabilities.aliases_exempt_reason": ("str", "optional"),
+    "capabilities.reasoning_exempt_reason": ("str", "optional"),
     # A chat model whose provider publishes NO authoritative output-token max declares that here (a non-empty,
     # reviewed reason). The completeness audit then exempts output_ceiling for it (it floors at runtime) instead of
     # fabricating a ceiling value — empty > wrong. Sits beside capabilities.mode, which already gates field
@@ -85,6 +87,7 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "context_window.source": ("str", "required"),
     "context_window.value": ("positive_int", "required"),
     "context_window.verified": ("date", "required"),
+    "capabilities.dispatch_id": ("str", "optional"),
     "id": ("str", "required"),
     "lane_spellings": ("dict", "empty_allowed"),
     "metered_id": ("str", "required"),
@@ -112,6 +115,10 @@ MODEL_CATALOG_COMPLETENESS_CONTRACT = {
     "reasoning.style": ("str", "required"),
     "reasoning.tokens_param": ("str", "required"),
     "retired_alias_of": ("str", "nullable"),
+    "successor": ("dict", "optional"),
+    "successor.id": ("str", "required"),
+    "successor.decided": ("date", "required"),
+    "successor.basis": ("str", "required"),
     "vision": ("bool", "required"),
 }
 
@@ -124,7 +131,7 @@ CATALOG_DEFAULT_FACT_OWNERS = {
     "reasoning": "server", "billing_exempt_reason": "server", "as_of": "server",
     "vision": "litellm", "capabilities": "litellm", "context_window": "litellm",
     "output_ceiling": "litellm", "price": "price_author", "price_error": "price_author",
-    "price_intervals": "price_author",
+    "price_intervals": "price_author", "successor": "seed", "capabilities.dispatch_id": "seed",
 }
 _CATALOG_MODEL_BEHAVIOR_FIELDS = ("output_ceiling", "context_window", "reasoning", "vision", "capabilities")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -248,12 +255,19 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
         for field, value in incoming.items():
             if field == "as_of" and not field_path:
                 continue
+            if field == "capabilities" and not field_path and isinstance(value, dict) and upstream != "seed":
+                if "dispatch_id" in value:
+                    print(f"catalog fact refused: {model_id}: capabilities.dispatch_id: owner=seed, incoming={upstream}",
+                          file=sys.stderr)
+                    value = {key: fact for key, fact in value.items() if key != "dispatch_id"}
+                    if not value:
+                        continue
             child_path = f"{field_path}.{field}" if field_path else field
             if field in merged:
                 merged[field] = merge_curated_sourced_facts(merged[field], value, model_id, child_path,
                                                             upstream=upstream)
             else:
-                owner = CATALOG_DEFAULT_FACT_OWNERS[child_path.split(".")[0]]
+                owner = CATALOG_DEFAULT_FACT_OWNERS.get(child_path, CATALOG_DEFAULT_FACT_OWNERS[child_path.split(".")[0]])
                 if owner == upstream:
                     merged[field] = copy.deepcopy(value)
                 else:
@@ -261,7 +275,7 @@ def merge_curated_sourced_facts(existing, incoming, model_id, field_path="", *, 
                           file=sys.stderr)
         return merged
     source = existing.get("source") if isinstance(existing, dict) else None
-    owner = source or CATALOG_DEFAULT_FACT_OWNERS[field_path.split(".")[0]]
+    owner = source or CATALOG_DEFAULT_FACT_OWNERS.get(field_path, CATALOG_DEFAULT_FACT_OWNERS[field_path.split(".")[0]])
     writer = upstream
     if existing != incoming and owner != writer:
         print(f"catalog fact refused: {model_id}: {field_path}: owner={owner}, incoming={writer}", file=sys.stderr)
@@ -393,9 +407,9 @@ _CATALOG_STORAGE_FIELDS = (
     "id", "provider", "retired_alias_of", "metered_id", "price", "price_error",
     "output_ceiling", "context_window", "as_of", "provider_base", "reasoning", "vision",
     "capabilities", "billing_exempt_reason",
-    "price_intervals",
+    "price_intervals", "successor",
 )
-_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "reasoning", "capabilities", "price_intervals"))
+_CATALOG_JSON_FIELDS = frozenset(("price", "output_ceiling", "context_window", "reasoning", "capabilities", "price_intervals", "successor"))
 _CATALOG_BOOLEAN_FIELDS = frozenset(("provider_base", "vision"))
 
 
@@ -406,7 +420,23 @@ def _merged_records(floor_b, legacy_overlay_b, local_b):
     — a restore / rsync / iCloud sync / touch that installs DIFFERENT content (even same-size, even with a reset
     mtime) still re-parses, because the bytes (the cache key) differ. There is no mtime/size reliance to go stale.
     ≤8 blobs held; the hot accessor path re-parses only on a genuine content change."""
-    return {**_parse_models(floor_b), **_parse_models(legacy_overlay_b), **_parse_models(local_b)}
+    floor = _parse_models(floor_b)
+    merged = {**floor, **_parse_models(legacy_overlay_b), **_parse_models(local_b)}
+    for identifier, record in merged.items():
+        record = dict(record)
+        record.pop("successor", None)
+        if "successor" in floor.get(identifier, {}):
+            record["successor"] = floor[identifier]["successor"]
+        capabilities = record.get("capabilities")
+        seed_capabilities = floor.get(identifier, {}).get("capabilities")
+        if isinstance(capabilities, dict) or isinstance(seed_capabilities, dict) and "dispatch_id" in seed_capabilities:
+            capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
+            capabilities.pop("dispatch_id", None)
+            if isinstance(seed_capabilities, dict) and "dispatch_id" in seed_capabilities:
+                capabilities["dispatch_id"] = seed_capabilities["dispatch_id"]
+            record["capabilities"] = capabilities
+        merged[identifier] = record
+    return merged
 
 
 @functools.lru_cache(maxsize=1)
@@ -463,6 +493,16 @@ def _bare(model_id):
     if not isinstance(model_id, str):
         return ""
     return model_id.split(":", 1)[1] if ":" in model_id else model_id
+
+
+def dispatch_model_id(record, canonical_id):
+    """Preserve the requested retired record's dispatch identity, independent of its successor."""
+    dispatch_id = (record.get("capabilities") or {}).get("dispatch_id")
+    if dispatch_id:
+        return dispatch_id
+    if record.get("successor"):
+        return record["id"]
+    return canonical_id
 
 
 def model_record(model_id, *, resolve_retired=False, on_synonym_gap=None):
@@ -982,6 +1022,39 @@ def _validate_catalog_price_intervals(record_id, intervals):
     return problems
 
 
+def _validate_catalog_successor(record_id, record, models):
+    """Require a sourced successor to name a current record of the same provider."""
+    if "successor" not in record:
+        return []
+    fact = record["successor"]
+    problems = []
+    if not isinstance(fact, dict):
+        return [f"{record_id}: successor must be an object"]
+    for field in ("id", "decided", "basis"):
+        if not isinstance(fact.get(field), str) or not fact[field].strip():
+            problems.append(f"{record_id}: successor.{field} must be a nonempty string")
+    decided = fact.get("decided")
+    try:
+        if not isinstance(decided, str) or not _ISO_DATE.fullmatch(decided):
+            raise ValueError
+        datetime.date.fromisoformat(decided)
+    except ValueError:
+        problems.append(f"{record_id}: successor.decided must be a calendar date (YYYY-MM-DD)")
+    target_id = fact.get("id")
+    target = models.get(target_id) if isinstance(target_id, str) else None
+    if target_id == record_id:
+        problems.append(f"{record_id}: successor cannot refer to itself")
+    elif target_id == record.get("retired_alias_of"):
+        problems.append(f"{record_id}: successor cannot equal its identity target")
+    elif target is None:
+        problems.append(f"{record_id}: successor {target_id!r} is not a catalog record")
+    elif target.get("provider") != record.get("provider"):
+        problems.append(f"{record_id}: successor {target_id!r} has a different provider")
+    elif target.get("successor") is not None:
+        problems.append(f"{record_id}: successor {target_id!r} is retired")
+    return problems
+
+
 def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     """Check the DATA CONTRACT and return a list of human-readable problems ([] = clean). Used by
     tests/test_model_catalog_ssot.py. Verifies: required top fields present; price fields (when a price exists) are
@@ -996,6 +1069,7 @@ def validate_catalog(models=None, allow_legacy_missing_as_of=True):
     ids_present = set(models)
     today = datetime.datetime.now(datetime.timezone.utc).date()
     for rid, rec in models.items():
+        problems.extend(_validate_catalog_successor(rid, rec, models))
         for f in _REQUIRED_TOP:
             if not rec.get(f):
                 problems.append(f"{rid}: missing required field {f!r}")

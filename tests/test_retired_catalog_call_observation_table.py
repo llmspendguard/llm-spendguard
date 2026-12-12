@@ -36,11 +36,16 @@ CEILING = 1.0
 OBSERVATION_WORKERS = 4
 BYTE_VOCABULARY_SIZE = 256
 TOKEN_PATTERN = r'(?s).'
+AUTHORED_CASE_CEILING = 1000
 FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'retired_catalog_call_observation_table.jsonl'
 
 
-def observe_retired_catalog_call(synced, evidence, priced, substitute_priced):
+def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, spelling=None, retired_id=None):
+    REQUESTED = retired_id or globals()['REQUESTED']
     requested_record = {'id': REQUESTED, 'provider': PROVIDER, 'price': REQUEST_RATE}
+    if spelling:
+        requested_record['aliases'] = [spelling]
+        requested_record['successor'] = {'id': TARGET, 'decided': '2026-12-11', 'basis': 'fixture'}
     target_record = {'id': TARGET, 'provider': PROVIDER}
     if priced:
         target_record['price'] = TARGET_RATE
@@ -104,7 +109,7 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced):
                 previous = db.execute('SELECT COALESCE(MAX(rowid), 0) FROM calls').fetchone()[0]
                 refusal = None
                 try:
-                    result = adapters.call(f'{PROVIDER}:{REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
+                    result = adapters.call(f'{PROVIDER}:{spelling or REQUESTED}', 'offline', max_tokens=OUTPUT_CAP,
                                            metered_only=True, _route=False, retries=0, intent=f'catalog-pin-{synced}-{evidence}-{priced}-{substitute_priced}')
                     outcome = result.get('error_type')
                 except gate.SpendGateRefused as exc:
@@ -154,8 +159,65 @@ def run_isolated_retired_catalog_case(condition):
         return json.loads(result.stdout.splitlines()[-1])
 
 
+def run_isolated_authored_spelling_case(condition):
+    with tempfile.TemporaryDirectory(prefix='spendguard-authored-case-') as home:
+        env = dict(os.environ, SPENDGUARD_HOME=home, SPENDGUARD_CALLS='1', GATE_RT_BUDGET=str(AUTHORED_CASE_CEILING))
+        result = subprocess.run([sys.executable, __file__, '--authored-case', json.dumps(condition)],
+                                env=env, capture_output=True, text=True, check=True)
+        return json.loads(result.stdout.splitlines()[-1])
+
+
+def observe_authored_retired_spelling(model_id, spelling, prefixed=True):
+    record = model_catalog.model_record(model_id)
+    provider = record['provider']
+    wire = []
+    def respond(request):
+        sent = json.loads(request.content)
+        wire.append(sent['model'])
+        return httpx.Response(200, json={'id': uuid.uuid4().hex, 'object': 'chat.completion', 'created': 0,
+            'model': sent['model'], 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'ok'},
+            'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}})
+    key = uuid.uuid4().hex
+    encoder = tiktoken.Encoding(name='fixture-byte-encoding', pat_str=TOKEN_PATTERN,
+                                mergeable_ranks={bytes([i]): i for i in range(BYTE_VOCABULARY_SIZE)},
+                                special_tokens={})
+    client = openai.OpenAI(api_key=key, max_retries=0, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
+    try:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(socket.socket, 'connect', side_effect=AssertionError('network disabled')))
+            stack.enter_context(patch.object(tiktoken, 'get_encoding', return_value=encoder))
+            stack.enter_context(patch.object(tiktoken, 'encoding_for_model', return_value=encoder))
+            stack.enter_context(patch.object(config, 'api_key', return_value=key))
+            stack.enter_context(patch.object(openai, 'OpenAI', return_value=client))
+            stack.enter_context(patch.object(catalog, 'live_model_ids', return_value=None))
+            stack.enter_context(patch.object(catalog, 'lane_model_ids', return_value=None))
+            stack.enter_context(patch.dict(adapters.PROVIDERS, {provider: {**adapters.PROVIDERS['openai'], 'prefixes': adapters.PROVIDERS[provider]['prefixes']}}))
+            requested = f'{provider}:{spelling}' if prefixed else spelling
+            try:
+                result = adapters.call(requested, 'offline', max_tokens=OUTPUT_CAP,
+                                       metered_only=True, _route=False, retries=0, intent='catalog-spelling-pin')
+            except ValueError as exc:
+                return {'dispatch': wire, 'error_type': type(exc).__name__}
+            return {'dispatch': wire, 'error_type': result.get('error_type')}
+    finally:
+        client.close()
+
+
 def verify_retired_catalog_call_observation_table():
-    expected = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
+    expected = [row for row in rows if not row.get('kind')]
+    aliases = [row for row in rows if row.get('kind') == 'main_alias']
+    authored = [row for row in rows if row.get('kind') == 'main_authored']
+    baseline = json.loads((FIXTURE.parent / 'model_catalog_eddc406e.json').read_text())['models']
+    evidence = json.loads((FIXTURE.parent / 'retired_successor_evidence_20261211.json').read_text())
+    spellings = set()
+    for item in evidence['mapping']:
+        model_id = item['stale_id']
+        record = baseline[model_id]
+        names = [model_id, *record.get('aliases', [])]
+        names.extend(name for lane in record.get('lane_spellings', {}).values() for name in lane)
+        spellings.update((model_id, name, prefixed) for name in names for prefixed in (True, False))
+    assert {(*row['condition'], True) if len(row['condition']) == 2 else tuple(row['condition']) for row in authored} == spellings
     conditions = set(itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True)))
     assert {tuple(cell['condition']) for cell in expected} == conditions
     assert len(expected) == len(conditions)
@@ -164,11 +226,22 @@ def verify_retired_catalog_call_observation_table():
         for cell, actual in zip(expected, actual_rows):
             assert cell['against_contract'] in ('KEEP', 'CHANGE') and cell['reason']
             assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
+    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+        for cell, actual in zip(aliases, executor.map(run_isolated_retired_catalog_case,
+                                                       (cell['condition'] for cell in aliases))):
+            assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
+
+    with ThreadPoolExecutor(max_workers=OBSERVATION_WORKERS) as executor:
+        for cell, actual in zip(authored, executor.map(run_isolated_authored_spelling_case,
+                                                        (cell['condition'] for cell in authored))):
+            assert actual == cell['observed'], (cell['condition'], actual, cell['observed'])
 
 
 if __name__ == '__main__':
     gate.install(register_interpreter=False)
-    if '--case' in sys.argv:
+    if '--authored-case' in sys.argv:
+        print(json.dumps(observe_authored_retired_spelling(*json.loads(sys.argv[2])), sort_keys=True))
+    elif '--case' in sys.argv:
         print(json.dumps(observe_retired_catalog_call(*json.loads(sys.argv[2])), sort_keys=True))
     elif '--observe' in sys.argv:
         cases = itertools.product((False, True), ('link', 'identity', 'substitute', 'none', 'identity+substitute', 'link+substitute'), (False, True), (False, True))
