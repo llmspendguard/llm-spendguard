@@ -250,7 +250,6 @@ def verify_refreshed_editable_records(python_executable, repo_root, expected_ver
 
 def refresh_consumer_editable_package(python_executable, repo_root, timeout, *, execute=None, expected_version=None, wheel_cache=None):
     """Install this checkout into a consumer interpreter and remove shadowing source metadata."""
-    import subprocess
     from .offline_python_build import ensure_python_build_backend, ensure_python_build_pip
     from .distribution_user_site import distribution_clean_environment
     environment = distribution_clean_environment()
