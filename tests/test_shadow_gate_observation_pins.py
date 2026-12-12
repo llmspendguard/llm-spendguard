@@ -75,26 +75,48 @@ def verify_shadow_miss_log_pin():
 
 def verify_shadow_recording_scratch_pin():
     with tempfile.TemporaryDirectory() as directory:
-        state = Path(directory)
+        state = Path(directory) / ('s' * runner.DARWIN_AF_UNIX_SUN_PATH_CAPACITY_BYTES)
         seen = []
         def fake_git(*args, **kwargs):
             return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else b'head', b'')
         def fake_leg(mode, python, env):
-            assert Path(env['TMPDIR']).is_relative_to(state)
-            assert Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).is_relative_to(state)
-            if mode == shadow.SHADOW_MODES[0]:
-                assert env['PYTHONUSERBASE'] == env['TMPDIR']
+            probe = ("import tempfile, shutil; from scripts.test import chunked_suite as r; "
+                     "p = tempfile.mkdtemp(prefix=r.SCRATCH_HOME_PREFIX, dir=r.GATE_SHORT_TMPDIR_BASE); "
+                     "r.validate_gate_broker_socket_path_capacity(p, p); shutil.rmtree(p)")
+            subprocess.run([str(python), '-c', probe], env=env, cwd=gate.PREPUSH_ROOT, check=True)
+            assert not Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).is_relative_to(state)
             Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps({'commit': 'head', 'dirty': False}))
             seen.append(mode)
             return 0
         with patch.object(shadow, 'shadow_state_directory', return_value=state), \
              patch.object(shadow, 'shadow_git', side_effect=fake_git), \
              patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)), \
-             patch.object(gate, 'run_prepush_suite_leg', side_effect=fake_leg), \
-             patch.object(tempfile, 'gettempdir', side_effect=AssertionError('OS temp used')), \
-             redirect_stdout(io.StringIO()):
+             patch.object(gate, 'run_prepush_suite_leg', side_effect=fake_leg), redirect_stdout(io.StringIO()):
             shadow.shadow_record_both_modes()
         assert tuple(seen) == shadow.SHADOW_MODES
+        assert all((state / entry['file']).is_file() for entry in shadow.shadow_manifest_entries(state))
+
+
+def verify_shadow_failed_leg_never_publishes_map_pin():
+    with tempfile.TemporaryDirectory() as directory:
+        state = Path(directory)
+        def fake_git(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else b'head', b'')
+        def failed_leg(mode, python, env):
+            Path(env['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text(json.dumps({'commit': 'head', 'dirty': False}))
+            return 1
+        with patch.object(shadow, 'shadow_state_directory', return_value=state), \
+             patch.object(shadow, 'shadow_git', side_effect=fake_git), \
+             patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)), \
+             patch.object(gate, 'run_prepush_suite_leg', side_effect=failed_leg), redirect_stdout(io.StringIO()):
+            try:
+                shadow.shadow_record_both_modes()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('failed leg accepted')
+        assert shadow.shadow_ancestor_map(state, shadow.SHADOW_MODES[0], 'head') is None
+        assert not list(state.glob('*.json'))
 
 
 def verify_shadow_recording_real_interpreters_pin():
@@ -234,6 +256,7 @@ if __name__ == '__main__':
     verify_shadow_dirty_refusal_pin()
     verify_shadow_miss_log_pin()
     verify_shadow_recording_scratch_pin()
+    verify_shadow_failed_leg_never_publishes_map_pin()
     if run_shadow_real_interpreter_probe():
         sys.exit(1)
     verify_shadow_unavailable_interpreter_reports_failure_pin()

@@ -14,7 +14,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import time
-import uuid
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from platformdirs import user_state_path
 
@@ -227,6 +227,18 @@ def shadow_observe_leg(mode, failing_files, completed=False, run_id=None, deadli
     print(f'[shadow {mode}] {detail}', flush=True)
 
 
+def shadow_atomic_publish(path, content):
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def shadow_prune_maps(state, entries, retention):
     if retention < 1:
         raise ValueError('retention must be positive')
@@ -236,7 +248,7 @@ def shadow_prune_maps(state, entries, retention):
         keep.update(matching[-retention:])
     kept = [entry for index, entry in enumerate(entries) if index in keep]
     removed = [entry for index, entry in enumerate(entries) if index not in keep]
-    (state / SHADOW_MANIFEST_NAME).write_text(json.dumps({'maps': kept}, indent=2) + '\n')
+    shadow_atomic_publish(state / SHADOW_MANIFEST_NAME, (json.dumps({'maps': kept}, indent=2) + '\n').encode())
     for entry in removed:
         if entry['file'] not in {item['file'] for item in kept}:
             (state / entry['file']).unlink(missing_ok=True)
@@ -246,7 +258,6 @@ def shadow_prune_maps(state, entries, retention):
 def shadow_record_both_modes():
     if shadow_git('status', '--porcelain').stdout:
         raise RuntimeError('recording requires a clean tree')
-    from tempfile import TemporaryDirectory
     if __package__:
         from . import prepush_ci_parity_gate as gate
     else:
@@ -258,18 +269,17 @@ def shadow_record_both_modes():
     retention = int(os.environ.get(SHADOW_RETENTION_ENV, SHADOW_RETENTION_DEFAULT))
     if retention < 1:
         raise ValueError('retention must be positive')
-    with TemporaryDirectory(dir=state) as scratch:
+    with TemporaryDirectory() as scratch, TemporaryDirectory() as userbase:
         for mode in SHADOW_MODES:
             filename = SHADOW_MAP_TEMPLATE.format(commit=head, mode=mode.replace(' ', '-'))
             path = state / filename
-            staging = state / (uuid.uuid4().hex + '.recording.json')
+            staging = Path(scratch) / filename
             env = os.environ.copy()
-            env['TMPDIR'] = scratch
             env['SPENDGUARD_TEST_SHADOW_DISABLED'] = '1'
             env['SPENDGUARD_TEST_DEPENDENCY_MAP'] = str(staging)
             if mode == SHADOW_MODES[0]:
                 env.pop('PYTHONNOUSERSITE', None)
-                env['PYTHONUSERBASE'] = scratch
+                env['PYTHONUSERBASE'] = userbase
                 python = gate.prepare_prepush_clean_interpreter(env)
             else:
                 python = gate.PREPUSH_NORMAL_PYTHON
@@ -279,7 +289,7 @@ def shadow_record_both_modes():
                 payload = json.loads(staging.read_text())
                 if payload.get('dirty') or payload.get('commit') != head:
                     raise RuntimeError(f'{mode} recording does not match clean HEAD')
-                os.replace(staging, path)
+                shadow_atomic_publish(path, staging.read_bytes())
             finally:
                 staging.unlink(missing_ok=True)
             entries = [entry for entry in entries if (entry['commit'], entry['mode']) != (head, mode)]
