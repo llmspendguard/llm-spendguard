@@ -3,6 +3,8 @@
 The recorder cannot distinguish data opens from import opens. For changed
 module-execution units (including non-Python files), the narrow policy treats
 recorded opens as selection evidence, tending to select more tests.
+Narrow can miss tests depending on import-time behaviour or module-level values
+when they only imported a file; conservative includes those tests.
 """
 import argparse
 from datetime import datetime, timezone
@@ -32,8 +34,10 @@ SHADOW_RUNNER_FILENAME = 'test_runner.py'
 SHADOW_CHAOS_DIRECTORY = 'chaos'
 SHADOW_MANIFEST_NAME = 'manifest.json'
 SHADOW_LOG_NAME = 'observations.jsonl'
+SHADOW_DIAGNOSTIC_MODE = 'observation'
 SHADOW_MODES = ('hook-less CI', 'hooked development')
 SHADOW_MAP_TEMPLATE = '{commit}-{mode}.json'
+SHADOW_LOCK_RETRY_SECONDS = 0.01
 SHADOW_POLICIES = ('conservative', 'narrow')
 
 
@@ -41,8 +45,12 @@ def shadow_state_directory():
     return Path(os.environ.get(SHADOW_STATE_ENV) or user_state_path('spendguard') / SHADOW_DIRECTORY_NAME)
 
 
-def shadow_policy_selection(dependency_map, suite, old_tree, new_tree, changed_paths):
+def shadow_policy_selection(dependency_map, suite, old_tree, new_tree, changed_paths, statuses=()):
     suite = set(suite)
+    unsafe = [status for status in statuses if status not in ('A', 'M')]
+    if unsafe:
+        return {'conservative': suite, 'narrow': suite, 'incomplete': set(), 'new': set(),
+                'reason': 'unsupported change status: ' + ', '.join(unsafe)}
     if dependency_map is None:
         return {'conservative': suite, 'narrow': suite, 'incomplete': set(), 'new': suite, 'reason': 'no usable map (no map for an ancestor of HEAD)'}
     records = dependency_map['tests']
@@ -103,39 +111,68 @@ def shadow_ancestor_map(state, mode, head):
 
 
 def shadow_changed_trees(commit, head):
-    output = shadow_git('diff', '--name-only', '-z', '--no-renames', commit, head).stdout
-    paths = {os.fsdecode(item) for item in output.split(b'\0') if item}
-    trees = []
-    for revision in (commit, head):
-        tree = {}
-        for path in paths:
-            if not path.endswith('.py'):
-                continue
-            result = shadow_git('show', f'{revision}:{path}', check=False)
-            if result.returncode == 0:
-                tree[path] = result.stdout.decode('utf-8', errors='surrogateescape')
-            elif b'does not exist' not in result.stderr and b'exists on disk' not in result.stderr:
-                raise RuntimeError(result.stderr.decode(errors='replace'))
-        trees.append(tree)
-    return paths, *trees
+    del head  # Both legs execute the current working tree, not HEAD.
+    items = iter(shadow_git('diff', '--name-status', '-z', '--find-renames', commit, '--').stdout.split(b'\0'))
+    paths, statuses = set(), []
+    for item in items:
+        if not item:
+            continue
+        status = os.fsdecode(item)
+        statuses.append(status)
+        paths.add(os.fsdecode(next(items)))
+        if status[0] in ('R', 'C'):
+            paths.add(os.fsdecode(next(items)))
+    untracked = shadow_git('ls-files', '--others', '--exclude-standard', '-z').stdout
+    paths.update(os.fsdecode(item) for item in untracked.split(b'\0') if item)
+    old, new = {}, {}
+    for path in paths:
+        if not path.endswith('.py'):
+            continue
+        result = shadow_git('show', f'{commit}:{path}', check=False)
+        if result.returncode == 0:
+            old[path] = result.stdout.decode('utf-8', errors='surrogateescape')
+        elif b'does not exist' not in result.stderr and b'exists on disk' not in result.stderr:
+            raise RuntimeError(result.stderr.decode(errors='replace'))
+        target = SHADOW_ROOT / path
+        if target.is_file():
+            new[path] = target.read_bytes().decode('utf-8', errors='surrogateescape')
+    return paths, old, new, statuses
 
 
-def shadow_append_observation(state, record):
+def shadow_append_observation(state, record, deadline=None):
     import fcntl
     state.mkdir(parents=True, exist_ok=True)
-    with (state / SHADOW_LOG_NAME).open('a') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        stream.write(json.dumps(record, sort_keys=True) + '\n')
-        stream.flush()
+    with (state / SHADOW_LOG_NAME).open('a+b', buffering=0) as stream:
+        while True:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if deadline is None:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('shadow observation timed out')
+                time.sleep(min(SHADOW_LOCK_RETRY_SECONDS, remaining))
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        if size:
+            stream.seek(-1, os.SEEK_END)
+        prefix = b'\n' if size and stream.read(1) != b'\n' else b''
+        payload = prefix + (json.dumps(record, sort_keys=True) + '\n').encode()
+        if os.write(stream.fileno(), payload) != len(payload):
+            raise OSError('partial shadow observation write')
+        os.fsync(stream.fileno())
         fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def shadow_observe_leg(mode, failing_files):
+def shadow_observe_leg(mode, failing_files, completed=False, run_id=None, deadline=None):
     """Contain every measurement failure at the gate boundary."""
     started = time.perf_counter()
     state = shadow_state_directory()
     record = {'time': datetime.now(timezone.utc).isoformat(), 'mode': mode,
-              'head': None, 'map_commit': None, 'failing_files': sorted(failing_files)}
+              'head': None, 'map_commit': None, 'failing_files': sorted(failing_files), 'completed': completed,
+              'run_id': run_id}
     try:
         head = shadow_git('rev-parse', 'HEAD').stdout.decode().strip()
         record['head'] = head
@@ -162,14 +199,15 @@ def shadow_observe_leg(mode, failing_files):
                 record['map_error'] = f'{type(error).__name__}: {error}'
             if dependency_map is not None:
                 record['map_commit'] = entry['commit']
-                changed, old, new = shadow_changed_trees(entry['commit'], head)
+                changed, old, new, statuses = shadow_changed_trees(entry['commit'], head)
                 record['commits_between'] = int(shadow_git('rev-list', '--count', f"{entry['commit']}..{head}").stdout)
             else:
                 record['commits_between'] = None
         else:
             record['commits_between'] = None
         try:
-            selection = shadow_policy_selection(dependency_map, suite, old, new, changed)
+            selection = shadow_policy_selection(dependency_map, suite, old, new, changed,
+                                                statuses if entry and dependency_map is not None else ())
         except (KeyError, TypeError, ValueError, UnicodeError) as error:
             selection = shadow_policy_selection(None, suite, {}, {}, set())
             record['map_error'] = f'{type(error).__name__}: {error}'
@@ -182,7 +220,7 @@ def shadow_observe_leg(mode, failing_files):
         record['error'] = f'{type(error).__name__}: {error}'
     record['seconds'] = time.perf_counter() - started
     try:
-        shadow_append_observation(state, record)
+        shadow_append_observation(state, record, deadline=deadline)
     except Exception as error:
         record['log_error'] = f'{type(error).__name__}: {error}'
     detail = record.get('error') or record.get('log_error') or record.get('reason') or str(record['selected'])
@@ -251,27 +289,61 @@ def shadow_record_both_modes():
             print(f'{mode}: {path}', flush=True)
 
 
+def shadow_valid_observation_record(record):
+    if not isinstance(record, dict) or not isinstance(record.get('mode'), str):
+        return False
+    if any(record.get(key) is not None and not isinstance(record[key], str) for key in ('run_id', 'head')):
+        return False
+    if 'selected' in record:
+        selected = record['selected']
+        if (not isinstance(selected, dict) or not isinstance(record.get('suite_size'), (int, float))
+                or any(not isinstance(selected.get(policy), (int, float)) for policy in SHADOW_POLICIES)):
+            return False
+    misses = record.get('misses', {})
+    return isinstance(misses, dict) and all(
+        isinstance(misses.get(policy, []), list) and all(isinstance(path, str) for path in misses.get(policy, []))
+        for policy in SHADOW_POLICIES)
+
+
 def shadow_print_summary():
     state = shadow_state_directory()
+    records, unreadable, diagnostics = [], [], []
     try:
-        with (state / SHADOW_LOG_NAME).open() as stream:
-            records = [json.loads(line) for line in stream]
+        with (state / SHADOW_LOG_NAME).open(errors='replace') as stream:
+            for number, line in enumerate(stream, 1):
+                try:
+                    record = json.loads(line)
+                    if not shadow_valid_observation_record(record):
+                        raise ValueError('invalid observation record')
+                    if record.get('mode') == SHADOW_DIAGNOSTIC_MODE and record.get('error'):
+                        diagnostics.append(record)
+                    else:
+                        records.append(record)
+                except (ValueError, TypeError):
+                    unreadable.append(number)
     except FileNotFoundError:
-        records = []
+        pass
     print('Narrow share: recorded data and import opens of changed module-execution units select more tests.')
+    print('Narrow can miss tests depending only on import-time behaviour or module-level values; conservative cannot.')
+    if unreadable:
+        print(f'{len(unreadable)} unreadable records at lines: ' + ', '.join(map(str, unreadable)))
+    for diagnostic in diagnostics:
+        print(f"  observation {diagnostic.get('run_id')}: {diagnostic['error']}")
     for policy in SHADOW_POLICIES:
         measured = [record for record in records if 'selected' in record and record['suite_size']]
         shares = [record['selected'][policy] / record['suite_size'] for record in measured]
-        heads = {record['head'] for record in records if record.get('head')}
-        print(f'{policy}: {len(heads)} pushes, {len(records)} legs; '
+        runs = {record['run_id'] for record in records if record.get('run_id')}
+        print(f'{policy}: {len(runs)} pushes, {len(records)} legs; '
               + (f'share per measured leg mean {statistics.mean(shares):.1%}, median {statistics.median(shares):.1%}'
                  if shares else 'no measured leg shares'))
-        for head in sorted(heads):
-            modes = [record['mode'] for record in records if record.get('head') == head]
-            print(f"  push {head}: {len(modes)} legs ({', '.join(modes)})")
-        forced = {record['head'] for record in records if record.get('reason') and record.get('head')}
+        for run_id in sorted(runs):
+            modes = [record['mode'] for record in records if record.get('run_id') == run_id]
+            print(f"  push {run_id}: {len(modes)} legs ({', '.join(modes)})")
+        forced = {record['run_id'] for record in records if record.get('reason') and record.get('run_id')}
         print(f'  forced whole suite: {len(forced)} pushes')
         for record in records:
+            if not record.get('completed', False):
+                print(f"  incomplete leg {record.get('head')} {record.get('mode')}: failures known so far")
             if record.get('reason'):
                 print(f"  forced {record.get('head')} {record['mode']}: {record['reason']}")
             if record.get('error') or record.get('log_error'):

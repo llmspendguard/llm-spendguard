@@ -1,6 +1,9 @@
 """Pins for push-gate shadow dependency selection."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.test import shadow_test_selection  # noqa: E402
@@ -27,6 +30,52 @@ def verify_shadow_policy_pins():
     assert forced['reason'] and forced['narrow'] == suite
 
 
+def verify_shadow_import_only_difference_pin():
+    test = 'tests/test_import_only.py'
+    path = 'src/import_only.py'
+    dependency_map = {'tests': {test: {'paths': [path], 'units': {path: ['<module>']}, 'complete': True}}}
+    result = shadow_test_selection.shadow_policy_selection(
+        dependency_map, {test}, {path: 'value = 1\n'}, {path: 'value = 2\n'}, {path})
+    assert test in result['conservative']
+    assert test not in result['narrow']
+
+
+def verify_shadow_worktree_and_status_pin():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True).stdout
+        git('init', '-q')
+        for name in ('staged.py', 'unstaged.py', 'deleted.txt', 'renamed.txt'):
+            (root / name).write_text('original\n')
+        git('add', '.')
+        git('commit', '-qm', 'fixture')
+        commit = git('rev-parse', 'HEAD').decode().strip()
+        (root / 'staged.py').write_text('staged\n')
+        git('add', 'staged.py')
+        (root / 'unstaged.py').write_text('unstaged\n')
+        (root / 'untracked.py').write_text('untracked\n')
+        (root / 'deleted.txt').unlink()
+        git('mv', 'renamed.txt', 'moved.txt')
+        with patch.object(shadow_test_selection, 'SHADOW_ROOT', root):
+            paths, old, new, statuses = shadow_test_selection.shadow_changed_trees(commit, commit)
+        assert {'staged.py', 'unstaged.py', 'untracked.py', 'deleted.txt', 'renamed.txt', 'moved.txt'} <= paths
+        assert new['staged.py'] == 'staged\n' and new['unstaged.py'] == 'unstaged\n'
+        assert new['untracked.py'] == 'untracked\n' and old['staged.py'] == 'original\n'
+        assert any(status.startswith('D') for status in statuses)
+        assert any(status.startswith('R') for status in statuses)
+        suite = {'tests/test_data.py', 'tests/test_other.py'}
+        records = {'tests/test_data.py': {'paths': ['deleted.txt', 'renamed.txt'], 'units': {}, 'complete': True},
+                   'tests/test_other.py': {'paths': [], 'units': {}, 'complete': True}}
+        for status in statuses:
+            if status[0] in ('D', 'R'):
+                result = shadow_test_selection.shadow_policy_selection({'tests': records}, suite, old, new, paths, [status])
+                assert result['conservative'] == result['narrow'] == suite
+                assert status in result['reason']
+
+
 if __name__ == '__main__':
     verify_shadow_policy_pins()
+    verify_shadow_import_only_difference_pin()
+    verify_shadow_worktree_and_status_pin()
     print('shadow selection pins passed')

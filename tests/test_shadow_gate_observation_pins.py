@@ -2,28 +2,27 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+from unittest import SkipTest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.test import prepush_ci_parity_gate as gate, shadow_test_selection as shadow  # noqa: E402
+from scripts.test import chunked_suite as runner, prepush_ci_parity_gate as gate, shadow_test_selection as shadow  # noqa: E402
 
 
 def verify_shadow_gate_exception_pin():
     output = io.StringIO()
-    def fake_run(command, cwd, env):
-        Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps({'failing_files': []}))
-        return subprocess.CompletedProcess(command, 7)
-    with tempfile.TemporaryDirectory() as directory, \
-         patch.object(shadow, 'shadow_state_directory', return_value=Path(directory)), \
-         patch.object(gate.subprocess, 'run', side_effect=fake_run), \
-         patch.object(shadow, 'shadow_observe_leg', side_effect=RuntimeError('shadow boom')), \
-         redirect_stdout(output):
-        assert gate.run_prepush_suite_leg('hooked development', Path(sys.executable), {}) == 7
-    assert '[hooked development] FAIL:' in output.getvalue()
+    with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
+          patch.object(gate, 'run_prepush_suite_leg', side_effect=[7, 0]),
+          patch.object(gate, 'prepush_bounded_observation', side_effect=RuntimeError('shadow boom')),
+          redirect_stdout(output)):
+        assert gate.prepush_parity_main() == 1
+    assert '[gate] FAIL' in output.getvalue()
     assert 'shadow boom' in output.getvalue()
 
 
@@ -59,7 +58,10 @@ def verify_shadow_dirty_refusal_pin():
 def verify_shadow_miss_log_pin():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        result = {'conservative': {'tests/a.py'}, 'narrow': set(), 'incomplete': set(), 'new': set(), 'reason': None}
+        test, path = 'tests/a.py', 'src/import_only.py'
+        dependency_map = {'tests': {test: {'paths': [path], 'units': {path: ['<module>']}, 'complete': True}}}
+        result = shadow.shadow_policy_selection(dependency_map, {test}, {path: 'value = 1\n'},
+                                                {path: 'value = 2\n'}, {path})
         git = subprocess.CompletedProcess([], 0, b'head', b'')
         with patch.object(shadow, 'shadow_state_directory', return_value=root), \
              patch.object(shadow, 'shadow_git', return_value=git), \
@@ -95,14 +97,72 @@ def verify_shadow_recording_scratch_pin():
         assert tuple(seen) == shadow.SHADOW_MODES
 
 
+def verify_shadow_recording_real_interpreters_pin():
+    if (not gate.PREPUSH_STAMP.is_file() or not (gate.PREPUSH_CACHE / 'bin' / 'python').exists()
+            or gate.PREPUSH_STAMP.read_text() != gate.prepush_dependency_fingerprint(gate.PREPUSH_ROOT)):
+        raise SkipTest('hook-less interpreter cache unavailable or stale')
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        probe = root / 'probe.py'
+        probe.write_text("import json, os, pathlib, sys\n"
+                         "pathlib.Path(os.environ['SPENDGUARD_TEST_DEPENDENCY_MAP']).write_text("
+                         "json.dumps({'commit': os.environ['SHADOW_PROBE_COMMIT'], 'dirty': False, "
+                         "'hook': getattr(sys.modules.get('sitecustomize'), '__file__', None)}))\n")
+        commit = 'fixture'
+        def fake_git(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, b'' if args[0] == 'status' else commit.encode(), b'')
+        with patch.object(shadow, 'shadow_state_directory', return_value=root), \
+             patch.object(shadow, 'shadow_git', side_effect=fake_git), \
+             patch.object(gate, 'PREPUSH_RUNNER', probe), \
+             patch.dict('os.environ', {'SHADOW_PROBE_COMMIT': commit}), redirect_stdout(io.StringIO()):
+            try:
+                shadow.shadow_record_both_modes()
+            except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
+                if 'startup hook present' in str(error):
+                    raise SkipTest(f'hook-less interpreter unavailable: {error}') from error
+                raise
+        entries = shadow.shadow_manifest_entries(root)
+        hooks = {entry['mode']: json.loads((root / entry['file']).read_text())['hook'] for entry in entries}
+        assert hooks[shadow.SHADOW_MODES[0]] is None
+        assert hooks[shadow.SHADOW_MODES[1]] is not None
+
+
+def run_shadow_real_interpreter_probe():
+    try:
+        verify_shadow_recording_real_interpreters_pin()
+    except SkipTest as error:
+        print(f'could not evaluate recording interpreter probe: {error}')
+        return 1
+    return 0
+
+
+def verify_shadow_unavailable_interpreter_reports_failure_pin():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        script = (
+            'import runpy, sys\n'
+            'from pathlib import Path\n'
+            'from scripts.test import prepush_ci_parity_gate as gate\n'
+            'gate.PREPUSH_STAMP = Path(sys.argv[1]) / "missing-stamp"\n'
+            'pins = runpy.run_path(sys.argv[2])\n'
+            'sys.exit(pins["run_shadow_real_interpreter_probe"]())\n'
+        )
+        result = subprocess.run([sys.executable, '-c', script, str(root), __file__],
+                                cwd=gate.PREPUSH_ROOT, text=True, capture_output=True)
+        assert result.returncode != 0, result.stdout
+        assert 'could not evaluate' in result.stdout
+        assert 'hook-less interpreter cache unavailable or stale' in result.stdout
+        assert 'shadow gate pins passed' not in result.stdout
+
+
 def verify_shadow_push_summary_pin():
     records = [
-        {'head': 'paired', 'mode': shadow.SHADOW_MODES[0], 'suite_size': 4,
+        {'run_id': 'paired', 'head': 'paired', 'mode': shadow.SHADOW_MODES[0], 'suite_size': 4,
          'selected': {'conservative': 4, 'narrow': 2}, 'reason': 'missing map',
          'misses': {'conservative': [], 'narrow': ['tests/missed.py']}},
-        {'head': 'paired', 'mode': shadow.SHADOW_MODES[1], 'suite_size': 4,
+        {'run_id': 'paired', 'head': 'paired', 'mode': shadow.SHADOW_MODES[1], 'suite_size': 4,
          'selected': {'conservative': 4, 'narrow': 4}, 'reason': 'missing map', 'misses': {}},
-        {'head': 'single', 'mode': shadow.SHADOW_MODES[0], 'suite_size': 4,
+        {'run_id': 'single', 'head': 'single', 'mode': shadow.SHADOW_MODES[0], 'suite_size': 4,
          'selected': {'conservative': 2, 'narrow': 1}, 'reason': None, 'misses': {}},
     ]
     output = io.StringIO()
@@ -121,11 +181,64 @@ def verify_shadow_push_summary_pin():
     assert 'data and import opens' in result and 'module-execution units' in result
 
 
+def verify_shadow_bad_log_lines_pin():
+    record = {'run_id': 'one', 'head': 'head', 'mode': shadow.SHADOW_MODES[0],
+              'suite_size': 1, 'selected': {'conservative': 1, 'narrow': 0},
+              'misses': {'conservative': [], 'narrow': ['tests/missed.py']}}
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / shadow.SHADOW_LOG_NAME).write_text(json.dumps(record) + '\n{bad\n' + json.dumps(record) + '\n{')
+        with patch.object(shadow, 'shadow_state_directory', return_value=root), redirect_stdout(output):
+            shadow.shadow_print_summary()
+    assert '2 unreadable' in output.getvalue() and '2, 4' in output.getvalue()
+    assert output.getvalue().count('MISS head') == 2
+
+
+def verify_shadow_same_head_separate_runs_pin():
+    records = [{'run_id': run_id, 'head': 'same', 'mode': mode} for run_id, mode in
+               [('first', shadow.SHADOW_MODES[0]), ('second', shadow.SHADOW_MODES[1])]]
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / shadow.SHADOW_LOG_NAME).write_text(''.join(json.dumps(record) + '\n' for record in records))
+        with patch.object(shadow, 'shadow_state_directory', return_value=root), redirect_stdout(output):
+            shadow.shadow_print_summary()
+    assert '2 pushes, 2 legs' in output.getvalue()
+
+
+def verify_shadow_runner_failure_survives_exception():
+    with tempfile.TemporaryDirectory() as directory:
+        result = Path(directory) / 'result.json'
+        files = [str(Path(directory) / name) for name in ('test_failure.py', 'test_later.py')]
+        with (patch.object(runner, '_test_files', return_value=files),
+              patch.object(runner, 'defined_case_reachability_failures', return_value={}),
+              patch.object(runner, '_chunked_timed_file', side_effect=[((1, '', ''), 1), RuntimeError('later')]),
+              patch.object(runner.subprocess, 'run', return_value=SimpleNamespace(returncode=0)),
+              patch.dict(os.environ, {runner.SHADOW_RESULT_ENV: str(result)}),
+              redirect_stdout(io.StringIO())):
+            try:
+                runner.main(['--sequential'])
+            except RuntimeError as error:
+                assert str(error) == 'later'
+            else:
+                raise AssertionError('expected runner exception')
+        record = json.loads(result.read_text())
+        assert record['failing_files'] == ['tests/' + Path(files[0]).name]
+        assert record['completed'] is False
+
+
 if __name__ == '__main__':
     verify_shadow_gate_exception_pin()
     verify_shadow_ancestry_retention_pin()
     verify_shadow_dirty_refusal_pin()
     verify_shadow_miss_log_pin()
     verify_shadow_recording_scratch_pin()
+    if run_shadow_real_interpreter_probe():
+        sys.exit(1)
+    verify_shadow_unavailable_interpreter_reports_failure_pin()
     verify_shadow_push_summary_pin()
+    verify_shadow_bad_log_lines_pin()
+    verify_shadow_same_head_separate_runs_pin()
+    verify_shadow_runner_failure_survives_exception()
     print('shadow gate pins passed')

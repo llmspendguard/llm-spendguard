@@ -19,6 +19,10 @@ PREPUSH_CI_EXTRAS = '.[openai,anthropic,otel,chat,dev]'
 PREPUSH_PYDANTIC_FLOOR = 'pydantic>=2'
 PREPUSH_RUNNER = PREPUSH_ROOT / 'scripts' / 'test' / 'chunked_suite.py'
 PREPUSH_NORMAL_PYTHON = PREPUSH_ROOT / '.venv.nosync' / 'bin' / 'python'
+PREPUSH_SHADOW_BUDGET_ENV = 'SPENDGUARD_TEST_SHADOW_BUDGET_SECONDS'
+PREPUSH_SHADOW_BUDGET_SECONDS = 5.0
+PREPUSH_SHADOW_TIMEOUT_RECORD_FRACTION = 0.2
+PREPUSH_SHADOW_POLL_SECONDS = 0.01
 PREPUSH_HOOK_NAMES = ('sitecustomize.py', 'usercustomize.py')
 
 
@@ -61,68 +65,123 @@ def prepare_prepush_clean_interpreter(env):
 
 def run_prepush_suite_leg(label, python, env):
     print(f'[{label}] starting', flush=True)
-    shadow_path = None
-    shadow_error = None
-    shadow_enabled = not env.get('SPENDGUARD_TEST_SHADOW_DISABLED')
-    child_env = env.copy()
-    if shadow_enabled:
-        try:
-            if __package__:
-                from . import shadow_test_selection as shadow
-            else:
-                import shadow_test_selection as shadow
-            state = shadow.shadow_state_directory()
-            state.mkdir(parents=True, exist_ok=True)
-            shadow_path = state / (uuid.uuid4().hex + '.result.json')
-            child_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(shadow_path)
-        except Exception as error:
-            shadow_error = error
-    result = subprocess.run([str(python), str(PREPUSH_RUNNER)], cwd=PREPUSH_ROOT, env=child_env)
+    result = subprocess.run([str(python), str(PREPUSH_RUNNER)], cwd=PREPUSH_ROOT, env=env)
     print(f'[{label}] {"PASS" if result.returncode == 0 else "FAIL"}: '
           f'{"all files passed" if result.returncode == 0 else "see failing files above"}', flush=True)
-    if shadow_enabled:
-        try:
-            if shadow_error:
-                raise shadow_error
-            if shadow_path is None or not shadow_path.is_file():
-                raise RuntimeError('suite result unavailable')
-            failing = json.loads(shadow_path.read_text())['failing_files']
-            shadow.shadow_observe_leg(label, failing)
-        except Exception as error:
-            detail = f'{type(error).__name__}: {error}'
-            try:
-                shadow.shadow_append_observation(shadow.shadow_state_directory(), {
-                    'time': __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat(),
-                    'mode': label, 'error': f'{type(error).__name__}: {error}'})
-            except Exception as log_error:
-                detail += f'; log unavailable: {type(log_error).__name__}: {log_error}'
-            print(f'[shadow {label}] {detail}', flush=True)
-        finally:
-            if shadow_path is not None:
-                try:
-                    shadow_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
     return result.returncode
+
+
+def prepush_observe_results(results, run_id, deadline):
+    if __package__:
+        from . import shadow_test_selection as shadow
+    else:
+        import shadow_test_selection as shadow
+    for label, path in results:
+        try:
+            progress = json.loads(path.read_text())
+            shadow.shadow_observe_leg(label, progress['failing_files'], progress.get('completed', False),
+                                      run_id, deadline=deadline)
+        except Exception as error:
+            print(f'[shadow {label}] {type(error).__name__}: {error}', flush=True)
+
+
+def prepush_record_observation_timeout(run_id, deadline):
+    from datetime import datetime, timezone
+    if __package__:
+        from . import shadow_test_selection as shadow
+    else:
+        import shadow_test_selection as shadow
+    try:
+        shadow.shadow_append_observation(shadow.shadow_state_directory(), {
+            'time': datetime.now(timezone.utc).isoformat(), 'run_id': run_id,
+            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': 'shadow observation timed out'}, deadline=deadline)
+    except Exception as error:
+        print(f'[shadow] timeout record unavailable: {type(error).__name__}: {error}', flush=True)
+
+
+def prepush_observation_child(target, arguments, deadline):
+    import signal
+    import time
+    child = os.fork()
+    if child == 0:
+        try:
+            target(*arguments)
+        except BaseException as error:
+            print(f'[shadow] {type(error).__name__}: {error}', flush=True)
+            os._exit(1)
+        os._exit(0)
+    try:
+        while True:
+            finished, status = os.waitpid(child, os.WNOHANG)
+            if finished:
+                child = None
+                return os.waitstatus_to_exitcode(status)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(PREPUSH_SHADOW_POLL_SECONDS, remaining))
+    finally:
+        if child is not None:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(child, os.WNOHANG)
+
+
+def prepush_bounded_observation(results, run_id):
+    import time
+    budget = float(os.environ.get(PREPUSH_SHADOW_BUDGET_ENV, PREPUSH_SHADOW_BUDGET_SECONDS))
+    if not 0 < budget < float('inf'):
+        raise ValueError('shadow observation budget must be finite and positive')
+    deadline = time.monotonic() + budget
+    cutoff = deadline - budget * PREPUSH_SHADOW_TIMEOUT_RECORD_FRACTION
+    status = prepush_observation_child(prepush_observe_results, (results, run_id, deadline), cutoff)
+    if status is None:
+        print('shadow observation timed out', flush=True)
+        prepush_observation_child(prepush_record_observation_timeout, (run_id, deadline), deadline)
+    elif status:
+        print(f'shadow observation failed: process exit {status}', flush=True)
 
 
 def prepush_parity_main():
     clean_status = 1
-    try:
-        with TemporaryDirectory() as userbase:
-            clean_env = os.environ.copy()
-            clean_env.pop('PYTHONNOUSERSITE', None)
-            clean_env['PYTHONUSERBASE'] = userbase
-            clean_python = prepare_prepush_clean_interpreter(clean_env)
-            clean_status = run_prepush_suite_leg('hook-less CI', clean_python, clean_env)
-    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
-        print(f'[hook-less CI] FAIL: {error}', flush=True)
-    try:
-        normal_status = run_prepush_suite_leg('hooked development', PREPUSH_NORMAL_PYTHON, os.environ.copy())
-    except OSError as error:
-        print(f'[hooked development] FAIL: {error}', flush=True)
-        normal_status = 1
-    return int(bool(clean_status or normal_status))
+    run_id = uuid.uuid4().hex
+    results = []
+    with TemporaryDirectory() as scratch:
+        try:
+            with TemporaryDirectory() as userbase:
+                clean_env = os.environ.copy()
+                clean_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
+                clean_env.pop('PYTHONNOUSERSITE', None)
+                clean_env['PYTHONUSERBASE'] = userbase
+                if not clean_env.get('SPENDGUARD_TEST_SHADOW_DISABLED'):
+                    path = Path(scratch) / 'clean.json'
+                    clean_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(path)
+                    results.append(('hook-less CI', path))
+                clean_python = prepare_prepush_clean_interpreter(clean_env)
+                clean_status = run_prepush_suite_leg('hook-less CI', clean_python, clean_env)
+        except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
+            print(f'[hook-less CI] FAIL: {error}', flush=True)
+        try:
+            normal_env = os.environ.copy()
+            normal_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
+            if not normal_env.get('SPENDGUARD_TEST_SHADOW_DISABLED'):
+                path = Path(scratch) / 'normal.json'
+                normal_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(path)
+                results.append(('hooked development', path))
+            normal_status = run_prepush_suite_leg('hooked development', PREPUSH_NORMAL_PYTHON, normal_env)
+        except OSError as error:
+            print(f'[hooked development] FAIL: {error}', flush=True)
+            normal_status = 1
+        verdict = int(bool(clean_status or normal_status))
+        print(f'[gate] {"FAIL" if verdict else "PASS"}', flush=True)
+        if results:
+            try:
+                prepush_bounded_observation(results, run_id)
+            except BaseException as error:
+                print(f'[shadow] observation unavailable: {type(error).__name__}: {error}', flush=True)
+        return verdict
 
 
 if __name__ == '__main__':
