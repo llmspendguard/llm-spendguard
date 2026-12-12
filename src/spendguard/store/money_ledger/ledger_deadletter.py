@@ -9,6 +9,7 @@ from pathlib import Path
 from ... import config
 from .ledger_deadletter_outcomes import (
     LEDGER_DEADLETTER_OUTCOME_SUFFIX as LEDGER_DEADLETTER_OUTCOME_SUFFIX,
+    SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS,
     persist_spend_deadletter_outcome, spend_deadletter_retention_reason,
 )
 from .ledger_writer import (serialize_ledger_function, require_ledger_writer_request_live,
@@ -47,7 +48,7 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     retry_limit = int(config._cfg_get("ledger", "deadletter_retry_limit", LEDGER_DEADLETTER_RETRY_LIMIT))
     if retry_limit <= 0:
         raise ValueError("ledger.deadletter_retry_limit must be positive")
-    report = {"committed": 0, "retained": 0, "errors": []}
+    report = {"committed": 0, "retained": 0, "errors": [], "retained_reasons": {}}
     staged_spools = []
     locked_spool_paths = set()
     for candidate in paths if paths is not None else spend_event_retry_paths():
@@ -63,12 +64,12 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
             rollback_lines = list(spool_lines)
             for line_number, line in enumerate(spool_lines):
                 payload = None
-                write_attempted = False
+                retry_chargeable_failure = False
                 try:
                     require_ledger_writer_request_live()
-                    line.encode("utf-8")  # Reject invalid original bytes inside the per-line guard.
-                    payload = json.loads(line)
-                    retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
+                    payload, retention_reason = decode_spend_deadletter_spool_line(line)
+                    if retention_reason is None:
+                        retention_reason = spend_deadletter_retention_reason(payload, retry_limit)
                     if retention_reason:
                         retained.append(line)
                         retention_reasons.append(retention_reason)
@@ -76,20 +77,24 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     failure = payload.get("billed_violation_delivery_failure")
                     if failure is not None:
                         violation = failure["violation"]
+                        retry_chargeable_failure = True
                         validate_spooled_billed_violation(violation)
+                        retry_chargeable_failure = False
                         with isolate_nested_ledger_write(writer_connection):
-                            write_attempted = True
+                            retry_chargeable_failure = True
                             config.record_billed_scope_violation(
                                 failure["scope_label"], failure["violation"], late=failure["late"])
                         recovered_events.append(payload)
                         report["committed"] += 1
                         continue
+                    retry_chargeable_failure = True
                     event = build_spend_deadletter_event(payload, retry_path, line_number, line)
+                    retry_chargeable_failure = False
                     ledger = SpendLedger()
                     try:
                         require_ledger_writer_request_live()
                         with isolate_nested_ledger_write(current_ledger_writer_connection()):
-                            write_attempted = True
+                            retry_chargeable_failure = True
                             ledger.record_event(event, venv=payload.get("venv"))
                     finally:
                         if ledger._conn is not None:
@@ -98,14 +103,14 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                     report["committed"] += 1
                 except LedgerQueryDeadline as deadline_error:
                     report["errors"].append(repr(deadline_error))
-                    retention_reasons.append(repr(deadline_error))
+                    retention_reasons.extend([repr(deadline_error)] * (len(spool_lines) - line_number))
                     retained.extend(spool_lines[line_number:])
                     break
                 except Exception as retry_error:
                     report["errors"].append(repr(retry_error))
                     retention_reasons.append(repr(retry_error))
                     try:
-                        if not write_attempted:
+                        if not retry_chargeable_failure:
                             retained.append(line)
                             continue
                         payload["retry_attempts"] = int(payload.get("retry_attempts", 0)) + 1
@@ -141,6 +146,8 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
                 append_spend_deadletter_event, retry_path, "retained", retained,
                 repr(finalization_error) if not committed else "; ".join(retention_reasons))
         report["retained"] += len(retained)
+        for reason in retention_reasons:
+            report["retained_reasons"][reason] = report["retained_reasons"].get(reason, 0) + 1
         replace_spend_deadletter_spool(retry_path, retained)
     if not committed:
         report["committed"] = 0
@@ -149,12 +156,24 @@ def stage_and_commit_spend_deadletters(paths, spool_locks):
     return report
 
 
+def decode_spend_deadletter_spool_line(line):
+    """Decode a complete spool line or name why it must be retained."""
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "spool line is not valid UTF-8"
+    try:
+        return json.loads(line), None
+    except json.JSONDecodeError:
+        return None, "invalid JSON spool line"
+
+
 def build_spend_deadletter_event(payload, retry_path, line_number, line):
     """Convert legacy charge retries into deduplicated spend events."""
     from spendguard.manage.admission.admission_accessors import resolve_charge_to_event as charge_to_event, resolve__attribute as _attribute
     event = payload.get("event")
     if event is None:
-        event = charge_to_event(payload["provider"], payload["model"], payload["kind"], payload["cost"],
+        event = charge_to_event(*(payload[field] for field in SPEND_DEADLETTER_LEGACY_CHARGE_FIELDS),
                                 intent=payload.get("intent", ""))
         _attribute(event, payload.get("project", ""))
         for field in ("in_tok", "out_tok", "occurred_at", "source"):
