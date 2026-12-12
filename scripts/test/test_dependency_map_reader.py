@@ -1,0 +1,139 @@
+"""Read recorded test dependencies without imposing a test-selection policy."""
+
+
+def dependency_evidence_for_test(dependency_map, test_file):
+    """Return recorded paths and completeness; absent evidence is incomplete."""
+    record = dependency_map["tests"].get(test_file)
+    if record is None:
+        return set(), False
+    return set(record["paths"]), record["complete"]
+
+
+def intersecting_dependency_evidence(dependency_map, changed_paths):
+    """Return tests, incomplete tests, and UNOBSERVED paths.
+
+    UNOBSERVED means no recorded evidence; not evidence of no dependency.
+    """
+    changed = set(changed_paths)
+    intersecting = set()
+    incomplete = set()
+    covered = set()
+    for test_file in dependency_map["tests"]:
+        paths, complete = dependency_evidence_for_test(dependency_map, test_file)
+        if paths & changed:
+            intersecting.add(test_file)
+        if not complete:
+            incomplete.add(test_file)
+        covered.update(paths)
+    return intersecting, incomplete, _unobserved_dependency_paths(dependency_map, changed - covered, incomplete)
+
+
+def _unobserved_dependency_paths(dependency_map, paths, incomplete):
+    """Describe which unobserved paths may have escaped the recorder."""
+    non_python = any(record.get('non_python_launches', 0) for record in dependency_map['tests'].values())
+    return {path: {'incomplete_tests': set(incomplete), 'non_python_launches': bool(non_python)}
+            for path in paths}
+
+
+MODULE_EXECUTION_UNIT = '<module>'
+
+
+def _scoped_execution_line_units(source_text, include_declarations=False):
+    """Map physical lines to their innermost executable function body."""
+    import ast
+
+    tree = ast.parse(source_text)
+    result = {}
+
+    def visit(node, scopes):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = (*scopes, node.name)
+            start = node.body[0].lineno
+            enclosing = '.'.join(scopes) if scopes else MODULE_EXECUTION_UNIT
+            declaration_start = min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
+            for line in range(start, node.end_lineno + 1):
+                result[line] = {'.'.join(scope)}
+            for line in range(declaration_start, max(start, node.lineno + 1)):
+                result[line] = {enclosing}
+                if include_declarations:
+                    result[line].add('.'.join(scope))
+            for child in node.body:
+                visit(child, scope)
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, scopes)
+
+    visit(tree, ())
+    return result
+
+
+def execution_units_for_lines(source_text, line_numbers):
+    """Reduce recorded lines to scoped function and module-level units."""
+    units_by_line = _scoped_execution_line_units(source_text)
+    return set().union(*(units_by_line.get(line, {MODULE_EXECUTION_UNIT})
+                         for line in line_numbers))
+
+
+def _changed_line_units(old_source, new_source):
+    from difflib import SequenceMatcher
+
+    old_lines = old_source.splitlines(keepends=True)
+    new_lines = new_source.splitlines(keepends=True)
+    old_numbers = set()
+    new_numbers = set()
+    for tag, old_start, old_end, new_start, new_end in SequenceMatcher(
+        a=old_lines, b=new_lines, autojunk=False
+    ).get_opcodes():
+        if tag != 'equal':
+            old_numbers.update(range(old_start + 1, old_end + 1))
+            new_numbers.update(range(new_start + 1, new_end + 1))
+    result = set()
+    for source, numbers in ((old_source, old_numbers), (new_source, new_numbers)):
+        lookup = _scoped_execution_line_units(source, include_declarations=True)
+        for line in numbers:
+            result.update(lookup.get(line, {MODULE_EXECUTION_UNIT}))
+    return result
+
+
+def function_change_evidence(dependency_map, old_tree, new_tree, changed_paths):
+    """Return tests, incomplete tests, UNOBSERVED paths and unparseable paths.
+
+    Trees map repository-relative paths to whole source text. Non-Python files use
+    their existing load evidence. This reports evidence, never selection policy.
+    UNOBSERVED means no recorded evidence; not evidence of no dependency.
+    """
+    changed_units = set()
+    unparseable = []
+    for path in changed_paths:
+        if path.endswith('.py'):
+            try:
+                changed_units.update((path, unit) for unit in _changed_line_units(
+                    old_tree.get(path, ''), new_tree.get(path, '')))
+            except (SyntaxError, ValueError, TypeError):
+                unparseable.append(path)
+                known = {MODULE_EXECUTION_UNIT}
+                try:
+                    lookup = _scoped_execution_line_units(old_tree.get(path, ''), include_declarations=True)
+                    known.update(unit for units in lookup.values() for unit in units)
+                except (SyntaxError, ValueError, TypeError):
+                    pass
+                for record in dependency_map['tests'].values():
+                    known.update(record.get('units', {}).get(path, []))
+                changed_units.update((path, unit) for unit in known)
+        else:
+            changed_units.add((path, MODULE_EXECUTION_UNIT))
+    intersecting, incomplete, covered = set(), set(), set()
+    for test_file, record in dependency_map['tests'].items():
+        if not record.get('complete', False) or 'units' not in record:
+            incomplete.add(test_file)
+        units = {(path, unit) for path, names in record.get('units', {}).items()
+                 for unit in names}
+        units.update((path, MODULE_EXECUTION_UNIT) for path in record.get('paths', []))
+        if units & changed_units:
+            intersecting.add(test_file)
+        covered.update(units)
+    missing = changed_units - covered
+    unobserved = _unobserved_dependency_paths(dependency_map, {path for path, _ in missing}, incomplete)
+    for path, unit in missing:
+        unobserved[path].setdefault('units', set()).add(unit)
+    return intersecting, incomplete, unobserved, sorted(unparseable)

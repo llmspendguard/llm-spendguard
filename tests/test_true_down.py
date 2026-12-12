@@ -138,9 +138,9 @@ seed(D2, "anthropic", SONNET, "batch", 40.0, "healiom")      # est 100 vs billed
 import spendguard.report as report, spendguard.reconcile_anthropic as ra
 import spendguard.backfill as backfill, spendguard.conv as conv, spendguard.saas as saas
 from spendguard.analyze.reconciliation import reconcile_openai
-report.openai_by_day = lambda: ({}, 0)
+report.openai_by_day = lambda batches=None: ({}, 0)
 ra.cost_by_day = lambda since=None: ({D1: 70.0}, {})
-backfill._openai_rows = lambda: []
+backfill._openai_rows = lambda batches=None: []
 backfill._anthropic_rows = lambda: [("anthropic", SONNET, 70.0, 1_000_000, 50_000, D1, "b-a1")]
 conv.batch_project_map = lambda tdir=None: {}
 saas.saas_connection = lambda: {"enabled": True, "project": "lmm", "owns_account": True}

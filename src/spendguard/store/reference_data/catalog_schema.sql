@@ -4,6 +4,7 @@ CREATE TABLE models (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
     retired_alias_of TEXT,
+    successor TEXT,
     metered_id TEXT,
     price TEXT,
     price_error TEXT,

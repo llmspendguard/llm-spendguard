@@ -28,13 +28,15 @@ REPORT_SOURCE_FETCH_DEADLINE_S = (
     reconcile_openai.BATCH_HTTP_TIMEOUT_S * REPORT_SOURCE_FETCH_SEQUENTIAL_TIMEOUT_ALLOWANCE
 )
 REPORT_SOURCE_FETCH_WORKER_COUNT = 3
-def openai_by_day(since=None):
+def openai_by_day(since=None, batches=None):
     """{day: $} of OpenAI batch spend + a pending-request count. `since` (YYYY-MM-DD) page-bounds the underlying
     /batches pull to the window the caller needs (the report only shows today/7d/month) — a huge saving vs pulling
     all history, with identical window sums (callers sum by day)."""
     by_day = defaultdict(float)
     pending = 0
-    for b in fetch_batches(load_key(), since=since):
+    # An explicit inventory includes the empty inventory: it must never trigger another provider listing.
+    # Keeping this snapshot shared ensures the billed totals and period audit observe the same batches.
+    for b in fetch_batches(load_key(), since=since) if batches is None else batches:
         status = b.get("status")
         if status in ("in_progress", "finalizing", "validating"):
             # request_counts / total are read defensively: one malformed batch dict must not take the whole
@@ -335,6 +337,7 @@ def generate_report(a):
               + ", ".join(f"{m}×{n}" for m, n in anth.UNKNOWN_MODELS.items()))
 
     # ── ledger leak check (provider billing vs what the gate recorded) ──
+    print("  batch completeness: not evaluated — this report does not inventory all batches; run `spendguard saas reconcile`")
     # None = the check COULD NOT RUN. A swallowed failure must NEVER read as "no leak" ($0) — in a leak-detection
     # tool a failed provider/ledger read is UNKNOWN and must be surfaced, not silently treated as clean.
     leaked = None

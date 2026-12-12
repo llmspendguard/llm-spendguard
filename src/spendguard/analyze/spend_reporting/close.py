@@ -1,8 +1,8 @@
 """Monthly CLOSE (client view) — the local half of the close statement.
 
 Prints the month's PROVIDER-TRUTH totals (computed locally from the providers' own usage/cost APIs —
-same rows `spendguard truth --push` syncs), and for the CURRENT month adds the ledger leak line
-(accounted-vs-provider, the completeness verdict). The full attributed statement — classes, projects,
+same rows `spendguard truth --push` syncs), and for the CURRENT month adds priced-batch dollar coverage.
+The full attributed statement — classes, projects,
 teams, per-provider residual — lives on the org server (`/statements`, CSV export), which reconciles
 its ledger against the truth rows this machine pushes. `--csv` writes the local view for records.
 
@@ -96,6 +96,9 @@ def main(argv=None):
         print("close: --month must be YYYY-MM (a real year and month, e.g. 2026-08)"); return 2
     s = build_close(a.month)
     print(f"monthly close — {s['month']}   provider truth Σ ${s['total_usd']:,.2f}")
+    # A close reads billed totals, which cannot establish whether every batch is accounted for. The period audit
+    # inventories provider batches, including older batches with unknown costs, and is the source of that verdict.
+    print("  batch completeness: not evaluated — close does not inventory all batches; run `spendguard saas reconcile`")
     for p in s["providers"]:
         print(f"  {p['provider']:<12} ${p['usd']:>10,.2f}   ({p['days']} billed days)")
     if not s["providers"]:
@@ -105,23 +108,23 @@ def main(argv=None):
         if f:
             print(f"  run-rate forecast: month-end ~${f['p50_usd']:,.2f} (p50) … ${f['p90_usd']:,.2f} (p90) "
                   f"— {f['days_observed']} observed days × {f['remaining_days']} remaining (extrapolation, not a plan)")
-        try:                                        # accounted-vs-provider completeness for the open month
+        try:                                        # priced-batch dollar coverage for the open month
             from ... import ledger_sync
             line = ledger_sync.leak_line(month_window(a.month)[0])
             if line:
                 print("  " + line)
         except Exception:
-            print("  ⚠ leak check could not run — accounted-vs-truth UNKNOWN for the open month")
+            print("  ⚠ dollar coverage of priced batches could not be evaluated for the open month")
     if a.account:
         print("  ── account axis (shared provider account) ──")
         print("  truth above is ACCOUNT-wide: on a shared account, each org's /statements residual includes")
-        print("  its sibling orgs' spend. Machine-accounted vs provider for the open month:")
+        print("  its sibling orgs' spend. Dollar coverage of priced batches for the open month:")
         try:
             from ... import ledger_sync
             line = ledger_sync.leak_line(month_window(a.month)[0])
             print("  " + (line or "leak line unavailable"))
         except Exception:
-            print("  ⚠ accounted-vs-provider check could not run — UNKNOWN, not zero")
+            print("  ⚠ dollar coverage of priced batches could not be evaluated")
         print("  per-org residuals: each org's /statements (owner org carries the account truth)")
     print("  full attributed statement (classes/projects/teams + named residual): your org server → /statements")
     if a.csv:

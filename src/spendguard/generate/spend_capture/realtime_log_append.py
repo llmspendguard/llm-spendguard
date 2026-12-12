@@ -47,8 +47,10 @@ def record_realtime_log_gap(pending, error, admission_accessors):
     except Exception:
         pass
     try:
+        description = admission_accessors.resolve_describe_spend_event_retry_spool(retry_path)
+        if retry_path is None:
+            description += "; DURABLE MARKER FAILED"
         print(f"[spendguard] CAPTURE GAP: realtime log append failed ({error!r}); "
-              f"diagnostic {'saved at ' + str(retry_path) if retry_path else 'DURABLE MARKER FAILED'}", file=sys.stderr)
+              f"diagnostic {description}", file=sys.stderr)
     except Exception:
         pass
-

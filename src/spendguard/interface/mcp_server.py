@@ -576,6 +576,31 @@ def capability_health_operation(args: dict):
     return dict(progress)
 
 
+def _cached_health_reconciliation_lines():
+    # Same read-only cached ledger verdict as doctor: never turn health into a live billing pull.
+    try:
+        from .. import ledger_sync
+        batch_verdict = ledger_sync.cached_batch_verdict()
+        batch_health = {"line": ledger_sync.render_batch_completeness_status(batch_verdict), "verdict": batch_verdict}
+        cached_ledger_health = ledger_sync.cached_leak_line()
+        if cached_ledger_health and cached_ledger_health[0]:
+            line, age = cached_ledger_health
+            if "% accounted" in line:
+                line = line.replace("% accounted", "% dollar coverage of priced batches")
+                line += " (cached coverage period may be unspecified)"
+            cached_ledger_health = (line, age)
+        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard doctor --live`",
+                          "age_s": None} if cached_ledger_health is None else
+                         {"status": "stale" if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "cached",
+                          "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
+                          "age_s": cached_ledger_health[1]})
+    except Exception as exc:
+        batch_health = {"line": f"batch completeness: not evaluated — check failed ({exc})", "verdict": None}
+        ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
+                         "age_s": None, "error": repr(exc)}
+    return ledger_health, batch_health
+
+
 def _health_operation_until_deadline(args, deadline, progress):
     from .. import reliability
     run = args.get("run", HEALTH_DEFAULT_RUN)
@@ -616,18 +641,7 @@ def _health_operation_until_deadline(args, deadline, progress):
         logging.getLogger(__name__).exception("Health-check remediation or persistence failed")
         health_diagnostic = {"exception": repr(e), "traceback": traceback.format_exc()}
         actions = actions or None                         # best-effort: a remediate/persist hiccup never blanks a good sweep
-    # Same read-only cached ledger verdict as doctor: never turn health into a live billing pull.
-    try:
-        from .. import ledger_sync
-        cached_ledger_health = ledger_sync.cached_leak_line()
-        ledger_health = ({"status": "unknown", "line": "leak status UNKNOWN — run `spendguard doctor --live`",
-                          "age_s": None} if cached_ledger_health is None else
-                         {"status": "stale" if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "cached",
-                          "line": ("STALE — " if cached_ledger_health[1] > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else "") + (cached_ledger_health[0] or "nothing to compare"),
-                          "age_s": cached_ledger_health[1]})
-    except Exception as exc:
-        ledger_health = {"status": "unknown", "line": "leak status UNKNOWN — check could not run",
-                         "age_s": None, "error": repr(exc)}
+    ledger_health, batch_health = _cached_health_reconciliation_lines()
     return {"warmup_s": res.get("warmup_s"), "lane_scheduling": res.get("lane_scheduling", {}),
             "partial_reason": res.get("partial_reason"),
             "partial": bool(res.get("partial") or any(a.get("timed_out") for a in (actions or []))),
@@ -637,6 +651,7 @@ def _health_operation_until_deadline(args, deadline, progress):
                      "The result is also cached so a down lane surfaces in the receipt" if run
                      else "estimate only (run=false) — $0, no probe"),
             "lanes": res["lanes"], "metered": res["metered"], "ledger": ledger_health,
+            "batch_completeness": batch_health,
             "actions": [{"resource": a["resource"], "kind": a["kind"], "issue": a.get("issue"),
                          "fix": a.get("fix"), "command": a.get("command"),
                          **({"timed_out": a["timed_out"]} if "timed_out" in a else {}),

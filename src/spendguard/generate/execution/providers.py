@@ -36,6 +36,10 @@ def provider_for(model):
         raise ValueError(f"model must be a non-empty id or 'provider:model' — got {model!r}")
     if ":" in model:
         return model.split(":", 1)[0]
+    from spendguard.store.reference_data.model_catalog import all_records
+    record = all_records().get(model)
+    if record is not None:
+        return record["provider"]
     best_name, best_len = None, -1
     for name, p in PROVIDERS.items():
         prefixes = p["prefixes"]

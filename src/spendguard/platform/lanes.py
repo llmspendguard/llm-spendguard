@@ -220,6 +220,28 @@ _LANE_DEFAULT_TIMEOUT_S = 20.0
 _LANE_COLD_TIMEOUTS_S = {"gemini": 30.0}
 
 
+def lane_timeout_entry_error(lane, value):
+    """Return a reason an override is invalid, or None for a usable timeout."""
+    if lane not in lane_registry.all_lanes():
+        return f"unknown lane {lane!r}"
+    try:
+        valid = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+    except OverflowError:
+        valid = False
+    return None if valid else f"{lane!r}: {value!r} must be a finite number greater than zero"
+
+
+def validate_lane_timeout_mapping(value, *, allow_removal=False):
+    if not isinstance(value, dict):
+        raise ValueError(f"lane timeouts must be a JSON object, got {value!r}")
+    for lane, timeout in value.items():
+        if allow_removal and timeout is None and lane in lane_registry.all_lanes():
+            continue
+        error = lane_timeout_entry_error(lane, timeout)
+        if error:
+            raise ValueError(error)
+
+
 def _lane_probe_scheduling_facts():
     configured = config._cfg_get("reliability", "lane_probe_workers", None)
     if configured is not None:
@@ -237,15 +259,26 @@ def _lane_probe_scheduling_facts():
 
 
 def _scheduled_lane_probe(name, mod, timeout_s, deadline):
-    configured = config._cfg_get("reliability", "lane_timeouts_s", {}) or {}
-    budget = float(configured.get(name, _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)))
+    configured = config._cfg_get("reliability", "lane_timeouts_s", {})
+    budget = _LANE_COLD_TIMEOUTS_S.get(name, timeout_s or _LANE_DEFAULT_TIMEOUT_S)
+    warning = None
+    if not isinstance(configured, dict):
+        warning = f"configured lane timeouts ignored: expected an object, got {configured!r}"
+    elif name in configured:
+        reason = lane_timeout_entry_error(name, configured[name])
+        if reason:
+            warning = f"configured timeout ignored: {reason}"
+        else:
+            budget = float(configured[name])
     remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
     clipped = remaining is not None and remaining < budget
     if remaining is not None and remaining <= 0:
         return dict(lane=name, ok=False, error="overall deadline exceeded", latency_s=0.0,
-                    timed_out=True, timeout_clipped=True)
+                    timed_out=True, timeout_clipped=True, configuration_warning=warning)
     row = _run_lane_probe(name, mod, min(budget, remaining) if clipped else budget)
     row["timeout_clipped"] = clipped
+    if warning:
+        row["configuration_warning"] = warning
     return row
 
 
