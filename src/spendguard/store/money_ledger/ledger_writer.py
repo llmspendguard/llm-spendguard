@@ -36,12 +36,13 @@ LEDGER_WRITER_DEADLINE_POLL_DIVISOR = 64
 
 
 LEDGER_DEADLETTER_LOCK_SUFFIX = ".lock"
+LEDGER_DEADLETTER_DIRECTORY_MODE = 0o700
 
 
 @contextlib.contextmanager
 def locked_spend_deadletter_path(path):
     retry_path = pathlib.Path(path)
-    retry_path.parent.mkdir(parents=True, exist_ok=True)
+    retry_path.parent.mkdir(mode=LEDGER_DEADLETTER_DIRECTORY_MODE, parents=True, exist_ok=True)
     with open(str(retry_path) + LEDGER_DEADLETTER_LOCK_SUFFIX, "a") as lock_handle:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope as current_ledger_request_scope
         scope = current_ledger_request_scope()
