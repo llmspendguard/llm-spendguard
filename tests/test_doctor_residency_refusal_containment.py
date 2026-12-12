@@ -18,7 +18,12 @@ from spendguard.platform import platform_accessors
 DOCTOR_RESIDENCY_SCHEMA_REASON = "injected missing residency schema"
 DOCTOR_RESIDENCY_CONTINUATION_LINE = "delegation lanes ready: injected continuation"
 DOCTOR_RESIDENCY_TRACEBACK_MARKER = "Traceback (most recent call last)"
-DOCTOR_RESIDENCY_STALE_LINE = "residency : unknown (stale; run an explicit residency refresh)"
+from spendguard.interface.capability_registry import CAPABILITIES
+
+DOCTOR_RESIDENCY_COMMAND = next(surface.names[0] for capability in CAPABILITIES
+                                if capability.semantic_id == "residency_refresh"
+                                for surface in capability.surfaces if surface.surface == "CLI")
+DOCTOR_RESIDENCY_STALE_LINE = f"residency : unknown (never refreshed; run spendguard {DOCTOR_RESIDENCY_COMMAND})"
 
 
 def run_doctor_residency_refusal_containment():
@@ -73,7 +78,7 @@ def run_doctor_residency_refusal_containment():
                     assert caught_refresh_refusal is refusal
                 else:
                     raise AssertionError("explicit residency refresh must preserve the typed refusal")
-                assert claudecode.residency_summary_lines() == [DOCTOR_RESIDENCY_STALE_LINE]
+                assert claudecode.residency_summary_lines(DOCTOR_RESIDENCY_COMMAND) == [DOCTOR_RESIDENCY_STALE_LINE]
                 assert gate._cli("doctor") == 0
         finally:
             refusal_logger.removeHandler(refusal_handler)

@@ -400,6 +400,7 @@
         "generate.spend_capture.otel_ingest",
         "generate.spend_capture.claudecode",
         "generate.spend_capture.codex",
+        "generate.spend_capture.plan_usage_basis",
         "generate.spend_capture.chat",
         "generate.spend_capture.realtime_spend_recorder",
         "generate.spend_capture.realtime_log_append",
@@ -980,6 +981,7 @@
       "published_names": [
         "print_realized_routing_cli_result",
         "project_capability_result_disclosure",
+        "registered_cli_command_name",
         "render_call_time_disclosure_text",
         "route_capability_thread_streams"
       ]
