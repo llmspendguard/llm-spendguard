@@ -33,6 +33,7 @@ def distribution_inventory_fixture():
         settings = {"workspace_roots": [workspace], "consumer_audit_exempt": [Path(sys.prefix)]}
         for owner, attribute, value in (
             (fleet.config, "HOME", state),
+            (distribution, "distribution_host_pip_capability", ([sys.executable, "-m", "pip"], None)),
             (distribution, "resolve_distribution_target", INVENTORY_TARGET),
             (distribution, "distribution_policy", {}),
             (distribution.consumer_audit, "audit_consumer_workspaces", {"consumers": [], "pruned_at_depth": []}),

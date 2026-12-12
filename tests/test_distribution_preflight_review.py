@@ -62,9 +62,10 @@ def test_preflight_review_consumer_pip_and_prerelease_installed(tmp_path):
     result = preflight_review_evaluate(wheel, python, tmp_path)
     assert result['passed'], result
     command = result['surfaces'][0]['pip']['command']
-    assert command[:4] == [sys.executable, '-m', 'pip', '--python']
+    prefix, error = distribution.distribution_host_pip_capability()
+    assert error is None and command[:len(prefix) + 1] == [*prefix, '--python']
     assert str(python) in command and '--dry-run' in command and '--no-index' in command
-    assert command[6:-2] == setup.consumer_wheel_install_options(tmp_path)
+    assert command[len(prefix) + 3:-2] == setup.consumer_wheel_install_options(tmp_path)
 
 
 def test_preflight_review_missing_consumer_pip_refuses_wheel(tmp_path):
@@ -160,11 +161,11 @@ def test_preflight_review_undriveable_interpreter_is_not_evaluated(tmp_path):
 
 
 def test_preflight_review_old_host_pip_has_named_remedy():
-    import pip
-    with patch.object(pip, '__version__', '1.0'):
-        reason = distribution.distribution_host_pip_capability()
-    assert 'host pip 1.0' in reason and 'upgrade host pip' in reason
-    with patch.object(pip, '__version__', '1.0'):
+    from subprocess import CompletedProcess
+    old_pip = CompletedProcess([], 0, stdout="pip 1.0 from fixture", stderr="")
+    with patch.object(distribution.subprocess, 'run', return_value=old_pip):
+        prefix, reason = distribution.distribution_host_pip_capability()
+        assert prefix is None and 'host pip 1.0' in reason and 'upgrade host pip' in reason
         result = distribution.distribute_fleet(check=True)
     assert result['exit_code'] == 1 and reason in distribution.render_distribution_table(result)
 

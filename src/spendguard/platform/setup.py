@@ -11,12 +11,15 @@ from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
 import contextlib
+import importlib
+import importlib.machinery
 import importlib.util
 import sys
 import fcntl
 from pathlib import Path
 import threading
 import time
+import types
 from .. import config, config_schema
 
 
@@ -104,10 +107,7 @@ def _declared_setuptools_build_requirement(repo_root):
     """Return this checkout's setuptools build requirement from its pyproject SSOT."""
     import tomllib
     from pathlib import Path
-    try:
-        from packaging.requirements import Requirement
-    except ModuleNotFoundError:
-        from pip._vendor.packaging.requirements import Requirement
+    Requirement = distribution_packaging_submodule("requirements").Requirement
 
     build_configuration = tomllib.loads((Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())
     build_requirements = build_configuration["build-system"]["requires"]
@@ -1963,3 +1963,47 @@ def lock_distribution_user_site_processes(site, quarantine_root=None, *, timeout
         thread_lock.release()
 
 _platform_accessors.set_lock_distribution_user_site_processes_resolver(lock_distribution_user_site_processes)
+
+
+DISTRIBUTION_PACKAGING_PRIVATE_NAME = "_spendguard_bundled_packaging"
+DISTRIBUTION_PACKAGING_WHEEL_GLOB = "pip-*.whl"
+
+
+class DistributionPackagingUnavailable(ImportError):
+    """No supported source of packaging is available."""
+
+
+def distribution_bundled_pip_wheels():
+    """Locate the pip wheels shipped with this interpreter, if ensurepip exists."""
+    import ensurepip
+    directory = Path(getattr(ensurepip, "_WHEEL_PKG_DIR", None) or
+                     Path(ensurepip.__file__).parent / "_bundled")
+    return directory, list(directory.glob(DISTRIBUTION_PACKAGING_WHEEL_GLOB))
+
+
+def distribution_packaging_submodule(name):
+    """Load a packaging submodule from installed, pip-vendored, or bundled sources."""
+    failures = []
+    for source in ("packaging", "pip._vendor.packaging"):
+        try:
+            return importlib.import_module(f"{source}.{name}")
+        except ImportError as exc:
+            failures.append(f"{source}: {exc}")
+    try:
+        private = DISTRIBUTION_PACKAGING_PRIVATE_NAME
+        if private in sys.modules:
+            return importlib.import_module(f"{private}.{name}")
+        directory, wheels = distribution_bundled_pip_wheels()
+        if len(wheels) != 1:
+            raise ImportError(f"expected one pip wheel in {directory}, found {len(wheels)}")
+        if private not in sys.modules:
+            package = types.ModuleType(private)
+            package.__path__ = [f"{wheels[0]}/pip/_vendor/packaging"]
+            package.__package__ = private
+            package.__spec__ = importlib.machinery.ModuleSpec(private, loader=None, is_package=True)
+            package.__spec__.submodule_search_locations = package.__path__
+            sys.modules[private] = package
+        return importlib.import_module(f"{private}.{name}")
+    except (ImportError, OSError) as exc:
+        failures.append(f"ensurepip bundled wheel: {exc}")
+    raise DistributionPackagingUnavailable("packaging unavailable: " + "; ".join(failures))

@@ -89,7 +89,9 @@ DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION = "23.0.1"
 DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION = "--break-system-packages"
 DISTRIBUTION_PIP_NO_INDEX_OPTION = "--no-index"
 DISTRIBUTION_PIP_FIND_LINKS_OPTION = "--find-links"
-DISTRIBUTION_HOST_PIP_PREFIX = ("-m", "pip", "--python")
+DISTRIBUTION_HOST_PIP_PREFIX = ("--python",)
+DISTRIBUTION_HOST_PIP_MODULE_COMMAND = ("-m", "pip")
+DISTRIBUTION_PIP_VERSION_LABEL = "pip"
 DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-m", "pip", "--version")
 DISTRIBUTION_PIP_NO_MATCH_MESSAGE = "No matching distribution found for "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
@@ -194,10 +196,7 @@ def mark_distribution_ephemeral_dir(path):
 def cached_distribution_wheels(version):
     """Return cached wheels whose parsed distribution and version match exactly."""
     from .manifest import MANIFEST_DISTRIBUTION_NAME
-    try:
-        from packaging.utils import parse_wheel_filename
-    except ModuleNotFoundError:
-        from pip._vendor.packaging.utils import parse_wheel_filename
+    parse_wheel_filename = setup.distribution_packaging_submodule("utils").parse_wheel_filename
     matches = []
     cache = distribution_wheel_cache_path()
     for candidate in cache.glob("*.whl") if cache.is_dir() else ():
@@ -1334,10 +1333,7 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
 def distribution_preflight_requirements(wheel_path):
     """Read declared requirement strings and their parsed names from the release wheel."""
     from email.parser import BytesParser
-    try:
-        from packaging.requirements import Requirement
-    except ModuleNotFoundError:
-        from pip._vendor.packaging.requirements import Requirement
+    Requirement = setup.distribution_packaging_submodule("requirements").Requirement
     with zipfile.ZipFile(wheel_path) as wheel:
         entries = [name for name in wheel.namelist() if name.endswith(distribution_user_site.USER_RUNTIME_METADATA_SUFFIX)]
         if len(entries) != 1:
@@ -1352,10 +1348,7 @@ def distribution_editable_preflight_requirements(checkout):
         import tomllib
     except ModuleNotFoundError:
         import tomli as tomllib
-    try:
-        from packaging.requirements import Requirement
-    except ModuleNotFoundError:
-        from pip._vendor.packaging.requirements import Requirement
+    Requirement = setup.distribution_packaging_submodule("requirements").Requirement
     with (Path(checkout) / DISTRIBUTION_BUILD_PROJECT_FILENAME).open("rb") as manifest:
         dependencies = tomllib.load(manifest)["project"].get("dependencies", [])
     return [(text, Requirement(text).name) for text in dependencies]
@@ -1368,26 +1361,56 @@ DISTRIBUTION_CONSUMER_PIP_MISSING_REASON = (
 
 
 def distribution_host_pip_capability():
-    """Check the distributor's pip once, before inspecting consumer interpreters."""
+    """Resolve a validated host pip command and retain failures for both candidates."""
+    failures = []
+    module_prefix = [sys.executable, *DISTRIBUTION_HOST_PIP_MODULE_COMMAND]
+    candidates = [("module", module_prefix)]
     try:
-        import pip
+        bundled_dir, wheels = setup.distribution_bundled_pip_wheels()
+        if len(wheels) == 1:
+            candidates.append(("bundled wheel", [sys.executable, str(wheels[0] / "pip")]))
+        else:
+            candidates.append(("bundled wheel", None))
+            bundled_failure = f"expected exactly one pip wheel in {bundled_dir}, found {len(wheels)}"
+    except ImportError as exc:
+        candidates.append(("bundled wheel", None))
+        bundled_failure = f"ensurepip unavailable: {exc}"
+    for label, prefix in candidates:
+        if prefix is None:
+            failures.append(f"{label}: {bundled_failure}")
+            continue
         try:
-            from packaging.version import Version
-        except ModuleNotFoundError:
-            from pip._vendor.packaging.version import Version
-        version = Version(pip.__version__)
-        minimum = max(Version(DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION),
-                      Version(DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION))
-        if version < minimum:
-            return f"host pip {pip.__version__} ({sys.executable}) is too old; upgrade host pip to at least {minimum}"
-    except Exception as exc:
-        return f"host pip ({sys.executable}) unavailable or invalid: {exc}; install or upgrade host pip"
-    return None
+            with tempfile.TemporaryDirectory() as probe_home:
+                environment = distribution_clean_environment()
+                environment["SPENDGUARD_HOME"] = probe_home
+                environment["PYTHONDONTWRITEBYTECODE"] = "1"
+                result = subprocess.run([*prefix, "--version"], capture_output=True, text=True,
+                                        timeout=DISTRIBUTION_PROBE_TIMEOUT_S, env=environment)
+            if result.returncode:
+                failures.append(f"{label}: exit {result.returncode}: {result.stderr.strip() or result.stdout.strip()}")
+                continue
+            parts = result.stdout.split()
+            if len(parts) < 2 or parts[0] != DISTRIBUTION_PIP_VERSION_LABEL:
+                raise ValueError(f"invalid pip version output: {result.stdout!r}")
+            Version = setup.distribution_packaging_submodule("version").Version
+            minimum_text = str(max(map(Version, (DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION,
+                                                  DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION))))
+            if Version(parts[1]) < Version(minimum_text):
+                failures.append(f"{label}: host pip {parts[1]} is too old; upgrade host pip to at least {minimum_text}")
+                continue
+            return prefix, None
+        except (OSError, subprocess.SubprocessError, ValueError, ImportError) as exc:
+            failures.append(f"{label}: {type(exc).__name__}: {exc}")
+    return None, f"host pip ({sys.executable}) unavailable or invalid: {'; '.join(failures)}; install or upgrade host pip"
 
 
-def distribution_preflight_consumer(python, policy, requirements, options, *, install_arguments=None, require_consumer_pip=False):
+def distribution_preflight_consumer(python, policy, requirements, options, *, install_arguments=None, require_consumer_pip=False, host_pip_prefix=None):
     """Resolve offline with host pip, retaining complete output for every run."""
-    prefix = [sys.executable, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "install",
+    if host_pip_prefix is None:
+        host_pip_prefix, error = distribution_host_pip_capability()
+        if error:
+            return {"surface": python, "unprovidable_requirements": [], "probes": [], "evaluated": False, "error": error}
+    prefix = [*host_pip_prefix, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "install",
               *options, DISTRIBUTION_PIP_DRY_RUN_OPTION]
     outcome = {"surface": python, "unprovidable_requirements": [], "probes": [], "evaluated": False}
     def run_distribution_resolver(command):
@@ -1400,7 +1423,7 @@ def distribution_preflight_consumer(python, policy, requirements, options, *, in
         except (OSError, subprocess.SubprocessError) as exc:
             return {"command": command, "returncode": None, "stdout": "", "stderr": "",
                     "error": f"{type(exc).__name__}: {exc}"}
-    drive_command = [sys.executable, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "--version"]
+    drive_command = [*host_pip_prefix, *DISTRIBUTION_HOST_PIP_PREFIX, str(python), "--version"]
     outcome["drive"] = run_distribution_resolver(drive_command)
     if outcome["drive"]["returncode"] != 0:
         outcome["error"] = "host pip could not drive the consumer interpreter"
@@ -1424,10 +1447,7 @@ def distribution_preflight_consumer(python, policy, requirements, options, *, in
             probe.update(requirement=requirement, name=name)
             if probe["returncode"] != 0:
                 outcome["unprovidable_requirements"].append(name)
-                try:
-                    from packaging.requirements import Requirement
-                except ModuleNotFoundError:
-                    from pip._vendor.packaging.requirements import Requirement
+                Requirement = setup.distribution_packaging_submodule("requirements").Requirement
                 for line in probe["stderr"].splitlines():
                     marker = DISTRIBUTION_PIP_NO_MATCH_MESSAGE
                     if marker in line:
@@ -1449,7 +1469,7 @@ def distribution_preflight_allows_install(check, dry_run, checkout, refused):
 
 
 def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, policy, wheel_candidates,
-                                    editable_candidates=(), checkout=None, user_site_plans=None):
+                                    editable_candidates=(), checkout=None, user_site_plans=None, host_pip_prefix=None):
     """Resolve every candidate using its own offline installation command."""
     preflight = {"evaluated": False, "passed": False, "failures": [], "surfaces": []}
     if selected_wheel is None and (check or dry_run):
@@ -1502,11 +1522,11 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                         # The offline editable installer provisions the backend before building its command.
                         editable_options = setup.consumer_editable_install_options(
                             True, wheel_cache=distribution_wheel_cache_path())
-                    outcome = distribution_preflight_consumer(python, policy, editable_requirements, editable_options)
+                    outcome = distribution_preflight_consumer(python, policy, editable_requirements, editable_options, host_pip_prefix=host_pip_prefix)
                     build_options = [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_FIND_LINKS_OPTION,
                                      str(Path(offline_python_build.__file__).with_name(DISTRIBUTION_BUILD_WHEELHOUSE_DIRECTORY))]
                     build_outcome = distribution_preflight_consumer(
-                        python, policy, [(str(build_requirement), build_requirement.name)], build_options)
+                        python, policy, [(str(build_requirement), build_requirement.name)], build_options, host_pip_prefix=host_pip_prefix)
                     outcome["build"] = build_outcome
                     outcome["evaluated"] = outcome["evaluated"] and build_outcome["evaluated"]
                     outcome["unprovidable_requirements"].extend(build_outcome["unprovidable_requirements"])
@@ -1515,7 +1535,7 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                 elif external:
                     outcome = distribution_preflight_consumer(
                         python, policy, requirements,
-                        [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION])
+                        [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION], host_pip_prefix=host_pip_prefix)
                     if outcome.get("pip", {}).get("returncode"):
                         outcome["error"] = DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
                 else:
@@ -1523,7 +1543,7 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                     wheel_requirement = f"{distribution_user_site.USER_SITE_DISTRIBUTION_NAME}=={target['version']}"
                     outcome = distribution_preflight_consumer(
                         python, policy, requirements, wheel_options, install_arguments=[wheel_requirement],
-                        require_consumer_pip=True)
+                        require_consumer_pip=True, host_pip_prefix=host_pip_prefix)
             except Exception as exc:
                 outcome = {"surface": python, "unprovidable_requirements": [], "evaluated": False,
                            "error": f"{type(exc).__name__}: {exc}"}
@@ -1597,7 +1617,7 @@ def preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_r
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
-    host_pip_error = distribution_host_pip_capability()
+    host_pip_prefix, host_pip_error = distribution_host_pip_capability()
     if host_pip_error:
         failure = {"surface": "host-pip", "unprovidable_requirements": [], "error": host_pip_error}
         return {"target": None, "check": check, "dry_run": dry_run,
@@ -1698,7 +1718,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         editable_results = {}
         selected_wheel, preflight = evaluate_distribution_preflight(
             selected_wheel, check, dry_run, target, policy, wheel_candidates,
-            editable_candidates, checkout, user_site_plans)
+            editable_candidates, checkout, user_site_plans, host_pip_prefix)
         refused = bool(preflight["failures"])
         if distribution_preflight_allows_install(check, dry_run, checkout, refused):
             configured_workers = int(config._cfg_get(
