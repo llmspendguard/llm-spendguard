@@ -16,7 +16,8 @@ from numbers import Number
 
 from ... import config
 from ...ledger_fork_locks import new_fork_reset_ledger_state
-from .admission_accessors import BUDGET_AUXILIARY_POOL_KEY, UNATTRIBUTED_PROJECT
+from .admission_accessors import (BUDGET_AUXILIARY_POOL_KEY, UNATTRIBUTED_PROJECT,
+                                  SPEND_RETRY_DURABLE_DESCRIPTION, SPEND_RETRY_TEMP_DESCRIPTION)
 
 
 def append_admission_deadletter(path, payload):
@@ -190,6 +191,15 @@ def spend_event_retry_paths():
 def spend_event_retry_spool_durability(path):
     """Identify the legacy temp tier by its exact configured path."""
     return pathlib.Path(path) != spend_event_retry_paths()[-1]
+
+
+def describe_spend_event_retry_spool(path):
+    """Describe the accepted retry destination and its reboot durability."""
+    if path is None:
+        return "no spool accepted"
+    description = (SPEND_RETRY_DURABLE_DESCRIPTION if spend_event_retry_spool_durability(path)
+                   else SPEND_RETRY_TEMP_DESCRIPTION)
+    return f"queued at {path} ({description})"
 
 
 def _ensure_budget_auxiliary_read_schema(connection):

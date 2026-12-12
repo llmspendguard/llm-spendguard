@@ -228,10 +228,7 @@ def spool_billed_delivery_failure(failure):
         spool_error = exc
     try:
         from spendguard.manage.admission import admission_accessors
-        durability = (admission_accessors.SPEND_RETRY_DURABLE_DESCRIPTION
-                      if admission_accessors.resolve_spend_event_retry_spool_durability(retry_path)
-                      else admission_accessors.SPEND_RETRY_TEMP_DESCRIPTION) if retry_path else None
-        marker = f"; queued at {retry_path} ({durability})" if retry_path else ""
+        marker = f"; {admission_accessors.resolve_describe_spend_event_retry_spool(retry_path)}"
         print(f"[spend_gate] violation delivery failed: {failure!r}; spool error: {spool_error!r}{marker}", file=sys.stderr)
     except Exception:
         pass
