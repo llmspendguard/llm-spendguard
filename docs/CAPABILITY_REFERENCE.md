@@ -45,7 +45,7 @@ Each absence below carries the registry's reviewed reason.
 | C019 | Compare lane and batch routing for an urgent or deferrable job horizon | route-horizon | spendguard.route_horizon.horizon_report(groups, *, lane=None, batch_model=None, realtime_model=None, reserve_frac=None, now=None) | spendguard_route_horizon(groups, lane, batch_model, realtime_model) | [spendguard.route_horizon:horizon_report](#core-0e7e2a8858fc7f6a5f9755a4c5a18b9ee04dbcf7ecda5a144d3f354335cd46bb) |
 | C020 | Export ledger spend as FOCUS CSV or JSON with reconciliation | focus-export | spendguard.focus_export.export_rows(since=None, until=None); spendguard.focus_export.reconciliation_summary(rows); spendguard.focus_export.emit_csv(rows); spendguard.focus_export.emit_json(rows) | ABSENT (DELIBERATE): Writing a FOCUS exchange file is an operator export workflow. | [spendguard.focus_export:export_rows](#core-e0e2e38363bd19ac8d55de1847b6ca38074475c731e6e4ecd98da20c7cadb8bd); [spendguard.focus_export:reconciliation_summary](#core-8cfa7fedd8ff067898b691258877f1895e02a23538cb30bdb431df2226bb7366); [spendguard.focus_export:emit_csv](#core-3f3df827ad109de7d452d496937da7f4ac37bb2db6439c6510e45f504fcf6041); [spendguard.focus_export:emit_json](#core-cc2b8d9ef7b71f37150440535f18fcbe86f5ac7ba5fcab8818d0ba44793fd5bf) |
 | C021 | Ingest GenAI telemetry spans into the ledger | otel-ingest | spendguard.otel_ingest.ingest(doc, project=None, dry_run=False) | capability_otel_ingest_otel_ingest_ingest | [spendguard.otel_ingest:ingest](#core-0a36a2f884875b52ca9eb67cab9f0215c513595163c94b6e5d211726d0a18f44) |
-| C022 | Resolve and optionally correct stale model identifiers | preflight | spendguard.model_preflight.preflight_models(specs, correct=True) | capability_preflight_model_preflight_preflight_models | [spendguard.model_preflight:preflight_models](#core-24c7aaad1ed7c465b07d18e05496d5a1bff34d7465d95cc7ce4faae9c1ccc076) |
+| C022 | Resolve model identifiers and disclose retired successors, price changes and price disputes | preflight | spendguard.model_preflight.preflight_models(specs, correct=True) | capability_preflight_model_preflight_preflight_models | [spendguard.model_preflight:preflight_models](#core-24c7aaad1ed7c465b07d18e05496d5a1bff34d7465d95cc7ce4faae9c1ccc076) |
 | C023 | Check catalog, keys, fallback economics and optional live failover | verify | spendguard.verify.verify_system(probe=False) | capability_verify_verify_verify_system | [spendguard.verify:verify_system](#core-7557f07359453eb415ba0ed0ad8d61b1ab4febda99a09a5360921f001379315d) |
 | C024 | Audit code for key usage and gating coverage | keys-audit | capability_keys_audit_keys_audit_audit_provider_key_shadows | capability_keys_audit_keys_audit_audit_provider_key_shadows | [spendguard.keys_audit:audit_provider_key_shadows](#core-eda57e550bf214b1f2efde61b1c321ed7a0fe5e267369e3291bcc2e15e44a63e) |
 | C025 | Compare provider billing truth against recorded spend | reconcile | spendguard.reconcile.report(ptmap=None, since=None) | capability_reconcile_reconcile_report | [spendguard.reconcile:report](#core-6887069946a073c9eb4a0f4d8317bc8f9bc1b7af57a1450b9f5887070e5cf57e) |
@@ -170,7 +170,7 @@ Each absence below carries the registry's reviewed reason.
 | C144 | Mine quality evidence from repository commit history | mine-history | spendguard.history.mine_git(repo, apply=False, max_commits=400) | capability_mine_history__3_history_mine_git | [spendguard.history:mine_git](#core-9cbbef118f87cd2e3444bdb0045c43b976d481c04f7ea9840a93d050f809915e) |
 | C145 | Index transcript evidence for historical runs | mine-conv | spendguard.conv.index_cmd(tdir=None, apply=False, rebuild=False) | capability_mine_conv__1_conv_index_cmd | [spendguard.conv:index_cmd](#core-375b25629b9594d6d293a155faa4f6ae0cbc653ab9bdb726fbc15824ab87cda8) |
 | C146 | Synthesize cost lessons from transcript evidence | mine-conv | spendguard.conv.synth(tdir=None, run=False, limit=40) | capability_mine_conv__2_conv_synth | [spendguard.conv:synth](#core-596687b43ad44be8bcb8426454ea5dc8c1aabbb5dd9710370fb70f20b4d4e9ea) |
-| C147 | Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
+| C147 | Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld. | config | capability_config_setup_show_declared_configuration | spendguard_config() | [spendguard.setup:show_declared_configuration](#core-5d23f0a882e35bfd1405cb18f6c7295b51cf73e8aa65a11d32d2a32d4da18235) |
 | C148 | Update one effective configuration setting; tripwire.declared_metered.<intent> merges one validated JSON declaration, requiring replacement of owner and reason placeholders Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. | config | capability_config__2_setup_set_declared_configuration_value | capability_config__2_setup_set_declared_configuration_value | [spendguard.setup:set_declared_configuration_value](#core-1304f9ccb5e8e5adcb9a74ede8f81001e323da97bd79cd8ea4353b731e0dfc82) |
 | C149 | Deregister one interpreter from the serving fleet | fleet | spendguard.fleet.deregister_interpreter(python_executable) | ABSENT (DELIBERATE): Interpreter deregistration belongs to host fleet lifecycle ownership. | [spendguard.fleet:deregister_interpreter](#core-28c5e1c4cb6e8e2bf76f2c4d1e5c3b5ed56904cd9e3a9e77c6d29df0da0d1f63) |
 | C150 | List registered serving consumers | fleet | spendguard.fleet.running_consumers(prune=False) | capability_fleet__2_fleet_running_consumers | [spendguard.fleet:running_consumers](#core-fe4c9387a10d770272001a14ffd07bde4a526d55666a93d146a776dad512f343) |
@@ -308,7 +308,7 @@ Each absence below carries the registry's reviewed reason.
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
 | C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
-| C285 | Read warm Codex pool workers, leases and lifecycle events | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
+| C285 | Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart. | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
 | C287 | Review and explicitly resolve quarantined distribution restore conflicts | release | spendguard.platform.distribution_user_site.list_distribution_restore_conflicts; spendguard.platform.distribution_user_site.resolve_distribution_restore_conflict | capability_distribution_restore_conflicts_platform_distribution_user_site_list_distribution_restore_conflicts; capability_distribution_restore_conflicts_platform_distribution_user_site_resolve_distribution_restore_conflict | [spendguard.platform.distribution_user_site:list_distribution_restore_conflicts](#core-9aa05664fb39683af231bbce98a53a3727142a2333046ef5e66c50751a74c8f6); [spendguard.platform.distribution_user_site:resolve_distribution_restore_conflict](#core-49bba00d271e002537fa3153106d043fd27c008902af061952d9acae11eb5786) |
 | C288 | Return the positive integer process ledger connection ceiling, derived live from the configured limit and RLIMIT_NOFILE soft limit, with descriptor reserve and an unlimited-limit fallback. | ABSENT (DELIBERATE): The ceiling is specific to the calling process. | spendguard.store.configuration.ledger_connection.ledger_connection_limit | ABSENT (DELIBERATE): The ceiling applies to the server process, not the remote caller. | [spendguard.store.configuration.ledger_connection:ledger_connection_limit](#core-cb23a002c882dc92e79499dc64be693b5bed7a4edad423d33cc806d620224e73) |
@@ -465,7 +465,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C022: Resolve and optionally correct stale model identifiers
+### C022: Resolve model identifiers and disclose retired successors, price changes and price disputes
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard preflight --no-correct.
 
@@ -1270,9 +1270,9 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
+### C147: Read effective spendguard configuration Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld.
 
-Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts.
+Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. consumers.audit_declarations is a JSON list of objects containing absolute path, status (exempt or governed), and reason; exact environment declarations override repository declarations and automated verdicts. Undeclared config.json keys are reported with their source; values are withheld.
 
 Takes no parameters.
 
@@ -2151,9 +2151,9 @@ The process-local handle must be released by the caller. A shed returns None; bo
 
 Takes no parameters.
 
-### C285: Read warm Codex pool workers, leases and lifecycle events
+### C285: Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
-Read the current broker owner without starting workers.
+Read the current broker owner without starting workers. Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
 Takes no parameters.
 
@@ -6212,7 +6212,7 @@ Returns: `int`
 
 Source: `src/spendguard/manage/token_operations/codex_daemon.py`
 
-Read warm Codex pool workers, leases and lifecycle events
+Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart.
 
 Takes no parameters.
 
@@ -7693,7 +7693,7 @@ Returns: `Existing bound core result; printed output retained by JSON surfaces.`
 
 Source: `src/spendguard/setup.py:980 (setup.cmd_config)`
 
-Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend.
+Read effective spendguard configuration Extract show/list SETTINGS iteration, _resolve_setting precedence and secret masking; includes source/store paths. Audited CLI invocation: spendguard config [show|list]. Intent caps accept :* family keys; all matching family and exact caps apply to rolling metered spend. Undeclared config.json keys are reported with their source; values are withheld.
 
 Takes no parameters.
 

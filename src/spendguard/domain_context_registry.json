@@ -35,6 +35,7 @@
         "canonical_model_id",
         "lane_spec",
         "model_record",
+        "price_for_date_from_record",
         "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
@@ -704,8 +705,10 @@
         "analyze.measurement._lane_servability_evidence"
       ],
       "published_names": [
+        "format_retired_successor_line",
         "observed_lane_models",
         "record_decision",
+        "retired_successor_disclosure",
         "route_offline_price_check",
         "route_offline_served_check",
         "route_preflight_note"

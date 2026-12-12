@@ -1,0 +1,3243 @@
+{
+  "_doc": "SSOT for per-model data (models) AND per-vendor metered-API data (vendors). Authored here (curated edits welcome); fast price tables derive in memory through model_catalog read APIs. See docs/CANONICAL_CONCERNS.json concern 'model_catalog'.",
+  "_seeded_from": "scripts/migrate/seed_model_catalog.py (current resolved values)",
+  "pricing_conversion": {
+    "batch_fraction_default": 0.5,
+    "batch_fraction_by_provider": {
+      "moonshot": 0.6
+    },
+    "cache_read_fraction_default": 0.1,
+    "source": "Existing sync.py documented provider conventions; Moonshot https://platform.kimi.ai/docs/pricing/batch.md",
+    "verified": "2026-08-04"
+  },
+  "cache_modifiers": {
+    "anthropic": {
+      "write_5m": 1.25,
+      "write_1h": 2.0,
+      "read": 0.1,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified": "2026-08-12"
+    }
+  },
+  "vendors": {
+    "_doc": "Per-vendor metered-API rate limits — the SSOT the dispatch governor reads for its PROACTIVE cold-start cap (the floor applied BEFORE any response header, so a cold burst is paced from call #1 instead of storming). Response headers REFINE these upward to the account's real ceiling (dispatch.learn_rate_limit). Researched 2026-10-04 — anthropic AUTHORITATIVE (platform.claude.com/docs/en/api/rate-limits, full tier tables); openai tier caps (developers.openai.com/api/docs/guides/rate-limits), per-model rpm/tpm ride x-ratelimit headers (this account measured tpm=40000000 rpm=15000); gemini/zai/moonshot not publicly tabulated → conservative floor, refine from headers. units: rpm=requests/min, itpm=INPUT tok/min, otpm=OUTPUT tok/min, tpm=combined where one bucket. SAVED HERE so it is never re-researched.",
+    "_behaviors": {
+      "acceleration_slow_start": "Anthropic (and in practice others) 429 on a SHARP usage increase even BELOW the steady ceiling; documented remedy is to ramp gradually. => the governor must SLOW-START (ramp concurrency/rate from low), not fire full concurrency cold. This is the PRIMARY cause of a cold-burst storm.",
+      "cache_aware_itpm": "Anthropic ITPM counts input_tokens + cache_creation_input_tokens but NOT cache_read_input_tokens (except Haiku 3.5). => pace input by fresh+cache_creation, and caching the repeated prompt lowers ITPM pressure.",
+      "otpm_realtime": "OTPM meters ACTUAL output as produced; max_tokens does NOT count. => pace output by the learned expected output (expected_output.expect), never by max_tokens.",
+      "per_model_buckets": "Limits are PER MODEL-FAMILY (opus separate from haiku). => key tpm/rpm by (vendor, family), via model_family_map below.",
+      "spend_cap_429": "A monthly-spend-cap 429 carries error_code enforced_spend_limit_reached and NO retry-after — not a transient rate limit; do not retry it."
+    },
+    "anthropic": {
+      "limit_scope": "per_model_family_per_org",
+      "cold_tier": "start",
+      "note": "New orgs may begin in an 'Evaluation' tier BELOW Start; Start is the safe published floor to assume cold, with SLOW-START on top handling Evaluation + acceleration limits.",
+      "header_names": {
+        "rpm": "anthropic-ratelimit-requests-limit",
+        "itpm": "anthropic-ratelimit-input-tokens-limit",
+        "otpm": "anthropic-ratelimit-output-tokens-limit",
+        "retry_after": "retry-after"
+      },
+      "tiers": {
+        "start": {
+          "monthly_cap_usd": 500,
+          "models": {
+            "opus": {
+              "rpm": 1000,
+              "itpm": 2000000,
+              "otpm": 400000
+            },
+            "sonnet": {
+              "rpm": 1000,
+              "itpm": 2000000,
+              "otpm": 400000
+            },
+            "haiku": {
+              "rpm": 1000,
+              "itpm": 2000000,
+              "otpm": 400000
+            },
+            "fable": {
+              "rpm": 1000,
+              "itpm": 500000,
+              "otpm": 100000
+            },
+            "haiku-3.5": {
+              "rpm": 1000,
+              "itpm": 100000,
+              "otpm": 20000
+            }
+          }
+        },
+        "build": {
+          "monthly_cap_usd": 1000,
+          "models": {
+            "opus": {
+              "rpm": 5000,
+              "itpm": 5000000,
+              "otpm": 1000000
+            },
+            "sonnet": {
+              "rpm": 5000,
+              "itpm": 5000000,
+              "otpm": 1000000
+            },
+            "haiku": {
+              "rpm": 5000,
+              "itpm": 5000000,
+              "otpm": 1000000
+            },
+            "fable": {
+              "rpm": 2000,
+              "itpm": 1500000,
+              "otpm": 300000
+            },
+            "haiku-3.5": {
+              "rpm": 2000,
+              "itpm": 200000,
+              "otpm": 40000
+            }
+          }
+        },
+        "scale": {
+          "monthly_cap_usd": 200000,
+          "models": {
+            "opus": {
+              "rpm": 10000,
+              "itpm": 10000000,
+              "otpm": 2000000
+            },
+            "sonnet": {
+              "rpm": 10000,
+              "itpm": 10000000,
+              "otpm": 2000000
+            },
+            "haiku": {
+              "rpm": 10000,
+              "itpm": 10000000,
+              "otpm": 2000000
+            },
+            "fable": {
+              "rpm": 4000,
+              "itpm": 4000000,
+              "otpm": 800000
+            },
+            "haiku-3.5": {
+              "rpm": 4000,
+              "itpm": 400000,
+              "otpm": 80000
+            }
+          }
+        }
+      },
+      "batch_api": {
+        "start": {
+          "rpm": 1000,
+          "max_in_queue": 200000
+        },
+        "build": {
+          "rpm": 2000,
+          "max_in_queue": 300000
+        },
+        "scale": {
+          "rpm": 4000,
+          "max_in_queue": 500000
+        }
+      },
+      "cold_floor": {
+        "rpm": 1000,
+        "itpm": 500000,
+        "otpm": 100000
+      },
+      "model_family_map": {
+        "opus": [
+          "claude-opus-4-5",
+          "claude-opus-4-6",
+          "claude-opus-4-7",
+          "claude-opus-4-8"
+        ],
+        "opus-5": [
+          "claude-opus-5"
+        ],
+        "opus-5.5": [
+          "claude-opus-5-5"
+        ],
+        "sonnet": [
+          "claude-sonnet-4-5",
+          "claude-sonnet-4-6"
+        ],
+        "haiku": [
+          "claude-haiku-4-5"
+        ],
+        "haiku-3.5": [
+          "claude-haiku-3-5"
+        ]
+      }
+    },
+    "openai": {
+      "limit_scope": "per_model_per_org",
+      "cold_tier": "tier1",
+      "note": "Per-model rpm/tpm are account/dashboard-specific and ride x-ratelimit-limit-{tokens,requests} on every response; this account measured tpm=40000000 rpm=15000 (~tier4-5). cold_floor is a conservative seed used only until a header is seen.",
+      "header_names": {
+        "tpm": "x-ratelimit-limit-tokens",
+        "rpm": "x-ratelimit-limit-requests",
+        "retry_after": "retry-after"
+      },
+      "tier_qualification_usd": {
+        "tier1": 5,
+        "tier2": 50,
+        "tier3": 100,
+        "tier4": 250,
+        "tier5": 1000
+      },
+      "monthly_cap_usd": {
+        "free": 100,
+        "tier1": 100,
+        "tier2": 500,
+        "tier3": 1000,
+        "tier4": 5000,
+        "tier5": 200000
+      },
+      "cold_floor": {
+        "rpm": 500,
+        "tpm": 200000
+      }
+    },
+    "gemini": {
+      "limit_scope": "per_model_per_tier",
+      "note": "Public doc does not tabulate rpm/tpm/rpd (AI Studio dashboard); priority inference = 0.3x standard. Conservative floor; refine from headers.",
+      "cold_floor": {
+        "rpm": 150,
+        "tpm": 1000000
+      }
+    },
+    "zai": {
+      "limit_scope": "per_key",
+      "note": "OpenAI-compatible; no public per-model table transcribed yet. Conservative floor; refine from headers.",
+      "cold_floor": {
+        "rpm": 60,
+        "tpm": 200000
+      }
+    },
+    "moonshot": {
+      "limit_scope": "per_key",
+      "note": "Kimi/Moonshot, OpenAI-compatible; no public per-model table transcribed yet. Conservative floor; refine from headers.",
+      "cold_floor": {
+        "rpm": 60,
+        "tpm": 200000
+      }
+    }
+  },
+  "models": {
+    "jev-1.14.0": {
+      "id": "jev-1.14.0",
+      "provider": "typesafe",
+      "aliases": [
+        "jev-latest",
+        "jev-preview"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "jev-1.14.0",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.042,
+        "out": 0.0,
+        "source": "https://docs.typesafe.ai/models - fetched 2026-11-10; api.typesafe.ai/v1/systemone endpoint: input $42/Btok = $0.042/1M, output free ($0). NOT jevtypesafeai.com/api/v1/decide prepaid-pack pricing ($0.25-0.42/M), which is a different product surface and does not apply to api.typesafe.ai.",
+        "verified": "2026-11-10"
+      },
+      "price_error": null,
+      "as_of": "2026-11-14",
+      "context_window": {
+        "value": 64000,
+        "source": "https://jevtypesafeai.com/pricing (typesafe.ai; retrieved from prior research 2026-11-13)",
+        "verified": "2026-11-14"
+      },
+      "output_ceiling": {
+        "value": 64000,
+        "source": "https://jevtypesafeai.com/pricing — output shares the 64k per-request token budget; no separate published output ceiling"
+      },
+      "vision": true,
+      "reasoning": {
+        "effort_ok": false,
+        "floor": null,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "style": "none",
+        "tokens_param": "max_completion_tokens"
+      },
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "jev-1.13.0": {
+      "id": "jev-1.13.0",
+      "provider": "typesafe",
+      "aliases": [
+        "jev1.13.0",
+        "jev 1.13.0"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "jev-1.13.0",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.042,
+        "out": 0.0,
+        "source": "https://docs.typesafe.ai/models - fetched 2026-11-10; api.typesafe.ai/v1/systemone endpoint: input $42/Btok = $0.042/1M, output free ($0). NOT jevtypesafeai.com/api/v1/decide prepaid-pack pricing ($0.25-0.42/M), which is a different product surface and does not apply to api.typesafe.ai.",
+        "verified": "2026-11-10"
+      },
+      "price_error": null,
+      "as_of": "2026-11-14",
+      "context_window": {
+        "value": 64000,
+        "source": "https://jevtypesafeai.com/pricing (typesafe.ai; retrieved from prior research 2026-11-13)",
+        "verified": "2026-11-14"
+      },
+      "output_ceiling": {
+        "value": 64000,
+        "source": "https://jevtypesafeai.com/pricing — output shares the 64k per-request token budget; no separate published output ceiling"
+      },
+      "vision": true,
+      "reasoning": {
+        "effort_ok": false,
+        "floor": null,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "style": "none",
+        "tokens_param": "max_completion_tokens"
+      },
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "Qwen/Qwen2.5-14B-Instruct-AWQ": {
+      "id": "Qwen/Qwen2.5-14B-Instruct-AWQ",
+      "provider": "custom",
+      "aliases": [
+        "qwen2.5-14b-instruct-awq",
+        "qwen 2.5 14b instruct awq"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "Qwen/Qwen2.5-14B-Instruct-AWQ",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.08,
+        "out": 0.08,
+        "cached_in": 0.008,
+        "batch_in": 0.04,
+        "batch_out": 0.04,
+        "source": "AMORTIZED GPU rental: vast.ai RTX4090 inst 45955561 @ $0.436/hr / ~1500 tok/s (14B-AWQ) ≈ $0.08/1M; rental spread over tokens, not additional",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 8192,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-AWQ"
+      },
+      "context_window": {
+        "value": 131072,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-AWQ",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "Qwen/Qwen2.5-32B-Instruct-AWQ": {
+      "id": "Qwen/Qwen2.5-32B-Instruct-AWQ",
+      "provider": "custom",
+      "aliases": [
+        "qwen2.5-32b-instruct-awq",
+        "qwen 2.5 32b instruct awq"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "Qwen/Qwen2.5-32B-Instruct-AWQ",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.2,
+        "out": 0.2,
+        "cached_in": 0.02,
+        "batch_in": 0.1,
+        "batch_out": 0.1,
+        "source": "AMORTIZED GPU rental, not a vendor rate: vast.ai RTX4090 inst 45955561 @ $0.436/hr / ~600 tok/s (32B-AWQ) = ~$0.20/1M; this IS the rental spread over tokens, not additional to it",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 8192,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-32B-Instruct-AWQ"
+      },
+      "context_window": {
+        "value": 131072,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-32B-Instruct-AWQ",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "Qwen/Qwen2.5-72B-Instruct-AWQ": {
+      "id": "Qwen/Qwen2.5-72B-Instruct-AWQ",
+      "provider": "custom",
+      "aliases": [
+        "qwen2.5-72b-instruct-awq",
+        "qwen 2.5 72b instruct awq"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "Qwen/Qwen2.5-72B-Instruct-AWQ",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.7,
+        "out": 0.7,
+        "cached_in": 0.07,
+        "batch_in": 0.35,
+        "batch_out": 0.35,
+        "source": "AMORTIZED: vast H100 inst 47900312 @ $2.003/hr / ~800 tok/s (72B-AWQ) ≈ $0.70/1M; rental spread over tokens",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 8192,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-72B-Instruct-AWQ"
+      },
+      "context_window": {
+        "value": 131072,
+        "source": "https://huggingface.co/Qwen/Qwen2.5-72B-Instruct-AWQ",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "claude-fable-5": {
+      "id": "claude-fable-5",
+      "provider": "anthropic",
+      "aliases": [
+        "fable 5",
+        "claude fable 5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-fable-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 10.0,
+        "out": 50.0,
+        "cached_in": 1.0,
+        "batch_in": 5.0,
+        "batch_out": 25.0,
+        "batch_cached_in": 0.5,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $10/$50 per 1M in/out, cache-read $1 (0.1x base), batch $5/$25. batch_cached_in = cached_in x 0.5 (caching multipliers stack with the Batch API discount, per the page).",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-fable-5-1": {
+      "id": "claude-fable-5-1",
+      "provider": "anthropic",
+      "aliases": [
+        "fable 5.1",
+        "claude-fable-5.1"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-fable-5-1",
+      "lane_spellings": {},
+      "price": {
+        "in_": 10.0,
+        "out": 50.0,
+        "cached_in": 0.25,
+        "batch_in": 5.0,
+        "batch_out": 25.0,
+        "batch_cached_in": 0.125,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $10/$50 per 1M in/out. Cache-read $0.25 = 0.025x base (Fable 5.1 & Mythos 5.1 ONLY; every other model is the standard 0.1x, per the page footnote), NOT the $1 a default in_ x 0.1 would give. Batch $5/$25; batch_cached_in = 0.025x x 0.5 = 0.125.",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-haiku-4-5": {
+      "id": "claude-haiku-4-5",
+      "provider": "anthropic",
+      "aliases": [
+        "haiku 4.5",
+        "claude-haiku-4.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-haiku-4-5",
+      "lane_spellings": {
+        "claude-code": [
+          "claude-haiku-4-5"
+        ]
+      },
+      "price": {
+        "in_": 1.0,
+        "out": 5.0,
+        "cached_in": 0.1,
+        "batch_in": 0.5,
+        "batch_out": 2.5,
+        "batch_cached_in": 0.05,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 64000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 200000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-opus-4-0": {
+      "id": "claude-opus-4-0",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.0",
+        "claude-opus-4.0"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-0",
+      "lane_spellings": {},
+      "price": {
+        "in_": 15.0,
+        "out": 75.0,
+        "cached_in": 1.5,
+        "batch_in": 7.5,
+        "batch_out": 37.5,
+        "batch_cached_in": 0.75,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 32000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "claude-opus-4-1": {
+      "id": "claude-opus-4-1",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.1",
+        "claude-opus-4.1"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-1",
+      "lane_spellings": {},
+      "price": {
+        "in_": 15.0,
+        "out": 75.0,
+        "cached_in": 1.5,
+        "batch_in": 7.5,
+        "batch_out": 37.5,
+        "batch_cached_in": 0.75,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 32000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "claude-opus-4-5": {
+      "id": "claude-opus-4-5",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.5",
+        "claude-opus-4.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 5.0,
+        "out": 25.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 12.5,
+        "batch_cached_in": 0.25,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 64000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 200000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-opus-4-6": {
+      "id": "claude-opus-4-6",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.6",
+        "claude-opus-4.6"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-6",
+      "lane_spellings": {},
+      "price": {
+        "in_": 5.0,
+        "out": 25.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 12.5,
+        "batch_cached_in": 0.25,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-opus-4-7": {
+      "id": "claude-opus-4-7",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.7",
+        "claude-opus-4.7"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-7",
+      "lane_spellings": {},
+      "price": {
+        "in_": 5.0,
+        "out": 25.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 12.5,
+        "batch_cached_in": 0.25,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-opus-4-8": {
+      "id": "claude-opus-4-8",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 4.8",
+        "claude-opus-4.8"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-4-8",
+      "lane_spellings": {
+        "claude-code": [
+          "claude-opus-4-8"
+        ]
+      },
+      "price": {
+        "in_": 5.0,
+        "out": 25.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 12.5,
+        "batch_cached_in": 0.25,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-opus-5": {
+      "id": "claude-opus-5",
+      "provider": "anthropic",
+      "aliases": [
+        "opus 5",
+        "claude opus 5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-opus-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 5.0,
+        "out": 25.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 12.5,
+        "batch_cached_in": 0.25,
+        "source": "https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-09-14): $5/$25 per 1M in/out, cache-read $0.50 (0.1x base), batch $2.50/$12.50 — identical to Claude Opus 4.5-4.8. batch_cached_in = cached_in x 0.5 (stacking documented on the page). Corroborates the 2026-09-12 vendor-page note (opus 5/25).",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-sonnet-4-0": {
+      "id": "claude-sonnet-4-0",
+      "provider": "anthropic",
+      "aliases": [
+        "sonnet 4.0",
+        "claude-sonnet-4.0"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-sonnet-4-0",
+      "lane_spellings": {},
+      "price": {
+        "in_": 3.0,
+        "out": 15.0,
+        "cached_in": 0.3,
+        "batch_in": 1.5,
+        "batch_out": 7.5,
+        "batch_cached_in": 0.15,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 64000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "claude-sonnet-4-5": {
+      "id": "claude-sonnet-4-5",
+      "provider": "anthropic",
+      "aliases": [
+        "sonnet 4.5",
+        "claude-sonnet-4.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-sonnet-4-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 3.0,
+        "out": 15.0,
+        "cached_in": 0.3,
+        "batch_in": 1.5,
+        "batch_out": 7.5,
+        "batch_cached_in": 0.15,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 64000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-sonnet-4-6": {
+      "id": "claude-sonnet-4-6",
+      "provider": "anthropic",
+      "aliases": [
+        "sonnet 4.6",
+        "claude-sonnet-4.6"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-sonnet-4-6",
+      "lane_spellings": {},
+      "price": {
+        "in_": 3.0,
+        "out": 15.0,
+        "cached_in": 0.3,
+        "batch_in": 1.5,
+        "batch_out": 7.5,
+        "batch_cached_in": 0.15,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "claude-sonnet-5": {
+      "id": "claude-sonnet-5",
+      "provider": "anthropic",
+      "aliases": [
+        "sonnet 5",
+        "claude sonnet 5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "claude-sonnet-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.0,
+        "out": 10.0,
+        "cached_in": 0.2,
+        "batch_in": 1.0,
+        "batch_out": 5.0,
+        "source": "https://claude.com/pricing (Anthropic published list price; re-verified 2026-09-12)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "deepseek-v4-flash": {
+      "id": "deepseek-v4-flash",
+      "provider": "deepseek",
+      "aliases": [
+        "deepseek v4 flash",
+        "deepseek-v4 flash"
+      ],
+      "retired_alias_of": "deepseek-flash",
+      "metered_id": "deepseek-v4-flash",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.3,
+        "out": 1.2,
+        "cached_in": 0.006,
+        "batch_in": 0.15,
+        "batch_out": 0.6,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing/ (deepseek-v4-flash retired → billed at Flash: peak/standard rate)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 393216,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "deepseek-v4-flash-vision-exp": {
+      "id": "deepseek-v4-flash-vision-exp",
+      "provider": "deepseek",
+      "aliases": [
+        "deepseek v4 flash vision exp",
+        "deepseek-v4-flash-vision-experimental"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "deepseek-v4-flash-vision-exp",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.44,
+        "out": 1.32,
+        "cached_in": 0.044,
+        "batch_in": 0.22,
+        "batch_out": 0.66,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (V4 peak/list rate; off-peak=50%)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 393216,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "deepseek-v4-pro": {
+      "id": "deepseek-v4-pro",
+      "provider": "deepseek",
+      "aliases": [
+        "deepseek v4 pro",
+        "deepseek-v4 pro"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "deepseek-v4-pro",
+      "lane_spellings": {},
+      "price": {
+        "in_": 1.32,
+        "out": 3.96,
+        "cached_in": 0.132,
+        "batch_in": 0.66,
+        "batch_out": 1.98,
+        "source": "https://api-docs.deepseek.com/quick_start/pricing (V4 peak/list rate; off-peak=50%)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 393216,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1000000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": false,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gemini-3-flash": {
+      "id": "gemini-3-flash",
+      "provider": "gemini",
+      "aliases": [
+        "gemini 3 flash",
+        "gemini3-flash"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3-flash",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.5,
+        "out": 3.0,
+        "cached_in": 0.05,
+        "batch_in": 0.25,
+        "batch_out": 1.5,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3-flash-preview",
+        "verified": "2026-10-16"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://aistudio.google.com/docs/models/gemini-3-flash-preview"
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "https://aistudio.google.com/docs/models/gemini-3-flash-preview",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": false,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "gemini-3.1-pro": {
+      "id": "gemini-3.1-pro",
+      "provider": "gemini",
+      "aliases": [
+        "gemini 3.1 pro",
+        "gemini3.1-pro"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3.1-pro",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.0,
+        "out": 12.0,
+        "cached_in": 0.2,
+        "batch_in": 1.0,
+        "batch_out": 6.0,
+        "source": "https://pricepertoken.com/pricing-page/model/google-gemini-3.1-pro-preview (VentureBeat/apidog corroborate $2/$12 ≤200K)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 65536,
+        "source": "https://aistudio.google.com/docs/models/gemini-3.1-pro-preview"
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "https://aistudio.google.com/docs/models/gemini-3.1-pro-preview",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": false,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "gemini-3.6-flash": {
+      "id": "gemini-3.6-flash",
+      "provider": "gemini",
+      "aliases": [
+        "gemini 3.6 flash",
+        "gemini3.6-flash"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3.6-flash",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.75,
+        "out": 3.75,
+        "cached_in": 0.075,
+        "batch_in": 0.375,
+        "batch_out": 1.875,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing — Input $0.75 / Output $3.75 / Cached $0.075 per 1M; Batch = 50% of Standard (batch_in $0.375 / batch_out $1.875). Verified 2026-11-19; prior seed carried 1.5/7.5 (2x high).",
+        "verified": "2026-11-19"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 65536,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1048576,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": false,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-19"
+    },
+    "gemini-3.7-flash": {
+      "id": "gemini-3.7-flash",
+      "provider": "gemini",
+      "aliases": [
+        "gemini 3.7 flash",
+        "gemini3.7-flash"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3.7-flash",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.75,
+        "out": 3.75,
+        "cached_in": 0.075,
+        "batch_in": 0.375,
+        "batch_out": 1.875,
+        "source": "https://www.layer3labs.io/guides/gemini-3-7-flash-api-pricing ($0.75/$3.75 through 2026-12-31)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 65536,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1048576,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": false,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gemini-3.8-flash": {
+      "id": "gemini-3.8-flash",
+      "provider": "gemini",
+      "aliases": [
+        "gemini 3.8 flash",
+        "gemini3.8-flash"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-3.8-flash",
+      "lane_spellings": {
+        "gemini": [
+          "gemini-3.8-flash-high",
+          "gemini-3.8-flash-low"
+        ]
+      },
+      "price": {
+        "in_": 0.75,
+        "out": 3.75,
+        "cached_in": 0.075,
+        "batch_in": 0.375,
+        "batch_out": 1.875,
+        "source": "https://ai.google.dev/gemini-api/docs/pricing (Google Gemini published pricing)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 65536,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash",
+        "verified": "2026-09-25"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": "none",
+        "reasons_by_default": false,
+        "tokens_param": "max_completion_tokens",
+        "style": "suffix"
+      },
+      "provider_base": true,
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-09-26"
+    },
+    "glm-4.5": {
+      "id": "glm-4.5",
+      "provider": "zai",
+      "aliases": [
+        "glm4.5",
+        "glm 4.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-4.5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.6,
+        "out": 2.2,
+        "source": "https://docs.z.ai/guides/overview/pricing — Input $0.60 / Output $2.20 / Cached $0.11 per 1M. z.ai publishes no batch tier (batch_in/out remain absent). Verified 2026-11-19.",
+        "verified": "2026-11-19",
+        "cached_in": 0.11
+      },
+      "price_error": "not on z.ai current pricing page (legacy/superseded by glm-4.6+); no authoritative current rate — add when sourced",
+      "output_ceiling": {
+        "value": 98304,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 128000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-19",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-4.5-air": {
+      "id": "glm-4.5-air",
+      "provider": "zai",
+      "aliases": [
+        "glm4.5-air",
+        "glm 4.5 air"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-4.5-air",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.2,
+        "out": 1.1,
+        "source": "https://docs.z.ai/guides/overview/pricing — Input $0.20 / Output $1.10 / Cached $0.03 per 1M. z.ai publishes no batch tier (batch_in/out remain absent). Verified 2026-11-19.",
+        "verified": "2026-11-19",
+        "cached_in": 0.03
+      },
+      "price_error": "not on z.ai current pricing page (legacy/superseded by glm-4.6+); no authoritative current rate — add when sourced",
+      "output_ceiling": {
+        "value": 98304,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 128000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-19",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-4.6": {
+      "id": "glm-4.6",
+      "provider": "zai",
+      "aliases": [
+        "glm4.6",
+        "glm 4.6"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-4.6",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.6,
+        "cached_in": 0.11,
+        "batch_in": 0.6,
+        "out": 2.2,
+        "batch_out": 2.2,
+        "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
+        "verified": "2026-10-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-4.7": {
+      "id": "glm-4.7",
+      "provider": "zai",
+      "aliases": [
+        "glm4.7",
+        "glm 4.7"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-4.7",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.6,
+        "cached_in": 0.11,
+        "batch_in": 0.6,
+        "out": 2.2,
+        "batch_out": 2.2,
+        "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
+        "verified": "2026-10-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-4.7-flashx": {
+      "id": "glm-4.7-flashx",
+      "provider": "zai",
+      "aliases": [
+        "glm4.7-flashx",
+        "glm 4.7 flashx"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-4.7-flashx",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.07,
+        "out": 0.4,
+        "cached_in": 0.01,
+        "batch_in": 0.07,
+        "batch_out": 0.4,
+        "source": "https://docs.z.ai/guides/overview/pricing (fetched 2026-08-04): in $0.07/1M, cached-in $0.01/1M, out $0.40/1M. No published batch discount → batch = standard.",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131000,
+        "source": "https://docs.z.ai/guides/overview/pricing"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-5": {
+      "id": "glm-5",
+      "provider": "zai",
+      "aliases": [
+        "glm5",
+        "glm 5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 1.0,
+        "cached_in": 0.2,
+        "batch_in": 1.0,
+        "out": 3.2,
+        "batch_out": 3.2,
+        "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
+        "verified": "2026-10-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://docs.z.ai/guides/llm/glm-5",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-5.1": {
+      "id": "glm-5.1",
+      "provider": "zai",
+      "aliases": [
+        "glm5.1",
+        "glm 5.1"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-5.1",
+      "lane_spellings": {},
+      "price": {
+        "in_": 1.4,
+        "cached_in": 0.26,
+        "batch_in": 1.4,
+        "out": 4.4,
+        "batch_out": 4.4,
+        "source": "https://docs.z.ai/guides/overview/pricing — fetched 2026-10-14; z.ai publishes no batch discount, so batch=standard",
+        "verified": "2026-10-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "docs.z.ai Maximum Supported max_tokens table (verified 2026-09-25)"
+      },
+      "context_window": {
+        "value": 200000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-5.2": {
+      "id": "glm-5.2",
+      "provider": "zai",
+      "aliases": [
+        "glm5.2",
+        "glm 5.2"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-5.2",
+      "lane_spellings": {},
+      "price": {
+        "in_": 1.4,
+        "out": 4.4,
+        "cached_in": 0.14,
+        "batch_in": 0.7,
+        "batch_out": 2.2,
+        "source": "https://docs.z.ai/guides/overview/pricing — Z.ai official: GLM-5.2 $1.40/$4.40 per 1M (+$0.26 cached)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "https://docs.z.ai/guides/overview/pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "high",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "glm-5.3": {
+      "id": "glm-5.3",
+      "provider": "zai",
+      "aliases": [
+        "glm5.3",
+        "glm 5.3"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "glm-5.3",
+      "lane_spellings": {
+        "zai-coding": [
+          "glm-5.3"
+        ]
+      },
+      "price": {
+        "in_": 1.4,
+        "out": 4.4,
+        "cached_in": 0.14,
+        "batch_in": 0.7,
+        "batch_out": 2.2,
+        "source": "https://venturebeat.com/technology/glm-5-3-hits-the-api-at-1-4-4-4-per-million-tokens",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 131072,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "https://docs.z.ai/guides/llm/glm-5.3",
+        "verified": "2026-09-25"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "gpt-4.1-mini": {
+      "id": "gpt-4.1-mini",
+      "provider": "openai",
+      "aliases": [
+        "gpt4.1-mini",
+        "gpt 4.1 mini"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-4.1-mini",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.4,
+        "out": 1.6,
+        "cached_in": 0.1,
+        "batch_in": 0.2,
+        "batch_out": 0.8,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 32768,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1047576,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-4o": {
+      "id": "gpt-4o",
+      "provider": "openai",
+      "aliases": [
+        "gpt4o",
+        "gpt 4o",
+        "4o"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-4o",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.5,
+        "out": 10.0,
+        "cached_in": 1.25,
+        "batch_in": 1.25,
+        "batch_out": 5.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 16384,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 128000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-4o-mini": {
+      "id": "gpt-4o-mini",
+      "provider": "openai",
+      "aliases": [
+        "gpt4o-mini",
+        "gpt 4o mini",
+        "4o mini"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-4o-mini",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.15,
+        "out": 0.6,
+        "cached_in": 0.075,
+        "batch_in": 0.075,
+        "batch_out": 0.3,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 16384,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 128000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5": {
+      "id": "gpt-5",
+      "provider": "openai",
+      "aliases": [
+        "gpt5",
+        "gpt 5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 1.25,
+        "out": 10.0,
+        "cached_in": 0.125,
+        "batch_in": 0.625,
+        "batch_out": 5.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 272000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "minimal",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5-mini": {
+      "id": "gpt-5-mini",
+      "provider": "openai",
+      "aliases": [
+        "gpt5-mini",
+        "gpt 5 mini"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5-mini",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.25,
+        "out": 2.0,
+        "cached_in": 0.025,
+        "batch_in": 0.125,
+        "batch_out": 1.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 272000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "minimal",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5-nano": {
+      "id": "gpt-5-nano",
+      "provider": "openai",
+      "aliases": [
+        "gpt5-nano",
+        "gpt 5 nano"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5-nano",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.05,
+        "out": 0.4,
+        "cached_in": 0.005,
+        "batch_in": 0.025,
+        "batch_out": 0.2,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 272000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "minimal",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.4": {
+      "id": "gpt-5.4",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.4",
+        "gpt 5.4"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.4",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.5,
+        "out": 15.0,
+        "cached_in": 0.25,
+        "batch_in": 1.25,
+        "batch_out": 7.5,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1050000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "minimal",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.4-mini": {
+      "id": "gpt-5.4-mini",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.4-mini",
+        "gpt 5.4 mini"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.4-mini",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.75,
+        "out": 4.5,
+        "cached_in": 0.075,
+        "batch_in": 0.375,
+        "batch_out": 2.25,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 272000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "minimal",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.4-nano": {
+      "id": "gpt-5.4-nano",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.4-nano",
+        "gpt 5.4 nano"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.4-nano",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.2,
+        "out": 1.25,
+        "cached_in": 0.02,
+        "batch_in": 0.1,
+        "batch_out": 0.625,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 272000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "none",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.5": {
+      "id": "gpt-5.5",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.5",
+        "gpt 5.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.5",
+      "lane_spellings": {},
+      "price": {
+        "in_": 5.0,
+        "out": 30.0,
+        "cached_in": 0.5,
+        "batch_in": 2.5,
+        "batch_out": 15.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1050000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "none",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.5-pro": {
+      "id": "gpt-5.5-pro",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.5-pro",
+        "gpt 5.5 pro"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.5-pro",
+      "lane_spellings": {},
+      "price": {
+        "in_": 30.0,
+        "out": 180.0,
+        "cached_in": 3.0,
+        "batch_in": 15.0,
+        "batch_out": 90.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 1050000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "none",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": false,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "responses"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.6-luna": {
+      "id": "gpt-5.6-luna",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.6-luna",
+        "gpt 5.6 luna"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.6-luna",
+      "lane_spellings": {
+        "codex": [
+          "gpt-5.6-luna"
+        ]
+      },
+      "price": {
+        "in_": 0.2,
+        "out": 1.2,
+        "cached_in": 0.02,
+        "batch_in": 0.1,
+        "batch_out": 0.6,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 922000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "none",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "gpt-5.6-sol": {
+      "id": "gpt-5.6-sol",
+      "provider": "openai",
+      "aliases": [
+        "gpt5.6-sol",
+        "gpt 5.6 sol"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-5.6-sol",
+      "lane_spellings": {
+        "codex": [
+          "gpt-5.6-sol"
+        ]
+      },
+      "price": {
+        "in_": 4.0,
+        "out": 20.0,
+        "cached_in": 0.4,
+        "batch_in": 2.0,
+        "batch_out": 10.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "pricing.max_output_tokens (MAX_OUT / _OUTPUT_CEILING_OVERRIDES / synced context)"
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 922000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "none",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_completion_tokens",
+        "style": "none"
+      },
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      },
+      "as_of": "2026-11-14"
+    },
+    "kimi-k3": {
+      "id": "kimi-k3",
+      "provider": "moonshot",
+      "aliases": [
+        "kimi k3",
+        "moonshot/kimi-k3"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "kimi-k3",
+      "lane_spellings": {},
+      "price": {
+        "in_": 3.0,
+        "out": 15.0,
+        "cached_in": 0.3,
+        "batch_in": 3.0,
+        "batch_out": 15.0,
+        "source": "https://platform.kimi.ai/docs/pricing/chat-k3.md (fetched 2026-08-04): in cache-miss $3.00/1M, cache-hit $0.30/1M, out $15.00/1M. Batch API does NOT support kimi-k3 (batch.md lists only k2.7-code/k2.6/k2.5), so batch rates are set to STANDARD — never discounted for a mode the model cannot use.",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 1048576,
+        "source": "https://www.kimi.com/resources/kimi-k3-pricing",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": "high",
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat",
+        "output_ceiling_exempt_reason": "Moonshot publishes no authoritative output-token max for Kimi: the kimi-k3 quickstart (platform.kimi.ai) states only the 1M-token context window, and the public max is context-poisoned (LiteLLM #22478). Deliberately floored at runtime — see tests/test_published_output_ceilings.py."
+      }
+    },
+    "qwen-max": {
+      "id": "qwen-max",
+      "provider": "qwen",
+      "aliases": [
+        "qwen max",
+        "qwenmax"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "qwen-max",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.5,
+        "out": 7.5,
+        "cached_in": 0.25,
+        "batch_in": 1.25,
+        "batch_out": 3.75,
+        "source": "https://www.eesel.ai/blog/qwen-pricing (Alibaba Model Studio list price, 2026-06-14)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 8192,
+        "source": "https://www.alibabacloud.com/help/en/model-studio/qwen-max"
+      },
+      "context_window": {
+        "value": 32768,
+        "source": "https://www.alibabacloud.com/help/en/model-studio/qwen-max",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "qwen-plus": {
+      "id": "qwen-plus",
+      "provider": "qwen",
+      "aliases": [
+        "qwen plus",
+        "qwenplus"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "qwen-plus",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.4,
+        "out": 1.2,
+        "cached_in": 0.04,
+        "batch_in": 0.2,
+        "batch_out": 0.6,
+        "source": "https://www.eesel.ai/blog/qwen-pricing (Alibaba Model Studio list price, 2026-06-14)",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 32768,
+        "source": "https://www.alibabacloud.com/help/en/model-studio/qwen-plus"
+      },
+      "context_window": {
+        "value": 1000000,
+        "source": "https://www.alibabacloud.com/help/en/model-studio/qwen-plus",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "provider_base": true,
+      "as_of": "2026-11-14",
+      "vision": false,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "text-embedding-3-large": {
+      "id": "text-embedding-3-large",
+      "provider": "openai",
+      "aliases": [
+        "text embedding 3 large",
+        "openai/text-embedding-3-large"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "text-embedding-3-large",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.13,
+        "out": 0.0,
+        "cached_in": 0.0,
+        "batch_in": 0.065,
+        "batch_out": 0.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": null,
+        "source": null
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 8191,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "capabilities": {
+        "mode": "embedding",
+        "embed_max_batch": {
+          "value": 2048,
+          "source": "measured: live bisection 2026-09-30 on text-embedding-3-small (2048 ok, 2049 -> HTTP 400); OpenAI /embeddings per-request input cap, API-level (same for text-embedding-3-large)"
+        }
+      },
+      "as_of": "2026-11-14"
+    },
+    "text-embedding-3-small": {
+      "id": "text-embedding-3-small",
+      "provider": "openai",
+      "aliases": [
+        "text embedding 3 small",
+        "openai/text-embedding-3-small"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "text-embedding-3-small",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.02,
+        "out": 0.0,
+        "cached_in": 0.0,
+        "batch_in": 0.01,
+        "batch_out": 0.0,
+        "source": "https://developers.openai.com/api/docs/pricing",
+        "verified": "2026-09-12"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": null,
+        "source": null
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 8191,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "capabilities": {
+        "mode": "embedding",
+        "embed_max_batch": {
+          "value": 2048,
+          "source": "measured: live bisection 2026-09-30 (2048 ok, 2049 -> HTTP 400); OpenAI /embeddings per-request input cap"
+        }
+      },
+      "as_of": "2026-11-14"
+    },
+    "gemini-embedding-001": {
+      "id": "gemini-embedding-001",
+      "provider": "gemini",
+      "aliases": [
+        "gemini embedding 001",
+        "google/gemini-embedding-001"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gemini-embedding-001",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.15,
+        "out": 0.0,
+        "cached_in": 0.015,
+        "batch_in": 0.075,
+        "batch_out": 0.0,
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "verified": "2026-11-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": null,
+        "source": null
+      },
+      "context_window": {
+        "value": 2048,
+        "source": "litellm",
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "capabilities": {
+        "mode": "embedding",
+        "embed_max_batch": {
+          "value": 100,
+          "source": "measured: live bisection 2026-09-30 (100 ok, 101 -> HTTP 400 'BatchEmbedContentsRequest.requests: at most 100 requests')"
+        }
+      },
+      "as_of": "2026-11-14"
+    },
+    "voyage-3.5": {
+      "id": "voyage-3.5",
+      "provider": "voyage",
+      "aliases": [
+        "voyage3.5",
+        "voyage 3.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "voyage-3.5",
+      "lane_spellings": {},
+      "price": {
+        "batch_in": 0.03,
+        "batch_out": 0,
+        "cached_in": 0.006,
+        "in_": 0.06,
+        "out": 0,
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "verified": "2026-11-14"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": null,
+        "source": null
+      },
+      "context_window": {
+        "source": "litellm:model_prices_and_context_window.json (synced via seed; NOT provider-verified)",
+        "value": 32000,
+        "verified": "2026-11-14"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "tokens_param": "max_tokens",
+        "style": "none"
+      },
+      "capabilities": {
+        "mode": "embedding",
+        "embed_max_batch": {
+          "value": 1000,
+          "source": "measured: live bisection 2026-09-30 (1000 ok, 1001 -> HTTP 400)"
+        }
+      },
+      "as_of": "2026-11-14"
+    },
+    "glm-5.3-flashx": {
+      "id": "glm-5.3-flashx",
+      "provider": "zai",
+      "metered_id": "glm-5.3-flashx",
+      "aliases": [
+        "glm5.3-flashx",
+        "glm 5.3 flashx"
+      ],
+      "lane_spellings": {},
+      "retired_alias_of": null,
+      "price_error": null,
+      "price": {
+        "in_": 0.37,
+        "out": 1.25,
+        "cached_in": 0.075,
+        "batch_in": 0.37,
+        "batch_out": 1.25,
+        "source": "https://docs.z.ai/guides/overview/pricing (fetched 2026-10-12): in $0.37/1M, cached-in $0.075/1M, out $1.25/1M. No published batch discount -> batch = standard.",
+        "verified": "2026-10-12"
+      },
+      "output_ceiling": {
+        "value": 131072,
+        "source": "https://openrouter.ai/z-ai/glm-5.3-flashx (2026-10-12)"
+      },
+      "context_window": {
+        "value": 1048576,
+        "source": "https://openrouter.ai/z-ai/glm-5.3-flashx (2026-10-12)",
+        "verified": "2026-10-12"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": false,
+        "reasoning_floor": null,
+        "reasons_by_default": false,
+        "style": "none",
+        "tokens_param": "max_tokens"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat"
+      }
+    },
+    "gpt-6.1-sol": {
+      "id": "gpt-6.1-sol",
+      "provider": "openai",
+      "aliases": [
+        "gpt-6.1-sol-2026-09-29"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-6.1-sol",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.0,
+        "cached_in": 0.1,
+        "batch_in": 1.0,
+        "out": 10.0,
+        "batch_out": 5.0,
+        "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K: Input $2.00 / Output $10.00 / Cached $0.10. Batch = 50% of Standard (batch_in $1.00 / batch_out $5.00), verified against the live Batch tab 2026-11-19 (prior seed wrongly recorded batch=standard).",
+        "verified": "2026-11-19"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol — fetched 2026-10-13 (max output 128000)"
+      },
+      "context_window": {
+        "value": 1050000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol — fetched 2026-10-13 (1,050,000 window)",
+        "verified": "2026-10-13"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "as_of": "2026-11-19",
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      }
+    },
+    "gpt-6-sol": {
+      "id": "gpt-6-sol",
+      "provider": "openai",
+      "aliases": [
+        "gpt-6-sol-2026-09-22"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-6-sol",
+      "lane_spellings": {},
+      "price": {
+        "in_": 2.0,
+        "cached_in": 0.2,
+        "batch_in": 1.0,
+        "out": 10.0,
+        "batch_out": 5.0,
+        "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K tier: Input $2.00 / Output $10.00 / Cached input $0.20. Batch = 50% of Standard (batch_in $1.00 / batch_out $5.00), verified against the live Batch tab 2026-11-18 (prior seed wrongly recorded batch=standard). Cache-write $2.50; >272K input: 2x input/cache + 1.5x output; Regional +10%; Fast 2x. Superseded by gpt-6.1-sol; kept for records that still name it.",
+        "verified": "2026-11-18"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-sol — fetched 2026-10-13 (max output 128000)"
+      },
+      "context_window": {
+        "value": 1050000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-sol — fetched 2026-10-13 (1,050,000 window)",
+        "verified": "2026-10-13"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "as_of": "2026-11-18",
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      }
+    },
+    "gpt-6-luna": {
+      "id": "gpt-6-luna",
+      "provider": "openai",
+      "aliases": [
+        "gpt6-luna",
+        "gpt 6 luna"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-6-luna",
+      "lane_spellings": {},
+      "price": {
+        "in_": 0.1,
+        "cached_in": 0.01,
+        "batch_in": 0.05,
+        "out": 0.5,
+        "batch_out": 0.25,
+        "source": "https://developers.openai.com/api/docs/pricing — Standard <=272K tier: Input $0.10 / Output $0.50 / Cached input $0.01. Batch = 50% of Standard (batch_in $0.05 / batch_out $0.25), verified against the live Batch tab 2026-11-18 (prior seed wrongly recorded batch=standard). Cache-write $0.125; eligible background requests 30% below Standard (2h window) / 40% below (8h window); >272K input: 2x input/cache + 1.5x output. Snapshot gpt-6-luna.",
+        "verified": "2026-11-18"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-luna — fetched 2026-10-13 (max output 128000)"
+      },
+      "context_window": {
+        "value": 1050000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-luna — fetched 2026-10-13 (1,050,000 window); max input 922000",
+        "verified": "2026-10-13"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "as_of": "2026-11-18",
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      }
+    },
+    "gpt-6-astra": {
+      "id": "gpt-6-astra",
+      "provider": "openai",
+      "aliases": [
+        "gpt6-astra",
+        "gpt 6 astra"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "gpt-6-astra",
+      "lane_spellings": {},
+      "price": {
+        "in_": 10.0,
+        "cached_in": 1.0,
+        "batch_in": 5.0,
+        "out": 50.0,
+        "batch_out": 25.0,
+        "source": "https://developers.openai.com/api/docs/pricing (+ https://developers.openai.com/api/docs/models/gpt-6-astra) — fetched 2026-10-13; Standard <=272K tier; sol/luna batch=standard (no published discount), astra batch=50%",
+        "verified": "2026-10-13"
+      },
+      "price_error": null,
+      "output_ceiling": {
+        "value": 128000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-astra — fetched 2026-10-13 (max output 128000)"
+      },
+      "context_window": {
+        "value": 1050000,
+        "source": "https://developers.openai.com/api/docs/models/gpt-6-astra — fetched 2026-10-13 (1,050,000 window)",
+        "verified": "2026-10-13"
+      },
+      "reasoning": {
+        "floor": null,
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "as_of": "2026-11-14",
+      "vision": true,
+      "capabilities": {
+        "response_schema": true,
+        "function_calling": true,
+        "pdf_input": true,
+        "prompt_caching": true,
+        "parallel_function_calling": true,
+        "tool_choice": true,
+        "mode": "chat"
+      }
+    },
+    "grok-4.5": {
+      "id": "grok-4.5",
+      "provider": "xai",
+      "aliases": [
+        "grok 4.5"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "grok-4.5",
+      "lane_spellings": {
+        "grok": [
+          "grok-4.5"
+        ]
+      },
+      "price": {
+        "in_": 2.0,
+        "out": 6.0,
+        "cached_in": 0.3,
+        "batch_in": 1.0,
+        "batch_out": 3.0,
+        "batch_cached_in": 0.15,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 500000,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "output_ceiling": {
+        "value": null,
+        "source": "https://docs.x.ai/developers/pricing"
+      },
+      "reasoning": {
+        "floor": "high",
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "provider_base": false,
+      "as_of": "2026-11-17",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat",
+        "function_calling": true,
+        "response_schema": true,
+        "output_ceiling_exempt_reason": "xAI publishes no text output limit for this family."
+      }
+    },
+    "grok-4.6": {
+      "id": "grok-4.6",
+      "provider": "xai",
+      "aliases": [
+        "grok 4.6"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "grok-4.6",
+      "lane_spellings": {
+        "grok": [
+          "grok-4.6"
+        ]
+      },
+      "price": {
+        "in_": 2.0,
+        "out": 6.0,
+        "cached_in": 0.5,
+        "batch_in": 1.0,
+        "batch_out": 3.0,
+        "batch_cached_in": 0.25,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 500000,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "output_ceiling": {
+        "value": null,
+        "source": "https://docs.x.ai/developers/pricing"
+      },
+      "reasoning": {
+        "floor": "high",
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "provider_base": false,
+      "as_of": "2026-11-17",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat",
+        "function_calling": true,
+        "response_schema": true,
+        "output_ceiling_exempt_reason": "xAI publishes no text output limit for this family."
+      }
+    },
+    "grok-4.7": {
+      "id": "grok-4.7",
+      "provider": "xai",
+      "aliases": [
+        "grok 4.7"
+      ],
+      "retired_alias_of": null,
+      "metered_id": "grok-4.7",
+      "lane_spellings": {
+        "grok": [
+          "grok-4.7"
+        ]
+      },
+      "price": {
+        "in_": 2.0,
+        "out": 6.0,
+        "cached_in": 0.5,
+        "batch_in": 1.0,
+        "batch_out": 3.0,
+        "batch_cached_in": 0.25,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "price_error": null,
+      "context_window": {
+        "value": 500000,
+        "source": "https://docs.x.ai/developers/pricing",
+        "verified": "2026-11-17"
+      },
+      "output_ceiling": {
+        "value": null,
+        "source": "https://docs.x.ai/developers/pricing"
+      },
+      "reasoning": {
+        "floor": "high",
+        "effort_ok": true,
+        "reasoning_floor": null,
+        "reasons_by_default": true,
+        "tokens_param": "max_tokens",
+        "style": "param"
+      },
+      "provider_base": true,
+      "as_of": "2026-11-17",
+      "vision": true,
+      "capabilities": {
+        "mode": "chat",
+        "function_calling": true,
+        "response_schema": true,
+        "output_ceiling_exempt_reason": "xAI publishes no text output limit for this family."
+      }
+    }
+  }
+}

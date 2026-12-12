@@ -63,10 +63,10 @@ if __name__ == "__main__":
 def test_selfpriced_retirement_gap_preserves_catalog_identity():
     from spendguard import config
     records = model_catalog._load_records()
-    canonical, record = next((key, rec) for key, rec in records.items()
-                             if rec.get("retired_alias_of") not in records
-                             and rec.get("retired_alias_of") and rec.get("price"))
-    with patch.object(config, "warn_once") as gap_warning:
+    canonical, record = next((key, rec) for key, rec in records.items() if rec.get("price"))
+    broken = dict(record, retired_alias_of=__name__ + ".missing")
+    with patch.object(model_catalog, "_load_records", return_value={canonical: broken}), \
+            patch.object(config, "warn_once") as gap_warning:
         assert models.canonical_model_id(canonical) == canonical
         assert gap_warning.call_count == 1
         assert "model synonym gap" in str(gap_warning.call_args)

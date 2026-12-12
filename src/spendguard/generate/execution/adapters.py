@@ -1554,7 +1554,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
     from ...store.reference_data import model_catalog as send_spelling_catalog
     canonical_send_id = send_model_catalog.canonical_model_id(model)
     send_spelling_record = send_spelling_catalog.model_record(model) or {}
-    send_bare_spelling = model.split(":", 1)[-1]
+    canonical_send_id, send_bare_spelling = send_spelling_catalog.dispatch_model_id(send_spelling_record, canonical_send_id), model.split(":", 1)[-1]
     send_is_lane_spelling = any(
         send_bare_spelling in spellings
         for spellings in (send_spelling_record.get("lane_spellings") or {}).values())

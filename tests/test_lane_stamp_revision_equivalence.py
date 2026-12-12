@@ -11,6 +11,8 @@ import types
 from pathlib import Path
 from unittest.mock import patch
 
+STAMP_EQUIVALENCE_CHECKOUT = Path(__file__).resolve().parents[1]
+
 ISOLATION_ARGUMENT = "--owned-temp-home"
 ISOLATION_PREFIX = "spendguard-agent-stamp-equivalence-"
 
@@ -249,8 +251,8 @@ import runpy
 import sys
 from pathlib import Path
 from unittest.mock import patch
-link, timing, replacement_kind, home = sys.argv[1:]
-helper_path = Path("tests/test_lane_stamp_drain_retry_regressions.py")
+link, timing, replacement_kind, home, checkout = sys.argv[1:]
+helper_path = Path(checkout) / "tests/test_lane_stamp_drain_retry_regressions.py"
 sys.argv = [str(helper_path), "--owned-temp-home", home]
 helper = runpy.run_path(str(helper_path), run_name="stamp_matrix_helpers")
 from spendguard.store.reference_data import lane_catalog, pricing, reference_data_accessors as accessors
@@ -275,7 +277,7 @@ if timing == "before":
         assert not lane_stamp_pricing.lane_stamp_dispatch_is_genuine(accessors, vars(lane_catalog))
 else:
     from spendguard.store.reference_data import lane_stamp_pricing
-source_path = Path("tests/fixtures/lane_catalog_10a805bb.txt")
+source_path = Path(checkout) / "tests/fixtures/lane_catalog_10a805bb.txt"
 source = source_path.read_text()
 node = next(item for item in ast.parse(source).body if isinstance(item, ast.FunctionDef) and item.name == "use_name_cost")
 namespace = dict(vars(lane_catalog))
@@ -311,7 +313,7 @@ for count in (1, 2):
         for link in ("accessor", "resolver", "catalog", "realtime", "cost"):
             for timing in ("before", "after", "mid"):
                 for replacement_kind in ("none", "callable"):
-                    subprocess.run([sys.executable, "-c", program, link, timing, replacement_kind, matrix_home],
+                    subprocess.run([sys.executable, "-c", program, link, timing, replacement_kind, matrix_home, str(STAMP_EQUIVALENCE_CHECKOUT)],
                                    check=True, env=dict(os.environ, SPENDGUARD_HOME=matrix_home))
     print("PASS 30 dispatch scenarios, each matching origin for both row prefixes")
 
