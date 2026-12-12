@@ -229,8 +229,15 @@
         "store.money_ledger.migrate_charges"
       ],
       "published_names": [
+        "CALLS_TIMESTAMP_UTC_MS_INDEX",
+        "CALL_IO_TIMESTAMP_UTC_MS_INDEX",
+        "COST_PREDICTIONS_TIMESTAMP_UTC_MS_INDEX",
+        "DECISIONS_TIMESTAMP_UTC_MS_INDEX",
+        "LEDGER_OCCURRED_AT_UTC_MS_COLUMN",
+        "LEDGER_TIMESTAMP_UTC_MS_COLUMN",
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "ensure_ledger_utc_ms_column",
         "run_ledger_write"
       ]
     },

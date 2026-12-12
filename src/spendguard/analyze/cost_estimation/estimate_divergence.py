@@ -26,7 +26,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 import json
 import sqlite3
 from contextlib import closing
-from ...store.money_ledger.ledger_schema_migrations import LEDGER_TIMESTAMP_UTC_MS_COLUMN
+from spendguard.store.money_ledger import LEDGER_TIMESTAMP_UTC_MS_COLUMN
 
 
 class EstimateNotGrounded(Exception):

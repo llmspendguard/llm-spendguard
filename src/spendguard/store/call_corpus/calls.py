@@ -22,7 +22,7 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from ...schema_indexes import ensure_ordered_index_coverage
 from ...ledger_schema_migrations import (own_spend_ledger_schema_reads, nano_schema_migration_completed,
                      record_nano_schema_migration_completion, CALL_NANO_SCHEMA_MIGRATION)
-from ..money_ledger.ledger_schema_migrations import (ensure_ledger_utc_ms_column,
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
     LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALLS_TIMESTAMP_UTC_MS_INDEX)
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 from . import call_corpus_accessors as _call_corpus_accessors

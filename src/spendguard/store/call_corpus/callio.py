@@ -22,7 +22,7 @@ from ...ledger_fork_locks import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
 from .content_compression import compress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
-from ..money_ledger.ledger_schema_migrations import (ensure_ledger_utc_ms_column,
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
     LEDGER_TIMESTAMP_UTC_MS_COLUMN, CALL_IO_TIMESTAMP_UTC_MS_INDEX)
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)

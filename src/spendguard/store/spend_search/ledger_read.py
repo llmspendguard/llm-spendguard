@@ -40,7 +40,7 @@ from .ledger_read_contracts import (
     set_ledger_read_request_default_resolvers,
 )
 from ...money_scale import NANO_USD_PER_USD
-from ..money_ledger.ledger_schema_migrations import LEDGER_OCCURRED_AT_UTC_MS_COLUMN
+from spendguard.store.money_ledger import LEDGER_OCCURRED_AT_UTC_MS_COLUMN
 
 class LedgerTimeBoundError(ValueError):
     """A ledger time bound does not have a supported representation."""

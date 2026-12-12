@@ -1,5 +1,7 @@
 """Writer-owned nano migration routing and transactional completion records."""
 import functools
+from operator import itemgetter
+from .schema_indexes import _quoted_schema_identifier
 
 NANO_SCHEMA_MIGRATION_VERSION = 1
 SPEND_NANO_SCHEMA_MIGRATION = "spend_events_nano"
@@ -18,7 +20,7 @@ SQLITE_FRACTION_MILLISECOND_LENGTH = 3
 
 def ledger_utc_millisecond_expression(source_column):
     """SQLite's millisecond-resolution UTC conversion, including pre-epoch instants."""
-    column = '"' + source_column.replace('"', '""') + '"'
+    column = _quoted_schema_identifier(source_column)
     return (f"CAST(strftime('%s', {column}) AS INTEGER) * {SQLITE_MILLISECONDS_PER_SECOND} + "
             f"CAST(substr(strftime('%f', {column}), {SQLITE_FRACTION_MILLISECOND_START}, "
             f"{SQLITE_FRACTION_MILLISECOND_LENGTH}) AS INTEGER)")
@@ -26,10 +28,10 @@ def ledger_utc_millisecond_expression(source_column):
 
 def ensure_ledger_utc_ms_column(connection, table, source_column, generated_column, index_name):
     """Add and index the virtual instant column, preserving the source text."""
-    table_sql, column_sql, index_sql = (
-        '"' + identifier.replace('"', '""') + '"'
-        for identifier in (table, generated_column, index_name))
-    columns = {row[1] for row in connection.execute(f"PRAGMA table_xinfo({table_sql})")}
+    table_sql = _quoted_schema_identifier(table)
+    column_sql = _quoted_schema_identifier(generated_column)
+    index_sql = _quoted_schema_identifier(index_name)
+    columns = map(itemgetter(1), connection.execute(f"PRAGMA table_xinfo({table_sql})"))
     if generated_column not in columns:
         expression = ledger_utc_millisecond_expression(source_column)
         connection.execute(f"ALTER TABLE {table_sql} ADD COLUMN {column_sql} INTEGER "

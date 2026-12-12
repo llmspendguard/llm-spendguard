@@ -47,7 +47,7 @@ from decimal import Decimal, localcontext
 import logging
 from ...ledger_writer import best_effort_ledger_function, current_ledger_writer_connection, serialize_ledger_function
 from ...money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
-from ...store.money_ledger.ledger_schema_migrations import (ensure_ledger_utc_ms_column,
+from spendguard.store.money_ledger import (ensure_ledger_utc_ms_column,
     LEDGER_TIMESTAMP_UTC_MS_COLUMN, COST_PREDICTIONS_TIMESTAMP_UTC_MS_INDEX)
 
 COST_PREDICTION_NANO_COLUMNS = {column: f"{column}_nano" for column in ("predicted_usd", "actual_usd",)}

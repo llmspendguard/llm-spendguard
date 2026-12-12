@@ -61,7 +61,8 @@ with closing(config.open_ledger_connection()) as reconcile_guard_connection:
 
     reconcile_guard_template = dict(reconcile_guard_connection.execute("SELECT * FROM spend_events").fetchone())
     reconcile_guard_connection.execute("DELETE FROM spend_events")
-    reconcile_guard_columns = tuple(reconcile_guard_template)
+    reconcile_guard_columns = tuple(row[1] for row in reconcile_guard_connection.execute(
+        'PRAGMA table_info(spend_events)'))
     reconcile_guard_insert = ("INSERT INTO spend_events (" + ",".join(reconcile_guard_columns) + ") VALUES (" +
                               ",".join("?" for _ in reconcile_guard_columns) + ")")
     reconcile_guard_reference = {}

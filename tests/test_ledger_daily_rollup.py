@@ -71,7 +71,7 @@ def daily_guard_fixture(row_count=DAILY_GUARD_REPRESENTATIVE_ROWS):
         seed = writer.record_event({"source": DAILY_GUARD_SOURCE, "day": days[-1],
                                     "realtime_usd": DAILY_GUARD_AMOUNTS[1]})
         original = dict(writer._conn.execute("SELECT * FROM spend_events WHERE id=?", (seed,)).fetchone())
-        columns = tuple(original)
+        columns = tuple(row[1] for row in writer._conn.execute('PRAGMA table_info(spend_events)'))
         insert = ("INSERT INTO spend_events (" + ",".join(columns) + ") VALUES ("
                   + ",".join("?" for _ in columns) + ")")
         writer._conn.execute("DELETE FROM spend_events")
