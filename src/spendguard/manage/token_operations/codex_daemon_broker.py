@@ -336,13 +336,10 @@ class _CodexDaemonBroker:
                 # socket timeout in _call_owner does, so the 5s ledger-read default never aborts a legitimately
                 # long warm/agentic turn. Peer-abandonment cancellation is unaffected (the observer cancels
                 # explicitly); only the spurious absolute 5s read deadline is removed.
-                call_timeout = kwargs.get("timeout")
                 # Size the scope to the call's own effective deadline exactly as _call_owner sizes its client
                 # socket timeout — the caller's timeout wins, else the local daemon's fallback CALL_TIMEOUT_S —
                 # read at runtime off self._local (no import edge to codex_daemon, never a hardcode).
-                ledger_lifetime_s = ((float(call_timeout) if call_timeout and call_timeout > 0
-                                      else float(self._local.CALL_TIMEOUT_S)) + _RESPONSE_GRACE_S
-                                     + getattr(self._local, "STARTUP_TIMEOUT_S", 0))
+                ledger_lifetime_s = _broker_response_timeout(kwargs, self._local)
                 with _broker_request_ledger_lifetime(connection, deadline_s=ledger_lifetime_s), \
                         execution_journal.durable_execution_scope(
                             execution.get("id"), root=execution.get("root")):
@@ -489,6 +486,10 @@ class _CodexDaemonBroker:
         """Build and serve only when this facade carries this process's exact owner identity."""
         if not self._become_owner_if_available():
             return False
+        try:
+            self._local.pool_log_capacity_limit()
+        except Exception as exc:
+            config.warn_once(f"[spendguard] codex pool capacity line could not be produced: {exc}")
         from spendguard.platform import platform_accessors as _platform_accessors
         while not self._stopping.wait(config.codex_daemon_pool_settings()["health_interval_s"]):
             if self._local.pool_restart_requested():
