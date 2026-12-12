@@ -17,6 +17,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import spendguard
+
 CONCURRENT_FIRST_TOUCH_THREADS = 8
 SYNTHETIC_HOME_ENTRY_WAIT_S = 30
 CHILD_PROCESS_TIMEOUT_S = 300
@@ -131,14 +133,21 @@ def run_hookless_child(child_source, child_arguments, scratch_root):
     spendguard_home = scratch_root / "spendguard-home"
     spendguard_home.mkdir(exist_ok=True)
     child_script = scratch_root / "concurrent_first_touch_child.py"
-    child_script.write_text(child_source)
-    environment = dict(os.environ, PYTHONPATH=str(startup_dir), PYTHONNOUSERSITE="1", GATE_DISABLE="1",
+    parent_package_location = Path(spendguard.__file__).resolve()
+    child_script.write_text(child_source + '\nprint(json.dumps({"package_location": spendguard.__file__}))\n')
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join((str(startup_dir), str(parent_package_location.parent.parent))),
+                       PYTHONNOUSERSITE="1", GATE_DISABLE="1",
                        SPENDGUARD_HOME=str(spendguard_home), SG_HOOKLESS_STARTUP_MARKER=str(startup_marker))
     completed = subprocess.run([sys.executable, str(child_script), *map(str, child_arguments)], capture_output=True,
                                text=True, check=False, env=environment, timeout=CHILD_PROCESS_TIMEOUT_S)
     assert startup_marker.exists(), "hook-less startup module did not run in the child"
     assert completed.returncode == 0, (completed.returncode, completed.stdout, completed.stderr)
-    return json.loads(completed.stdout.strip().splitlines()[-1])
+    child_output_lines = completed.stdout.strip().splitlines()
+    child_package_location = Path(json.loads(child_output_lines[-1])["package_location"]).resolve()
+    assert child_package_location == parent_package_location, (
+        f"child imported a different source tree: child {child_package_location}; parent {parent_package_location}"
+    )
+    return json.loads(child_output_lines[-2])
 
 
 def assert_every_first_touch_resolved(case_label, outcomes):
