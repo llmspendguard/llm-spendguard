@@ -11,6 +11,7 @@ import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import glob
+import hashlib
 import json
 import os
 import pwd
@@ -87,6 +88,9 @@ HOST_TEST_SLOT_REPORT_SECONDS = 10.0
 HOST_TEST_TIMING_CONTEXT = threading.local()
 HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
 HOST_TEST_POOL_WARNED_PATHS = set()
+DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+DEPENDENCY_RUN_STATE = None
+DEPENDENCY_RUN_LOCK = threading.Lock()
 
 
 def host_test_slot_is_locked(path):
@@ -468,12 +472,23 @@ def _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        if DEPENDENCY_RUN_STATE is not None:
+            from test_dependency_recording import dependency_recording_environment
+            key = os.path.relpath(real, REPO)
+            digest = hashlib.sha256(os.fsencode(key)).hexdigest()
+            record_dir = os.path.join(DEPENDENCY_RUN_STATE["directory"], digest)
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["tests"][key] = record_dir
+            env = dependency_recording_environment(env, record_dir)
         set_host_test_slot_environment(env, slot_fds, slot_name)
         command = [sys.executable, "-X", "faulthandler", "-c", TIMEOUT_CHILD_BOOTSTRAP,
                    TIMEOUT_DUMP_SIGNAL.name, real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
                                    pass_fds=slot_fds)
+        if DEPENDENCY_RUN_STATE is not None:
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["roots"][key] = process.pid
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
@@ -533,6 +548,47 @@ def chunked_catalog_directory_scope(run_suite):
     return wrapped_chunked_catalog_scope
 
 
+def chunked_dependency_recording_scope(run_suite):
+    """Collect one map after the run, without changing ordinary child startup."""
+    from functools import wraps
+
+    @wraps(run_suite)
+    def wrapped_dependency_recording_scope(argv=None):
+        global DEPENDENCY_RUN_STATE
+        output = os.environ.get(DEPENDENCY_MAP_ENV)
+        if not output:
+            return run_suite(argv)
+        from test_dependency_recording import DEPENDENCY_SHIM_NAME, DEPENDENCY_START_SUFFIX, merge_dependency_process_records
+        if (os.path.isdir(output)
+                and os.path.isfile(os.path.join(output, DEPENDENCY_SHIM_NAME))
+                and glob.glob(os.path.join(output, f"{os.getpid()}-*{DEPENDENCY_START_SUFFIX}"))
+                and os.path.realpath(output) in {os.path.realpath(entry or os.curdir) for entry in sys.path}):
+            return run_suite(argv)
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+        previous = DEPENDENCY_RUN_STATE
+        with tempfile.TemporaryDirectory(prefix="test-dependency-records-") as directory:
+            DEPENDENCY_RUN_STATE = {"directory": directory, "tests": {}, "roots": {}}
+            try:
+                return run_suite(argv)
+            finally:
+                try:
+                    records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
+                               for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
+                    _chunked_atomic_json(os.path.abspath(output), {
+                        "commit": commit, "dirty": dirty,
+                        "scope": ("Python processes only; non-Python children are outside this map's claim. "
+                                  "Launches through non-Python intermediaries, other interpreter images, "
+                                  "or a child-specific PATH may escape launch accounting."),
+                        "tests": records,
+                    })
+                finally:
+                    DEPENDENCY_RUN_STATE = previous
+
+    return wrapped_dependency_recording_scope
+
+
+@chunked_dependency_recording_scope
 @chunked_catalog_directory_scope
 def main(argv=None):
     ap = argparse.ArgumentParser()
