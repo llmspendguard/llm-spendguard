@@ -94,6 +94,7 @@ DISTRIBUTION_HOST_PIP_MODULE_COMMAND = ("-m", "pip")
 DISTRIBUTION_PIP_VERSION_LABEL = "pip"
 DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-m", "pip", "--version")
 DISTRIBUTION_PIP_NO_MATCH_MESSAGE = "No matching distribution found for "
+DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
 from pathlib import Path
 preloaded = 'spendguard' in sys.modules
@@ -1443,7 +1444,7 @@ def distribution_preflight_consumer(python, policy, requirements, options, *, in
             probe.update(requirement=requirement, name=name)
             if probe["returncode"] != 0:
                 outcome["unprovidable_requirements"].append(name)
-                missing_texts.extend(line.split(DISTRIBUTION_PIP_NO_MATCH_MESSAGE, 1)[1]
+                missing_texts.extend((line.rsplit(DISTRIBUTION_PIP_PARENT_SUFFIX, 1)[0] if line.endswith(")") else line).split(DISTRIBUTION_PIP_NO_MATCH_MESSAGE, 1)[1]
                                  for line in probe["stderr"].splitlines()
                                  if DISTRIBUTION_PIP_NO_MATCH_MESSAGE in line)
             if probe["returncode"] is None:

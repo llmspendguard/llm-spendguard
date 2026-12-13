@@ -1761,7 +1761,7 @@ Takes no parameters.
 
 ### C226: Read split real-dollar and subscription-value receipt; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported. Receipt provenance separately identifies gate-recorded API spend, signed provider reconciliation and their combined figure when reconciliation exists; the API headline remains gate-recorded.
 
 Takes no parameters.
 
@@ -1779,7 +1779,7 @@ Promote typed window inputs; preserve month default, today>week>all, explicit si
 
 ### C228: Render compact receipt statusline; report launchd host job health and unknowns
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt --line; governing flags: see command inventory `receipt`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt --line; governing flags: see command inventory `receipt`. When reconciliation exists, the API segment separately identifies its provenance and combined figure while preserving the gate-recorded headline.
 
 Takes no parameters.
 

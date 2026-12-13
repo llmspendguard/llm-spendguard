@@ -640,6 +640,7 @@ def tally(project=None, conv=None) -> dict:
     today, week, month = _windows()
     api = {"today": None, "week": None, "month": None}
     gaps = []
+    provenance = {}
     try:
         import spendguard.manage.admission.admission_accessors as budget
         # THE SCOPE IS PASSED THROUGH. tally() took `project` and `conv` and used NEITHER, while
@@ -649,6 +650,8 @@ def tally(project=None, conv=None) -> dict:
         api = {"today": budget.resolve_spent_since(today, project=project, conv=conv, read_only=True),
                "week": budget.resolve_spent_since(week, project=project, conv=conv, read_only=True),
                "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
+        provenance = budget.resolve_receipt_reconciliation(
+            {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
     except Exception as error:
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {error!r}")
     try:
@@ -692,6 +695,7 @@ def tally(project=None, conv=None) -> dict:
     out = {"api": api, "actual": api, "remote": remote, "external": external, "subscription": sub,
            "subscription_assumed": sub_assumed,
            "est_value": est_value}
+    out.update(provenance)
     try:
         import spendguard.manage.admission.admission_accessors as _budget
         pending = [str(path) for path in _budget.resolve_spend_event_retry_paths()
