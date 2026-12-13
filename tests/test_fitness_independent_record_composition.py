@@ -8,6 +8,9 @@ import tempfile
 
 from spendguard.analyze.assurance.architectural_fitness import (
     load_architectural_fitness_baseline,
+    architectural_complexity_record_path,
+    ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY,
+    ARCHITECTURAL_JSON_SUFFIX,
     measure_architectural_complexity,
     measure_architectural_duplication,
     regenerate_architectural_complexity_baseline,
@@ -16,6 +19,8 @@ from spendguard.analyze.assurance.architectural_fitness import (
 
 FITNESS_COMPOSITION_PACKAGE = Path("src/spendguard")
 FITNESS_COMPOSITION_BASELINE = "architectural_fitness_baseline.json"
+FITNESS_COMPOSITION_BACKUP_SUFFIX = "~"
+FITNESS_COMPOSITION_BACKUP_SENTINEL = "prior backup remains untouched"
 FITNESS_COMPOSITION_NAMES = ("composition_alpha.py", "composition_beta.py")
 FITNESS_COMPOSITION_LINE_COUNT = 20
 FITNESS_COMPOSITION_SIMILARITY_LINES = 4
@@ -25,6 +30,10 @@ FITNESS_COMPOSITION_SOURCE = "def composition_example(value):\n" + "".join(
 FITNESS_COMPOSITION_WORSE = "def composition_initial(value):\n    if value:\n        return 1\n    return 0\n"
 FITNESS_COMPOSITION_REVIEW = "Reviewed independent fixture addition"
 FITNESS_COMPOSITION_REVIEW_PREFIX = "reviewed_composition_"
+FITNESS_COMPOSITION_LONG_COMPONENT = "deep_source_component_" * 5
+FITNESS_COMPOSITION_LONG_FILENAME = "long_source_name_" * 4 + ".py"
+FITNESS_COMPOSITION_PATH_MINIMUM_LENGTH = 130
+FITNESS_COMPOSITION_COMPONENT_BYTE_LIMIT = 255
 
 
 def prepare_fitness_composition_tree(root):
@@ -47,6 +56,7 @@ def prepare_fitness_composition_tree(root):
                               "mi": min(row["mi"] for row in measured.values())},
     }}}
     (package / FITNESS_COMPOSITION_BASELINE).write_text(json.dumps(baseline))
+    (package / (FITNESS_COMPOSITION_BASELINE + FITNESS_COMPOSITION_BACKUP_SUFFIX)).write_text(FITNESS_COMPOSITION_BACKUP_SENTINEL)
     return package
 
 
@@ -122,8 +132,31 @@ def test_fitness_composition_independent_writer_merge():
         assert run_architectural_fitness_gate(context={"repo_root": merged}, invariant="complexity").status == "PASS"
 
 
+def test_fitness_composition_deep_source_round_trip():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        source = package / FITNESS_COMPOSITION_LONG_COMPONENT / FITNESS_COMPOSITION_LONG_FILENAME
+        source.parent.mkdir()
+        source.write_text(FITNESS_COMPOSITION_SOURCE)
+        relative = source.relative_to(root).as_posix()
+        assert len(relative) > FITNESS_COMPOSITION_PATH_MINIMUM_LENGTH
+        assert all(len(part.encode()) < FITNESS_COMPOSITION_COMPONENT_BYTE_LIMIT for part in source.parts)
+        regenerate_architectural_complexity_baseline(
+            root, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "deep",
+        )
+        minor = ".".join(map(str, sys.version_info[:2]))
+        record = architectural_complexity_record_path(package, minor, relative)
+        assert record == package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (relative + ARCHITECTURAL_JSON_SUFFIX)
+        assert record.is_file()
+        assert relative in load_architectural_fitness_baseline(root)["complexity"]["interpreters"][minor]["files"]
+
+
 if __name__ == "__main__":
     test_fitness_composition_shared_ceiling_and_ratchet()
     print("ratchet, stale record, loaded shape and shared ceiling: PASS")
     test_fitness_composition_independent_writer_merge()
     print("independent writer merge: PASS")
+    test_fitness_composition_deep_source_round_trip()
+    print("deep source record round trip: PASS")

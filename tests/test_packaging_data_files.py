@@ -11,6 +11,7 @@ This pins that runtime data files in the package root and interface subtree are 
 interface resources read on import. Pure: reads pyproject + the dirs, no build.
 """
 import os
+import glob
 import sys
 from _script_checks import record_script_check
 
@@ -47,6 +48,13 @@ def main():
     for resource in interface_data:
         record_script_check(fails, f"interface data ships: {resource}", resource in shipped,
                             f"package-data={sorted(shipped)}" if resource not in shipped else "")
+
+    records_root = os.path.join(PKG, "architectural_complexity_records")
+    records = {path for path in glob.glob(os.path.join(records_root, "**", "*"), recursive=True) if os.path.isfile(path)}
+    selected = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
+                if os.path.isfile(path) and os.path.commonpath((records_root, path)) == records_root}
+    record_script_check(fails, "package-data selects every complexity record and no others", bool(records) and selected == records,
+                        f"missing={sorted(records - selected)}, extra={sorted(selected - records)}" if selected != records else "")
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_packaging_data_files: {len(fails)} failure(s)")
     return 1 if fails else 0
