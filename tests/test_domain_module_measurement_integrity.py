@@ -11,7 +11,9 @@ import shutil
 import sys
 import tempfile
 
-from spendguard.architectural_fitness import (
+from spendguard.analyze.assurance.architectural_fitness import (
+    architectural_context_assignment_path,
+    load_architectural_context_registry,
     load_architectural_fitness_baseline,
     measure_architectural_complexity,
     run_architectural_fitness_gate,
@@ -53,13 +55,14 @@ def module_proof_partition_guard(root, ignore_counts=False):
     exec(compile(tree, str(MODULE_PROOF_SKELETON), "exec"), namespace)
     package = root / MODULE_PROOF_PACKAGE
     namespace["PACKAGE_ROOT"] = package
+    namespace["REPOSITORY_ROOT"] = root
     namespace["REGISTRY_PATH"] = package / MODULE_PROOF_REGISTRY
     namespace["SANCTIONED_INFRASTRUCTURE_GAPS"] = set()
     for context_id, constants in MODULE_PROOF_CORRECTIONS.items():
         for constant in constants:
             namespace[constant] = module_proof_correction_module(context_id)
     if ignore_counts:
-        registry = json.loads(namespace["REGISTRY_PATH"].read_text())
+        registry = load_architectural_context_registry(root)
         namespace["EXPECTED_TAXONOMY_CORPUS_COUNT"] = sum(len(row["backing_modules"]) for row in registry["contexts"])
         namespace["EXPECTED_LIVE_CORPUS_COUNT"] = sum(1 for path in package.rglob("*.py") if path == package / "__init__.py" or path.name != "__init__.py")
     namespace["test_registry_partitions_every_top_level_module_and_pins_corrections"]()
@@ -82,8 +85,9 @@ def module_proof_prepare(root):
         source = package.joinpath(*module.split(".")).with_suffix(".py")
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(MODULE_PROOF_SOURCE)
-        contexts.append({"id": context_id, "published_names": [], "backing_modules": [module]})
-    contexts[0]["backing_modules"].append("__init__")
+        contexts.append({"id": context_id, "published_names": []})
+        module_proof_write_assignment(package, module, context_id)
+    module_proof_write_assignment(package, "__init__", contexts[0]["id"])
     (package / MODULE_PROOF_REGISTRY).write_text(json.dumps({"contexts": contexts, "unassigned_modules": []}))
     baseline = load_architectural_fitness_baseline(root)
     measured_files = measure_architectural_complexity(root, baseline)
@@ -121,10 +125,21 @@ def module_proof_add(package, measured, names):
     records = select_architectural_interpreter_baseline(settings)["files"]
     for name in names:
         (package / f"{name}.py").write_text(MODULE_PROOF_SOURCE)
-        registry["contexts"][0]["backing_modules"].append(name)
+        module_proof_write_assignment(package, name, registry["contexts"][0]["id"])
         records[(MODULE_PROOF_PACKAGE / f"{name}.py").as_posix()] = measured[(MODULE_PROOF_PACKAGE / f"{name}.py").as_posix()]
     registry_path.write_text(json.dumps(registry))
     baseline_path.write_text(json.dumps(settings))
+
+
+def module_proof_assignment_path(package, module):
+    source = (MODULE_PROOF_PACKAGE / (module.replace(".", "/") + ".py")).as_posix()
+    return architectural_context_assignment_path(package, source)
+
+
+def module_proof_write_assignment(package, module, context):
+    path = module_proof_assignment_path(package, module)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"context_id": context}))
 
 
 def test_removed_module_and_assignment_leave_failing_measurement():
@@ -136,7 +151,7 @@ def test_removed_module_and_assignment_leave_failing_measurement():
         (package / f"{name}.py").unlink()
         registry_path = package / MODULE_PROOF_REGISTRY
         registry = json.loads(registry_path.read_text())
-        registry["contexts"][0]["backing_modules"].remove(name)
+        module_proof_assignment_path(package, name).unlink()
         registry_path.write_text(json.dumps(registry))
         module_proof_partition_guard(root, ignore_counts=True)
         result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
@@ -152,7 +167,7 @@ def test_complete_module_deletion_passes_partition_and_fitness():
         (package / f"{name}.py").unlink()
         registry_path = package / MODULE_PROOF_REGISTRY
         registry = json.loads(registry_path.read_text())
-        registry["contexts"][0]["backing_modules"].remove(name)
+        module_proof_assignment_path(package, name).unlink()
         registry_path.write_text(json.dumps(registry))
         baseline_path = package / MODULE_PROOF_BASELINE
         baseline = json.loads(baseline_path.read_text())
@@ -196,7 +211,9 @@ def test_unassigned_live_module_fails_partition():
         (package / f"{MODULE_PROOF_ADDITIONS[0]}.py").write_text(MODULE_PROOF_SOURCE)
         try:
             module_proof_partition_guard(root, ignore_counts=True)
-        except AssertionError:
+        except (AssertionError, ValueError) as error:
+            if isinstance(error, ValueError):
+                assert MODULE_PROOF_ADDITIONS[0] in str(error), error
             result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
             assert result.status == "FAIL", result
             return
@@ -209,11 +226,13 @@ def test_assignment_without_module_fails_partition():
         package, _ = module_proof_prepare(root)
         registry_path = package / MODULE_PROOF_REGISTRY
         registry = json.loads(registry_path.read_text())
-        registry["contexts"][0]["backing_modules"].append(MODULE_PROOF_ADDITIONS[0])
+        module_proof_write_assignment(package, MODULE_PROOF_ADDITIONS[0], registry["contexts"][0]["id"])
         registry_path.write_text(json.dumps(registry))
         try:
             module_proof_partition_guard(root, ignore_counts=True)
-        except AssertionError:
+        except (AssertionError, ValueError) as error:
+            if isinstance(error, ValueError):
+                assert MODULE_PROOF_ADDITIONS[0] in str(error), error
             result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
             assert result.status == "PASS", result
             return

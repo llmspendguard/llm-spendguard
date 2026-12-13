@@ -21,7 +21,9 @@ ARCHITECTURAL_BASELINE_RESOURCE = "architectural_fitness_baseline.json"
 ARCHITECTURAL_FACT_RELATIVE_ROOT = Path("architecture")
 ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY = "architectural_complexity_records"
 ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY = "architectural_complexity_reviews"
-ARCHITECTURAL_FACT_DIRECTORIES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
+ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY = "domain_context_assignments"
+ARCHITECTURAL_FACT_DIRECTORIES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY,
+                                  ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY)
 ARCHITECTURAL_JSON_SUFFIX = ".json"
 ARCHITECTURAL_PYTHON_SOURCE_SUFFIX = ".py"
 ARCHITECTURAL_FACT_STAGING_PREFIX = ".architectural-fact-"
@@ -40,15 +42,21 @@ ARCHITECTURAL_CONTEXT_REGISTRY_RESOURCE = "domain_context_registry.json"
 ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY = "domain_legacy_path_shims"
 ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY = "legacy_module"
 ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY = "current_module"
+ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY = "context_id"
+
+
+def validate_architectural_source_identity(source):
+    """Validate the canonical repository-relative Python source identity."""
+    if (not source or Path(source).as_posix() != source or Path(source).is_absolute()
+            or ".." in Path(source).parts or Path(source).suffix != ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
+        raise ValueError(f"Invalid architectural source path: {source}")
 
 
 def architectural_complexity_record_path(facts, minor, source):
     """Mirror the repository-relative source path beneath its interpreter minor."""
-    if not minor or Path(minor).name != minor or not source or Path(source).as_posix() != source:
+    if not minor or Path(minor).name != minor:
         raise ValueError(f"Invalid complexity record identity: {minor!r}, {source!r}")
-    if (Path(source).is_absolute() or ".." in Path(source).parts
-            or Path(source).suffix != ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
-        raise ValueError(f"Invalid complexity source path: {source}")
+    validate_architectural_source_identity(source)
     return facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (source + ARCHITECTURAL_JSON_SUFFIX)
 
 
@@ -163,11 +171,89 @@ def load_architectural_context_registry(root):
     """Read the reviewed module-to-context and access-surface registry."""
     path = Path(root) / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_REGISTRY_RESOURCE
     registry = json.loads(path.read_text())
+    misplaced = Path(root) / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
+    if misplaced.exists():
+        raise ValueError(f"Directory {misplaced} must not exist under the package; facts belong under {Path(root) / ARCHITECTURAL_FACT_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY}")
+    assemble_architectural_context_assignments(Path(root), registry)
     registry[ARCHITECTURAL_BOUNDARY_SHIM_KEY] = sorted(
         declaration[ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY]
         for declaration in registry.get(ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY, ())
     )
     return registry
+
+
+def architectural_context_assignment_path(package, source):
+    """Return the canonical independent assignment path for a source file."""
+    validate_architectural_source_identity(source)
+    return package.parent.parent / ARCHITECTURAL_FACT_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY / (source + ARCHITECTURAL_JSON_SUFFIX)
+
+
+def architectural_context_partition_sources(package):
+    """Return the Python sources that participate in the context partition."""
+    return {path for path in package.rglob("*.py")
+            if path.parent == package or path.name != "__init__.py"}
+
+
+def read_architectural_context_assignment(root, package, path, contexts, corpus):
+    """Read one canonical assignment, identifying every malformed fact by path."""
+    assignment_root = root / ARCHITECTURAL_FACT_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
+    try:
+        relative = path.relative_to(assignment_root).as_posix()
+        if not relative.endswith(ARCHITECTURAL_JSON_SUFFIX):
+            raise ValueError("invalid suffix")
+        source = relative.removesuffix(ARCHITECTURAL_JSON_SUFFIX)
+        if path != architectural_context_assignment_path(package, source):
+            raise ValueError("noncanonical assignment path")
+        source_path = root / source
+        module = ".".join(source_path.relative_to(package).with_suffix("").parts)
+        if not source_path.is_file():
+            raise ValueError(f"source module missing: {module} ({source_path})")
+        if source_path not in corpus:
+            raise ValueError(f"source module outside context partition: {module}")
+        fact = json.loads(path.read_text())
+        if not isinstance(fact, dict) or set(fact) != {ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY}:
+            raise ValueError("invalid assignment object")
+        context_id = fact[ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY]
+        if not isinstance(context_id, str) or context_id not in contexts:
+            raise ValueError(f"unknown context {context_id!r} for {module}")
+        return module, context_id
+    except (ValueError, KeyError, TypeError, UnicodeError, OSError) as exc:
+        raise ValueError(f"Invalid architectural context assignment {path}: {exc}") from exc
+
+
+def assemble_architectural_context_assignments(root, registry):
+    """Assemble assignments in source-path order, checking the complete source partition."""
+    package = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+    assignment_root = root / ARCHITECTURAL_FACT_RELATIVE_ROOT / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
+    contexts = {context["id"]: context for context in registry["contexts"]}
+    assigned = {}
+    corpus = architectural_context_partition_sources(package)
+    for context in registry["contexts"]:
+        inline = context.get("backing_modules", [])
+        if inline:
+            module = inline[0]
+            source = (ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / (module.replace(".", "/") + ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)).as_posix()
+            raise ValueError(f"Inline context assignment {module} belongs in {architectural_context_assignment_path(package, source)}")
+        if "backing_modules" in context:
+            raise ValueError(f"Inline backing_modules belongs in {assignment_root}")
+        context["backing_modules"] = []
+    for path in sorted(assignment_root.rglob("*")):
+        if path.is_dir():
+            continue
+        module, context_id = read_architectural_context_assignment(root, package, path, contexts, corpus)
+        if module in assigned:
+            raise ValueError(f"Duplicate context assignment {module}: {path}")
+        assigned[module] = context_id
+        contexts[context_id]["backing_modules"].append(module)
+    gaps = {entry["module"] for entry in registry.get("unassigned_modules", ())}
+    for source_path in sorted(corpus):
+        module = ".".join(source_path.relative_to(package).with_suffix("").parts)
+        if module not in assigned and module not in gaps:
+            source = source_path.relative_to(root).as_posix()
+            example = json.dumps({ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: sorted(contexts)[0]}) if contexts else json.dumps({ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: ""})
+            raise ValueError(f"Missing context assignment for {source_path}; create {architectural_context_assignment_path(package, source)} containing {example}; declared context ids: {sorted(contexts)}")
+    for context in registry["contexts"]:
+        context["backing_modules"].sort()
 
 
 def measure_architectural_boundary_violations(edges, registry):
