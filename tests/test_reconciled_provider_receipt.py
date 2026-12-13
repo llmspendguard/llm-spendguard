@@ -3,10 +3,10 @@ import os
 import sys
 import tempfile
 
-os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-provenance-receipt-")
-os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
-os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+if __name__ == "__main__" and not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
+    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
+    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-provenance-receipt-")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import budget, receipt  # noqa: E402
 from spendguard.analyze.spend_reporting import receipt_render  # noqa: E402
@@ -31,7 +31,9 @@ def check_receipt_provenance_identity(receipt_data):
 
 def gate_only_receipt_unchanged():
     data = receipt.tally(project=PROVENANCE_PROJECT)
-    check_receipt_provenance_identity(data)
+    windows = dict(zip(PROVENANCE_WINDOWS, receipt._windows()))
+    split = budget._read_receipt_reconciliation(windows, data["api"], project=PROVENANCE_PROJECT)
+    check_receipt_provenance_identity({**data, "api_provenance": split})
     without_provenance = {key: value for key, value in data.items() if key != "api_provenance"}
     assert receipt.render_tally(data) == receipt.render_tally(without_provenance)
     assert receipt.render_line(data) == receipt.render_line(without_provenance)
@@ -64,7 +66,10 @@ def scoped_provider_reconciliation():
     scoped = receipt.tally(project=PROVENANCE_PROJECT)
     conversation = receipt.tally(conv=PROVENANCE_CONVERSATION)
     all_repos = receipt.tally()
-    for data in (scoped, conversation, all_repos):
+    windows = dict(zip(PROVENANCE_WINDOWS, receipt._windows()))
+    conv_split = budget._read_receipt_reconciliation(windows, conversation["api"], conv=PROVENANCE_CONVERSATION)
+    conversation_with_split = {**conversation, "api_provenance": conv_split}
+    for data in (scoped, conversation_with_split, all_repos):
         check_receipt_provenance_identity(data)
     assert scoped["api"]["month"] == PROVENANCE_GATE
     assert conversation["api"]["month"] == PROVENANCE_GATE
@@ -78,11 +83,7 @@ def scoped_provider_reconciliation():
     assert "unattributed reconciliation $3.00" in receipt.render_tally(all_repos)
 
 
-day = receipt._windows()[0]
-budget.record_charge("openai", "provenance-fixture-model", "batch", PROVENANCE_GATE,
-                     project=PROVENANCE_PROJECT, conv_id=PROVENANCE_CONVERSATION)
 failures = []
-
 
 def run_receipt_provenance_case(case):
     try:
@@ -93,12 +94,17 @@ def run_receipt_provenance_case(case):
         print(f"FAIL {case.__name__}: {type(error).__name__}: {error}")
 
 
-run_receipt_provenance_case(gate_only_receipt_unchanged)
-budget.record_reconciled(day, "openai", PROVENANCE_ADDITION, project=PROVENANCE_PROJECT)
-run_receipt_provenance_case(positive_provider_reconciliation)
-budget.record_reconciled(day, "anthropic", -PROVENANCE_SUBTRACTION, project=PROVENANCE_PROJECT)
-run_receipt_provenance_case(negative_provider_reconciliation)
-budget.record_reconciled(day, "openai", PROVENANCE_UNATTRIBUTED)
-budget.record_reconciled(day, "anthropic", PROVENANCE_OTHER, project=PROVENANCE_OTHER_PROJECT)
-run_receipt_provenance_case(scoped_provider_reconciliation)
-assert not failures, f"Receipt provenance cases failed: {failures}"
+
+if __name__ == "__main__":
+    day = receipt._windows()[0]
+    budget.record_charge("openai", "provenance-fixture-model", "batch", PROVENANCE_GATE,
+                         project=PROVENANCE_PROJECT, conv_id=PROVENANCE_CONVERSATION)
+    run_receipt_provenance_case(gate_only_receipt_unchanged)
+    budget.record_reconciled(day, "openai", PROVENANCE_ADDITION, project=PROVENANCE_PROJECT)
+    run_receipt_provenance_case(positive_provider_reconciliation)
+    budget.record_reconciled(day, "anthropic", -PROVENANCE_SUBTRACTION, project=PROVENANCE_PROJECT)
+    run_receipt_provenance_case(negative_provider_reconciliation)
+    budget.record_reconciled(day, "openai", PROVENANCE_UNATTRIBUTED)
+    budget.record_reconciled(day, "anthropic", PROVENANCE_OTHER, project=PROVENANCE_OTHER_PROJECT)
+    run_receipt_provenance_case(scoped_provider_reconciliation)
+    assert not failures, f"Receipt provenance cases failed: {failures}"

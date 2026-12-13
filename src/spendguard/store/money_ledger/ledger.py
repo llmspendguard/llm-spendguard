@@ -1315,14 +1315,17 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
-    def receipt_reconciliation_totals(self, windows, gate_api, where=None, unattributed_project=None):
+    def receipt_reconciliation_totals(self, windows, gate_api, provider_marker, where=None, unattributed_project=None):
         """Aggregate signed reconciliation in one bounded read for all requested windows."""
         from spendguard.store.spend_search.ledger_read_contracts import LedgerReadRequest
-        from spendguard.store.spend_search.ledger_read_accessors import resolve_read_ledger_rows
+        from spendguard.store.spend_search.ledger_read_accessors import (
+            resolve_read_ledger_rows, resolve_require_ledger_time_bound,
+        )
 
         if not windows:
             return {}
         for boundary in windows.values():
+            resolve_require_ledger_time_bound(boundary, "since")
             validate_ledger_date_bounds(boundary)
         money = " + ".join(f"COALESCE({SPEND_EVENT_NANO_COLUMNS[c]},0)" for c in LLM_USD_COLS)
         projections, parameters = [], []
@@ -1337,7 +1340,8 @@ class SpendLedger:
             projections.append("SUM(CASE WHEN day >= ? THEN 1 ELSE 0 END)")
             parameters.append(boundary)
         predicate, scope_parameters = self._where(min(windows.values()), None, where)
-        predicate += " AND COALESCE(reconciled,0)=1 AND COALESCE(is_meta,0)=0 AND " + self._NOT_VOID
+        predicate += " AND recon_marker=? AND COALESCE(reconciled,0)=1 AND COALESCE(is_meta,0)=0 AND " + self._NOT_VOID
+        scope_parameters.append(provider_marker)
         result = resolve_read_ledger_rows(LedgerReadRequest(
             columns=tuple(projections), where_sql="1=1" + predicate,
             parameters=tuple(parameters + scope_parameters)), path=self.db_path)[0].values

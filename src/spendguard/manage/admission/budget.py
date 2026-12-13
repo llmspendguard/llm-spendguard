@@ -699,13 +699,14 @@ def _read_receipt_reconciliation(windows, gate_api, project=None, conv=None):
     if conv is not None:
         where["conv_id"] = str(conv)
     return _ledger().receipt_reconciliation_totals(
-        windows, gate_api, where=where, unattributed_project=_admission_accessors.UNATTRIBUTED_PROJECT)
+        windows, gate_api, _RECONCILED, where=where, unattributed_project=_admission_accessors.UNATTRIBUTED_PROJECT)
 
 
 def receipt_reconciliation(windows, gate_api, gaps, project=None, conv=None):
     """Report an unavailable reconciliation read as a named receipt gap."""
     try:
-        return _read_receipt_reconciliation(windows, gate_api, project=project, conv=conv)
+        totals = _read_receipt_reconciliation(windows, gate_api, project=project, conv=conv)
+        return {"api_provenance": totals} if any(split.get("reconciliation_count") for split in totals.values()) else {}
     except Exception as error:
         gaps.append(f"CAPTURE GAP: reconciliation provenance unavailable: {error!r}")
         return {}

@@ -692,9 +692,10 @@ def tally(project=None, conv=None) -> dict:
             if component is not None else None for component in (remote, external))
     # est-value scoped to the SAME repo as the API-$ when this is a per-repo tally — else a repo line shows its own
     # billed spend beside the GLOBAL plan value (and _sum_repos over-counts it once per repo). Global tally = global.
-    out = {"api": api, "actual": api, "api_provenance": provenance, "remote": remote, "external": external, "subscription": sub,
+    out = {"api": api, "actual": api, "remote": remote, "external": external, "subscription": sub,
            "subscription_assumed": sub_assumed,
            "est_value": est_value}
+    out.update(provenance)
     try:
         import spendguard.manage.admission.admission_accessors as _budget
         pending = [str(path) for path in _budget.resolve_spend_event_retry_paths()
