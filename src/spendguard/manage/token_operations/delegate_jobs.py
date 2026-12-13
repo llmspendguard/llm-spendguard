@@ -41,6 +41,15 @@ DELEGATE_JOB_TERMINAL_STATES = (DELEGATE_JOB_DONE_STATE, DELEGATE_JOB_FAILED_STA
                                 DELEGATE_JOB_RECLAIMED_STATE)
 DELEGATE_JOB_JOURNAL_STATES = {"done": "success", "failed": "failure", "lost": "lost", "killed": "killed"}
 DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
+# A codex child writes its own completion evidence, so it can outlive the owner that would have recorded it.
+DELEGATE_JOB_CHILD_COMPLETION_PROVIDER = "codex"
+DELEGATE_JOB_CHILD_COMPLETION_REASON = "owner-lost-child-completed-turn"
+DELEGATE_JOB_CHILD_COMPLETION_STATUS = "executed"
+DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE = ("not booked: the owner that books the receipt died before the "
+                                              "child completed; reconcile plan value via `spendguard codex sync`")
+DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT = "turn.completed"
+DELEGATE_JOB_CODEX_TURN_LIFECYCLE_EVENTS = ("turn.started", DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT,
+                                            "turn.failed", "error")
 DELEGATE_JOB_RESTART_REASON = "server-restart-unknown"
 DELEGATE_JOB_STORE_UNREADABLE_REASON = "store-unreadable"
 DELEGATE_JOB_DEFAULT_BUSY_TIMEOUT_MS = 5000
@@ -276,6 +285,9 @@ def recover_delegate_job_execution(job_id):
     if row is None:
         return {"error": "not-found", "job_id": job_id}
     recovered = recover_durable_execution(row["execution_id"]) if row["execution_id"] else {}
+    if promote_lost_delegate_job_from_child_completion(row, recovered):
+        row = _delegate_job_row(job_id)
+        recovered = recover_durable_execution(row["execution_id"])
     reverse_states = {value: key for key, value in DELEGATE_JOB_JOURNAL_STATES.items()}
     terminal_state = reverse_states.get(recovered.get("state"))
     owner_alive = True
@@ -296,6 +308,69 @@ def recover_delegate_job_execution(job_id):
             print(f"[spendguard] recover_delegate_job_execution: worktree recovery failed: {error}",
                   file=sys.stderr, flush=True)
     return {**recovered, "job_id": job_id, "state": row["state"]}
+
+
+def read_codex_child_turn_completion(stdout):
+    """Whether codex's own `--json` event stream ends its last turn in `turn.completed`.
+
+    Parsing of a fixed event format, not a judgement. Fails closed: a later turn start, a failed turn, an
+    error event, or an unparseable line after the last lifecycle event all mean the turn is not proven complete.
+    """
+    last_lifecycle_event = None
+    for line in (stdout or "").splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            last_lifecycle_event = None
+            continue
+        if isinstance(event, dict) and event.get("type") in DELEGATE_JOB_CODEX_TURN_LIFECYCLE_EVENTS:
+            last_lifecycle_event = event["type"]
+    return last_lifecycle_event == DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT
+
+
+def promote_lost_delegate_job_from_child_completion(row, recovered):
+    """Supersede an inferred loss with the codex child's own captured completion; otherwise change nothing.
+
+    The detached owner can die while its codex child finishes the turn and writes the final message itself
+    (`--output-last-message` into result.txt). That pair is captured evidence, so it outranks the inferred
+    `lost`. A completion this function already terminalized is finished again on the next recovery, so a crash
+    between the journal and the job row cannot strand the job as lost.
+    """
+    from .codex_daemon import codex_event_stream_usage
+    from .execution_journal import (EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_payload_paths,
+                                    parse_execution_codex_thread, terminalize_durable_execution)
+    lost, success = (DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_LOST_STATE],
+                     DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_DONE_STATE])
+    inferred_loss = (recovered.get("state") == lost
+                     and recovered.get("terminal_authority") == EXECUTION_INFERENTIAL_AUTHORITY)
+    promoted_unfinished = (recovered.get("state") == success and row["state"] == DELEGATE_JOB_LOST_STATE
+                           and recovered.get("terminal_reason") == DELEGATE_JOB_CHILD_COMPLETION_REASON)
+    # result_source is set only when the result came from the envelope rather than the child's own result.txt.
+    if (dict(row).get("provider") != DELEGATE_JOB_CHILD_COMPLETION_PROVIDER or not (inferred_loss or promoted_unfinished)
+            or not recovered.get("result") or recovered.get("result_source")
+            or not read_codex_child_turn_completion(recovered.get("stdout"))):
+        return False
+    worktree = recover_delegate_worktree_capture_serialized(
+        durable_execution_payload_paths(row["execution_id"])["envelope"])
+    if inferred_loss:
+        terminal = terminalize_durable_execution(
+            row["execution_id"], success, expected_state=lost, result=recovered["result"],
+            terminal_reason=DELEGATE_JOB_CHILD_COMPLETION_REASON)
+        if terminal["state"] != success:
+            return False
+    input_tokens, output_tokens = codex_event_stream_usage(recovered["stdout"])
+    payload = {"status": DELEGATE_JOB_CHILD_COMPLETION_STATUS, "text": recovered["result"],
+               "execution": {"thread": parse_execution_codex_thread(recovered["stdout"]),
+                             "in_tok": input_tokens, "out_tok": output_tokens, "exit_code": None,
+                             "worktree": worktree},
+               "changed_files": worktree.get("changed_files"), "receipt": None,
+               "recovery": {"terminal_reason": DELEGATE_JOB_CHILD_COMPLETION_REASON,
+                            "receipt": DELEGATE_JOB_CHILD_COMPLETION_RECEIPT_NOTE}}
+    finish_delegate_job(row["job_id"], state=DELEGATE_JOB_DONE_STATE, result_payload=payload,
+                        terminal_reason=DELEGATE_JOB_CHILD_COMPLETION_REASON)
+    return True
 
 
 def recover_delegate_worktree_capture_serialized(envelope_path):
