@@ -98,11 +98,15 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Refuse an unprovidable runtime dependency before touching consumers, including under pip 26.3's error wording; leave one install record after editable self-heal; install scheduled fleet jobs even when unrelated consumer gaps remain. (#474, #498, #487)
 - Name provider reconciliation beside the API figure in the receipt. (#499)
 - Leave a bounded, readable log when a scheduled fleet job fails; doctor names the log and a check command beside the job's last exit. (#495)
+- Order a date-only `calls.ts` ledger row as the start of its UTC day in every bounded read, and disclose such rows; backfill writes the provider's full creation instant where one exists; a new undeclared date-only timestamp is refused; the lane recent-window counts use an instant-shaped cutoff. (#485)
+- Measure a call's total deadline, backoff cap, recorded latency and fan-out wait on the monotonic clock, so a host sleep or a stepped wall clock no longer exhausts a deadline or skews learned time budgets. (#497)
+- Delegate: the orphan reaper no longer kills a detached worker whose journal is still running; lost-owner worktree recovery is serialized and records an empty capture instead of failing on a git index lock; a codex child's own completed turn supersedes an inferred lost verdict. (#496, #488, #492)
 - Keep per-file complexity records out of the wheel. They were added and removed between releases and were never in a published release, so this changes nothing for installed users. (#501, #504, #503)
 
 ### Changed (internal architecture)
 
 - Add dependency recording and shadow test selection, account for child launches, and add a test flake-rate harness with descriptor-budgeted launches. (#478, #480, #483, #486, #502)
+- An incomplete dependency record names the launch and the child that lost the evidence; the failed-vendor serve test no longer depends on retry timing. (#507, #494)
 - Record the decided effort and gate-error rules; store complexity records and domain context assignments per file and guard their integrity. (#482, #500, #501, #503)
 
 ## [0.16.46] — 2026-12-04
