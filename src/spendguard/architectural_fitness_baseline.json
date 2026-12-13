@@ -1203,6 +1203,10 @@
             "max_cc": 56,
             "mi": 27.588092502658103
           },
+          "src/spendguard/analyze/spend_reporting/receipt_display_components.py": {
+            "max_cc": 14,
+            "mi": 64.61999020379338
+          },
           "src/spendguard/analyze/spend_reporting/receipt_emit.py": {
             "max_cc": 29,
             "mi": 38.926170651113935
@@ -1334,10 +1338,6 @@
           "src/spendguard/store/reference_data/catalog_provenance.py": {
             "max_cc": 0,
             "mi": 100.0
-          },
-          "src/spendguard/store/reference_data/catalog_store.py": {
-            "max_cc": 50,
-            "mi": 5.105218188294342
           },
           "src/spendguard/store/reference_data/catalog_seed_rendering.py": {
             "max_cc": 19,

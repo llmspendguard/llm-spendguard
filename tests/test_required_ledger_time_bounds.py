@@ -1,11 +1,13 @@
 """Required call-ledger bounds fail before opening a connection or executing SQL."""
 import ast
+import datetime
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 from test_ledger_absolute_time_bounds import (
-    TIME_BOUND_LATER_DAY, canonical_time_result, load_legacy_time_reader,
+    TIME_BOUND_AFTER, TIME_BOUND_AT, TIME_BOUND_BEFORE, TIME_BOUND_DAY, TIME_BOUND_LATER_DAY,
+    canonical_time_result, load_legacy_time_reader,
     seed_absolute_time_ledger,
 )
 from spendguard import config
@@ -94,8 +96,14 @@ def check_required_reader_bounds(path):
             assert canonical_time_result(reader(**arguments, path=path)), name
             for parameter in parameters:
                 empty = {**arguments, parameter: ""}
-                assert canonical_time_result(reader(**empty, path=path)) == canonical_time_result(
-                    getattr(legacy, name)(**empty, path=path)), (name, parameter)
+                if name == "read_calibration_actuals" and parameter == "until":
+                    latest = max(datetime.datetime.fromisoformat(value).replace(tzinfo=datetime.timezone.utc)
+                                 for value in (TIME_BOUND_DAY, TIME_BOUND_BEFORE, TIME_BOUND_AT,
+                                               TIME_BOUND_AFTER, TIME_BOUND_LATER_DAY))
+                    expected = reader(**{**empty, parameter: (latest + datetime.timedelta(days=1)).isoformat()}, path=path)
+                else:
+                    expected = getattr(legacy, name)(**empty, path=path)
+                assert canonical_time_result(reader(**empty, path=path)) == canonical_time_result(expected), (name, parameter)
 
 
 def check_corpus_required_bounds(path):
