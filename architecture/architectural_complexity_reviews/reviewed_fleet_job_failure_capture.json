@@ -1,0 +1,13 @@
+{
+  "justification": "Capture fleet job failures in bounded per-job logs.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/fleet_job_failure_capture.py": {
+      "old": null,
+      "new": {
+        "max_cc": 8,
+        "mi": 42.24687370874424
+      }
+    }
+  }
+}

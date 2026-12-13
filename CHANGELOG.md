@@ -88,6 +88,23 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.63] — 2026-12-13
+
+### Fixed
+
+- Judge reconciliation completeness for the reconciled period. Older unpriceable batches appear as a named standing gap with unknown cost; all surfaces use the same batch-completeness verdict, and Anthropic batch coverage is checked and named. (#479, #481, #491)
+- Refuse an omitted required ledger time bound with a named error; treat an empty upper bound as no upper filter, and normalize time bounds at ten more sites. (#484, #490, #489)
+- Have doctor name unowned or undeterminable states, including missing scheduled jobs, residency refresh, receipt basis ownership and inconclusive tripwire results. (#471)
+- Refuse an unprovidable runtime dependency before touching consumers, including under pip 26.3's error wording; leave one install record after editable self-heal; install scheduled fleet jobs even when unrelated consumer gaps remain. (#474, #498, #487)
+- Name provider reconciliation beside the API figure in the receipt. (#499)
+- Leave a bounded, readable log when a scheduled fleet job fails; doctor names the log and a check command beside the job's last exit. (#495)
+- Keep per-file complexity records out of the wheel. They were added and removed between releases and were never in a published release, so this changes nothing for installed users. (#501, #504, #503)
+
+### Changed (internal architecture)
+
+- Add dependency recording and shadow test selection, account for child launches, and add a test flake-rate harness with descriptor-budgeted launches. (#478, #480, #483, #486, #502)
+- Record the decided effort and gate-error rules; store complexity records and domain context assignments per file and guard their integrity. (#482, #500, #501, #503)
+
 ## [0.16.46] — 2026-12-04
 
 - Start Codex pool recovery threads under the pool lock before publishing them to readers.

@@ -70,6 +70,8 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
         patch(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host'))
         patch(distribution, 'prepare_distribution_checkout', return_value=root)
         patch(distribution, 'ensure_distribution_wheel', return_value=root / 'selected.whl')
+        patch(distribution, 'distribution_preflight_requirements', return_value=[])
+        patch(distribution, 'distribution_preflight_consumer', side_effect=lambda candidate, *args, **kwargs: {'surface': candidate, 'evaluated': True, 'unprovidable_requirements': []})
         patch(distribution.fleet, 'registered_interpreters', return_value=[])
         patch(distribution.fleet, 'running_consumers', return_value=[])
         patch(distribution.fleet, 'fleet_retired_identity_count', return_value=0)

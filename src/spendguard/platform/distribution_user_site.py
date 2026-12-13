@@ -28,7 +28,7 @@ import tempfile
 import time
 import uuid
 
-USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
+from .platform_accessors import USER_SITE_DISTRIBUTION_NAME
 
 USER_SITE_PROBE = "import json,site,sysconfig;print(json.dumps({'site':site.getusersitepackages(),'stdlib':sysconfig.get_path('stdlib')}))"
 EXTERNALLY_MANAGED_MARKER = 'EXTERNALLY-MANAGED'
@@ -67,6 +67,13 @@ _USER_SITE_LOCK_FILENAME = '.spendguard-user-site.lock'
 from .platform_accessors import resolve_lock_distribution_user_site_processes as lock_distribution_user_site_processes  # noqa: F401
 
 
+def distribution_clean_environment():
+    """Prevent the caller's PYTHONPATH from disguising the target installation."""
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    return environment
+
+
 def probe_distribution_user_site(python, timeout):
     """Read paths from the target itself, without executing its startup hooks."""
     result = subprocess.run([python, '-S', '-c', USER_SITE_PROBE], capture_output=True,
@@ -76,7 +83,16 @@ def probe_distribution_user_site(python, timeout):
     return paths
 
 
-def recorded_distribution_user_artifacts(site):
+def distribution_record_contains_package_artifact(relative, distribution_name):
+    """Match only package files and editable loaders belonging to the declared project."""
+    normalized = distribution_name.replace('-', '_').replace('.', '_')
+    return ((distribution_name == USER_SITE_DISTRIBUTION_NAME and relative.parts[0] == 'spendguard')
+            or (len(relative.parts) == 1 and
+                (relative.name.startswith(f'__editable__.{normalized}-') and relative.suffix == '.pth'
+                 or relative.name.startswith(f'__editable___{normalized}_') and relative.name.endswith('_finder.py'))))
+
+
+def recorded_distribution_user_artifacts(site, distribution_name=USER_SITE_DISTRIBUTION_NAME):
     """Identify only records owned by exact distribution metadata, confined to the site."""
     site = Path(site)
     owned = set()
@@ -88,7 +104,7 @@ def recorded_distribution_user_artifacts(site):
         if not metadata_file.is_file() or not record.is_file():
             continue
         name = Parser().parsestr(metadata_file.read_text()).get('Name', '')
-        if name.lower().replace('_', '-').replace('.', '-') != USER_SITE_DISTRIBUTION_NAME:
+        if name.lower().replace('_', '-').replace('.', '-') != distribution_name.lower().replace('_', '-').replace('.', '-'):
             continue
         with record.open(newline='') as handle:
             for row in csv.reader(handle):
@@ -102,14 +118,12 @@ def recorded_distribution_user_artifacts(site):
                     raise ValueError(f"user-site RECORD escapes site: {entry}")
                 if relative.parts[0] == metadata.name:
                     continue
-                if relative.parts[0] == 'spendguard' or (len(relative.parts) == 1 and
-                        (relative.name.startswith('__editable__.llm_spendguard-') and relative.suffix == '.pth' or
-                         relative.name.startswith('__editable___llm_spendguard_') and relative.name.endswith('_finder.py'))):
+                if distribution_record_contains_package_artifact(relative, distribution_name):
                     if entry.is_file() or entry.is_symlink():
                         owned.add(entry)
         owned.add(metadata)
     package_initializer = site / "spendguard" / "__init__.py"
-    if package_initializer.exists() and package_initializer not in owned:
+    if distribution_name == USER_SITE_DISTRIBUTION_NAME and package_initializer.exists() and package_initializer not in owned:
         raise ValueError(f"user-site package ownership is unproven: {package_initializer}")
     return sorted(owned)
 
@@ -613,17 +627,21 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         os.close(descriptor)
     retire_distribution_staging_intent(root, staging)
     audit = quarantine / USER_SITE_AUDIT_FILENAME
-    if hook_exists:
-        shutil.copy2(hook, hook_backup, follow_symlinks=False)
-    candidates = snapshot_distribution_candidate_paths(Path(site), artifacts)
-    for path in candidates:
-        backup = quarantine / path.relative_to(site)
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_dir() and not path.is_symlink():
-            shutil.copytree(path, backup, symlinks=True)
-        else:
-            shutil.copy2(path, backup, follow_symlinks=False)
-        entries.append({'original': str(path), 'relative': str(path.relative_to(site)), 'copied': True})
+    try:
+        if hook_exists:
+            shutil.copy2(hook, hook_backup, follow_symlinks=False)
+        candidates = snapshot_distribution_candidate_paths(Path(site), artifacts)
+        for path in candidates:
+            backup = quarantine / path.relative_to(site)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_dir() and not path.is_symlink():
+                shutil.copytree(path, backup, symlinks=True)
+            else:
+                shutil.copy2(path, backup, follow_symlinks=False)
+            entries.append({'original': str(path), 'relative': str(path.relative_to(site)), 'copied': True})
+    except Exception as exc:
+        exc.args = (f'{exc}; quarantine copy failed; leftover audit: {audit}, state: {state["state"]}',)
+        raise
     snapshot = snapshot_distribution_artifact_tree(distribution_user_owned_roots(site), Path(site))
     site_listing = sorted(path.name for path in Path(site).iterdir()) if Path(site).exists() else []
     state.update({'site_listing': site_listing, 'snapshot': snapshot,

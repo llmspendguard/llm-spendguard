@@ -96,6 +96,34 @@ def _anthropic_batch_reconciliation_cost(model, u):
                          u.get("cache_creation_input_tokens", 0), u.get("output_tokens", 0))
 
 
+def _anthropic_cached_batch_usage(lines):
+    """Price the complete results stream and retain its per-model usage."""
+    # A batch can contain results from more than one model. Price each result
+    # using its own model before summing; the per-model token breakdown allows
+    # later price corrections without fetching expired results again.
+    # Empty or malformed records have no usable message and are skipped, as
+    # in the original refresh path. Unknown model prices remain tracked by the
+    # shared pricing function rather than being inferred from another model.
+    by_model = {}
+    cost = 0.0
+    coverage_priced_results = 0
+    priced_results = 0
+    for ln in lines:
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            # A malformed JSONL row must not abort this batch or later batches;
+            # the remaining parseable results still contribute to daily totals.
+            continue
+        msg = obj.get("result", {}).get("message", {}) if isinstance(obj, dict) else {}
+        if not msg:
+            continue
+        cost, usable = _accumulate_anthropic_result(msg, by_model, cost)
+        coverage_priced_results += int(usable)
+        priced_results += 1
+    return cost, by_model, coverage_priced_results, priced_results
+
+
 def _accumulate_anthropic_result(msg, by_model, cost):
     """Preserve the historical per-model sums while assessing result coverage."""
     mdl = pricing.normalize(msg.get("model", "claude-opus-4-8"))
@@ -103,13 +131,12 @@ def _accumulate_anthropic_result(msg, by_model, cost):
     c = _anthropic_batch_reconciliation_cost(mdl, u)
     from .anthropic_coverage_evidence import anthropic_result_has_usable_price
     usable = anthropic_result_has_usable_price(msg, mdl)
-    cost += c
     m = by_model.setdefault(mdl, {"in": 0, "out": 0, "cread": 0, "ccreate": 0, "cost": 0.0})
     m["in"] += u.get("input_tokens", 0); m["out"] += u.get("output_tokens", 0)
     m["cread"] += u.get("cache_read_input_tokens", 0)
     m["ccreate"] += u.get("cache_creation_input_tokens", 0)
     m["cost"] += c
-    return cost, usable
+    return cost + c, usable
 
 
 def refresh_cache(k, cache, strict_fetch=False):
@@ -134,14 +161,28 @@ def refresh_cache(k, cache, strict_fetch=False):
     # entries are retained as-is: old model totals cannot recover result counts.
     # The context variable isolates concurrent reconciliations; callers that do not
     # request evidence still refresh the cache using the same provider reads.
+    from ...store.call_corpus import resolve_call_timestamp_contract
     from .anthropic_coverage_evidence import anthropic_coverage_capture
     batches = list_batches(k)
     evidence = anthropic_coverage_capture.get({})
     evidence.update(batches=batches, cache=cache, failures={})
-    new = 0
+    new, upgraded = 0, False
+    timestamp_contract = resolve_call_timestamp_contract()
+    # A refresh may repair old records without discovering any new batches.
+    # Persist either kind of change, while retaining the return value's
+    # original meaning: the number of newly downloaded batch results.
     for b in batches:
         bid = b["id"]
         if bid in cache:
+            # The list response repairs old records without refetching results.
+            # Keep the historical day, cost, and per-model totals untouched.
+            # Missing creation times remain day-only; an existing instant wins.
+            # Canonicalization matches new cache records and the backfill writer.
+            # The daily cost report continues reading the preserved day field.
+            key = timestamp_contract.CALL_CREATION_INSTANT_CACHE_KEY
+            if not cache[bid].get(key) and b.get("created_at"):
+                cache[bid][key] = timestamp_contract.canonicalize_call_creation_instant(b["created_at"])
+                upgraded = True
             continue
         if b.get("processing_status") != "ended" or not b.get("results_url"):
             continue
@@ -150,40 +191,23 @@ def refresh_cache(k, cache, strict_fetch=False):
             # (timeout + SSL context + closed socket), different content type.
             lines = _get_text(b["results_url"], k).splitlines()
         except Exception as e:
+            # Strict callers need the fetch failure; ordinary reconciliation
+            # keeps the remaining batches usable and leaves this one uncached.
             if strict_fetch:
                 raise
             evidence["failures"][bid] = str(e)
             print(f"  skip {bid}: {e}", flush=True)
             continue
-        by_model = {}
-        cost = 0.0
-        # Count results passed to pricing independently from cost: a zero cost
-        # can still be a result, while malformed or missing messages are skipped.
-        # Separate usable coverage from the historical message count.
-        coverage_priced_results = 0
-        unpriced_results = 0
-        for ln in lines:
-            if not ln.strip():
-                continue
-            try:
-                obj = json.loads(ln)
-            except ValueError:
-                # ONE malformed JSONL line must not abort the whole cache build (this batch AND every later batch,
-                # AND cost_by_day which calls refresh_cache). Skip the unparseable line; the rest still price.
-                continue
-            msg = obj.get("result", {}).get("message", {}) if isinstance(obj, dict) else {}
-            if not msg:
-                continue
-            cost, usable = _accumulate_anthropic_result(msg, by_model, cost)
-            coverage_priced_results += int(usable)
-            unpriced_results += int(not usable)
-        cache[bid] = {"created_at": b["created_at"][:10], "cost": cost, "by_model": by_model,
-                      "priced_results": coverage_priced_results + unpriced_results, "coverage_priced_results": coverage_priced_results,
-                      "unpriced_results": unpriced_results}
+        cost, by_model, coverage_priced_results, priced_results = _anthropic_cached_batch_usage(lines)
+        # Daily reports use the UTC day; backfill needs the same batch's full creation instant.
+        cache[bid] = timestamp_contract.creation_cache_record(
+            b["created_at"], cost, by_model)
+        cache[bid].update(priced_results=priced_results, coverage_priced_results=coverage_priced_results,
+                          unpriced_results=priced_results - coverage_priced_results)
         new += 1
         if new % 25 == 0:
             print(f"  ...cached {new} new batches", flush=True)
-    if new:
+    if new or upgraded:
         os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
         # The results this summarizes are DOWNLOADED — losing the cache means re-fetching every batch
         # body to rebuild it. Atomic, with a `~` copy of the last good one.
