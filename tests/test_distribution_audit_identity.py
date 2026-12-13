@@ -28,7 +28,7 @@ def exercise_distribution_audit_interpreter_identity():
         inventory = {"interpreters": [{"python": str(base), "venv": None, "kind": "framework-python"}], "gaps": []}
         captured = []
         with patch.object(distribution, "review_distribution_pending_restores", return_value=[]), \
-             patch.object(distribution, "resolve_distribution_target", return_value={"sha": "fixture"}), \
+             patch.object(distribution, "resolve_distribution_target", return_value={"sha": "fixture", "version": "fixture"}), \
              patch.object(distribution, "distribution_policy", return_value={"probe_timeout_s": 1}), \
              patch.object(distribution.consumer_audit, "audit_consumer_workspaces", return_value=audit), \
              patch.object(distribution, "discover_distribution_inventory", return_value=(inventory, None)), \

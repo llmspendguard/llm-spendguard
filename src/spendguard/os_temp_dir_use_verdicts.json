@@ -197,6 +197,27 @@
   },
   {
     "module": "spendguard.platform.distribution",
+    "qualname": "distribution_host_pip_capability",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Isolated home for the synchronous host pip version probe; only its captured output is retained."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "distribution_preflight_consumer.run_distribution_resolver",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Disposable working directory for a synchronous resolver; only captured output and status are retained."
+  },
+  {
+    "module": "spendguard.platform.distribution",
+    "qualname": "evaluate_distribution_preflight",
+    "callee": "tempfile.TemporaryDirectory",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary manifest snapshot is read within its context to derive editable and build requirements."
+  },
+  {
+    "module": "spendguard.platform.distribution",
     "qualname": "ensure_distribution_wheel",
     "callee": "tempfile.TemporaryDirectory",
     "verdict": "ephemeral_by_design",

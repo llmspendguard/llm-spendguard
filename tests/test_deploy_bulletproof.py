@@ -21,6 +21,7 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 
 from spendguard import cli, config, gate, release  # noqa: E402
+from spendguard.platform import setup  # noqa: E402
 
 failures = []
 
@@ -33,6 +34,7 @@ def check(label, condition):
 
 original_stale_check = gate._stale_editable_install
 original_subprocess = cli._deploy_execute_subprocess
+original_record_verifier = setup.verify_refreshed_editable_records
 try:
     drift_states = iter([(True, "current", "stale"), (False, "current", "current")])
     gate._stale_editable_install = lambda: next(drift_states)
@@ -42,12 +44,24 @@ try:
         install_calls.append((command, kwargs))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+    setup.verify_refreshed_editable_records = lambda *args, **kwargs: None
     cli._deploy_execute_subprocess = repaired_install
     aligned, reason = cli._deploy_align_active_editable_install(_REPO_ROOT)
     check("version drift takes the self-heal path and re-verifies aligned", aligned and not reason)
     check("self-heal uses the active interpreter and disables pip's cache",
           install_calls and install_calls[0][0][0] == sys.executable and
           "--no-cache-dir" in install_calls[0][0])
+
+    from unittest.mock import patch
+    duplicate_output = io.StringIO()
+    with patch.object(gate, "_stale_editable_install", return_value=(True, "current", "current")), \
+         patch.object(gate, "_editable_install_record_paths", return_value=["first.dist-info", "second.dist-info"]), \
+         contextlib.redirect_stdout(duplicate_output):
+        duplicate_aligned, duplicate_reason = cli._deploy_align_active_editable_install(_REPO_ROOT)
+    check("deploy names duplicate records and one remediation at equal versions",
+          not duplicate_aligned and "duplicate install records" in duplicate_output.getvalue()
+          and "first.dist-info, second.dist-info" in duplicate_reason and " -m pip install -e " in duplicate_reason
+          and "current != metadata current" not in duplicate_output.getvalue())
 
     gate._stale_editable_install = lambda: (True, "current", "stale")
     cli._deploy_execute_subprocess = lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -83,6 +97,7 @@ try:
 finally:
     gate._stale_editable_install = original_stale_check
     cli._deploy_execute_subprocess = original_subprocess
+    setup.verify_refreshed_editable_records = original_record_verifier
 
 print(f"\n{'OK' if not failures else 'FAIL'} test_deploy_bulletproof: {len(failures)} failure(s)")
 raise SystemExit(1 if failures else 0)
