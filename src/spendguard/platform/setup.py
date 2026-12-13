@@ -2019,10 +2019,8 @@ def distribution_bundled_pip_wheels():
 
 
 DISTRIBUTION_PACKAGING_SUBPROCESS_TIMEOUT_SECONDS = 30
-DISTRIBUTION_PACKAGING_EVALUATOR = r'''
-import importlib
-
 def evaluate_distribution_packaging_payload(source, operation, payload):
+    import importlib
     if operation == "wheels":
         parse = importlib.import_module(source + ".utils").parse_wheel_filename
         result = []
@@ -2049,8 +2047,9 @@ def evaluate_distribution_packaging_payload(source, operation, payload):
         version = importlib.import_module(source + ".version").Version
         return [version(actual) >= version(minimum) for actual, minimum in payload]
     raise ValueError("unknown packaging operation: " + operation)
-'''
-DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT = DISTRIBUTION_PACKAGING_EVALUATOR + r'''
+
+
+DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT = r'''
 import json, sys
 request = json.load(sys.stdin)
 json.dump(evaluate_distribution_packaging_payload("pip._vendor.packaging", request["operation"], request["payload"]), sys.stdout)
@@ -2062,20 +2061,20 @@ def distribution_packaging_evaluate(operation, payload):
     import subprocess
     from .distribution_user_site import distribution_clean_environment
     failures = []
-    namespace = {}
-    exec(DISTRIBUTION_PACKAGING_EVALUATOR, namespace)
     for source in ("packaging", "pip._vendor.packaging"):
         try:
-            return namespace["evaluate_distribution_packaging_payload"](source, operation, payload)
+            return evaluate_distribution_packaging_payload(source, operation, payload)
         except ImportError as exc:
             failures.append(f"{source}: {exc}")
     try:
+        import inspect
         directory, wheels = distribution_bundled_pip_wheels()
         if len(wheels) != 1:
             raise ImportError(f"expected one pip wheel in {directory}, found {len(wheels)}")
         environment = distribution_clean_environment()
         environment["PYTHONPATH"] = str(wheels[0])
-        result = subprocess.run([sys.executable, "-c", DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT],
+        script = inspect.getsource(evaluate_distribution_packaging_payload) + DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT
+        result = subprocess.run([sys.executable, "-c", script],
                                 input=json.dumps({"operation": operation, "payload": payload}),
                                 capture_output=True, text=True, env=environment,
                                 timeout=DISTRIBUTION_PACKAGING_SUBPROCESS_TIMEOUT_SECONDS)
