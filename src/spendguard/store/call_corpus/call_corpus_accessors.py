@@ -368,14 +368,17 @@ def check_family_intent_settlements(connection, since, intent, family, read_tota
     """Reject a partial settlement for every intent included in the requested window."""
     bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
     normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
-    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since"))
+    require_ledger_time_bound = __getattr__("resolve_require_ledger_time_bound")
+    since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
+    since_bound = bind_ledger_time_bound(since)
     labels = [intent]
     if family:
         labels = [row[0] for row in connection.execute(
             "SELECT DISTINCT intent FROM calls WHERE substr(intent, 1, length(?)) = ? AND ts>=?",
-            (intent, intent, since))]
+            (intent, intent, since_bound))]
     for label in labels:
-        incomplete = read_totals(connection, since=since, intent=label)
+        incomplete = read_totals(connection, since=since_bound, intent=label)
         if incomplete["n"]:
             raise settlement_error(incomplete["n"], incomplete["input_cost_floor"])
 
@@ -384,7 +387,10 @@ def check_family_intent_settlements(connection, since, intent, family, read_tota
 def query_intent_spend_total(connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column, nano_columns, nano_per_usd):
     bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
     normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
-    cut = bind_ledger_time_bound(normalize_ledger_time_bound(cut, "cut"))
+    require_ledger_time_bound = __getattr__("resolve_require_ledger_time_bound")
+    cut = normalize_ledger_time_bound(cut, "cut")
+    require_ledger_time_bound(cut, "cut")
+    cut_bound = bind_ledger_time_bound(cut)
     legacy_cost_column, nano_cost_column = next(iter(nano_columns.items()))
     selected_cost_column = _prefer_nano_else_legacy_column(
         available_columns, nano_cost_column, legacy_cost_column)
@@ -397,7 +403,7 @@ def query_intent_spend_total(connection, available_columns, cut, intent, family,
     else:
         total_expression = f"COALESCE(SUM({legacy_cost_column}),0)"
     predicate = "substr(intent, 1, length(?)) = ?" if family else "intent=?"
-    parameters = (intent, intent, cut) if family else (intent, cut)
+    parameters = (intent, intent, cut_bound) if family else (intent, cut_bound)
     total = connection.execute(
         f"SELECT {total_expression} FROM calls WHERE {predicate} AND ts>=?", parameters).fetchone()[0]
     return total

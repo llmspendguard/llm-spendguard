@@ -318,8 +318,9 @@ Each absence below carries the registry's reviewed reason.
 | C292 | Index embedding batch files and emit vectors, anomalies and a completeness verdict. Supports string or string-array inputs and float vectors. Token integer arrays or arrays of token arrays are reported as UNSUPPORTED_INPUT_TOKEN_ARRAYS; base64 vectors or non-float request encoding are reported as UNSUPPORTED_VECTOR_ENCODING. Unsupported rows yield no vector and make the verdict INCOMPLETE. Info includes index when a response contains more than one vector; a single-vector response omits index, including for a one-element input list. | collect-embed-batch | spendguard.generate.execution.embeddings:collect_embed_batch; spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl | capability_embed_batch_collect_interface_capability_cli_dispatch_generation_write_embed_batch_jsonl | [spendguard.generate.execution.embeddings:collect_embed_batch](#core-b053dfd5abbc1cbdfc73e13bb5ef26cfee91c517d53833d72bf6eaed4dce8861); [spendguard.interface.capability_cli_dispatch_generation:write_embed_batch_jsonl](#core-f502f4d7dc02ed28e87decbdfd3016d918f292e4e613b8fd436a893117c5607b) |
 | C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
 | C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
+| C295 | Refresh the current conversation residency summary cache. | residency-refresh | spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache | capability_residency_refresh_generate_spend_capture_claudecode_refresh_residency_summary_cache | [spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache](#core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 768
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 771
 
 ## Capability parameter contracts
 
@@ -2212,6 +2213,14 @@ Active lane rejection marks take precedence, with rejection_expires_at (null for
 Rendered from the catalog scorecard view.
 
 Takes no parameters.
+
+### C295: Refresh the current conversation residency summary cache.
+
+The optional conversation identifier selects the transcript to refresh.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| conv_id | Any | no | None | Conversation identifier; omit to select the current conversation. |
 
 ## Programmatic core contracts
 
@@ -4907,6 +4916,20 @@ across the whole table for free, and what stayed unresolved is returned rather t
 | --- | --- | --- | --- | --- |
 | run | Any | no | False | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
 | scope | Any | no | None | Price cross-check against OpenRouter's public models JSON. (rows, matched, total).<br><br>TWO JUDGEMENTS, BOTH AGENTIC. Which of their ids names the same model as ours (_same_model_as_ours),<br>and whether a rate gap means our number needs re-verifying (_judge_price_gaps). Everything mechanical<br>here is provable: fetching, exact id equality, and comparing two published numbers for inequality.<br><br>Neither judgement was agentic before. Identity was `re.sub(r"[^a-z0-9]", "", id.split("/")[-1])`, and<br>significance was `> 0.10`. Both are wrong in the direction that reads as healthy — a false miss and a<br>sub-threshold gap both render as "nothing to see".<br><br>`scope` bounds which of OUR ids get a paid identity resolution when they do not match exactly; it<br>defaults to the curated table, the prices we publish and are answerable for. Exact matching still runs<br>across the whole table for free, and what stayed unresolved is returned rather than hidden.<br><br>`run=False` makes this entirely zero-spend: both agentic steps report an estimate and decide nothing. |
+
+Returns: `Any`
+
+<a id="core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6"></a>
+
+### `spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache`
+
+Source: `src/spendguard/generate/spend_capture/claaudecode.py`
+
+Explicit slow path: decompose a complete transcript and persist its bounded diagnostic summary.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| conv_id | Any | no | None | Conversation identifier; omit to select the current conversation. |
 
 Returns: `Any`
 

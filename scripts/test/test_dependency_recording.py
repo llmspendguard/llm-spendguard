@@ -16,10 +16,17 @@ try:
 except ImportError:
     fcntl = None
 
+try:
+    import _posixsubprocess
+except ImportError:
+    _posixsubprocess = None
+
 DEPENDENCY_BYTECODE_ENV = "PYTHONDONTWRITEBYTECODE"
 DEPENDENCY_BYTECODE_DISABLED = "1"
 DEPENDENCY_RECORD_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 DEPENDENCY_PROCESS_DIR_ENV = "SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR"
+DEPENDENCY_SUBPROCESS_MODULE_NAME = "subprocess"
+DEPENDENCY_FORKPTY_LAUNCH = "forkpty"
 DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer size
 DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -212,6 +219,21 @@ def start_dependency_process_record(tracer, startup_gap):
         os.supports_dir_fd.add(dependency_open_with_descriptor)
     os.open = dependency_open_with_descriptor
 
+    if _posixsubprocess is not None:
+        original_fork_exec = _posixsubprocess.fork_exec
+
+        def dependency_fork_exec_with_launch_record(*arguments):
+            child_pid = original_fork_exec(*arguments)
+            if state["active"] and sys._getframe(1).f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
+                candidates = arguments[1]
+                target = (state["launches"] if any(dependency_is_python_executable(candidate)
+                                                    for candidate in candidates)
+                          else state["non_python_launches"])
+                target.append(os.fsdecode(candidates[0]))
+            return child_pid
+
+        _posixsubprocess.fork_exec = dependency_fork_exec_with_launch_record
+
     def begin_dependency_process_record():
         if not directory.is_dir():
             state['active'] = False
@@ -254,10 +276,14 @@ def start_dependency_process_record(tracer, startup_gap):
             target.append(os.fsdecode(args[0]))
         elif event == "os.fork":
             state["launches"].append("fork")
+        elif event == "os.forkpty":
+            state["launches"].append(DEPENDENCY_FORKPTY_LAUNCH)
+        elif event == "os.system" and args:
+            state["non_python_launches"].append(os.fsdecode(args[0]))
         elif event in ("os.exec", "os.posix_spawn") and args:
             # subprocess emits its own Popen audit before calling os.posix_spawn.
             frame = sys._getframe(1)
-            if event != "os.posix_spawn" or frame.f_globals.get("__name__") != "subprocess":
+            if event != "os.posix_spawn" or frame.f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
                 target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
                 target.append(os.fsdecode(args[0]))
 

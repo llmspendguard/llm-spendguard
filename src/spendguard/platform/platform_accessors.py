@@ -50,6 +50,7 @@ _platform_resolver_providers = {"plan_quota_refusal": "spendguard.manage.admissi
                                 "distribution_config_value": "spendguard.platform.distribution",
                                 "review_distribution_pending_restores": "spendguard.platform.distribution",
                                 "launchd_host_health": "spendguard.platform.fleet",
+                                "missing_leak_cache_refresh_job": "spendguard.platform.fleet",
                                 "launchd_receipt_health": "spendguard.platform.fleet",
                                 "distribution_probe_environment": "spendguard.platform.distribution",
                                 "served_sha": "spendguard.platform.release",

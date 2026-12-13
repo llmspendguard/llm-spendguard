@@ -97,7 +97,7 @@ All scenarios are **UNPROVEN**. Fixture rates below are injected into the author
   - Entry point: `spendguard_vision`.
   - Proving test: none yet.
 
-Contract preservation belongs to DELIVERY-001, running reservations to SAFE-004, whole evidence to its own guarantee, and gate failures to SAFE-002 (whose internal-error policy is PROPOSED). The scope of paid logical fan-outs and diagnostics and explicit cap overrides remains open; the listed paid trial and comparison scenarios are proposed extensions where not established as batches.
+Contract preservation belongs to DELIVERY-001, running reservations to SAFE-004, whole evidence to its own guarantee, and gate failures to SAFE-002 (whose internal-error policy is decided). The scope of paid logical fan-outs and diagnostics and explicit cap overrides remains open; the listed paid trial and comparison scenarios are proposed extensions where not established as batches.
 
 ## Known Gaps
 

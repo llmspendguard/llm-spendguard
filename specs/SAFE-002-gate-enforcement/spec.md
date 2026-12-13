@@ -10,12 +10,12 @@ Source: INTENT.md:103.
 
 ## Decision
 
-**PROPOSED — owner delegated, 2026-12-11:** block on a gate error when enforcement was required via `require()`; warn and proceed otherwise. This is not a deliberate spend refusal.
+**Decided under owner delegation, 2026-12-11:** block on a gate error when enforcement was required via `require()`; warn and proceed otherwise. This is not a deliberate spend refusal.
 
 ## Functional Requirements
 
 - **SAFE-002-FR-01**: Required enforcement refuses execution if the gate is not enforcing in the actual interpreter. Successful governed calls preserve their provider result.
-- **SAFE-002-FR-02** (PROPOSED): Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
+- **SAFE-002-FR-02**: Block gate errors when `require()` made enforcement mandatory; otherwise warn and proceed.
 
 ## Acceptance Scenarios
 
@@ -28,7 +28,7 @@ All scenarios are **UNPROVEN** unless stated. Provider transports are offline sp
   - Oracle: a raised enforcement diagnostic naming the missing Anthropic surface and zero transport sends.
   - Entry point: `spendguard.require`.
   - Proving test: none yet.
-- **SAFE-002-AS-02** — PROPOSED (FR-002): After `require()` succeeds, inject a gate callback error before an OpenAI chat transport: expect a surfaced gate-error diagnostic and zero sends. In a separate nonrequired process, expect one warning and exactly one send.
+- **SAFE-002-AS-02** (FR-002): After `require()` succeeds, inject a gate callback error before an OpenAI chat transport: expect a surfaced gate-error diagnostic and zero sends. In a separate nonrequired process, expect one warning and exactly one send.
   - Given: After `require()` succeeds, inject a gate callback error before an OpenAI chat transport.
   - When: Exercise `OpenAI chat transport`.
   - Then: The observed result matches the oracle.
@@ -151,11 +151,11 @@ Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks 
 
 ### Located cross-check findings
 
-- FR-002: proposed error policy leaked into unconditional scenarios; see proposed AS-002/003.
+- FR-002: the error policy is decided; cross-process marker transport remains proposed in AS-003.
 - KNOWN GAP line 143: stale core-patch description and vacuous/optional SDK distinctions; see AS-012 note.
 - AS-001 and old G143: repairable fault and coupled accounting oracles; see AS-001/011.
 - Coverage: normal, disabled, startup, import, SDK and fine-tuning paths omitted; see AS-004–011.
 - KNOWN GAP: quota, admission, startup, extension and MCP boundaries omitted; see cited rows.
 - Traceability: selected positive and nonrequired fail-open tests omitted; see Traceability.
-- Cross-spec mappings: accounting and auditing are separately labelled, and SAFE-003/004 reference the proposed policy.
+- Cross-spec mappings: accounting and auditing are separately labelled, and SAFE-003/004 reference the decided policy.
 

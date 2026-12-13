@@ -2735,6 +2735,16 @@ def _report_doctor_pending_user_site_restores():
         return True
 
 
+def _doctor_leak_refresh_hint(stale_label, refresh_missing):
+    return refresh_missing['detail'] if stale_label and refresh_missing else '`spendguard doctor --live` refreshes'
+
+
+def _doctor_cached_ledger_coverage(cline):
+    if cline and "% accounted" in cline:
+        return cline.replace("% accounted", "% dollar coverage of priced batches") + " (cached coverage period may be unspecified)"
+    return cline
+
+
 def _print_cached_batch_completeness(ledger_sync):
     try:
         print("  " + ledger_sync.render_batch_completeness_status(ledger_sync.cached_batch_verdict()))
@@ -2929,6 +2939,7 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
         except Exception:
             pass
         if cmd == "doctor":
+            _launchd_health = {"jobs": []}
             try:
                 from spendguard.platform import platform_accessors as _launchd_accessors
                 _launchd_health = _launchd_accessors.resolve_launchd_host_health()
@@ -2941,7 +2952,8 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                 print(f"  launchd   : UNKNOWN — health check failed ({type(_launchd_error).__name__})")
             try:
                 from ... import claudecode as _cc_residency
-                for _res_line in _cc_residency.residency_summary_lines():
+                from spendguard.analyze.spend_reporting.receipt_cli import registered_cli_command_name
+                for _res_line in _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh')):
                     print("  " + _res_line)
             except Exception:
                 print("  residency : UNKNOWN — transcript analysis could not run")
@@ -2979,17 +2991,16 @@ def control_gate_runtime(cmd: str = "status", live: bool = False):
                     print(f"  ledger    : {line}" if line else "  ledger    : (nothing to compare yet)")
                 else:
                     cached = ledger_sync.cached_leak_line()
+                    _refresh_missing = _launchd_accessors.resolve_missing_leak_cache_refresh_job(_launchd_health)
                     if cached is None:
-                        print("  ledger    : leak status UNKNOWN — run `spendguard doctor --live`")
+                        print("  ledger    : leak status UNKNOWN — " + (_refresh_missing["detail"] if _refresh_missing else "run `spendguard doctor --live`"))
                     else:
                         cline, age = cached
-                        if cline and "% accounted" in cline:
-                            cline = cline.replace("% accounted", "% dollar coverage of priced batches")
-                            cline += " (cached coverage period may be unspecified)"
+                        cline = _doctor_cached_ledger_coverage(cline)
                         age_s = f"{age/3600:.1f}h" if age >= 3600 else f"{age/60:.0f}m"
                         stale_label = "STALE — " if age > ledger_sync.LEAK_CACHE_STALE_AFTER_SECONDS else ""
                         print(f"  ledger    : {stale_label}{cline or 'nothing to compare'}  (as of {age_s} ago — "
-                              f"`spendguard doctor --live` refreshes)")
+                              f"{_doctor_leak_refresh_hint(stale_label, _refresh_missing)})")
             except Exception:
                 print("  ledger    : leak status UNKNOWN — check could not run")
             try:                                          # COST×TOKEN cross-check: the ledger cost column is what
