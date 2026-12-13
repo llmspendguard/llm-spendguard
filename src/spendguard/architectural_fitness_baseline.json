@@ -1684,14 +1684,14 @@
   },
   "dead_allowlist": [
     {
-      "line": 151,
+      "line": 154,
       "message": "unused variable 'cap_chars'",
       "name": "cap_chars",
       "path": "src/spendguard/store/call_corpus/callio.py",
       "reason": "record_io_sample keeps the historical cap_chars argument for API compatibility; evidence is never truncated."
     },
     {
-      "line": 950,
+      "line": 953,
       "message": "unused variable 'current_prompt'",
       "name": "current_prompt",
       "path": "src/spendguard/store/call_corpus/calls.py",
