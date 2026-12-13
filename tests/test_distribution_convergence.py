@@ -55,6 +55,10 @@ def exercise_distribution_fixture():
                 side_effect=fixture_distribution_reinstall))
             stack.enter_context(patch.object(distribution, "prepare_distribution_checkout", return_value=str(checkout)))
             stack.enter_context(patch.object(distribution, "ensure_distribution_wheel"))
+            stack.enter_context(patch.object(distribution, "distribution_preflight_requirements", return_value=[]))
+            stack.enter_context(patch.object(distribution, "cached_distribution_wheels", return_value=[root / "fixture.whl"]))
+            stack.enter_context(patch.object(distribution, "distribution_preflight_consumer",
+                                             side_effect=lambda python, *_, **kwargs: {"surface": python, "evaluated": True, "unprovidable_requirements": [], "pip": {"returncode": 0}}))
             stack.enter_context(patch.object(
                 distribution, "inspect_distribution_install",
                 return_value={"install_kind": manifest.MANIFEST_WHEEL_KIND,
@@ -157,6 +161,9 @@ def exercise_distribution_wheel_live_probe_gate():
                                                  return_value={"consumers": [], "pruned_at_depth": []}))
                 stack.enter_context(patch.object(distribution, "prepare_distribution_checkout", return_value=str(root)))
                 stack.enter_context(patch.object(distribution, "ensure_distribution_wheel"))
+                stack.enter_context(patch.object(distribution, "distribution_preflight_requirements", return_value=[]))
+                stack.enter_context(patch.object(distribution, "distribution_preflight_consumer",
+                                                 side_effect=lambda python, *_, **kwargs: {"surface": python, "evaluated": True, "unprovidable_requirements": [], "pip": {"returncode": 0}}))
                 stack.enter_context(patch.object(distribution, "probe_distribution_interpreter",
                                                  side_effect=lambda candidate, settings: copy.deepcopy(probe)))
                 stack.enter_context(patch.object(distribution.setup, "refresh_consumer_wheel_package",

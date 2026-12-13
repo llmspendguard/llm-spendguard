@@ -31,7 +31,7 @@ def test_distribution_aggregation_unhealthy_guard_removal():
             distribution, "attest_distribution_host", return_value=distribution.distribution_surface_row(
                 "host", "host", True, False)):
         mutant = compile_distribution_guard_removal(distribution.distribute_fleet, (
-            ('int(bool(stragglers or unreviewed) or not rows)', 'int(not rows)'),))
+            ('int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)', 'int(bool(preflight["failures"]) or not rows)'),))
         require_distribution_guard_mutant_killed(
             lambda: assert_remaining_capstone_gap("host", settings), distribution, "distribute_fleet", mutant)
 
