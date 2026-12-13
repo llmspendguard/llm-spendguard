@@ -238,6 +238,29 @@ def test_fitness_composition_interrupted_review_recovers():
         assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "PASS"
 
 
+def test_fitness_abandoned_staging_rejected_then_cleaned():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        (package / FITNESS_COMPOSITION_NAMES[0]).write_text(FITNESS_COMPOSITION_SOURCE)
+        key = FITNESS_COMPOSITION_REVIEW_PREFIX + "staging"
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW, justification_key=key)
+        facts = root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT
+        for fact_directory in (facts / fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY,
+                               next((facts / fitness.ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).rglob("*.py.json")).parent):
+            leftover = fact_directory / (fitness.ARCHITECTURAL_FACT_STAGING_PREFIX + "interrupted")
+            leftover.write_text("incomplete")
+            try:
+                load_architectural_fitness_baseline(root)
+            except ValueError as error:
+                assert str(leftover) in str(error)
+            else:
+                raise AssertionError("staging file was accepted as a fact")
+            regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW, justification_key=key)
+            assert not leftover.exists()
+        load_architectural_fitness_baseline(root)
+
+
 def test_fitness_composition_review_key_collision_on_noop():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -286,6 +309,7 @@ def test_fitness_composition_later_review_supersedes_earlier():
 if __name__ == "__main__":
     test_fitness_composition_invalid_numeric_records()
     test_fitness_composition_missing_declared_records()
+    test_fitness_abandoned_staging_rejected_then_cleaned()
     test_fitness_composition_interrupted_review_recovers()
     test_fitness_composition_review_key_collision_on_noop()
     test_fitness_composition_readiness_describes_record_storage()

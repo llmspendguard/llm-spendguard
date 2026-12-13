@@ -15,6 +15,8 @@ import glob
 import sys
 import tarfile
 import zipfile
+import io
+import tempfile
 from _script_checks import record_script_check
 from spendguard.analyze.assurance.architectural_fitness import (
     ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY,
@@ -26,7 +28,11 @@ PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
 ARCHIVE_FACT_NAMES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
-ARCHIVE_GATE_SCRIPT = "scripts/test/regenerate_architectural_complexity_baseline.py"
+ARCHIVE_GUARD_TEST = "tests/test_architectural_fitness_guards.py"
+ARCHIVE_FIXTURE_WHEEL = "fixture.whl"
+ARCHIVE_FIXTURE_SDIST = "fixture.tar.gz"
+ARCHIVE_FIXTURE_ROOT = "fixture"
+ARCHIVE_FIXTURE_PARTIAL = "partial.json"
 
 
 def check_architectural_fact_archives(directory):
@@ -37,13 +43,42 @@ def check_architectural_fact_archives(directory):
         assert not [name for name in archive.namelist() if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)]
     with tarfile.open(sdist) as archive:
         names = {name.partition("/")[2] for name in archive.getnames() if archive.getmember(name).isfile()}
-    if ARCHIVE_GATE_SCRIPT in names:
-        root = os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT)
-        expected = {os.path.relpath(path, REPO).replace(os.sep, "/") for path in glob.glob(os.path.join(root, "**", "*"), recursive=True)
-                    if os.path.isfile(path)}
-        actual = {name for name in names if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)}
-        assert actual == expected, f"sdist complexity facts differ: missing={expected - actual}, extra={actual - expected}"
-    print("architectural fact archives: PASS")
+    root = os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT)
+    expected = {os.path.relpath(path, REPO).replace(os.sep, "/") for path in glob.glob(os.path.join(root, "**", "*"), recursive=True)
+                if os.path.isfile(path)}
+    actual = {name for name in names if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)}
+    guard_present = ARCHIVE_GUARD_TEST in names
+    required = expected if guard_present else set()
+    assert actual == required, f"sdist complexity facts differ: missing={required - actual}, extra={actual - required}"
+    print(f"architectural fact archives: PASS ({'guard and complete facts' if guard_present else 'no guard and no facts'})")
+
+
+
+def test_architectural_archive_requires_facts_exactly_with_guard():
+    with tempfile.TemporaryDirectory() as directory:
+        with zipfile.ZipFile(os.path.join(directory, ARCHIVE_FIXTURE_WHEEL), "w") as archive:
+            archive.writestr("fixture", "")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+            member = tarfile.TarInfo(ARCHIVE_FIXTURE_ROOT + "/" + ARCHIVE_GUARD_TEST)
+            archive.addfile(member, io.BytesIO())
+        try:
+            check_architectural_fact_archives(directory)
+        except AssertionError as error:
+            assert "missing" in str(error)
+        else:
+            raise AssertionError("sdist with guard but no facts was accepted")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+            member = tarfile.TarInfo("/".join((ARCHIVE_FIXTURE_ROOT, str(ARCHITECTURAL_FACT_RELATIVE_ROOT), ARCHIVE_FACT_NAMES[0], ARCHIVE_FIXTURE_PARTIAL)))
+            archive.addfile(member, io.BytesIO())
+        try:
+            check_architectural_fact_archives(directory)
+        except AssertionError as error:
+            assert "extra" in str(error) and ARCHIVE_FIXTURE_PARTIAL in str(error)
+        else:
+            raise AssertionError("sdist with facts but no guard was accepted")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
+            pass
+        check_architectural_fact_archives(directory)
 
 
 def main():
@@ -91,6 +126,7 @@ def main():
 
 
 if __name__ == "__main__":
+    test_architectural_archive_requires_facts_exactly_with_guard()
     result = main()
     if len(sys.argv) > 1:
         check_architectural_fact_archives(sys.argv[1])

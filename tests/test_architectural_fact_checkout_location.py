@@ -2,6 +2,8 @@
 
 import glob
 import json
+import os
+import shutil
 from pathlib import Path
 import tempfile
 import tomllib
@@ -16,7 +18,10 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 FIXTURE_MINOR = "fixture-minor"
 FIXTURE_SOURCE = "src/spendguard/example.py"
 FIXTURE_METRICS = {"max_cc": 1, "mi": 100}
-FACT_DIRECTORIES = (fitness.ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
+FACT_DIRECTORIES = fitness.ARCHITECTURAL_FACT_DIRECTORIES
+FIXTURE_INTERFACE_DIRECTORY = "interface"
+FIXTURE_REVIEW_KEY = "reviewed_fixture"
+FIXTURE_SHIM_SUFFIX = ".fixture"
 
 
 def test_architectural_facts_are_checkout_only():
@@ -73,7 +78,70 @@ def test_architectural_facts_do_not_change_capability_source_key():
             assert extraction.capability_catalog_source_key(sources=[]) == changed
 
 
+def test_architectural_writer_stages_next_to_destination():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+        package.mkdir(parents=True)
+        facts = root / FACT_ROOT
+        record = fitness.architectural_complexity_record_path(facts, FIXTURE_MINOR, FIXTURE_SOURCE)
+        review = facts / FACT_DIRECTORIES[1] / (FIXTURE_REVIEW_KEY + fitness.ARCHITECTURAL_JSON_SUFFIX)
+        operations = []
+        replace, link = os.replace, os.link
+        def observe_replace(source, destination):
+            operations.append((Path(source), Path(destination)))
+            return replace(source, destination)
+        def observe_link(source, destination):
+            operations.append((Path(source), Path(destination)))
+            return link(source, destination)
+        with patch.object(fitness.os, "replace", side_effect=observe_replace), patch.object(fitness.os, "link", side_effect=observe_link):
+            fitness.write_architectural_complexity_fact(package, record, FIXTURE_METRICS)
+            fitness.write_architectural_complexity_review(package, review, "fixture")
+        assert operations and all(source.parent == destination.parent for source, destination in operations), operations
+        assert not list(package.rglob(fitness.ARCHITECTURAL_FACT_STAGING_PREFIX + "*"))
+        assert not list(facts.rglob(fitness.ARCHITECTURAL_FACT_STAGING_PREFIX + "*"))
+
+
+def test_architectural_empty_old_directory_is_rejected():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        old = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / FACT_DIRECTORIES[0]
+        old.mkdir(parents=True)
+        try:
+            fitness.load_architectural_fitness_baseline(root)
+        except ValueError as error:
+            assert str(old) in str(error) and "must not exist" in str(error) and str(root / FACT_ROOT) in str(error)
+        else:
+            raise AssertionError("old in-package directory was accepted")
+
+
+def test_architectural_real_compiler_inputs_change_source_key():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+        shutil.copytree(REPOSITORY / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT, package)
+        source = package / FIXTURE_INTERFACE_DIRECTORY / Path(extraction.__file__).name
+        def copied_sources():
+            return [(name, (package / (FIXTURE_INTERFACE_DIRECTORY if owner.endswith("." + FIXTURE_INTERFACE_DIRECTORY) else "") / name).read_bytes())
+                    for owner, name in extraction.CAPABILITY_SQLITE_RESOURCE_SOURCES]
+        with patch.object(extraction, "__file__", str(source)):
+            original = extraction.capability_catalog_source_key(sources=copied_sources())
+            registry_path = package / fitness.ARCHITECTURAL_CONTEXT_REGISTRY_RESOURCE
+            registry = json.loads(registry_path.read_text())
+            registry[fitness.ARCHITECTURAL_LEGACY_SHIM_REGISTRY_KEY][0][fitness.ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY] += FIXTURE_SHIM_SUFFIX
+            registry_path.write_text(json.dumps(registry))
+            changed = extraction.capability_catalog_source_key(sources=copied_sources())
+            assert original != changed
+            record = root / FACT_ROOT / FACT_DIRECTORIES[0] / FIXTURE_MINOR / (FIXTURE_SOURCE + fitness.ARCHITECTURAL_JSON_SUFFIX)
+            record.parent.mkdir(parents=True)
+            record.write_text(json.dumps(FIXTURE_METRICS))
+            assert extraction.capability_catalog_source_key(sources=copied_sources()) == changed
+
+
 if __name__ == "__main__":
+    test_architectural_writer_stages_next_to_destination()
+    test_architectural_empty_old_directory_is_rejected()
+    test_architectural_real_compiler_inputs_change_source_key()
     test_architectural_facts_are_checkout_only()
     test_architectural_fact_loader_requires_checkout_location()
     test_architectural_facts_do_not_change_capability_source_key()
