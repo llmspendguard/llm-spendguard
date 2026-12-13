@@ -19,6 +19,12 @@ RECORDING_SURVIVOR_WAIT_SECONDS = 30
 RECORDING_MULTIPROCESSING_METHODS = ("spawn", "forkserver")
 RECORDING_TRUE_COMMAND = "true"
 RECORDING_PROBE_FIXTURE_MODULE = "spawn_recording_fixture"
+RECORDING_ENV_SENTINEL_KEY = "RECORDING_PRIVATE_SENTINEL"
+RECORDING_ENV_SENTINEL_VALUE = "private-recording-sentinel"
+RECORDING_REFERENCE_FIXTURE = RECORDING_TEST_ROOT / 'fixtures' / 'dependency_recording_049195ab.txt'
+RECORDING_REASON_KINDS = ('Python launch without START', 'START without readable exit record',
+                          'dependency coverage recorder startup failed',
+                          'execution startup before sitecustomize is unverified')
 sys.path.insert(0, str(RECORDING_REPO_ROOT))
 
 
@@ -324,6 +330,104 @@ def check_recorded_uninstrumented_python_is_incomplete():
         invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         assert not evidence["complete"] and evidence["reasons"], evidence
+
+
+def check_isolated_launch_reason_identifies_invocation():
+    with tempfile.TemporaryDirectory() as records:
+        program = "import subprocess, sys; subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)"
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        reason = next(reason for reason in evidence['reasons'] if reason.startswith('Python launch without START'))
+        for expected in ('subprocess.Popen', '-I', '-S', 'isolated', 'no_site', 'pythonpath', 'recorder'):
+            assert expected in reason, reason
+        from scripts.test.test_dependency_recording import DEPENDENCY_EXIT_SUFFIX
+        exits = [json.loads(path.read_text()) for path in Path(records).glob('*' + DEPENDENCY_EXIT_SUFFIX)]
+        launch = next(item for record in exits for item in record['launches']
+                      if isinstance(item, dict) and item['kind'] == 'subprocess.Popen')
+        assert launch['argv'] == [sys.executable, '-I', '-S', '-c', 'pass'], launch
+        assert launch['pythonpath_shim'] is True and launch['recorder_environment'] is True, launch
+        assert "'isolated': True" in reason and "'no_site': True" in reason, reason
+
+
+def check_killed_start_reason_identifies_interpreter():
+    with tempfile.TemporaryDirectory() as records:
+        child = 'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'
+        program = f'import subprocess, sys; subprocess.run([sys.executable, "-c", {child!r}])'
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        reason = next(reason for reason in evidence['reasons'] if reason.startswith('START without readable exit record'))
+        assert sys.executable in reason and child in reason, reason
+
+
+def check_launch_environment_presence_is_reported_without_values():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as records:
+        program = ("import os, subprocess, sys; env = dict(os.environ); "
+                   "env.pop('PYTHONPATH', None); env.pop('SPENDGUARD_TEST_DEPENDENCY_PROCESS_DIR', None); "
+                   "subprocess.run([sys.executable, '-S', '-c', 'pass'], env=env, check=True)")
+        with patch.dict(os.environ, {RECORDING_ENV_SENTINEL_KEY: RECORDING_ENV_SENTINEL_VALUE}):
+            invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        reason = next(reason for reason in evidence['reasons'] if reason.startswith('Python launch without START'))
+        assert "'pythonpath_shim': False" in reason and "'recorder_environment': False" in reason, reason
+        assert all(RECORDING_ENV_SENTINEL_VALUE not in path.read_text()
+                   for path in Path(records).glob('*.json'))
+
+
+def check_exec_start_reason_identifies_replaced_image():
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])", records)
+        evidence = collect_recording_probe(records)
+        reason = next(reason for reason in evidence['reasons'] if reason.startswith('START without readable exit record'))
+        assert 'same PID started again' in reason, reason
+
+
+def check_startup_failure_reason_identifies_interpreter():
+    from scripts.test.test_dependency_recording import dependency_recording_environment
+    with tempfile.TemporaryDirectory() as records:
+        env = dependency_recording_environment(recording_test_environment(), records)
+        program = f"import runpy; runpy.run_path({str(Path(records) / 'sitecustomize.py')!r})"
+        subprocess.run([sys.executable, '-S', '-c', program], env=env, check=True, capture_output=True)
+        evidence = collect_recording_probe(records)
+        reason = next(reason for reason in evidence['reasons'] if reason.startswith('dependency coverage recorder startup failed'))
+        assert sys.executable in reason and '-S' in reason and 'no_site' in reason, reason
+
+
+def check_recording_reason_kind_neutrality_against_frozen_reference():
+    import importlib.util
+    from scripts.test import test_dependency_recording as current
+    cases = {
+        'complete': ('pass', True, set()),
+        'isolated': ("import subprocess, sys; subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)",
+                     False, {'Python launch without START'}),
+        'killed': ("import subprocess, sys; subprocess.run([sys.executable, '-c', "
+                   "'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'])",
+                   False, {'START without readable exit record'}),
+        'exec': ("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])",
+                 False, {'START without readable exit record'}),
+    }
+    with tempfile.TemporaryDirectory() as fixture:
+        reference_dir = Path(fixture) / 'scripts' / 'test'
+        reference_dir.mkdir(parents=True)
+        reference_path = reference_dir / 'test_dependency_recording.py'
+        shutil.copyfile(RECORDING_REFERENCE_FIXTURE, reference_path)
+        shutil.copyfile(Path(current.__file__).with_name(current.DEPENDENCY_COVERAGE_CONFIG_NAME),
+                        reference_dir / current.DEPENDENCY_COVERAGE_CONFIG_NAME)
+        spec = importlib.util.spec_from_file_location('scripts.test.recording_frozen_reference', reference_path)
+        reference = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reference)
+        for name, (program, complete, kinds) in cases.items():
+            outcomes = []
+            for recorder in (reference, current):
+                with tempfile.TemporaryDirectory() as records:
+                    env = recorder.dependency_recording_environment(recording_test_environment(), records)
+                    subprocess.run([sys.executable, '-c', program], cwd=RECORDING_REPO_ROOT,
+                                   env=env, check=True, capture_output=True)
+                    evidence = recorder.merge_dependency_process_records(records)
+                    found = {next((kind for kind in RECORDING_REASON_KINDS if reason.startswith(kind)), reason)
+                             for reason in evidence['reasons']}
+                    outcomes.append((evidence['complete'], found))
+            assert outcomes == [(complete, kinds), (complete, kinds)], (name, outcomes)
 
 
 def check_python_named_noninterpreter_is_not_a_descendant_gap():
@@ -733,6 +837,12 @@ RECORDING_CONTRACT_CHECKS = (
     check_recorded_abrupt_exit_is_incomplete,
     check_killed_python_child_is_incomplete,
     check_recorded_uninstrumented_python_is_incomplete,
+    check_isolated_launch_reason_identifies_invocation,
+    check_killed_start_reason_identifies_interpreter,
+    check_launch_environment_presence_is_reported_without_values,
+    check_exec_start_reason_identifies_replaced_image,
+    check_startup_failure_reason_identifies_interpreter,
+    check_recording_reason_kind_neutrality_against_frozen_reference,
     check_python_named_noninterpreter_is_not_a_descendant_gap,
     check_path_resolved_interpreter_is_accounted,
     check_missing_process_record_is_incomplete,
