@@ -197,7 +197,7 @@
           },
           "src/spendguard/analyze/measurement/guard.py": {
             "max_cc": 14,
-            "mi": 31.495769967324797
+            "mi": 31.38006625196516
           },
           "src/spendguard/analyze/measurement/exact_route_gate_report.py": {
             "max_cc": 15,
@@ -417,7 +417,7 @@
           },
           "src/spendguard/egress/signal.py": {
             "max_cc": 22,
-            "mi": 52.232322104852045
+            "mi": 52.08311491609366
           },
           "src/spendguard/generate/__init__.py": {
             "max_cc": 0,
@@ -1562,6 +1562,10 @@
           "src/spendguard/platform/fleet_job_failure_capture.py": {
             "max_cc": 8,
             "mi": 42.24687370874424
+          },
+          "src/spendguard/analyze/reconciliation/anthropic_coverage_evidence.py": {
+            "max_cc": 15,
+            "mi": 49.09923555801065
           }
         },
         "measured_extremes": {
@@ -1678,7 +1682,9 @@
     "reviewed_legacy_temp_spool_promotion_complexity": "Reviewed durable promotion, locked append, identity preservation and ordered finalization helpers; Radon 6.0.1 on Python 3.11 requires the ledger_deadletter.py MI ratchet update while its maximum CC remains below the existing ceiling. The origin/main merge was re-measured with Radon 6.0.1 on Python 3.11.",
     "reviewed_deadletter_retained_journal_once": "The outcomes module gained the retained-evidence digest, a bounded last-line journal reader, the partial-tail separator and the no-op-rewrite skip, so an unchanged retained spool is journaled once per change instead of once per drain; MI drops because those helpers live in the module that owns the journal format, not in a new module.",
     "reviewed_openai_batch_completeness": "Extract period-scoped OpenAI completeness audit into cohesive module",
-    "reviewed_fleet_job_failure_capture": "Capture fleet job failures in bounded per-job logs."
+    "reviewed_fleet_job_failure_capture": "Capture fleet job failures in bounded per-job logs.",
+    "reviewed_ledger_bound_routing_complexity": "Route ledger bounds through the shared normalizer without increasing maximum cyclomatic complexity.",
+    "reviewed_ledger_time_bound_routes": "Signal time bounds now use the shared ledger normalizer; the maximum cyclomatic complexity is unchanged."
   },
   "dead_allowlist": [
     {
@@ -3677,6 +3683,10 @@
       "spendguard.store.reference_data.sync"
     ],
     [
+      "spendguard.egress.saas",
+      "spendguard.store.spend_search.ledger_read_accessors"
+    ],
+    [
       "spendguard.egress.share",
       "spendguard.analyze.learning.learn"
     ],
@@ -3715,6 +3725,10 @@
     [
       "spendguard.egress.signal",
       "spendguard.store.reference_data.pricing"
+    ],
+    [
+      "spendguard.egress.signal",
+      "spendguard.store.spend_search.ledger_read_accessors"
     ],
     [
       "spendguard.generate.execution.adapters",
@@ -5689,6 +5703,10 @@
       "spendguard.store.configuration.config"
     ],
     [
+      "spendguard.manage.token_operations.delegate_jobs",
+      "spendguard.store.spend_search.ledger_read_accessors"
+    ],
+    [
       "spendguard.manage.token_operations.delegate_router",
       "spendguard.analyze.cost_estimation.provider_tokens"
     ],
@@ -6665,5 +6683,6 @@
   "reviewed_integration_v17_boundary_edges": "analyze.assurance.consumer_audit \u2192 platform.host_scheduler_boundary: Checks host installation consistency during consumer environment audit.\ngenerate.execution.antigravity_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Antigravity lane process group.\ngenerate.execution.codex_exec \u2192 manage.token_operations.delegate_phase_evidence: Persists phase evidence for the spawned Codex delegate process.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_launcher_identity: Matches captured Codex MCP launchers against configured commands before reaping.\ngenerate.execution.codex_exec \u2192 manage.token_operations.mcp_orphan_inventory: Inventories captured Codex MCP processes before conservative orphan cleanup.\ngenerate.execution.codex_exec \u2192 manage.token_operations.process_group_reaper: Spawns Codex lane processes with tracked ownership and cleanup.\ngenerate.execution.codex_exec \u2192 platform.host_scheduler_boundary: Checks canonical home before mutating Codex host state.\ngenerate.execution.codex_exec \u2192 store.configuration.codex_mcp_configuration: Shares the validated Codex MCP configuration reader with orphan discovery.\ngenerate.execution.grok_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Grok lane process group.\ngenerate.execution.kimi_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned Kimi lane process group.\ngenerate.execution.subscription_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned subscription lane process group.\ngenerate.execution.zcode_exec \u2192 manage.token_operations.process_group_reaper: Launches and reaps the owned ZCode lane process group.\ninterface.cli \u2192 manage.token_operations.codex_broker_owner: Operator deploy command installs the dedicated Codex broker owner.\ninterface.cli \u2192 platform.host_scheduler_boundary: Operator deploy command obtains scheduler authority and verifies installation consistency.\ninterface.mcp_server \u2192 platform.host_scheduler_boundary: MCP operator initialization obtains scheduler authority for installation.\nmanage.admission.gate \u2192 analyze.spend_reporting.receipt_cli: Gate shutdown stops its receipt upgrade notice.\nmanage.token_operations.codex_broker_owner \u2192 platform.host_scheduler_boundary: Broker owner uses the guarded scheduler API for launchd installation and start.\nmanage.token_operations.lane_orphan_provenance \u2192 store.configuration.config: Stores and reads group provenance under the configured spendguard home.\nmanage.token_operations.mcp_orphan_inventory \u2192 platform.host_scheduler_boundary: Inventory reads protected launchd jobs through the guarded scheduler boundary.\nmanage.token_operations.mcp_orphan_inventory \u2192 store.configuration.codex_mcp_configuration: Inventory uses the same validated Codex MCP configuration reader as execution.\nplatform.host_scheduler_boundary \u2192 store.configuration.config: Validates configured and default homes before authorizing host scheduler changes.",
   "reviewed_pr374_cli_launch_detection_boundaries": "PR #374 ungated-CI fix: (1) package __init__ imports platform.cli_launch_context_detection, the CLI-launch detector moved out of __init__ for the MI ratchet. Reviewed.",
   "reviewed_usage_bank_measurement_boundaries": "Reviewed usage-bank measurement dependencies: gate enforcement, retained call corpus and scrubbing, provider catalogs and pricing, execution adapters and schema validation, and output contract checks are needed for faithful, gated reliability replay. These existing internal APIs are currently the available integration points.",
-  "reviewed_plan_usage_basis_owner_boundary_edges": "analyze.assurance.capability_readiness_gates \u2192 platform.fleet: The platform layer loads tripwire exit constants for the launchd job declarations that carry their meanings. analyze.spend_reporting.receipt_tally \u2192 generate.spend_capture.plan_usage_basis: The receipt reads freshness and no-writer classification from the single plan-usage basis owner moved out of receipt_tally, sources and codex for the MI ratchet. egress.saas \u2192 analyze.spend_reporting.spend_reporting_accessors: SaaS sync reads spend reporting through its existing accessors. egress.saas \u2192 generate.spend_capture.plan_usage_basis: SaaS sync scheduled phase invokes the basis owner as its single background writer. generate.spend_capture.plan_usage_basis \u2192 analyze.spend_reporting.spend_reporting_accessors: The basis owner stamps through the existing spend reporting accessor seam. generate.spend_capture.plan_usage_basis \u2192 store.configuration.config: The basis owner reads saved state paths through configuration. generate.spend_capture.plan_usage_basis \u2192 store.spend_search.ledger_read_contracts: The basis owner names ledger-read failures so a timeout is not reported as a missing basis."
+  "reviewed_plan_usage_basis_owner_boundary_edges": "analyze.assurance.capability_readiness_gates \u2192 platform.fleet: The platform layer loads tripwire exit constants for the launchd job declarations that carry their meanings. analyze.spend_reporting.receipt_tally \u2192 generate.spend_capture.plan_usage_basis: The receipt reads freshness and no-writer classification from the single plan-usage basis owner moved out of receipt_tally, sources and codex for the MI ratchet. egress.saas \u2192 analyze.spend_reporting.spend_reporting_accessors: SaaS sync reads spend reporting through its existing accessors. egress.saas \u2192 generate.spend_capture.plan_usage_basis: SaaS sync scheduled phase invokes the basis owner as its single background writer. generate.spend_capture.plan_usage_basis \u2192 analyze.spend_reporting.spend_reporting_accessors: The basis owner stamps through the existing spend reporting accessor seam. generate.spend_capture.plan_usage_basis \u2192 store.configuration.config: The basis owner reads saved state paths through configuration. generate.spend_capture.plan_usage_basis \u2192 store.spend_search.ledger_read_contracts: The basis owner names ledger-read failures so a timeout is not reported as a missing basis.",
+  "reviewed_ledger_time_bound_routes": "egress.saas, egress.signal and manage.token_operations.delegate_jobs reach the shared ledger time normalizer through its accessor for correct calendar-day and timestamp bounds."
 }

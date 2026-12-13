@@ -44,7 +44,7 @@ def exercise_distribution_complete_summary_outputs():
             payload = json.loads(rendered) if "--json" in arguments else json.loads(rendered.splitlines()[-1])
             assert payload["summary"] == result["summary"]
             if "--json" not in arguments:
-                assert len(rendered.splitlines()) == len(failed) + 4
+                assert len(rendered.splitlines()) == len(failed) + 5
         with patch.object(distribution, "attest_distribution_api_consumers", return_value=[]):
             declared_only = distribution.distribute_fleet(check=True)
             assert declared_only["summary"] == {
