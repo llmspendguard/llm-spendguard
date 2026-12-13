@@ -175,9 +175,8 @@ def check_disclosure_reader_values(path):
                              "as_of" if name == "read_calibration_calls" else "since")
                 entries = disclosure.bounds
                 if name == "read_calibration_actuals":
-                    assert len(entries) == 2, name
-                    assert_disclosure_null_entry(entries[1], "until", "<=", "")
-                    entries = entries[:1]
+                    assert len(entries) == 1, name
+                    assert all(entry.parameter != "until" for entry in entries), name
                 if bound is None:
                     assert disclosure.no_bounds and not entries, name
                     continue

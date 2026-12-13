@@ -120,6 +120,15 @@ def bind_ledger_time_bound(bound, precision="second"):
     return str(bound)
 
 
+def ledger_time_bound_constrains(bound):
+    """Decide whether a normalized bound adds a time predicate."""
+    if bound is None:
+        return False
+    if not isinstance(bound, _LedgerNormalizedTimeBound):
+        raise TypeError("time comparison requires a normalized ledger time bound")
+    return not (bound.operator in ("<=", "<") and bound == "")
+
+
 def ledger_utc_instant(value, *, assume_naive_utc=False):
     """Parse an ISO instant or finite epoch into UTC; optionally assume naive strings are UTC."""
     if isinstance(value, str):
@@ -1283,7 +1292,7 @@ def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None
     time_column = "day" if table == LEDGER_EVENTS_TABLE else "ts"
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
-        if value is not None:
+        if ledger_time_bound_constrains(value):
             fragment, bound_params = ledger_table_time_predicate(table, time_column, value, operator)
             predicates.append(fragment)
             parameters.extend(bound_params)
@@ -1295,7 +1304,7 @@ def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None
     request = LedgerReadRequest(table=table, columns=columns,
         where_sql=" AND ".join(predicates), parameters=tuple(parameters))
     if table == LEDGER_CALLS_TABLE:
-        return read_ledger_count(request, path, call_time_bounds=(("since", ">=", since), ("until", "<=", until)))
+        return read_ledger_count(request, path, call_time_bounds=(("since", ">=", since), ("until", "<=", until if ledger_time_bound_constrains(until) else None)))
     return _attach_corpus_call_time_disclosure(read_ledger_count(request, path), None, ())
 
 
@@ -1424,7 +1433,7 @@ def read_recent_calls(since=None, until=None, where=None, limit=None, path=None)
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", since, ">=", bound_text=since_text)
         predicates.append(fragment)
         parameters.extend(bound_params)
-    if until is not None:
+    if ledger_time_bound_constrains(until):
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", until, "<=")
         predicates.append(fragment)
         parameters.extend(bound_params)
@@ -1436,7 +1445,7 @@ def read_recent_calls(since=None, until=None, where=None, limit=None, path=None)
     return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
         " AND ".join(predicates), tuple(parameters), ("ts DESC", "id"),
         row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP), path,
-        (("since", ">=", since), ("until", "<=", until)), bound_texts={"since": since_text})
+        (("since", ">=", since), ("until", "<=", until if ledger_time_bound_constrains(until) else None)), bound_texts={"since": since_text})
 
 
 def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, path=None):
@@ -1449,7 +1458,7 @@ def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, 
         raise ValueError(f"Unsupported ledger aggregate dimensions {dimensions!r}")
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
-        if value is not None:
+        if ledger_time_bound_constrains(value):
             predicates.append(f"day {operator} ?")
             parameters.append(bind_ledger_time_bound(value))
     schema_rows = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_EVENTS_TABLE,)), path)
@@ -1478,15 +1487,15 @@ def read_advisor_evidence(as_of=None, intent=None, path=None, *, _stream=False):
     as_of = normalize_ledger_time_bound(as_of, "as_of", "<=")
     predicates = ["(intent IS NULL OR intent NOT LIKE ?)"]
     parameters = [ADVISOR_INTERNAL_INTENT_PATTERN]
-    if as_of is not None:
-        predicates.append("substr(ts,1,10)<=?")
+    if ledger_time_bound_constrains(as_of):
+        predicates.append("substr(ts,1,10) <= ?")
         parameters.append(bind_ledger_time_bound(as_of))
     if intent is not None:
         predicates.append("intent=?")
         parameters.append(intent)
     request = LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
         " AND ".join(predicates), tuple(parameters))
-    bounds = (("as_of", "<=", as_of, CALL_TIME_DAY_GRANULARITY),)
+    bounds = (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None, CALL_TIME_DAY_GRANULARITY),)
     if _stream:
         return _stream_call_rows_with_disclosure(request, path, bounds)
     return _read_call_rows_with_disclosure(request, path, bounds)
@@ -1817,7 +1826,7 @@ def _route_realized_where_clause(intent, since=None, as_of=None):
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
         predicates.append(fragment)
         args.extend(bound_params)
-    if as_of is not None:
+    if ledger_time_bound_constrains(as_of):
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", as_of, "<=")
         predicates.append(fragment)
         args.extend(bound_params)
@@ -1891,9 +1900,11 @@ def read_represented_call_cell(intent, model, day, path=None):
 
 def _routing_history_disclosure_bounds(lower, upper):
     # These are optional report bounds, even though the helper receives both arguments.
-    optional_lower, optional_upper = lower, upper
+    optional_lower = lower
+    optional_upper = upper
+    optional_upper = normalize_ledger_time_bound(optional_upper, "as_of", "<=")
     return (("since", ">=", normalize_ledger_time_bound(optional_lower, "since")),
-            ("as_of", "<=", normalize_ledger_time_bound(optional_upper, "as_of", "<=")))
+            ("as_of", "<=", optional_upper if ledger_time_bound_constrains(optional_upper) else None))
 
 
 def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
@@ -2017,15 +2028,15 @@ def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_ce
     parameters = (meta_pattern,)
     if backtest:
         where += " AND kind IN ('batch','realtime')"
-    if as_of is not None and as_of != "":
+    if ledger_time_bound_constrains(as_of):
         fragment, bound_params = ledger_nullable_call_time_predicate("ts", as_of, "<=")
         where += " AND " + fragment
         parameters += bound_params
     columns = ("DISTINCT intent", "model", "kind") if distinct_cells else CALIBRATION_CALL_COLUMNS
     request = LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters)
     if _stream:
-        return _stream_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if as_of != "" else None),))
-    return _read_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if as_of != "" else None),))
+        return _stream_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None),))
+    return _read_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None),))
 
 
 def stream_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None):
@@ -2040,11 +2051,14 @@ def read_calibration_actuals(chain=None, intent=None, since=None, until=None, pa
     else:
         require_ledger_time_bounds(since=since, until=until)
         lower, lower_params = ledger_nullable_call_time_predicate("ts", since)
-        upper, upper_params = ledger_nullable_call_time_predicate("ts", until, "<=")
-        where, parameters = "intent=? AND " + lower + " AND " + upper, (intent, *lower_params, *upper_params)
+        where, parameters = "intent=? AND " + lower, (intent, *lower_params)
+        if ledger_time_bound_constrains(until):
+            upper, upper_params = ledger_nullable_call_time_predicate("ts", until, "<=")
+            where += " AND " + upper
+            parameters += upper_params
     request = LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters)
     bounds = () if chain is not None else (("since", ">=", _applied_call_time_bound(since)),
-                                            ("until", "<=", _applied_call_time_bound(until)))
+                                            ("until", "<=", until if ledger_time_bound_constrains(until) else None))
     if _stream:
         return _stream_call_rows_with_disclosure(request, path, bounds)
     return _read_call_rows_with_disclosure(request, path, bounds)
