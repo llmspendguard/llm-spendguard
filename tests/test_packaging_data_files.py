@@ -19,15 +19,14 @@ import io
 import tempfile
 from _script_checks import record_script_check
 from spendguard.analyze.assurance.architectural_fitness import (
-    ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY,
-    ARCHITECTURAL_FACT_RELATIVE_ROOT,
+    ARCHITECTURAL_FACT_RELATIVE_ROOT, ARCHITECTURAL_FACT_DIRECTORIES,
 )
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
-ARCHIVE_FACT_NAMES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
+ARCHIVE_FACT_NAMES = ARCHITECTURAL_FACT_DIRECTORIES
 ARCHIVE_GUARD_TEST = "tests/test_architectural_fitness_guards.py"
 ARCHIVE_FIXTURE_WHEEL = "fixture.whl"
 ARCHIVE_FIXTURE_SDIST = "fixture.tar.gz"
@@ -79,6 +78,37 @@ def test_architectural_archive_requires_facts_exactly_with_guard():
         with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
             pass
         check_architectural_fact_archives(directory)
+        facts = [path for name in ARCHIVE_FACT_NAMES
+                 for path in glob.glob(os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT, name, "**", "*"), recursive=True)
+                 if os.path.isfile(path)]
+        assert facts, "fixture needs the complete repository fact set"
+        for omitted, extra in ((facts[0], False), (None, False), (None, True)):
+            with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+                archive.addfile(tarfile.TarInfo(ARCHIVE_FIXTURE_ROOT + "/" + ARCHIVE_GUARD_TEST), io.BytesIO())
+                for fact in facts:
+                    if fact != omitted:
+                        archive.add(fact, arcname=ARCHIVE_FIXTURE_ROOT + "/" + os.path.relpath(fact, REPO))
+                if extra:
+                    name = "/".join((ARCHIVE_FIXTURE_ROOT, str(ARCHITECTURAL_FACT_RELATIVE_ROOT),
+                                     ARCHIVE_FACT_NAMES[0], ARCHIVE_FIXTURE_PARTIAL))
+                    archive.addfile(tarfile.TarInfo(name), io.BytesIO())
+            try:
+                check_architectural_fact_archives(directory)
+            except AssertionError as error:
+                assert (omitted and "missing" in str(error)) or (extra and ARCHIVE_FIXTURE_PARTIAL in str(error)), error
+            else:
+                assert not omitted and not extra, "incomplete or extra facts were accepted"
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
+            pass
+        for fact_name in ARCHIVE_FACT_NAMES:
+            with zipfile.ZipFile(os.path.join(directory, ARCHIVE_FIXTURE_WHEEL), "w") as archive:
+                archive.writestr("/".join(("spendguard", fact_name, ARCHIVE_FIXTURE_PARTIAL)), "{}")
+            try:
+                check_architectural_fact_archives(directory)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"wheel with {fact_name} was accepted")
 
 
 def main():
@@ -109,14 +139,13 @@ def main():
         record_script_check(fails, f"interface data ships: {resource}", resource in shipped,
                             f"package-data={sorted(shipped)}" if resource not in shipped else "")
 
-    records_root = os.path.join(PKG, "architectural_complexity_records")
     from setuptools import find_namespace_packages
-    data_packages = ("spendguard.architectural_complexity_records", "spendguard.architectural_complexity_reviews")
+    data_packages = tuple("spendguard." + name for name in ARCHITECTURAL_FACT_DIRECTORIES)
     discovery = dict(pp["tool"]["setuptools"]["packages"]["find"], where=os.path.join(REPO, "src"))
     discovered = find_namespace_packages(**discovery)
     record_script_check(fails, "complexity data directories are not packages",
                         not any(name == data or name.startswith(data + ".") for name in discovered for data in data_packages))
-    fact_roots = [records_root, os.path.join(PKG, "architectural_complexity_reviews")]
+    fact_roots = [os.path.join(PKG, name) for name in ARCHITECTURAL_FACT_DIRECTORIES]
     selected = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
                 if os.path.isfile(path) and any(os.path.commonpath((root, path)) == root for root in fact_roots)}
     record_script_check(fails, "package-data selects no checkout-only complexity facts", not selected, str(sorted(selected)))
@@ -129,5 +158,5 @@ if __name__ == "__main__":
     test_architectural_archive_requires_facts_exactly_with_guard()
     result = main()
     if len(sys.argv) > 1:
-        check_architectural_fact_archives(sys.argv[1])
+        check_architectural_fact_archives(sys.argv[-1])
     sys.exit(result)
