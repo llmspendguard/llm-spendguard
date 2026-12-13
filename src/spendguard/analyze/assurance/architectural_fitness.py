@@ -1,6 +1,8 @@
 """Offline architectural fitness functions; measured bars and scope live in data."""
 
 import ast
+import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -16,8 +18,10 @@ from ... import config
 from .capability_readiness import CapabilityReadinessEvidence
 
 ARCHITECTURAL_BASELINE_RESOURCE = "architectural_fitness_baseline.json"
+ARCHITECTURAL_FACT_RELATIVE_ROOT = Path("architecture")
 ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY = "architectural_complexity_records"
 ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY = "architectural_complexity_reviews"
+ARCHITECTURAL_FACT_DIRECTORIES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
 ARCHITECTURAL_JSON_SUFFIX = ".json"
 ARCHITECTURAL_PYTHON_SOURCE_SUFFIX = ".py"
 ARCHITECTURAL_FACT_STAGING_PREFIX = ".architectural-fact-"
@@ -38,19 +42,19 @@ ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY = "legacy_module"
 ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY = "current_module"
 
 
-def architectural_complexity_record_path(package, minor, source):
+def architectural_complexity_record_path(facts, minor, source):
     """Mirror the repository-relative source path beneath its interpreter minor."""
     if not minor or Path(minor).name != minor or not source or Path(source).as_posix() != source:
         raise ValueError(f"Invalid complexity record identity: {minor!r}, {source!r}")
     if (Path(source).is_absolute() or ".." in Path(source).parts
             or Path(source).suffix != ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
         raise ValueError(f"Invalid complexity source path: {source}")
-    return package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (source + ARCHITECTURAL_JSON_SUFFIX)
+    return facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (source + ARCHITECTURAL_JSON_SUFFIX)
 
 
-def assemble_architectural_complexity_records(package, complexity, *, allow_incomplete=False):
+def assemble_architectural_complexity_records(facts, complexity, *, allow_incomplete=False):
     """Merge independently stored records and reviews, rejecting invalid identities."""
-    records_dir = package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY
+    records_dir = facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY
     for path in sorted(records_dir.rglob("*")):
         if path.is_dir():
             continue
@@ -61,7 +65,7 @@ def assemble_architectural_complexity_records(package, complexity, *, allow_inco
             if not source_record.endswith(ARCHITECTURAL_JSON_SUFFIX):
                 raise ValueError("invalid record suffix")
             source = source_record.removesuffix(ARCHITECTURAL_JSON_SUFFIX)
-            if path != architectural_complexity_record_path(package, minor, source):
+            if path != architectural_complexity_record_path(facts, minor, source):
                 raise ValueError("noncanonical record path")
             files = complexity["interpreters"][minor].setdefault("files", {})
             if source in files:
@@ -90,7 +94,7 @@ def assemble_architectural_complexity_records(package, complexity, *, allow_inco
                 "max_cc": max(row["max_cc"] for row in files.values()),
                 "mi": min(row["mi"] for row in files.values()),
             }
-    reviews = package / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+    reviews = facts / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
     transactions = []
     for path in sorted(reviews.glob("*")):
         try:
@@ -141,11 +145,17 @@ def verify_architectural_review_transactions(complexity, transactions, *, ignore
 def load_architectural_fitness_baseline(root, *, allow_incomplete=False):
     """Read the reviewed architectural scope and assemble independent measurements."""
     package = Path(root) / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+    facts = Path(root) / ARCHITECTURAL_FACT_RELATIVE_ROOT
+    for name in ARCHITECTURAL_FACT_DIRECTORIES:
+        misplaced = package / name
+        if misplaced.exists():
+            entry = next((path for path in misplaced.rglob("*") if path.is_file()), misplaced)
+            raise ValueError(f"Directory {misplaced} must not exist under the package (found {entry}); facts belong under {facts / name}")
     settings = json.loads((package / ARCHITECTURAL_BASELINE_RESOURCE).read_text())
     if "complexity" in settings:
-        assemble_architectural_complexity_records(package, settings["complexity"], allow_incomplete=allow_incomplete)
-    elif (package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).exists():
-        raise ValueError(f"Complexity settings missing for records in {package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY}")
+        assemble_architectural_complexity_records(facts, settings["complexity"], allow_incomplete=allow_incomplete)
+    elif (facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).exists():
+        raise ValueError(f"Complexity settings missing for records in {facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY}")
     return settings
 
 
@@ -686,39 +696,68 @@ def architectural_complexity_metrics_regress(current_metrics, stored_metrics):
     )
 
 
+@contextlib.contextmanager
+def locked_architectural_fact_directory(directory):
+    """Serialize staging and orphan cleanup without persistent lock files."""
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def clean_architectural_fact_staging(directory):
+    """Remove abandoned staging files while excluding active writers."""
+    with locked_architectural_fact_directory(directory):
+        for temporary in directory.glob(ARCHITECTURAL_FACT_STAGING_PREFIX + "*"):
+            if temporary.is_file():
+                temporary.unlink()
+
+
 def write_architectural_complexity_fact(package, path, value):
     """Replace one fact atomically without the shared baseline's backup."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = package / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ARCHITECTURAL_FACT_STAGING_MODE)
-    try:
-        with os.fdopen(descriptor, "w") as stream:
-            stream.write(json.dumps(value, indent=2) + "\n")
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    with locked_architectural_fact_directory(path.parent):
+        temporary = path.parent / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ARCHITECTURAL_FACT_STAGING_MODE)
+        try:
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(json.dumps(value, indent=2) + "\n")
+            os.replace(temporary, path)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
 def write_architectural_complexity_review(package, path, value):
     """Publish a complete immutable review without replacing another writer's note."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = package / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
-    try:
-        write_architectural_complexity_fact(package, temporary, value)
+    with locked_architectural_fact_directory(path.parent):
+        temporary = path.parent / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ARCHITECTURAL_FACT_STAGING_MODE)
         try:
-            os.link(temporary, path)
-        except FileExistsError as error:
-            if json.loads(path.read_text()) != value:
-                raise ValueError(f"The justification key already records a different update: {path.stem}") from error
-    finally:
-        if temporary.exists():
-            temporary.unlink()
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(json.dumps(value, indent=2) + "\n")
+            try:
+                os.link(temporary, path)
+            except FileExistsError as error:
+                if json.loads(path.read_text()) != value:
+                    raise ValueError(f"The justification key already records a different update: {path.stem}") from error
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
 
 def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None):
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
+    facts = root / ARCHITECTURAL_FACT_RELATIVE_ROOT
+    for name in ARCHITECTURAL_FACT_DIRECTORIES:
+        fact_directory = facts / name
+        if fact_directory.exists():
+            for directory in (fact_directory, *(path for path in fact_directory.rglob("*") if path.is_dir())):
+                clean_architectural_fact_staging(directory)
     settings = load_architectural_fitness_baseline(root, allow_incomplete=True)
     recorded = select_architectural_interpreter_baseline(settings)
     measured_files = measure_architectural_complexity(root, settings)
@@ -732,7 +771,8 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         raise ValueError(f"The justification key already records a different review: {justification_key}")
     package = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
     minor = ".".join(map(str, sys.version_info[:2]))
-    reviews = package / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+    facts = root / ARCHITECTURAL_FACT_RELATIVE_ROOT
+    reviews = facts / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
     transactions = [(path, json.loads(path.read_text())) for path in sorted(reviews.glob("*"))]
     transactions = [(path, value) for path, value in transactions if isinstance(value, dict)]
     review_path = reviews / (str(justification_key) + ARCHITECTURAL_JSON_SUFFIX)
@@ -764,7 +804,7 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         }}
         write_architectural_complexity_review(package, review_path, review)
     for source, metrics in updated_files.items():
-        path = architectural_complexity_record_path(package, minor, source)
+        path = architectural_complexity_record_path(facts, minor, source)
         write_architectural_complexity_fact(package, path, metrics)
     recorded["files"].update(updated_files)
     regenerated_extremes = {
