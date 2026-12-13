@@ -174,7 +174,13 @@ def architectural_context_assignment_path(package, source):
     return package / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY / (source + ARCHITECTURAL_JSON_SUFFIX)
 
 
-def read_architectural_context_assignment(root, package, path, contexts):
+def architectural_context_partition_sources(package):
+    """Return the Python sources that participate in the context partition."""
+    return {path for path in package.rglob("*.py")
+            if path.parent == package or path.name != "__init__.py"}
+
+
+def read_architectural_context_assignment(root, package, path, contexts, corpus):
     """Read one canonical assignment, identifying every malformed fact by path."""
     assignment_root = package / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
     try:
@@ -188,6 +194,8 @@ def read_architectural_context_assignment(root, package, path, contexts):
         module = ".".join(source_path.relative_to(package).with_suffix("").parts)
         if not source_path.is_file():
             raise ValueError(f"source module missing: {module} ({source_path})")
+        if source_path not in corpus:
+            raise ValueError(f"source module outside context partition: {module}")
         fact = json.loads(path.read_text())
         if not isinstance(fact, dict) or set(fact) != {ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY}:
             raise ValueError("invalid assignment object")
@@ -205,27 +213,31 @@ def assemble_architectural_context_assignments(root, registry):
     assignment_root = package / ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
     contexts = {context["id"]: context for context in registry["contexts"]}
     assigned = {}
+    corpus = architectural_context_partition_sources(package)
     for context in registry["contexts"]:
-        for module in context.setdefault("backing_modules", []):
-            if module in assigned:
-                raise ValueError(f"Duplicate context assignment: {module}")
-            assigned[module] = context["id"]
+        inline = context.get("backing_modules", [])
+        if inline:
+            module = inline[0]
+            source = (ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / (module.replace(".", "/") + ARCHITECTURAL_PYTHON_SOURCE_SUFFIX)).as_posix()
+            raise ValueError(f"Inline context assignment {module} belongs in {architectural_context_assignment_path(package, source)}")
+        if "backing_modules" in context:
+            raise ValueError(f"Inline backing_modules belongs in {assignment_root}")
+        context["backing_modules"] = []
     for path in sorted(assignment_root.rglob("*")):
         if path.is_dir():
             continue
-        module, context_id = read_architectural_context_assignment(root, package, path, contexts)
+        module, context_id = read_architectural_context_assignment(root, package, path, contexts, corpus)
         if module in assigned:
             raise ValueError(f"Duplicate context assignment {module}: {path}")
         assigned[module] = context_id
         contexts[context_id]["backing_modules"].append(module)
     gaps = {entry["module"] for entry in registry.get("unassigned_modules", ())}
-    for source_path in sorted(package.rglob("*.py")):
-        if source_path.name == "__init__.py" and source_path.parent != package:
-            continue
+    for source_path in sorted(corpus):
         module = ".".join(source_path.relative_to(package).with_suffix("").parts)
         if module not in assigned and module not in gaps:
             source = source_path.relative_to(root).as_posix()
-            raise ValueError(f"Missing context assignment for {source_path}; create {architectural_context_assignment_path(package, source)}")
+            example = json.dumps({ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: sorted(contexts)[0]}) if contexts else json.dumps({ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: ""})
+            raise ValueError(f"Missing context assignment for {source_path}; create {architectural_context_assignment_path(package, source)} containing {example}; declared context ids: {sorted(contexts)}")
     for context in registry["contexts"]:
         context["backing_modules"].sort()
 

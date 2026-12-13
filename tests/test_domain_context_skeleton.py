@@ -9,7 +9,7 @@ import tempfile
 from types import ModuleType
 
 from spendguard.domain_context_surface import install_domain_context_surface
-from spendguard.analyze.assurance.architectural_fitness import load_architectural_context_registry
+from spendguard.analyze.assurance.architectural_fitness import (architectural_context_partition_sources, load_architectural_context_registry)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -162,8 +162,7 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     registry = load_domain_context_registry()
     corpus = {
         ".".join(path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
-        for path in PACKAGE_ROOT.rglob("*.py")
-        if path == PACKAGE_ROOT / "__init__.py" or path.name != "__init__.py"
+        for path in architectural_context_partition_sources(PACKAGE_ROOT)
     }
     assignments = {}
     for context in registry["contexts"]:

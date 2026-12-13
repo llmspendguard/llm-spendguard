@@ -13,6 +13,10 @@ interface resources read on import. Pure: reads pyproject + the dirs, no build.
 import os
 import glob
 import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
 from _script_checks import record_script_check
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,15 +24,86 @@ PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
 CONTEXT_ASSIGNMENT_DATA_DIR = "domain_context_assignments"
+PACKAGING_RECORD_DATA_DIR = "architectural_complexity_records"
+PACKAGING_ARCHIVE_GLOBS = ("*.whl", "*.tar.gz")
+PACKAGING_ARCHIVE_OPTION = "--archives"
+
+
+def verify_packaged_architectural_facts(archive_directory, package=Path(PKG)):
+    """Compare each built distribution's actual facts to the complete source tree."""
+    expected = {path.relative_to(package).as_posix()
+                for directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR)
+                for path in (package / directory).rglob("*") if path.is_file()}
+    failures = []
+    for pattern in PACKAGING_ARCHIVE_GLOBS:
+        archives = sorted(Path(archive_directory).glob(pattern))
+        if len(archives) != 1:
+            failures.append(f"{pattern}: expected one archive, found {len(archives)}")
+            continue
+        archive = archives[0]
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as handle:
+                names = handle.namelist()
+        else:
+            with tarfile.open(archive) as handle:
+                names = [member.name for member in handle.getmembers() if member.isfile()]
+        found = set()
+        for name in names:
+            parts = Path(name).parts
+            for directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR):
+                if directory in parts:
+                    found.add(Path(*parts[parts.index(directory):]).as_posix())
+        if found != expected:
+            failures.append(f"{archive}: missing={sorted(expected - found)}, extra={sorted(found - expected)}")
+    return failures
+
+
+def test_architectural_archive_parity_detects_missing_and_extra():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / "package"
+        archives = root / "archives"
+        archives.mkdir()
+        expected = []
+        for data_directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR):
+            fact = package / data_directory / "fact.json"
+            fact.parent.mkdir(parents=True)
+            fact.write_text("{}")
+            expected.append(fact)
+        wheel = archives / "fixture.whl"
+        sdist = archives / "fixture.tar.gz"
+        with zipfile.ZipFile(wheel, "w") as handle:
+            handle.write(expected[0], Path("spendguard") / expected[0].relative_to(package))
+        with tarfile.open(sdist, "w:gz") as handle:
+            for fact in expected:
+                handle.add(fact, arcname=Path("source") / "src" / "spendguard" / fact.relative_to(package))
+        failures = verify_packaged_architectural_facts(archives, package)
+        assert len(failures) == 1 and PACKAGING_RECORD_DATA_DIR in failures[0], failures
+        with zipfile.ZipFile(wheel, "a") as handle:
+            handle.write(expected[1], Path("spendguard") / expected[1].relative_to(package))
+        assert not verify_packaged_architectural_facts(archives, package)
+        with zipfile.ZipFile(wheel, "a") as handle:
+            handle.writestr(str(Path("spendguard") / CONTEXT_ASSIGNMENT_DATA_DIR / "extra.json"), "{}")
+        failures = verify_packaged_architectural_facts(archives, package)
+        assert len(failures) == 1 and "extra.json" in failures[0], failures
 
 
 def main():
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 3 or sys.argv[1] != PACKAGING_ARCHIVE_OPTION:
+            raise ValueError("expected --archives DIRECTORY")
+        failures = verify_packaged_architectural_facts(sys.argv[2])
+        for failure in failures:
+            print(failure)
+        print(f"archive parity: {len(failures)} failure(s)")
+        return int(bool(failures))
     try:
         import tomllib
     except ModuleNotFoundError:
         print("SKIP test_packaging_data_files: tomllib needs Python 3.11+ (the release gate runs 3.11)")
         return 0
 
+    test_architectural_archive_parity_detects_missing_and_extra()
     fails = []
 
     with open(os.path.join(REPO, "pyproject.toml"), "rb") as fh:
