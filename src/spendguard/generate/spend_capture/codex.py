@@ -259,6 +259,11 @@ def sync(dry=False):
         raise
 
 
+def stamp_codex_plan_basis():
+    from .plan_usage_basis import capture_codex_plan_basis as stamp_basis
+    return stamp_basis(_sessions_dir, _session_digests)
+
+
 def show_codex_report(days=None):
     """Local Codex USAGE-VALUE report by project, and stamp the est-value windows so `spendguard receipt` / the
     in-chat footer sum claude-code + claude-ai + codex."""
@@ -268,17 +273,8 @@ def show_codex_report(days=None):
         p = byproj.setdefault(d["project"], {"cost": 0.0, "sessions": 0, "models": set()})
         p["cost"] += d["cost"]; p["sessions"] += 1; p["models"].add(d["model"])
     total = sum(p["cost"] for p in byproj.values())
-    # stamp from ALL digests (not the day-filtered view) so the month window is complete. billed=false → est-value.
     try:
-        from ...analyze.spend_reporting import spend_reporting_accessors
-        _cls = config.load_state("codex", {"sessions": {}, "cls": {}}).get("cls", {})        # ORG → TEAM → PROJECT, the agentic classification
-        spend_reporting_accessors.resolve_stamp_est_value(
-            [{"day": d["day"], "spend_micros": round(d["cost"] * 1_000_000), "billed": False,
-              "org": (_cls.get(d["sid"]) or {}).get("org") or "",
-              "team": (_cls.get(d["sid"]) or {}).get("team") or "",
-              "project": (_cls.get(d["sid"]) or {}).get("project") or d["project"]}
-             for d in _session_digests(None)],
-            source="codex")
+        stamp_codex_plan_basis()
     except Exception:
         pass
     span = sorted(d["day"] for d in digs)

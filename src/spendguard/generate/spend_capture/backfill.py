@@ -15,10 +15,11 @@ from ... import learn, pricing
 from ...store.call_corpus import call_corpus_accessors as _call_corpus_accessors
 
 
-def _openai_rows():
+def _openai_rows(batches=None):
     from ...reconcile_openai import load_key, fetch_batches, day
     out = []
-    for b in fetch_batches(load_key()):
+    # Reuse the caller inventory even when empty so a reconciliation observes one provider snapshot.
+    for b in fetch_batches(load_key()) if batches is None else batches:
         if b["status"] not in ("completed", "cancelled"):
             continue
         u = b.get("usage") or {}

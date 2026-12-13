@@ -6,17 +6,23 @@ or --write-manifest --shard-count N to promote complete local timing evidence.
 Full runs atomically record durations without modifying the committed manifest.
 """
 import argparse
+import ast
+import contextlib
+import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import glob
+import hashlib
 import json
 import os
+import pwd
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +77,160 @@ CHUNKED_DURATION_CACHE_OWNER = "spendguard.chunked_suite.duration_cache"
 CHUNKED_NODEID_TEMPLATE = "tests/test_runner.py::test_script[{}]"
 CHUNKED_CHAOS_DIRECTORY = os.path.join(TESTS, "chaos")
 CHUNKED_CATALOG_DIRECTORY_PREFIX = "spendguard-suite-catalog-"
+HOST_TEST_SLOTS_ENV = "SPENDGUARD_TEST_HOST_SLOTS"
+HOST_TEST_POOL_OVERRIDE_ENV = "SPENDGUARD_TEST_HOST_SLOT_DIRECTORY"
+HOST_TEST_INHERITED_SLOT_ENV = "SPENDGUARD_TEST_INHERITED_SLOT"
+HOST_TEST_INHERITED_FD_ENV = "SPENDGUARD_TEST_INHERITED_SLOT_FD"
+HOST_TEST_ACCOUNT_DIRECTORY = ".spendguard"
+HOST_TEST_SLOTS_DIRECTORY = "test-subprocess-slots"
+HOST_TEST_SLOT_FILE_TEMPLATE = "slot-{}.lock"
+HOST_TEST_SLOT_POLL_SECONDS = 0.1
+HOST_TEST_SLOT_REPORT_SECONDS = 10.0
+HOST_TEST_TIMING_CONTEXT = threading.local()
+HOST_TEST_POOL_WARNING_LOCK = threading.Lock()
+HOST_TEST_POOL_WARNED_PATHS = set()
+DEPENDENCY_MAP_ENV = "SPENDGUARD_TEST_DEPENDENCY_MAP"
+SHADOW_RESULT_ENV = "SPENDGUARD_TEST_SHADOW_RESULT"
+DEPENDENCY_RUN_STATE = None
+DEPENDENCY_RUN_LOCK = threading.Lock()
+DEPENDENCY_DYNAMIC_CALL_NAMES = frozenset(("exec", "eval", "compile"))
+DEPENDENCY_RECORD_DIRECTORY_PREFIX = "test-dependency-records-"
+
+
+def dependency_dynamic_code_scope(source_root):
+    """Count syntactically direct dynamic-code calls and report every unreadable file."""
+    from pathlib import Path
+
+    count = 0
+    failures = []
+    for path in Path(source_root).rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (OSError, SyntaxError, UnicodeError, ValueError) as error:
+            failures.append(f"{path}: {error}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                target = node.func
+                if (isinstance(target, ast.Name) and target.id in DEPENDENCY_DYNAMIC_CALL_NAMES
+                        or isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                        and target.value.id == "builtins" and target.attr in DEPENDENCY_DYNAMIC_CALL_NAMES):
+                    count += 1
+    return count, failures
+
+
+def host_test_slot_is_locked(path):
+    """Probe a slot through a fresh open file description."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
+def inherited_host_test_slot():
+    path = os.environ.get(HOST_TEST_INHERITED_SLOT_ENV)
+    try:
+        fd = int(os.environ.get(HOST_TEST_INHERITED_FD_ENV, ""))
+        if path and os.path.samestat(os.stat(path), os.fstat(fd)) and host_test_slot_is_locked(path):
+            return (fd,), path
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def set_host_test_slot_environment(env, slot_fds, slot_name):
+    if slot_name:
+        env[HOST_TEST_INHERITED_SLOT_ENV] = slot_name
+        env[HOST_TEST_INHERITED_FD_ENV] = str(slot_fds[0])
+    else:
+        env.pop(HOST_TEST_INHERITED_SLOT_ENV, None)
+        env.pop(HOST_TEST_INHERITED_FD_ENV, None)
+
+
+def warn_unavailable_host_test_pool(path, error):
+    with HOST_TEST_POOL_WARNING_LOCK:
+        if str(path) not in HOST_TEST_POOL_WARNED_PATHS:
+            HOST_TEST_POOL_WARNED_PATHS.add(str(path))
+            print(f"[test slots] running uncapped: {path}: {error}", file=sys.stderr, flush=True)
+
+
+def host_test_pool_holders(directory, count):
+    holders = []
+    for index in range(count):
+        path = directory / HOST_TEST_SLOT_FILE_TEMPLATE.format(index)
+        try:
+            holders.append(f"{path}: {path.read_text().strip()}")
+        except OSError as error:
+            holders.append(f"{path}: {error}")
+    return "; ".join(holders)
+
+
+@contextlib.contextmanager
+def host_test_subprocess_slot(test_name="unknown test"):
+    """Hold a host-shared advisory slot for one test child, until it exits.
+
+    Direct scripts on single-tenant CI are outside the runners' host-wide pool.
+    """
+    inherited = inherited_host_test_slot()
+    if inherited:
+        yield inherited
+        return
+    count = int(os.environ.get(HOST_TEST_SLOTS_ENV) or (os.cpu_count() or 1))
+    if count < 1:
+        raise ValueError(f"{HOST_TEST_SLOTS_ENV} must be a positive integer")
+    from pathlib import Path
+    directory = Path(os.environ.get(HOST_TEST_POOL_OVERRIDE_ENV) or
+                     (Path(pwd.getpwuid(os.getuid()).pw_dir) / HOST_TEST_ACCOUNT_DIRECTORY /
+                      HOST_TEST_SLOTS_DIRECTORY))
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        warn_unavailable_host_test_pool(directory, error)
+        yield (), None
+        return
+    started = time.perf_counter()
+    next_report = started
+    while True:
+        for index in range(count):
+            path = directory / HOST_TEST_SLOT_FILE_TEMPLATE.format(index)
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError as error:
+                warn_unavailable_host_test_pool(path, error)
+                yield (), None
+                return
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            except BaseException:
+                os.close(fd)
+                raise
+            metadata = f"pid={os.getpid()} test={test_name}\n"
+            try:
+                os.ftruncate(fd, 0)
+                os.write(fd, metadata.encode())
+                yield (fd,), str(path)
+            finally:
+                os.close(fd)
+                try:
+                    if host_test_slot_is_locked(path) and path.read_text() == metadata:
+                        print(f"[test slots] {test_name} left a process holding its slot", file=sys.stderr, flush=True)
+                except OSError as error:
+                    print(f"[test slots] cannot check {path}: {error}", file=sys.stderr, flush=True)
+            return
+        now = time.perf_counter()
+        if now >= next_report:
+            print(f"[test slots] waiting for {count} host slots; waited {now - started:.1f}s; "
+                  f"holders: {host_test_pool_holders(directory, count)}", file=sys.stderr, flush=True)
+            next_report = now + HOST_TEST_SLOT_REPORT_SECONDS
+        time.sleep(HOST_TEST_SLOT_POLL_SECONDS)
 
 
 def run_chunked_chaos_stage(runner_budget_scale):
@@ -78,8 +238,10 @@ def run_chunked_chaos_stage(runner_budget_scale):
     with tempfile.TemporaryDirectory(prefix=SCRATCH_HOME_PREFIX, dir=GATE_SHORT_TMPDIR_BASE) as home:
         env = _child_env(home, home, runner_budget_scale)
         try:
-            return subprocess.run([sys.executable, "-m", "pytest", "-q", CHUNKED_CHAOS_DIRECTORY],
-                                  cwd=REPO, env=env, stdin=subprocess.DEVNULL).returncode
+            with host_test_subprocess_slot(CHUNKED_CHAOS_DIRECTORY) as (slot_fds, slot_name):
+                set_host_test_slot_environment(env, slot_fds, slot_name)
+                return subprocess.run([sys.executable, "-m", "pytest", "-q", CHUNKED_CHAOS_DIRECTORY],
+                                      cwd=REPO, env=env, stdin=subprocess.DEVNULL, pass_fds=slot_fds).returncode
         finally:
             assert_no_home_fleet_registry(home)
 
@@ -158,9 +320,12 @@ def _chunked_promote_cache(files, shard_count):
 
 
 def _chunked_timed_file(path, runner_budget_scale):
+    HOST_TEST_TIMING_CONTEXT.elapsed = None
     started = time.perf_counter()
     result = _run_one(path, runner_budget_scale)
-    return result, time.perf_counter() - started
+    elapsed = HOST_TEST_TIMING_CONTEXT.elapsed
+    return result, time.perf_counter() - started if elapsed is None else elapsed
+
 TIMEOUT_DUMP_GRACE_S = 5
 TIMEOUT_DUMP_SIGNAL = signal.SIGUSR1
 TIMEOUT_CHILD_BOOTSTRAP = (
@@ -188,6 +353,8 @@ GATE_ISOLATED_HOME_ENV_NAMES = ("HOME",)
 GATE_STATE_HOME_ENV_NAME = "SPENDGUARD_HOME"
 GATE_STATE_HOME_DIRECTORY_NAME = "state"
 GATE_ISOLATED_TMPDIR_ENV_NAME = "TMPDIR"
+GATE_DURABLE_RETRY_ROOT_ENV_NAME = "SPENDGUARD_DURABLE_RETRY_SPOOL_ROOT"
+GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME = "durable-retry-spool"
 GATE_TIKTOKEN_CACHE_ENV_NAME = "TIKTOKEN_CACHE_DIR"
 GATE_TIKTOKEN_CACHE_DIRECTORY_NAME = "data-gym-cache"
 GATE_AMBIENT_TMPDIR = tempfile.gettempdir()
@@ -244,6 +411,9 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
     tmpdir_value = env.get(GATE_ISOLATED_TMPDIR_ENV_NAME)
     if not tmpdir_value or os.path.realpath(tmpdir_value) != expected_tmpdir:
         raise GateTestEnvironmentError("test isolation violated: TMPDIR escaped per-file temp directory")
+    expected_retry_root = os.path.realpath(os.path.join(scratch_tmpdir, GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME))
+    if os.path.realpath(env.get(GATE_DURABLE_RETRY_ROOT_ENV_NAME, "")) != expected_retry_root:
+        raise GateTestEnvironmentError("test isolation violated: durable retry root escaped per-file temp directory")
     tiktoken_cache_value = env.get(GATE_TIKTOKEN_CACHE_ENV_NAME)
     if not tiktoken_cache_value or not os.path.isdir(tiktoken_cache_value):
         raise GateTestEnvironmentError("test isolation violated: stable tiktoken cache missing")
@@ -262,6 +432,9 @@ def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env[GATE_STATE_HOME_ENV_NAME] = os.path.realpath(os.path.join(scratch_home, GATE_STATE_HOME_DIRECTORY_NAME))
     os.makedirs(env[GATE_STATE_HOME_ENV_NAME], exist_ok=True)
     env[GATE_ISOLATED_TMPDIR_ENV_NAME] = os.path.realpath(scratch_tmpdir)
+    env[GATE_DURABLE_RETRY_ROOT_ENV_NAME] = os.path.realpath(
+        os.path.join(scratch_tmpdir, GATE_DURABLE_RETRY_ROOT_DIRECTORY_NAME)
+    )
     env[GATE_RUNNER_TMPDIR_BASE_ENV] = GATE_SHORT_TMPDIR_BASE
     env[GATE_TIKTOKEN_CACHE_ENV_NAME] = (
         GATE_AMBIENT_TIKTOKEN_CACHE_DIRECTORY or os.path.realpath(GATE_TIKTOKEN_CACHE_DIRECTORY)
@@ -314,6 +487,15 @@ def validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir):
 
 
 def _run_one(path, runner_budget_scale):
+    with host_test_subprocess_slot(path) as (slot_fds, slot_name):
+        started = time.perf_counter()
+        try:
+            return _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name)
+        finally:
+            HOST_TEST_TIMING_CONTEXT.elapsed = time.perf_counter() - started
+
+
+def _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name):
     # Only files under tests/ are ever spawned (symlink-resolved), so a stray path can never escape the repo.
     real = os.path.realpath(path)
     tests_root = os.path.realpath(TESTS) + os.sep
@@ -324,10 +506,23 @@ def _run_one(path, runner_budget_scale):
     try:
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        if DEPENDENCY_RUN_STATE is not None:
+            from test_dependency_recording import dependency_recording_environment
+            key = os.path.relpath(real, REPO)
+            digest = hashlib.sha256(os.fsencode(key)).hexdigest()
+            record_dir = os.path.join(DEPENDENCY_RUN_STATE["directory"], digest)
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["tests"][key] = record_dir
+            env = dependency_recording_environment(env, record_dir)
+        set_host_test_slot_environment(env, slot_fds, slot_name)
         command = [sys.executable, "-X", "faulthandler", "-c", TIMEOUT_CHILD_BOOTSTRAP,
                    TIMEOUT_DUMP_SIGNAL.name, real]
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                   pass_fds=slot_fds)
+        if DEPENDENCY_RUN_STATE is not None:
+            with DEPENDENCY_RUN_LOCK:
+                DEPENDENCY_RUN_STATE["roots"][key] = process.pid
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
             return process.returncode, stdout, stderr
@@ -387,6 +582,102 @@ def chunked_catalog_directory_scope(run_suite):
     return wrapped_chunked_catalog_scope
 
 
+def chunked_recording_survivors(test_directories):
+    """Treat unreadable START records and uncertain process probes as live."""
+    from test_dependency_recording import DEPENDENCY_EXIT_SUFFIX, DEPENDENCY_START_SUFFIX
+
+    survivors = []
+    for test_name, directory in sorted(test_directories.items()):
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            survivors.append(test_name)
+            continue
+        for name in names:
+            if not name.endswith(DEPENDENCY_START_SUFFIX):
+                continue
+            exit_name = name.removesuffix(DEPENDENCY_START_SUFFIX) + DEPENDENCY_EXIT_SUFFIX
+            if exit_name in names:
+                continue
+            try:
+                with open(os.path.join(directory, name)) as stream:
+                    pid = json.load(stream)['pid']
+                if type(pid) is not int or pid <= 0:
+                    raise ValueError('invalid process id')
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                pass
+            survivors.append(test_name)
+    return survivors
+
+
+def chunked_dependency_recording_scope(run_suite):
+    """Collect one map after the run, without changing ordinary child startup."""
+    from functools import wraps
+
+    @wraps(run_suite)
+    def wrapped_dependency_recording_scope(argv=None):
+        global DEPENDENCY_RUN_STATE
+        output = os.environ.get(DEPENDENCY_MAP_ENV)
+        if not output:
+            return run_suite(argv)
+        if os.environ.get("SPENDGUARD_COVERAGE") == "1":
+            raise ValueError("dependency recording cannot run with SPENDGUARD_COVERAGE=1")
+        from test_dependency_recording import merge_dependency_process_records, require_dependency_coverage_startup
+        require_dependency_coverage_startup()
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=REPO, text=True))
+        previous = DEPENDENCY_RUN_STATE
+        directory = tempfile.mkdtemp(prefix=DEPENDENCY_RECORD_DIRECTORY_PREFIX)
+        test_directories = {}
+        try:
+            DEPENDENCY_RUN_STATE = {"directory": directory, "tests": test_directories, "roots": {}}
+            try:
+                return run_suite(argv)
+            finally:
+                try:
+                    records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
+                               for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
+                    dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
+                    _chunked_atomic_json(os.path.abspath(output), {
+                        "commit": commit, "dirty": dirty,
+                        "scope": ("Python processes only; non-Python children are outside this map's claim. "
+                                  "Launches through non-Python intermediaries, other interpreter images, "
+                                  "or a child-specific PATH may escape launch accounting. "
+                                  "Process creation by native code that bypasses the interpreter's own launch functions "
+                                  "(ctypes, extension modules) is not observable and is outside launch accounting. Dynamic exec/eval "
+                                  "strings and generated code are outside the line-execution claim; aliases "
+                                  "and indirect calls are not counted by the static scan."),
+                        "dynamic_code_direct_call_sites": dynamic_calls,
+                        "dynamic_code_scan_failures": scan_failures,
+                        "tests": records,
+                    })
+                finally:
+                    DEPENDENCY_RUN_STATE = previous
+        finally:
+            survivors = chunked_recording_survivors(test_directories)
+            if survivors:
+                print(f"Dependency recording kept {directory}: {len(survivors)} live or unknown process(es); tests: {', '.join(sorted(set(survivors)))}")
+            else:
+                shutil.rmtree(directory)
+
+    return wrapped_dependency_recording_scope
+
+
+def chunked_write_shadow_progress(failures, completed):
+    result_path = os.environ.get(SHADOW_RESULT_ENV)
+    if result_path:
+        try:
+            _chunked_atomic_json(result_path, {"completed": completed, "failing_files": [
+                name if name.startswith("tests/") else f"tests/{name}" for name, _, _, _ in failures
+            ]})
+        except (OSError, ValueError, TypeError) as error:
+            print(f"[shadow] result unavailable: {error}", file=sys.stderr, flush=True)
+
+
+@chunked_dependency_recording_scope
 @chunked_catalog_directory_scope
 def main(argv=None):
     ap = argparse.ArgumentParser()
@@ -449,6 +740,7 @@ def main(argv=None):
             chunks = [files[j::n2] for j in range(n2)]
 
     total_fail, total_run = [], 0
+    chunked_write_shadow_progress(total_fail, False)
     durations = {}
     suite_started = time.perf_counter()
     if not a.sequential and only is None:
@@ -466,6 +758,7 @@ def main(argv=None):
                 print(f"[file] {'FAIL' if rc else 'PASS'}: {name} ({elapsed:.2f}s)", flush=True)
                 if rc:
                     total_fail.append((name, rc, out, err))
+                    chunked_write_shadow_progress(total_fail, False)
                     print(f"    exit {rc}\n{out}\n    stderr: {err}", flush=True)
     for idx, chunk in enumerate(chunks if a.sequential or only is not None else [], 1):
         if only is not None and idx != only:
@@ -478,13 +771,14 @@ def main(argv=None):
             total_run += 1
             if rc != 0:
                 fails.append((os.path.basename(path), rc, out, err))
+                total_fail.append(fails[-1])
+                chunked_write_shadow_progress(total_fail, False)
         tag = "FAIL" if fails else "ok"
         print(f"[chunk {idx}/{len(chunks)}] {tag}: {len(chunk) - len(fails)}/{len(chunk)} passed "
               f"({time.time() - t0:.0f}s)", flush=True)
         for name, rc, out, err in fails:
             tail = "\n".join((out or "").splitlines()[-6:])
             print(f"    ✗ {name} (exit {rc})\n{tail}\n    stderr: {err or ''}", flush=True)
-        total_fail += fails
 
     if only is None:
         chaos_rc = run_chunked_chaos_stage(runner_budget_scale)
@@ -492,6 +786,7 @@ def main(argv=None):
         print(f"[chaos] {'FAIL' if chaos_rc else 'PASS'}: {CHUNKED_CHAOS_DIRECTORY}", flush=True)
         if chaos_rc:
             total_fail.append((os.path.relpath(CHUNKED_CHAOS_DIRECTORY, REPO), chaos_rc, '', ''))
+            chunked_write_shadow_progress(total_fail, False)
 
     wall_s = time.perf_counter() - suite_started
     if only is None:
@@ -511,6 +806,7 @@ def main(argv=None):
         for nodeid, elapsed in sorted(durations.items(), key=lambda item: (-item[1], item[0]))[:SLOWEST_FILE_COUNT]:
             print(f"    {nodeid}: {elapsed:.2f}s", flush=True)
 
+    chunked_write_shadow_progress(total_fail, True)
     print(f"\n{'FAIL' if total_fail else 'OK'}: {total_run - len(total_fail)}/{total_run} files passed"
           f"{' — ' + ', '.join(f[0] for f in total_fail) if total_fail else ''}")
     return 1 if total_fail else 0
@@ -518,4 +814,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if os.environ.get(DEPENDENCY_MAP_ENV) and os.environ.get(SHADOW_RESULT_ENV):
+        progress_path = os.environ[SHADOW_RESULT_ENV]
+        with open(progress_path) as progress_stream:
+            progress = json.load(progress_stream)
+        progress['recording_completed'] = True
+        _chunked_atomic_json(progress_path, progress)
+    sys.exit(result)

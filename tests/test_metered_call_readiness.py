@@ -14,14 +14,15 @@ from _script_checks import record_script_check
 from spendguard.generate.execution import providers
 from spendguard.manage.admission import model_preflight as readiness
 from spendguard.store.configuration import config_accessors
+from spendguard.store.configuration.provider_key_env_registry import resolve_provider_key_env
 from spendguard.store.reference_data import model_catalog
 
 
 def _routable(model_id):
-    """True iff a registered provider adapter resolves this id (lookup against the provider registry, not a judgement)."""
+    """Require both an installed adapter and its credential resolver, not merely catalog attribution."""
     try:
-        providers.provider_for(model_id)
-        return True
+        provider = providers.provider_for(model_id)
+        return provider in providers.PROVIDERS and resolve_provider_key_env(provider) is not None
     except ValueError:
         return False
 

@@ -1319,19 +1319,20 @@ def refresh_residency_summary_cache(conv_id=None):
     return _render_residency_decomposition_lines(result)
 
 
-def residency_summary_lines(conv_id=None):
+def residency_summary_lines(refresh_command, conv_id=None):
     """Bounded cache-only receipt/doctor rendering; never reads ledgers or tokenizes transcripts inline."""
     cache_path = _residency_summary_cache_path()
     try:
         if not os.path.exists(cache_path):
-            return ["residency : unknown (stale; run an explicit residency refresh)"]
+            return [f"residency : unknown (never refreshed; run spendguard {refresh_command})"]
         if os.path.getsize(cache_path) > RESIDENCY_SUMMARY_CACHE_MAX_BYTES:
             return ["residency : unknown (stale; cached summary exceeds its size budget)"]
         with open(cache_path, encoding="utf-8") as cache_file:
             cached = json.load(cache_file)
         computed_at = float(cached.get("ts", 0.0))
-        if time.time() - computed_at >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
-            return ["residency : unknown (stale; run an explicit residency refresh)"]
+        age = time.time() - computed_at
+        if age >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
+            return [f"residency : unknown (stale; age {age:.0f}s, limit {RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s; run spendguard {refresh_command})"]
         if conv_id and cached.get("conv_id") != conv_id:
             return ["residency : unknown (stale; cached summary is for another conversation)"]
         result = cached.get("result")
@@ -1458,6 +1459,11 @@ def conversations_cmd(top=15):
     return 0
 
 
+def stamp_claudecode_plan_basis(st=None):
+    from .plan_usage_basis import capture_claudecode_plan_basis as stamp_basis
+    return stamp_basis(st, _projects_dir, _read_session_digests)
+
+
 def show_claudecode_report(days=None):
     st, passinfo = update()
     _save_claudecode_state(st)
@@ -1466,19 +1472,8 @@ def show_claudecode_report(days=None):
         cutoff = (datetime.date.today() - datetime.timedelta(days=int(days))).isoformat()
     spend = [v for v in st["ledger"].values() if not v.get("_work") and (not cutoff or v["day"] >= cutoff)]
     work = [v for v in st["ledger"].values() if v.get("_work")]
-    # Stamp the est-value windows (from the FULL ledger, not the day-filtered `spend`) so `spendguard receipt` and the
-    # in-chat footer can show plan-usage cheaply. billed=false → it stays out of actual-$; channel keyed so claude.ai
-    # doesn't clobber it. Best-effort.
     try:
-        from ...analyze.spend_reporting import spend_reporting_accessors
-        _cls = st.get("cls", {})       # ORG → TEAM → PROJECT, the agentic classification (same as the server push)
-        spend_reporting_accessors.resolve_stamp_est_value(
-            [{"day": d["day"], "spend_micros": round(d["cost"] * 1_000_000), "billed": False,
-              "org": (_cls.get(d["sid"]) or {}).get("org") or "",
-              "team": (_cls.get(d["sid"]) or {}).get("team") or "",
-              "project": (_cls.get(d["sid"]) or {}).get("project") or d["project"]}
-             for d in _session_digests() if d.get("day") and d.get("cost", 0) > 0],
-            source="claude-code")
+        stamp_claudecode_plan_basis(st)
     except Exception:
         pass
     byproj = {}

@@ -4,7 +4,7 @@
 
 ## Intent
 
-> *Every spend control is REAL at the moment it matters, or fails LOUD.* A pinned reasoning effort is honored or refused (never silently dropped); `budget_usd` is a running cap enforced at the CALL DOOR (not just the upfront estimate); a reasoning call is never cut mid-thought before its cost is measured; reasoning tokens are priced as output.
+> *Every spend control is REAL at the moment it matters, or fails LOUD.* A pinned reasoning effort is honored; an unsupported explicitly requested effort is translated to the nearest supported value with a visible warning, and requested and effective (sent) effort are recorded on the call row (never silently dropped); `budget_usd` is a running cap enforced at the CALL DOOR (not just the upfront estimate); a reasoning call is never cut mid-thought before its cost is measured; reasoning tokens are priced as output.
 
 Source: INTENT.md:126–128.
 
@@ -88,7 +88,7 @@ All scenarios are **UNPROVEN**. Synthetic rates and amounts are test fixtures. A
   - Oracle: With fixture capacity one, a broker failure while the slot is occupied yields zero additional grants and a surfaced failure. Host-wide pool semantics are wider than FR-001's dollar budget.
   - Entry point: `broker client`.
   - Proving test: none yet.
-- **SAFE-004-AS-10** — PROPOSED (SAFE-002-FR-002): Under required enforcement a gate internal error blocks before the provider send; propagation across separate processes is still to be designed. Stream accounting belongs to its accounting requirement.
+- **SAFE-004-AS-10** (SAFE-002-FR-002): Under required enforcement a gate internal error blocks before the provider send; propagation across separate processes is still to be designed. Stream accounting belongs to its accounting requirement.
   - Given: Under required enforcement a gate internal error blocks before the provider send; propagation across separate processes is still to be designed. Stream accounting belongs to its accounting requirement.
   - When: Exercise `governed provider call`.
   - Then: The observed result matches the oracle.
@@ -139,7 +139,7 @@ Partial evidence: `tests/test_budget_running_cap.py:38–46` permits six $0.10 c
 
 - FR-001: complete reasoning and output-token pricing omitted; see FR-001 and AS-003/004.
 - Old G82–84: effort translation wrongly substitutes for output ceiling; see AS-007/008.
-- Decision: later owner confirmation settles effort row and estimate details; SAFE-002 error policy remains proposed.
+- Decision: owner confirmation settles effort row and estimate details; SAFE-002 error policy is decided.
 - Old scenarios: budget, contracts, resolver and observer oracles mismapped; see AS-001–010.
 - KNOWN GAP: quota, fail-open, pricing and cap-scope caveats omitted; see cited rows.
 - Traceability: permissive budget test and partial pin, parity and runaway evidence omitted; see Traceability.
@@ -147,5 +147,5 @@ Partial evidence: `tests/test_budget_running_cap.py:38–46` permits six $0.10 c
 
 ### Documents to correct
 
-INTENT.md:126–127 currently says “A pinned reasoning effort is honored or refused (never silently dropped)”. **Replacement:** “An unsupported pinned reasoning effort is translated and the call runs with a visible warning; the requested and effective effort are recorded on the call row, and the estimate uses the effective effort.”
+INTENT.md:126–127 was corrected to reflect the owner decision on effort translation and recording; estimation uses the effective effort (FR-02).
 

@@ -25,6 +25,7 @@ Cost: a local sqlite read + a small JSON read. Safe to emit always; it never spe
 from __future__ import annotations
 
 from ...capability_cli_parsing import registered_cli_option_token
+from ...interface import registered_cli_command_name
 
 import json
 import logging
@@ -233,7 +234,7 @@ def cli(args) -> int:
                     except (OSError, ValueError) as _residency_error:
                         _res_lines = [f"Codex residency unavailable: {_residency_error}"]
                 else:
-                    _res_lines = _cc_residency.residency_summary_lines(_sid)
+                    _res_lines = _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh'), _sid)
                 if _res_lines:
                     _msg += "\n" + "\n".join(_res_lines)
                 _nud = None if _codex_host else _compaction_nudge(info, str(_cfg.HOME), once=True)
@@ -327,7 +328,7 @@ def cli(args) -> int:
         print_lane_failure_visibility()
         from ... import claudecode as _cc_residency
         print("\nRESIDENCY (latest Claude Code session)")
-        for _res_line in _cc_residency.residency_summary_lines():
+        for _res_line in _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh')):
             print("  " + _res_line)
         return 0
     except ReceiptPlanAllocationRefused as allocation_error:

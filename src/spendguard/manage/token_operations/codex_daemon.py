@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import threading
 import time
 
@@ -542,12 +543,16 @@ class _CodexDaemonPool:
     STARTUP_TIMEOUT_S = STARTUP_TIMEOUT_S
 
     def __init__(self, worker_factory, size=None):
-        from .dispatch import _Bucket, effective_codex_concurrency
+        from .dispatch import _Bucket, codex_pool_sizing_snapshot
         settings = config.codex_daemon_pool_settings()
         self._size = settings["size"] if size is None else int(size)
         if self._size < 1:
             raise ValueError("codex daemon pool size must be positive")
-        self._size = effective_codex_concurrency(self._size)
+        self._configured_size = self._size
+        self._started_sizing = codex_pool_sizing_snapshot(None if size is None else self._size)
+        self._size = self._started_sizing["effective_size"]
+        self._binding_setting = self._started_sizing["binding_limit"]["setting"]
+        self._binding_value = self._started_sizing["binding_limit"]["value"]
         self._workers = [worker_factory() for _ in range(self._size)]
         self._pool_worker_factory = worker_factory
         self._worker_homes = {}
@@ -581,6 +586,9 @@ class _CodexDaemonPool:
 
     def pool_lifecycle_status(self):
         """Return bounded lifecycle evidence and lifetime event counts."""
+        from .dispatch import codex_pool_sizing_snapshot
+        current_sizing = codex_pool_sizing_snapshot()
+        restart_required = current_sizing != self._started_sizing
         with self._pool_lock:
             now = time.time()
             workers = []
@@ -592,9 +600,19 @@ class _CodexDaemonPool:
                                 "state": "leased" if lease else ("idle" if worker in self._idle_workers else "recovering"),
                                 "lease_holder": lease, "age_s": now - started if started is not None else None,
                                 "last_error": self._pool_last_errors.get(worker_id) or self._pool_degraded.get(index)})
-            return {"workers": workers, "counts": dict(self._pool_lifecycle_counts),
+            return {"started_sizing": self._started_sizing, "current_sizing": current_sizing,
+                    "restart_required": restart_required,
+                    "restart_notice": config.POOL_SIZING_RESTART_NOTICE if restart_required else None,
+                    "configured_size": self._configured_size, "effective_size": self._size,
+                    "binding_limit": {"setting": self._binding_setting, "value": self._binding_value},
+                    "workers": workers, "counts": dict(self._pool_lifecycle_counts),
                     "events": list(self._pool_lifecycle_events),
                     "retirements_by_reason": dict(self._pool_retirement_reasons)}
+
+    def pool_log_capacity_limit(self):
+        """Explain a binding capacity limit when the owner starts."""
+        print(f"[spendguard] codex pool configured {self._configured_size}, "
+              f"effective {self._size}: limited by {self._binding_setting}={self._binding_value}", file=sys.stderr)
 
     def _configure_pool_worker(self, index, worker, isolate_homes):
         worker._keep_warm = True

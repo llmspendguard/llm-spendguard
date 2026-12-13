@@ -154,12 +154,12 @@ if elapsed >= doctor_wall_budget_seconds:
     failures.append(f"doctor exceeded wall budget: {elapsed:.3f}s")
 if bounded_doctor_returncode != _EXPECTED_DIAGNOSTIC_EXIT_CODE:
     failures.append(f"in-process fatal-seam doctor failed with {bounded_doctor_returncode}")
-if "residency : unknown (stale" not in doctor_probe_output.getvalue():
-    failures.append("doctor did not disclose the absent residency cache as stale/unknown")
+if "residency : unknown (never refreshed" not in doctor_probe_output.getvalue():
+    failures.append("doctor did not disclose the absent residency cache as never refreshed/unknown")
 if "overage UNKNOWN" not in combined_output:
     failures.append("doctor did not disclose the stale cached verdict as UNKNOWN")
-if "residency : unknown (stale" not in combined_output:
-    failures.append("subprocess doctor did not disclose the absent residency cache as stale/unknown")
+if "residency : unknown (never refreshed" not in combined_output:
+    failures.append("subprocess doctor did not disclose the absent residency cache as never refreshed/unknown")
 if completed.returncode != _EXPECTED_DIAGNOSTIC_EXIT_CODE:
     failures.append(f"doctor failed with {completed.returncode}: {combined_output}")
 

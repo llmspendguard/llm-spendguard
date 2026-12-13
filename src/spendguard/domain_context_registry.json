@@ -32,9 +32,11 @@
         "UnboundedRequestCost",
         "all_lanes",
         "apply_model_call_params",
+        "batch_cost",
         "canonical_model_id",
         "lane_spec",
         "model_record",
+        "price_for_date_from_record",
         "realtime_cost",
         "resolve_lane_unserved_ids",
         "resolve_lane_unserved_mark_times",
@@ -262,6 +264,8 @@
         "LedgerRequestReadScope",
         "LedgerSQLReadRequest",
         "LedgerSettlementIncomplete",
+        "LedgerTimeBoundError",
+        "LedgerTimeBoundRequired",
         "ManagedReadExpiryCoordinator",
         "ManagedRequestCursorState",
         "ManagedStatementParserFactsCoordinator",
@@ -389,6 +393,7 @@
         "generate.spend_capture.otel_ingest",
         "generate.spend_capture.claudecode",
         "generate.spend_capture.codex",
+        "generate.spend_capture.plan_usage_basis",
         "generate.spend_capture.chat",
         "generate.spend_capture.realtime_spend_recorder",
         "generate.spend_capture.realtime_log_append",
@@ -704,8 +709,10 @@
         "analyze.measurement._lane_servability_evidence"
       ],
       "published_names": [
+        "format_retired_successor_line",
         "observed_lane_models",
         "record_decision",
+        "retired_successor_disclosure",
         "route_offline_price_check",
         "route_offline_served_check",
         "route_preflight_note"
@@ -743,9 +750,12 @@
       "backing_modules": [
         "analyze.reconciliation.reconcile",
         "analyze.reconciliation.ledger_sync",
+        "analyze.reconciliation.reconciliation_batch_projection",
+        "analyze.reconciliation.batch_verdict_storage",
         "analyze.reconciliation.reconciliation_accessors",
         "analyze.reconciliation.reconciliation_resolver_bootstrap",
         "analyze.reconciliation.reconcile_openai",
+        "analyze.reconciliation.openai_batch_completeness",
         "analyze.reconciliation.reconcile_anthropic",
         "analyze.reconciliation.reconcile_calls",
         "analyze.reconciliation.reconcile_estimate_stage",
@@ -958,7 +968,7 @@
         "interface.ui",
         "__init__"
       ],
-      "published_names": ["route_capability_thread_streams"]
+      "published_names": ["registered_cli_command_name", "route_capability_thread_streams"]
     }
   ],
   "split_modules": {

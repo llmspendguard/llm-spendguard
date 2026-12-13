@@ -16,6 +16,8 @@ from spendguard.capability_readiness_gates import (
     assess_lane_queue_maintenance_readiness,
 )
 
+READINESS_FAIL_CLOSED_CHECKOUT = Path(__file__).resolve().parents[1]
+
 QUEUE_FIXTURE_SIZE_LIMIT = 1024 * 1024
 QUEUE_FIXTURE_FREELIST_LIMIT = 1.0
 QUEUE_FIXTURE_TERMINAL_LIMIT = 0
@@ -29,7 +31,7 @@ def verify_capability_readiness_is_fail_closed():
         arguments={}, reason='A reviewed deterministic gate has not been declared.',
     )
     with patch.object(readiness, 'load_capability_readiness_manifest', return_value=(1, (item,))):
-        report = readiness.assess_capability_readiness()
+        report = readiness.assess_capability_readiness(repo_root=READINESS_FAIL_CLOSED_CHECKOUT)
         assert report['coverage'] == {'covered': 0, 'total': 1, 'passed': 0}
         assert report['items'][0]['status'] == 'UNREVIEWED'
         assert report['ready'] is False
@@ -66,7 +68,7 @@ def verify_readiness_provenance_guard():
             readiness.run_capability_selfcheck(repo_root=other_checkout, json_output=True)
         assert expected_fields <= json.loads(output.getvalue())["provenance"].keys()
     with patch.object(readiness, "load_capability_readiness_manifest", return_value=(1, (item,))):
-        report = readiness.assess_capability_readiness(expect_commit="different-commit")
+        report = readiness.assess_capability_readiness(repo_root=READINESS_FAIL_CLOSED_CHECKOUT, expect_commit="different-commit")
         assert report["items"][0]["status"] == "FAIL"
     from spendguard.interface.capability_cli_callable_generation import invoke_callable_cli_command
     with patch.object(readiness, "load_capability_readiness_manifest", return_value=(1, ())):
