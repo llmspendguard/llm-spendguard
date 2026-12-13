@@ -2,8 +2,6 @@
 
 import json
 
-CAPABILITY_NONCOMPILER_DATA_DIRECTORIES = frozenset(("domain_context_assignments", "architectural_complexity_records"))
-
 CAPABILITY_SOURCE_SUFFIXES = frozenset((".py", ".json", ".jsonl", ".sql"))
 
 

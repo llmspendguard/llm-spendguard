@@ -9,6 +9,7 @@ import tempfile
 import pytest
 
 from spendguard.analyze.assurance.architectural_fitness import architectural_complexity_record_path
+from spendguard.analyze.assurance.architectural_fitness import ARCHITECTURAL_FACT_RELATIVE_ROOT
 
 from spendguard.architectural_fitness import (
     collapse_architectural_shim_edges,
@@ -764,7 +765,7 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     baseline_path = package / "architectural_fitness_baseline.json"
     minor = ".".join(map(str, sys.version_info[:2]))
     for source, metrics in settings["complexity"]["interpreters"][minor].pop("files").items():
-        record_path = architectural_complexity_record_path(package, minor, source)
+        record_path = architectural_complexity_record_path(tmp_path / ARCHITECTURAL_FACT_RELATIVE_ROOT, minor, source)
         record_path.parent.mkdir(parents=True, exist_ok=True)
         record_path.write_text(json.dumps(metrics))
     settings["complexity"]["interpreters"][minor].pop("measured_extremes")

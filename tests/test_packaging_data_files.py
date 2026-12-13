@@ -14,96 +14,110 @@ import os
 import glob
 import sys
 import tarfile
-import tempfile
 import zipfile
-from pathlib import Path
+import io
+import tempfile
 from _script_checks import record_script_check
+from spendguard.analyze.assurance.architectural_fitness import (
+    ARCHITECTURAL_FACT_RELATIVE_ROOT, ARCHITECTURAL_FACT_DIRECTORIES,
+)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
-CONTEXT_ASSIGNMENT_DATA_DIR = "domain_context_assignments"
-PACKAGING_RECORD_DATA_DIR = "architectural_complexity_records"
-PACKAGING_ARCHIVE_GLOBS = ("*.whl", "*.tar.gz")
-PACKAGING_ARCHIVE_OPTION = "--archives"
+ARCHIVE_FACT_NAMES = ARCHITECTURAL_FACT_DIRECTORIES
+ARCHIVE_GUARD_TEST = "tests/test_architectural_fitness_guards.py"
+ARCHIVE_FIXTURE_WHEEL = "fixture.whl"
+ARCHIVE_FIXTURE_SDIST = "fixture.tar.gz"
+ARCHIVE_FIXTURE_ROOT = "fixture"
+ARCHIVE_FIXTURE_PARTIAL = "partial.json"
 
 
-def verify_packaged_architectural_facts(archive_directory, package=Path(PKG)):
-    """Compare each built distribution's actual facts to the complete source tree."""
-    expected = {path.relative_to(package).as_posix()
-                for directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR)
-                for path in (package / directory).rglob("*") if path.is_file()}
-    failures = []
-    for pattern in PACKAGING_ARCHIVE_GLOBS:
-        archives = sorted(Path(archive_directory).glob(pattern))
-        if len(archives) != 1:
-            failures.append(f"{pattern}: expected one archive, found {len(archives)}")
-            continue
-        archive = archives[0]
-        if zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as handle:
-                names = handle.namelist()
-        else:
-            with tarfile.open(archive) as handle:
-                names = [member.name for member in handle.getmembers() if member.isfile()]
-        found = set()
-        for name in names:
-            parts = Path(name).parts
-            for directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR):
-                if directory in parts:
-                    found.add(Path(*parts[parts.index(directory):]).as_posix())
-        if found != expected:
-            failures.append(f"{archive}: missing={sorted(expected - found)}, extra={sorted(found - expected)}")
-    return failures
+def check_architectural_fact_archives(directory):
+    """Ensure wheel facts are absent and a gate-capable sdist has all facts."""
+    wheel, = glob.glob(os.path.join(directory, "*.whl"))
+    sdist, = glob.glob(os.path.join(directory, "*.tar.gz"))
+    with zipfile.ZipFile(wheel) as archive:
+        assert not [name for name in archive.namelist() if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)]
+    with tarfile.open(sdist) as archive:
+        names = {name.partition("/")[2] for name in archive.getnames() if archive.getmember(name).isfile()}
+    root = os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT)
+    expected = {os.path.relpath(path, REPO).replace(os.sep, "/") for path in glob.glob(os.path.join(root, "**", "*"), recursive=True)
+                if os.path.isfile(path)}
+    actual = {name for name in names if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)}
+    guard_present = ARCHIVE_GUARD_TEST in names
+    required = expected if guard_present else set()
+    assert actual == required, f"sdist complexity facts differ: missing={required - actual}, extra={actual - required}"
+    print(f"architectural fact archives: PASS ({'guard and complete facts' if guard_present else 'no guard and no facts'})")
 
 
-def test_architectural_archive_parity_detects_missing_and_extra():
+
+def test_architectural_archive_requires_facts_exactly_with_guard():
     with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        package = root / "package"
-        archives = root / "archives"
-        archives.mkdir()
-        expected = []
-        for data_directory in (CONTEXT_ASSIGNMENT_DATA_DIR, PACKAGING_RECORD_DATA_DIR):
-            fact = package / data_directory / "fact.json"
-            fact.parent.mkdir(parents=True)
-            fact.write_text("{}")
-            expected.append(fact)
-        wheel = archives / "fixture.whl"
-        sdist = archives / "fixture.tar.gz"
-        with zipfile.ZipFile(wheel, "w") as handle:
-            handle.write(expected[0], Path("spendguard") / expected[0].relative_to(package))
-        with tarfile.open(sdist, "w:gz") as handle:
-            for fact in expected:
-                handle.add(fact, arcname=Path("source") / "src" / "spendguard" / fact.relative_to(package))
-        failures = verify_packaged_architectural_facts(archives, package)
-        assert len(failures) == 1 and PACKAGING_RECORD_DATA_DIR in failures[0], failures
-        with zipfile.ZipFile(wheel, "a") as handle:
-            handle.write(expected[1], Path("spendguard") / expected[1].relative_to(package))
-        assert not verify_packaged_architectural_facts(archives, package)
-        with zipfile.ZipFile(wheel, "a") as handle:
-            handle.writestr(str(Path("spendguard") / CONTEXT_ASSIGNMENT_DATA_DIR / "extra.json"), "{}")
-        failures = verify_packaged_architectural_facts(archives, package)
-        assert len(failures) == 1 and "extra.json" in failures[0], failures
+        with zipfile.ZipFile(os.path.join(directory, ARCHIVE_FIXTURE_WHEEL), "w") as archive:
+            archive.writestr("fixture", "")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+            member = tarfile.TarInfo(ARCHIVE_FIXTURE_ROOT + "/" + ARCHIVE_GUARD_TEST)
+            archive.addfile(member, io.BytesIO())
+        try:
+            check_architectural_fact_archives(directory)
+        except AssertionError as error:
+            assert "missing" in str(error)
+        else:
+            raise AssertionError("sdist with guard but no facts was accepted")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+            member = tarfile.TarInfo("/".join((ARCHIVE_FIXTURE_ROOT, str(ARCHITECTURAL_FACT_RELATIVE_ROOT), ARCHIVE_FACT_NAMES[0], ARCHIVE_FIXTURE_PARTIAL)))
+            archive.addfile(member, io.BytesIO())
+        try:
+            check_architectural_fact_archives(directory)
+        except AssertionError as error:
+            assert "extra" in str(error) and ARCHIVE_FIXTURE_PARTIAL in str(error)
+        else:
+            raise AssertionError("sdist with facts but no guard was accepted")
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
+            pass
+        check_architectural_fact_archives(directory)
+        facts = [path for name in ARCHIVE_FACT_NAMES
+                 for path in glob.glob(os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT, name, "**", "*"), recursive=True)
+                 if os.path.isfile(path)]
+        assert facts, "fixture needs the complete repository fact set"
+        for omitted, extra in ((facts[0], False), (None, False), (None, True)):
+            with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz") as archive:
+                archive.addfile(tarfile.TarInfo(ARCHIVE_FIXTURE_ROOT + "/" + ARCHIVE_GUARD_TEST), io.BytesIO())
+                for fact in facts:
+                    if fact != omitted:
+                        archive.add(fact, arcname=ARCHIVE_FIXTURE_ROOT + "/" + os.path.relpath(fact, REPO))
+                if extra:
+                    name = "/".join((ARCHIVE_FIXTURE_ROOT, str(ARCHITECTURAL_FACT_RELATIVE_ROOT),
+                                     ARCHIVE_FACT_NAMES[0], ARCHIVE_FIXTURE_PARTIAL))
+                    archive.addfile(tarfile.TarInfo(name), io.BytesIO())
+            try:
+                check_architectural_fact_archives(directory)
+            except AssertionError as error:
+                assert (omitted and "missing" in str(error)) or (extra and ARCHIVE_FIXTURE_PARTIAL in str(error)), error
+            else:
+                assert not omitted and not extra, "incomplete or extra facts were accepted"
+        with tarfile.open(os.path.join(directory, ARCHIVE_FIXTURE_SDIST), "w:gz"):
+            pass
+        for fact_name in ARCHIVE_FACT_NAMES:
+            with zipfile.ZipFile(os.path.join(directory, ARCHIVE_FIXTURE_WHEEL), "w") as archive:
+                archive.writestr("/".join(("spendguard", fact_name, ARCHIVE_FIXTURE_PARTIAL)), "{}")
+            try:
+                check_architectural_fact_archives(directory)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"wheel with {fact_name} was accepted")
 
 
 def main():
-    if len(sys.argv) > 1:
-        if len(sys.argv) != 3 or sys.argv[1] != PACKAGING_ARCHIVE_OPTION:
-            raise ValueError("expected --archives DIRECTORY")
-        failures = verify_packaged_architectural_facts(sys.argv[2])
-        for failure in failures:
-            print(failure)
-        print(f"archive parity: {len(failures)} failure(s)")
-        return int(bool(failures))
     try:
         import tomllib
     except ModuleNotFoundError:
         print("SKIP test_packaging_data_files: tomllib needs Python 3.11+ (the release gate runs 3.11)")
         return 0
 
-    test_architectural_archive_parity_detects_missing_and_extra()
     fails = []
 
     with open(os.path.join(REPO, "pyproject.toml"), "rb") as fh:
@@ -125,30 +139,24 @@ def main():
         record_script_check(fails, f"interface data ships: {resource}", resource in shipped,
                             f"package-data={sorted(shipped)}" if resource not in shipped else "")
 
-    records_root = os.path.join(PKG, "architectural_complexity_records")
     from setuptools import find_namespace_packages
-    data_packages = ("spendguard.architectural_complexity_records", "spendguard.architectural_complexity_reviews",
-                     "spendguard." + CONTEXT_ASSIGNMENT_DATA_DIR)
+    data_packages = tuple("spendguard." + name for name in ARCHITECTURAL_FACT_DIRECTORIES)
     discovery = dict(pp["tool"]["setuptools"]["packages"]["find"], where=os.path.join(REPO, "src"))
     discovered = find_namespace_packages(**discovery)
     record_script_check(fails, "complexity data directories are not packages",
                         not any(name == data or name.startswith(data + ".") for name in discovered for data in data_packages))
-    records = {path for path in glob.glob(os.path.join(records_root, "**", "*"), recursive=True) if os.path.isfile(path)}
+    fact_roots = [os.path.join(PKG, name) for name in ARCHITECTURAL_FACT_DIRECTORIES]
     selected = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
-                if os.path.isfile(path) and os.path.commonpath((records_root, path)) == records_root}
-    record_script_check(fails, "package-data selects every complexity record and no others", bool(records) and selected == records,
-                        f"missing={sorted(records - selected)}, extra={sorted(selected - records)}" if selected != records else "")
-
-    assignments_root = os.path.join(PKG, CONTEXT_ASSIGNMENT_DATA_DIR)
-    assignments = {path for path in glob.glob(os.path.join(assignments_root, "**", "*"), recursive=True) if os.path.isfile(path)}
-    selected_assignments = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
-                            if os.path.isfile(path) and os.path.commonpath((assignments_root, path)) == assignments_root}
-    record_script_check(fails, "package-data selects exactly the context assignments", bool(assignments) and selected_assignments == assignments,
-                        f"missing={sorted(assignments - selected_assignments)}, extra={sorted(selected_assignments - assignments)}")
+                if os.path.isfile(path) and any(os.path.commonpath((root, path)) == root for root in fact_roots)}
+    record_script_check(fails, "package-data selects no checkout-only complexity facts", not selected, str(sorted(selected)))
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_packaging_data_files: {len(fails)} failure(s)")
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    test_architectural_archive_requires_facts_exactly_with_guard()
+    result = main()
+    if len(sys.argv) > 1:
+        check_architectural_fact_archives(sys.argv[-1])
+    sys.exit(result)

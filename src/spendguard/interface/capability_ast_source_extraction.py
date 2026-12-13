@@ -37,7 +37,7 @@ def capability_source_digest_and_rows(sources):
 
 
 
-from .capability_sqlite_values import CAPABILITY_NONCOMPILER_DATA_DIRECTORIES, CAPABILITY_SOURCE_SUFFIXES
+from .capability_sqlite_values import CAPABILITY_SOURCE_SUFFIXES
 
 def capability_catalog_source_key(sources=None, interpreter_identity=None, package_root=None):
     """Identify the source snapshot and interpreter that determine catalog contents.
@@ -67,10 +67,8 @@ def capability_compiler_walk_error(error):
 
 
 def capability_catalog_input_paths(package_root):
-    """Walk compiler inputs while pruning independent architecture facts."""
-    for directory, subdirectories, names in os.walk(package_root, onerror=capability_compiler_walk_error):
-        if Path(directory) == package_root:
-            subdirectories[:] = [name for name in subdirectories if name not in CAPABILITY_NONCOMPILER_DATA_DIRECTORIES]
+    """Walk compiler inputs in the package tree."""
+    for directory, _subdirectories, names in os.walk(package_root, onerror=capability_compiler_walk_error):
         yield from (Path(directory) / name for name in names if Path(name).suffix in CAPABILITY_SOURCE_SUFFIXES)
 
 

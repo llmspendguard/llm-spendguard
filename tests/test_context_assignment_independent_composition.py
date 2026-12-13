@@ -33,7 +33,7 @@ def context_composition_add(root, module, context=ASSIGNMENT_FIXTURE_CONTEXT):
     path = root / source
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(ASSIGNMENT_FIXTURE_SOURCE)
-    assignment = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ASSIGNMENT_FIXTURE_DIRECTORY / (source.as_posix() + ASSIGNMENT_FIXTURE_SUFFIX)
+    assignment = root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / ASSIGNMENT_FIXTURE_DIRECTORY / (source.as_posix() + ASSIGNMENT_FIXTURE_SUFFIX)
     assignment.parent.mkdir(parents=True, exist_ok=True)
     assignment.write_text(json.dumps({ASSIGNMENT_FIXTURE_KEY: context}))
     return path, assignment
