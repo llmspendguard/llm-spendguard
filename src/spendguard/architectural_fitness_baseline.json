@@ -105,7 +105,7 @@
           },
           "src/spendguard/analyze/cost_estimation/estimate_divergence.py": {
             "max_cc": 12,
-            "mi": 69.00470814762058
+            "mi": 68.68483418347584
           },
           "src/spendguard/analyze/cost_estimation/expected_output.py": {
             "max_cc": 24,
@@ -965,7 +965,7 @@
           },
           "src/spendguard/store/call_corpus/callio.py": {
             "max_cc": 42,
-            "mi": 6.834202915344901
+            "mi": 6.797201367704396
           },
           "src/spendguard/store/call_corpus/calls.py": {
             "max_cc": 69,
@@ -1041,7 +1041,7 @@
           },
           "src/spendguard/store/money_ledger/ledger_schema_migrations.py": {
             "max_cc": 2,
-            "mi": 83.39741664222444
+            "mi": 69.36722270530859
           },
           "src/spendguard/store/money_ledger/ledger_wal_maintenance.py": {
             "max_cc": 10,
@@ -1679,7 +1679,8 @@
     "reviewed_deadletter_retained_journal_once": "The outcomes module gained the retained-evidence digest, a bounded last-line journal reader, the partial-tail separator and the no-op-rewrite skip, so an unchanged retained spool is journaled once per change instead of once per drain; MI drops because those helpers live in the module that owns the journal format, not in a new module.",
     "reviewed_openai_batch_completeness": "Extract period-scoped OpenAI completeness audit into cohesive module",
     "reviewed_ledger_bound_routing_complexity": "Route ledger bounds through the shared normalizer without increasing maximum cyclomatic complexity.",
-    "reviewed_ledger_time_bound_routes": "Signal time bounds now use the shared ledger normalizer; the maximum cyclomatic complexity is unchanged."
+    "reviewed_ledger_time_bound_routes": "Signal time bounds now use the shared ledger normalizer; the maximum cyclomatic complexity is unchanged.",
+    "reviewed_ledger_utc_ms_generated_column": "Owner-approved 2026-12-12: Phase A of the integer UTC-millisecond ledger column adds one shared generated-column expression and setup helper (ledger_schema_migrations.py), one schema call (callio.py) and generated-key stripping (estimate_divergence.py); maximum cyclomatic complexity unchanged in all three files."
   },
   "dead_allowlist": [
     {
