@@ -154,8 +154,9 @@ def test_fitness_composition_deep_source_round_trip():
             justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "deep",
         )
         minor = ".".join(map(str, sys.version_info[:2]))
-        record = architectural_complexity_record_path(package, minor, relative)
-        assert record == package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (relative + ARCHITECTURAL_JSON_SUFFIX)
+        facts = root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT
+        record = architectural_complexity_record_path(facts, minor, relative)
+        assert record == facts / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (relative + ARCHITECTURAL_JSON_SUFFIX)
         assert record.is_file()
         assert relative in load_architectural_fitness_baseline(root)["complexity"]["interpreters"][minor]["files"]
 
@@ -170,7 +171,7 @@ def test_fitness_composition_invalid_numeric_records():
         baseline = json.loads(baseline_path.read_text())
         baseline["complexity"]["interpreters"][minor]["files"].clear()
         baseline_path.write_text(json.dumps(baseline))
-        record = architectural_complexity_record_path(package, minor, source)
+        record = architectural_complexity_record_path(root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT, minor, source)
         record.parent.mkdir(parents=True)
         for bad_number in FITNESS_COMPOSITION_BAD_NUMBERS:
             for metric in ("max_cc", "mi"):
@@ -196,7 +197,7 @@ def test_fitness_composition_missing_declared_records():
         baseline_path.write_text(json.dumps(baseline))
         for create_directory in (False, True):
             if create_directory:
-                (package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).mkdir()
+                (root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).mkdir(parents=True)
             result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
             assert result.status == "FAIL" and ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY in result.detail, result
         baseline["complexity"] = {"measured_python_minors": [], "interpreters": {}}

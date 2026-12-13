@@ -158,7 +158,7 @@
           "src/spendguard/capability*.json",
           "src/spendguard/interface/capability*.jsonl",
           "src/spendguard/architectural_fitness_baseline.json",
-          "src/spendguard/architectural_complexity_*/**/*.json",
+        "architecture/architectural_complexity_*/**/*.json",
           "scripts/test/*.py",
           "tests/**/*.py",
           "pyproject.toml",

@@ -13,12 +13,37 @@ interface resources read on import. Pure: reads pyproject + the dirs, no build.
 import os
 import glob
 import sys
+import tarfile
+import zipfile
 from _script_checks import record_script_check
+from spendguard.analyze.assurance.architectural_fitness import (
+    ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY,
+    ARCHITECTURAL_FACT_RELATIVE_ROOT,
+)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
+ARCHIVE_FACT_NAMES = (ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY, ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY)
+ARCHIVE_GATE_SCRIPT = "scripts/test/regenerate_architectural_complexity_baseline.py"
+
+
+def check_architectural_fact_archives(directory):
+    """Ensure wheel facts are absent and a gate-capable sdist has all facts."""
+    wheel, = glob.glob(os.path.join(directory, "*.whl"))
+    sdist, = glob.glob(os.path.join(directory, "*.tar.gz"))
+    with zipfile.ZipFile(wheel) as archive:
+        assert not [name for name in archive.namelist() if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)]
+    with tarfile.open(sdist) as archive:
+        names = {name.partition("/")[2] for name in archive.getnames() if archive.getmember(name).isfile()}
+    if ARCHIVE_GATE_SCRIPT in names:
+        root = os.path.join(REPO, ARCHITECTURAL_FACT_RELATIVE_ROOT)
+        expected = {os.path.relpath(path, REPO).replace(os.sep, "/") for path in glob.glob(os.path.join(root, "**", "*"), recursive=True)
+                    if os.path.isfile(path)}
+        actual = {name for name in names if any(part in name.split("/") for part in ARCHIVE_FACT_NAMES)}
+        assert actual == expected, f"sdist complexity facts differ: missing={expected - actual}, extra={actual - expected}"
+    print("architectural fact archives: PASS")
 
 
 def main():
@@ -56,15 +81,17 @@ def main():
     discovered = find_namespace_packages(**discovery)
     record_script_check(fails, "complexity data directories are not packages",
                         not any(name == data or name.startswith(data + ".") for name in discovered for data in data_packages))
-    records = {path for path in glob.glob(os.path.join(records_root, "**", "*"), recursive=True) if os.path.isfile(path)}
+    fact_roots = [records_root, os.path.join(PKG, "architectural_complexity_reviews")]
     selected = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
-                if os.path.isfile(path) and os.path.commonpath((records_root, path)) == records_root}
-    record_script_check(fails, "package-data selects every complexity record and no others", bool(records) and selected == records,
-                        f"missing={sorted(records - selected)}, extra={sorted(selected - records)}" if selected != records else "")
+                if os.path.isfile(path) and any(os.path.commonpath((root, path)) == root for root in fact_roots)}
+    record_script_check(fails, "package-data selects no checkout-only complexity facts", not selected, str(sorted(selected)))
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_packaging_data_files: {len(fails)} failure(s)")
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if len(sys.argv) > 1:
+        check_architectural_fact_archives(sys.argv[1])
+    sys.exit(result)
