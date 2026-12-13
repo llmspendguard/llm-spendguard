@@ -111,7 +111,8 @@ def recover_retained_delegate_worktree_patch(metadata, *, now=None,
     Stamp a reclaim deadline after capture. Return metadata unchanged when recovery
     is unnecessary, unavailable, or fails.
     """
-    if (not metadata.get("retained") or metadata.get("patch")
+    # A present patch, even an empty one, is a completed capture: never re-run git for it.
+    if (not metadata.get("retained") or metadata.get("patch") is not None
             or not metadata.get("baseline_tree") or not metadata.get("path")):
         return metadata
     try:
