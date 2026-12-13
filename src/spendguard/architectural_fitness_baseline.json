@@ -1558,6 +1558,10 @@
           "src/spendguard/analyze/reconciliation/openai_batch_completeness.py": {
             "max_cc": 15,
             "mi": 43.73650919145271
+          },
+          "src/spendguard/analyze/reconciliation/anthropic_coverage_evidence.py": {
+            "max_cc": 15,
+            "mi": 49.09923555801065
           }
         },
         "measured_extremes": {

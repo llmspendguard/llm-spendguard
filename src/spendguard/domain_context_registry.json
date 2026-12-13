@@ -771,9 +771,12 @@
         "analyze.reconciliation.attribution",
         "analyze.reconciliation.tag",
         "analyze.reconciliation.workdone",
-        "analyze.reconciliation.truth"
+        "analyze.reconciliation.truth",
+        "analyze.reconciliation.anthropic_coverage_evidence"
       ],
-      "published_names": []
+      "published_names": [
+        "classify_anthropic_batch_coverage"
+      ]
     },
     {
       "id": "spend_reporting",

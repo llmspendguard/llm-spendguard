@@ -1005,6 +1005,10 @@ def run_commands(since=None):
 
 def _saas_reconciliation_command_result(rec):
     evidence = {key: rec[key] for key in ("period", "standing_gap")}
+    audit = rec.get("audit", rec.get("coverage_audit", {}))
+    if "anthropic_standing_gap" in audit:
+        evidence["anthropic_standing_gap"] = audit["anthropic_standing_gap"]
+        evidence["anthropic_batch_coverage"] = audit.get("anthropic", {})
     if not rec.get("complete", False):
         return {"complete": False, **evidence, "errors": rec.get("errors", {}),
                 "audit_errors": {name: source["error"] for name, source in rec.get("audit", {}).items()
