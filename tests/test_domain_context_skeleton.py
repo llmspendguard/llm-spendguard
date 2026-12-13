@@ -9,6 +9,7 @@ import tempfile
 from types import ModuleType
 
 from spendguard.domain_context_surface import install_domain_context_surface
+from spendguard.analyze.assurance.architectural_fitness import load_architectural_context_registry
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,7 @@ REQUEST_BILLED_BOUND_MODULE = "store.reference_data.request_billed_bound"
 
 
 def load_domain_context_registry():
-    return json.loads(REGISTRY_PATH.read_text())
+    return load_architectural_context_registry(REPOSITORY_ROOT)
 
 
 def write_lazy_fixture_module(directory):

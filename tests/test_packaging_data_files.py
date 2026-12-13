@@ -19,6 +19,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(REPO, "src", "spendguard")
 DATA_EXT = (".json", ".jsonl", ".yaml", ".yml", ".csv", ".data")   # runtime data lives in these; .py ships by default
 INTERFACE_DATA_DIR = "interface"
+CONTEXT_ASSIGNMENT_DATA_DIR = "domain_context_assignments"
 
 
 def main():
@@ -51,7 +52,8 @@ def main():
 
     records_root = os.path.join(PKG, "architectural_complexity_records")
     from setuptools import find_namespace_packages
-    data_packages = ("spendguard.architectural_complexity_records", "spendguard.architectural_complexity_reviews")
+    data_packages = ("spendguard.architectural_complexity_records", "spendguard.architectural_complexity_reviews",
+                     "spendguard." + CONTEXT_ASSIGNMENT_DATA_DIR)
     discovery = dict(pp["tool"]["setuptools"]["packages"]["find"], where=os.path.join(REPO, "src"))
     discovered = find_namespace_packages(**discovery)
     record_script_check(fails, "complexity data directories are not packages",
@@ -61,6 +63,13 @@ def main():
                 if os.path.isfile(path) and os.path.commonpath((records_root, path)) == records_root}
     record_script_check(fails, "package-data selects every complexity record and no others", bool(records) and selected == records,
                         f"missing={sorted(records - selected)}, extra={sorted(selected - records)}" if selected != records else "")
+
+    assignments_root = os.path.join(PKG, CONTEXT_ASSIGNMENT_DATA_DIR)
+    assignments = {path for path in glob.glob(os.path.join(assignments_root, "**", "*"), recursive=True) if os.path.isfile(path)}
+    selected_assignments = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
+                            if os.path.isfile(path) and os.path.commonpath((assignments_root, path)) == assignments_root}
+    record_script_check(fails, "package-data selects exactly the context assignments", bool(assignments) and selected_assignments == assignments,
+                        f"missing={sorted(assignments - selected_assignments)}, extra={sorted(selected_assignments - assignments)}")
 
     print(f"\n{'[FAIL]' if fails else 'OK'} test_packaging_data_files: {len(fails)} failure(s)")
     return 1 if fails else 0

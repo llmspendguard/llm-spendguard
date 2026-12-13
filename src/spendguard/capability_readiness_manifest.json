@@ -150,8 +150,9 @@
     },
     {
       "id": "env-parity-in-verification",
-      "description": "Current source passes required checks in independent clean environments.",
+      "description": "Current source passes required checks in independent clean environments; assignment facts strengthen the source fingerprint.",
       "gate": "spendguard.capability_readiness_gates:assess_capability_environment_evidence",
+      "reason": "Including independent context assignments strengthens coverage of architectural source inputs.",
       "arguments": {
         "patterns": [
           "src/spendguard/**/*.py",
@@ -159,6 +160,7 @@
           "src/spendguard/interface/capability*.jsonl",
           "src/spendguard/architectural_fitness_baseline.json",
           "src/spendguard/architectural_complexity_*/**/*.json",
+          "src/spendguard/domain_context_assignments/**/*.json",
           "scripts/test/*.py",
           "tests/**/*.py",
           "pyproject.toml",

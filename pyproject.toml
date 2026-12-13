@@ -51,7 +51,7 @@ spendguard = "spendguard.interface.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-exclude = ["spendguard.architectural_complexity_records*", "spendguard.architectural_complexity_reviews*"]
+exclude = ["spendguard.architectural_complexity_records*", "spendguard.architectural_complexity_reviews*", "spendguard.domain_context_assignments*"]
 
 [tool.setuptools.package-data]
 # The catalog is authored runtime price and capability data, required in installed wheels.
@@ -65,6 +65,7 @@ spendguard = ["store/reference_data/model_catalog.json", "store/reference_data/c
               "capability_readiness_manifest.json", "capability_cli_dispatch_bindings.json",
 	  "architectural_fitness_baseline.json",
           "architectural_complexity_records/**/*.json", "architectural_complexity_reviews/*.json",
+          "domain_context_assignments/**/*.json",
 	  "import_behavior_snapshot.json",
 	  "domain_context_registry.json",
 	  "os_temp_dir_use_verdicts.json",
