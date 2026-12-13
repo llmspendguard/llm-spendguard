@@ -783,6 +783,7 @@ def run_architectural_fitness_gate(*, context, invariant):
                 )
             current = measure_architectural_complexity(root, settings)
             recorded = select_architectural_interpreter_baseline(settings)
+            violations.extend(f"{name}: recorded complexity baseline has no source file" for name in sorted(set(recorded["files"]) - set(current)))
             for name, metrics in current.items():
                 baseline = recorded["files"].get(name)
                 if baseline is None:
