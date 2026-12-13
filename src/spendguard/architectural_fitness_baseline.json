@@ -1339,10 +1339,6 @@
             "max_cc": 0,
             "mi": 100.0
           },
-          "src/spendguard/store/reference_data/catalog_store.py": {
-            "max_cc": 50,
-            "mi": 5.105218188294342
-          },
           "src/spendguard/store/reference_data/catalog_seed_rendering.py": {
             "max_cc": 19,
             "mi": 64.9860096638461
