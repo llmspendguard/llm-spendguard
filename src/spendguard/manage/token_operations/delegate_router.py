@@ -679,10 +679,14 @@ def _launch_detached_delegate_worker(job_id, worker_args, worker_kwargs):
     environment["SPENDGUARD_HOME"] = os.fspath(config.HOME)
     source_root = os.fspath(Path(__file__).resolve().parents[3])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (source_root, environment.get("PYTHONPATH"))))
+    # The launcher exits after the handoff; the journal that adopts the worker stays its owner for the reaper.
+    owning_journal = {"state_path": os.fspath(paths["envelope"].parent / execution_journal.EXECUTION_STATE_FILENAME),
+                      "terminal_states": list(execution_journal.EXECUTION_TERMINAL_STATES)}
     with paths["stderr"].open("ab") as diagnostics:
         from .process_group_reaper import spawn_recorded_lane_process
         worker = spawn_recorded_lane_process([sys.executable, "-m", DELEGATE_WORKER_MODULE, os.fspath(request_path)],
                                   lane=DELEGATE_WORKER_MODULE,
+                                  owning_journal=owning_journal,
                                   env=environment, stdin=subprocess.DEVNULL, stdout=diagnostics,
                                   stderr=diagnostics, start_new_session=True, close_fds=True)
     execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)

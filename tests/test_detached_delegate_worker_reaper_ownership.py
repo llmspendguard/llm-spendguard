@@ -1,0 +1,110 @@
+"""A detached delegate worker is owned by its running execution journal, not by the launcher that exits.
+
+`_launch_detached_delegate_worker` spawns the worker from a short-lived launcher in its own session. The
+lane-group record named that launcher as the owner, so once the launcher exited the orphan reaper saw a
+ppid-1 session leader with a dead owner, ruled it LEAKED, and SIGTERMed a worker that was still executing
+(three real jobs, 2026-12-12). The worker's real lifetime anchor is the durable execution journal, which
+adopts the worker as its owner and stays running until the worker settles or the lifecycle reclaims it.
+The reaper must treat that as ownership, and must still reap the worker once the journal is terminal or
+names a different process.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+WORKER_OWNERSHIP_HOME = align_test_startup_home("sg-detached-worker-ownership-")
+os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
+os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from spendguard.manage.token_operations import (  # noqa: E402
+    delegate_jobs, delegate_router, execution_journal, lane_orphan_provenance, process_group_reaper)
+
+WORKER_OWNERSHIP_INIT_PID = lane_orphan_provenance.LANE_INIT_PID
+WORKER_OWNERSHIP_SLEEP_S = 600
+WORKER_OWNERSHIP_COMMAND = [sys.executable, "-c", f"import time; time.sleep({WORKER_OWNERSHIP_SLEEP_S})"]
+WORKER_OWNERSHIP_LANE = delegate_router.DELEGATE_WORKER_MODULE
+
+
+def worker_ownership_journal(execution_id):
+    """The owning-journal contract the detached launch records: its state file and terminal states."""
+    directory = execution_journal.durable_execution_payload_paths(execution_id)["result"].parent
+    return {"state_path": os.fspath(directory / execution_journal.EXECUTION_STATE_FILENAME),
+            "terminal_states": list(execution_journal.EXECUTION_TERMINAL_STATES)}
+
+
+def worker_ownership_orphan_rows(pid):
+    """The reaper's view once the launcher has exited: re-parented to init, leading its own session."""
+    return {pid: {"ppid": WORKER_OWNERSHIP_INIT_PID, "sid": pid, "pgid": pid}}
+
+
+def worker_ownership_verdict(pid):
+    # The launcher that recorded the group has exited.
+    with patch.object(lane_orphan_provenance, "classify_recorded_owner_liveness", return_value="dead"):
+        return lane_orphan_provenance.classify_lane_orphan_provenance(
+            pid, worker_ownership_orphan_rows(pid), {pid}, lambda _: (None, None))
+
+
+def test_running_journal_owner_is_not_reaped_after_launcher_exit():
+    execution_id = execution_journal.begin_durable_execution()
+    worker = process_group_reaper.spawn_recorded_lane_process(
+        WORKER_OWNERSHIP_COMMAND, lane=WORKER_OWNERSHIP_LANE, owning_journal=worker_ownership_journal(execution_id),
+        stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    try:
+        execution_journal.adopt_durable_execution_owner(execution_id, pid=worker.pid)
+        verdict = worker_ownership_verdict(worker.pid)
+        assert verdict[0] == "LIVE", verdict
+        # Once the journal is terminal, a surviving worker is genuinely leaked and must stay reapable.
+        execution_journal.terminalize_durable_execution(execution_id, "lost")
+        verdict = worker_ownership_verdict(worker.pid)
+        assert verdict[0] == "LEAKED", verdict
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def test_running_journal_naming_another_owner_does_not_protect_group():
+    execution_id = execution_journal.begin_durable_execution()
+    worker = process_group_reaper.spawn_recorded_lane_process(
+        WORKER_OWNERSHIP_COMMAND, lane=WORKER_OWNERSHIP_LANE, owning_journal=worker_ownership_journal(execution_id),
+        stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    try:
+        # The journal is running, but its owner is this test process, not the recorded group's root.
+        verdict = worker_ownership_verdict(worker.pid)
+        assert verdict[0] == "LEAKED", verdict
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def test_detached_worker_launch_records_its_execution():
+    job_id = delegate_jobs.create_delegate_job(
+        kind="agentic", task_fingerprint=__name__, cwd=os.getcwd(), provider=None,
+        intent=None, dirty_before=set())
+    execution_id = delegate_jobs._delegate_job_row(job_id)["execution_id"]
+    recorded = {}
+    spawned = []
+
+    def capture_spawn(command, **kwargs):
+        recorded.update(kwargs)
+        spawned.append(subprocess.Popen(WORKER_OWNERSHIP_COMMAND, stdin=subprocess.DEVNULL, start_new_session=True))
+        return spawned[-1]
+
+    with patch.object(process_group_reaper, "spawn_recorded_lane_process", side_effect=capture_spawn):
+        delegate_router._launch_detached_delegate_worker(job_id, [], {})
+    try:
+        # Name only the captured keyword names: the spawn environment carries credentials.
+        assert recorded.get("owning_journal") == worker_ownership_journal(execution_id), sorted(recorded)
+    finally:
+        for worker in spawned:
+            worker.kill()
+            worker.wait()
+
+
+if __name__ == "__main__":
+    from _pytest_fixture_bridge import run_pytest_style
+    sys.exit(run_pytest_style(globals()))

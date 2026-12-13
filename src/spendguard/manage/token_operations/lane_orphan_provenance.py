@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import os
+from pathlib import Path
 
 import psutil
 
@@ -12,9 +13,13 @@ LANE_INIT_PID = 1
 LANE_CWD_PROBE_TIMEOUT_S = 10
 LANE_OWNER_MARKER_ENV = "SPENDGUARD_LANE_OWNER"
 LANE_PROVENANCE_DIRECTORY = "lane-process-groups"
+LANE_JOURNAL_OWNED = "owned"
+LANE_JOURNAL_NOT_OWNED = "not-owned"
+LANE_JOURNAL_UNKNOWN = "unknown"
+LANE_JOURNAL_OWNER_LIVENESS = {LANE_JOURNAL_OWNED: "alive", LANE_JOURNAL_UNKNOWN: "unknown"}
 
 
-def record_owned_lane_group(child, lane, workdir):
+def record_owned_lane_group(child, lane, workdir, owning_journal=None):
     """Persist process identities before the owner can disappear."""
     from ... import config
     directory = config.HOME / LANE_PROVENANCE_DIRECTORY
@@ -22,7 +27,8 @@ def record_owned_lane_group(child, lane, workdir):
     owner = psutil.Process(os.getpid())
     record = {"pgid": child.pid, "root_pid": child.pid, "root_start_time": psutil.Process(child.pid).create_time(),
               "owner_pid": owner.pid, "owner_start_time": owner.create_time(), "psutil_version": psutil.__version__,
-              "lane": lane, "workdir": str(workdir) if workdir is not None else None}
+              "lane": lane, "workdir": str(workdir) if workdir is not None else None,
+              "owning_journal": owning_journal}
     path = directory / f"{child.pid}.json"
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as output:
         json.dump(record, output)
@@ -76,6 +82,39 @@ def read_lane_process_provenance(pid):
     return marker, cwd
 
 
+def read_lane_group_journal_ownership(record):
+    """Whether the group's owning journal is non-terminal and names its root, by pid and start time, as owner.
+
+    Read-only and import-free of the journal: the launcher recorded the state path and its terminal states.
+    Returns LANE_JOURNAL_OWNED, LANE_JOURNAL_NOT_OWNED, or LANE_JOURNAL_UNKNOWN when the state is unreadable.
+    """
+    journal = record.get("owning_journal")
+    if not journal:
+        return LANE_JOURNAL_NOT_OWNED
+    try:
+        state = json.loads(Path(journal["state_path"]).read_text())
+    except FileNotFoundError:
+        return LANE_JOURNAL_NOT_OWNED
+    except (OSError, ValueError):
+        return LANE_JOURNAL_UNKNOWN
+    owned = (state.get("state") not in journal["terminal_states"]
+             and state.get("owner_pid") == record["root_pid"]
+             and state.get("owner_birth") == record["root_start_time"])
+    return LANE_JOURNAL_OWNED if owned else LANE_JOURNAL_NOT_OWNED
+
+
+def classify_lane_group_owner_liveness(owner_pid, created, version, record):
+    """The recorded owner's liveness, where a still-running owning journal counts as a live owner.
+
+    A detached worker outlives the launcher that recorded it by design, so a dead launcher is not a dead owner
+    while the journal that adopted the worker is non-terminal and names it; an unreadable journal is unknown.
+    """
+    status = classify_recorded_owner_liveness(owner_pid, created, version)
+    if status != "dead" or not record:
+        return status
+    return LANE_JOURNAL_OWNER_LIVENESS.get(read_lane_group_journal_ownership(record), status)
+
+
 def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_lane_process_provenance):
     """Return a lane verdict, or None when no spendguard provenance is established."""
     try:
@@ -99,7 +138,7 @@ def classify_lane_orphan_provenance(pid, rows, members, provenance_reader=read_l
         version = owner["psutil_version"]
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None
-    owner_status = classify_recorded_owner_liveness(owner_pid, created, version)
+    owner_status = classify_lane_group_owner_liveness(owner_pid, created, version, record)
     provenance = "recorded lane group" if record else "inherited lane owner marker"
     root = rows[pid]
     session_alive = bool(({root["sid"], root["pgid"]} - members - {LANE_INIT_PID, 0}) & rows.keys())

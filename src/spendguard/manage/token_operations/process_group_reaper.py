@@ -72,14 +72,18 @@ def process_group_gone_after_permission_denied(process_group_id, owned_child):
     return False
 
 
-def spawn_recorded_lane_process(command, *, lane, workdir=None, **kwargs):
-    """Spawn a session leader with durable and inherited owner provenance."""
+def spawn_recorded_lane_process(command, *, lane, workdir=None, owning_journal=None, **kwargs):
+    """Spawn a session leader with durable and inherited owner provenance.
+
+    owning_journal ({"state_path", "terminal_states"}) names a journal that adopts this process as its owner,
+    so the group stays owned after a short-lived launcher exits and until that journal is terminal.
+    """
     child_env = dict(kwargs.pop("env", None) or os.environ)
     child_env[LANE_OWNER_MARKER_ENV] = json.dumps({"pid": os.getpid(),
         "create_time": psutil.Process(os.getpid()).create_time(), "psutil_version": psutil.__version__})
     child = subprocess.Popen(command, env=child_env, **kwargs)
     try:
-        record_owned_lane_group(child, lane, workdir)
+        record_owned_lane_group(child, lane, workdir, owning_journal=owning_journal)
     except BaseException:
         child.kill()
         child.wait()
