@@ -890,6 +890,7 @@
         "platform.mcp_http_launchd",
         "platform.manifest",
         "platform.fleet",
+        "platform.fleet_job_failure_capture",
         "platform.home_reclaim",
         "platform.schedule",
         "platform.setup",

@@ -25,6 +25,7 @@ import json
 import pathlib
 import plistlib
 import shutil
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from .. import config
 from ..config import QUEUE_MANAGE_LAUNCHD_INTERVAL_S
 from spendguard.platform import platform_accessors
 from . import host_scheduler_boundary as host_scheduler
+from . import fleet_job_failure_capture
 
 _registered_pid = None                               # successful once-per-process register() guard, fork-safe by PID
 _consumer_deregister_hook_pid = None
@@ -60,10 +62,10 @@ LEAK_CACHE_REFRESH_LAUNCHD_LABEL = "com.spendguard.leak-cache-refresh"
 LEAK_CACHE_REFRESH_LOG_BASENAME = "leak-cache-refresh.log"
 # Two opportunities per stale window, leaving time to recover from one failed pull.
 LEAK_CACHE_REFRESH_INTERVAL_S = config.LEAK_CACHE_STALE_AFTER_SECONDS // 2
-LEAK_CACHE_REFRESH_COMMAND = (
-    "from spendguard.analyze.reconciliation.ledger_sync import run_periodic_leak_cache_refresh; "
-    "run_periodic_leak_cache_refresh()"
+LEAK_CACHE_REFRESH_CALLABLE = (
+    "spendguard.analyze.reconciliation.ledger_sync:run_periodic_leak_cache_refresh"
 )
+FLEET_CLI_MODULE = "spendguard"
 FLEET_SECONDS_PER_HOUR = 60 * 60
 FLEET_LOG_MAX_BYTES = 5 * 1024 * 1024
 FLEET_LOG_KEEP = 1
@@ -178,29 +180,44 @@ def periodic_launchd_job_registry():
     exit_meanings = {code: (protected_lane_exit_readiness_status(code, tripwire), detail)
                      for code, detail in exit_meanings.items()}
     spendguard_binary = pathlib.Path(sys.executable).with_name("spendguard")
+    refresh_log_path = config.HOME / LEAK_CACHE_REFRESH_LOG_BASENAME
     orphan_log_path = config.HOME / ORPHAN_REAP_LOG_BASENAME
     queue_log_path = config.HOME / QUEUE_MANAGE_LOG_BASENAME
     lane_leak_log_path = config.HOME / LANE_LEAK_TRIPWIRE_LOG_BASENAME
-    return tuple({"ExitMeanings": {}, "LogPath": None, "CheckCommand": None,
-                  "InstallCommand": FLEET_INSTALL_COMMAND, **job} for job in ({"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
-             "ProgramArguments": [sys.executable, "-c", LEAK_CACHE_REFRESH_COMMAND],
+    def launch_arguments(label, log_path, mode, target, *arguments):
+        return [sys.executable, "-P", str(pathlib.Path(fleet_job_failure_capture.__file__).resolve()), label, str(log_path),
+                mode, target, *arguments]
+
+    refresh_arguments = launch_arguments(LEAK_CACHE_REFRESH_LAUNCHD_LABEL, refresh_log_path,
+                                         "callable", LEAK_CACHE_REFRESH_CALLABLE)
+    return tuple({"ExitMeanings": {}, "InstallCommand": FLEET_INSTALL_COMMAND, **job} for job in (
+            {"Label": LEAK_CACHE_REFRESH_LAUNCHD_LABEL,
+             "ProgramArguments": refresh_arguments, "LogPath": str(refresh_log_path),
+             "CheckCommand": shlex.join(refresh_arguments),
              "RunAtLoad": True, "StartInterval": LEAK_CACHE_REFRESH_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
             {"Label": ORPHAN_REAP_LAUNCHD_LABEL,
-             "ProgramArguments": [str(spendguard_binary), *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS,
-                                  ORPHAN_REAP_BOUNDED_LOG_FLAG, str(orphan_log_path)],
+             "ProgramArguments": launch_arguments(ORPHAN_REAP_LAUNCHD_LABEL, orphan_log_path, "module",
+                                  FLEET_CLI_MODULE, *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS,
+                                  ORPHAN_REAP_BOUNDED_LOG_FLAG, str(orphan_log_path)),
+             "LogPath": str(orphan_log_path),
+             "CheckCommand": shlex.join([str(spendguard_binary), *ORPHAN_REAP_LAUNCHD_COMMAND_ARGUMENTS]),
              "RunAtLoad": True, "StartInterval": ORPHAN_REAP_LAUNCHD_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
             {"Label": QUEUE_MANAGE_LAUNCHD_LABEL,
-             "ProgramArguments": [str(spendguard_binary), *QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS,
-                                  QUEUE_MANAGE_BOUNDED_LOG_FLAG, str(queue_log_path)],
+             "ProgramArguments": launch_arguments(QUEUE_MANAGE_LAUNCHD_LABEL, queue_log_path, "module",
+                                  FLEET_CLI_MODULE, *QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS,
+                                  QUEUE_MANAGE_BOUNDED_LOG_FLAG, str(queue_log_path)),
+             "LogPath": str(queue_log_path),
+             "CheckCommand": shlex.join([str(spendguard_binary), *QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS]),
              "RunAtLoad": True, "StartInterval": QUEUE_MANAGE_LAUNCHD_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull},
             {"Label": LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL,
-             "ProgramArguments": [str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS,
-                                  LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG, str(lane_leak_log_path)],
+             "ProgramArguments": launch_arguments(LANE_LEAK_TRIPWIRE_LAUNCHD_LABEL, lane_leak_log_path, "module",
+                                  FLEET_CLI_MODULE, *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS,
+                                  LANE_LEAK_TRIPWIRE_BOUNDED_LOG_FLAG, str(lane_leak_log_path)),
              "ExitMeanings": exit_meanings, "LogPath": str(lane_leak_log_path),
-             "CheckCommand": " ".join([str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS]),
+             "CheckCommand": shlex.join([str(spendguard_binary), *LANE_LEAK_TRIPWIRE_LAUNCHD_COMMAND_ARGUMENTS]),
              "RunAtLoad": True, "StartInterval": LANE_LEAK_TRIPWIRE_LAUNCHD_INTERVAL_S,
              "StandardErrorPath": os.devnull, "StandardOutPath": os.devnull}))
 
@@ -1516,7 +1533,12 @@ def launchd_health_inspect_job(label, plist, uid, now, timeout, declaration=None
             status = "RED" if readiness == "FAIL" else "UNKNOWN"
             return {**result, "status": status, "detail": f"{description}; inspect {log_path}; run {command}"}
         decoded = " (EX_CONFIG: configuration error)" if exit_code == LAUNCHD_HEALTH_EX_CONFIG else ""
-        return {**result, "status": "RED", "detail": f"last exit {exit_code}{decoded}",
+        detail = f"last exit {exit_code}{decoded}"
+        if declaration.get("LogPath"):
+            detail += f"; inspect {declaration['LogPath']}"
+        if declaration.get("CheckCommand"):
+            detail += f"; run {declaration['CheckCommand']}"
+        return {**result, "status": "RED", "detail": detail,
                 "remediation": "inspect the job output and repair its configuration before restarting it"}
     success, gap = launchd_health_freshness_evidence(label, plist)
     result["last_success"] = success
