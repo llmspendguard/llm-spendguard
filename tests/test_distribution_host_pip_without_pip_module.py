@@ -16,8 +16,7 @@ HOST_PIP_TEST_NEWER_VERSION = "23.0.1+local"
 HOST_PIP_TEST_MINIMUM_VERSION = "23.0.1"
 HOST_PIP_TEST_OLDER_VERSION = "23.0"
 HOST_PIP_TEST_VERSION_SOURCE = "pip/_vendor/packaging/version.py"
-HOST_PIP_TEST_FUTURE_IMPORT = b"from __future__ import annotations\n"
-HOST_PIP_TEST_ABSOLUTE_IMPORT = b"from pip._vendor.packaging import _structures\n"
+HOST_PIP_TEST_ABSOLUTE_IMPORT = b"import pip._vendor.packaging.utils as _spendguard_absolute_reference\n"
 
 
 def test_distribution_pipless_host_resolver():
@@ -68,13 +67,12 @@ def test_distribution_bundled_packaging_without_host_packages():
         assert len(wheels) == 1
         synthetic_wheel = Path(directory) / wheels[0].name
         with zipfile.ZipFile(wheels[0]) as source, zipfile.ZipFile(synthetic_wheel, "w") as target:
+            assert HOST_PIP_TEST_VERSION_SOURCE in source.namelist()
             for member in source.namelist():
                 if member.startswith("pip/_vendor/packaging/") and not member.endswith("/"):
                     content = source.read(member)
                     if member == HOST_PIP_TEST_VERSION_SOURCE:
-                        assert HOST_PIP_TEST_FUTURE_IMPORT in content
-                        content = content.replace(HOST_PIP_TEST_FUTURE_IMPORT,
-                                                  HOST_PIP_TEST_FUTURE_IMPORT + HOST_PIP_TEST_ABSOLUTE_IMPORT, 1)
+                        content = content + b'\n' + HOST_PIP_TEST_ABSOLUTE_IMPORT
                     target.writestr(member, content)
             target.writestr("pip/__init__.py", "")
             target.writestr("pip/_vendor/__init__.py", "")
