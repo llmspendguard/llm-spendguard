@@ -278,6 +278,7 @@
         "current_ledger_request_scope",
         "effective_ledger_admission_deadline",
         "intersect_ledger_operation_deadlines",
+        "ledger_bound_utc_calendar_day",
         "ledger_evidence_persistence_scope",
         "ledger_query_work_scope",
         "ledger_read_metrics",
@@ -770,9 +771,12 @@
         "analyze.reconciliation.attribution",
         "analyze.reconciliation.tag",
         "analyze.reconciliation.workdone",
-        "analyze.reconciliation.truth"
+        "analyze.reconciliation.truth",
+        "analyze.reconciliation.anthropic_coverage_evidence"
       ],
-      "published_names": []
+      "published_names": [
+        "classify_anthropic_batch_coverage"
+      ]
     },
     {
       "id": "spend_reporting",

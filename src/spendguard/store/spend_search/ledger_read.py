@@ -18,6 +18,9 @@ import datetime
 import functools
 import inspect
 
+# Preserve the real datetime type for instance checks when tests or callers replace datetime.datetime.
+_LEDGER_DATETIME_TYPE = datetime.datetime
+
 from ... import config
 from spendguard.store.call_corpus.call_corpus_accessors import (
     CALL_OBSERVATION_NANO_COLUMNS, set_bind_ledger_time_bound_resolver as set_corpus_time_binder_resolver,
@@ -72,25 +75,38 @@ def bind_ledger_time_bound(bound, precision="second"):
     return str(bound)
 
 
-def ledger_utc_instant(value):
-    """Parse an aware ISO instant or finite epoch into an aware UTC datetime."""
+def ledger_utc_instant(value, *, assume_naive_utc=False):
+    """Parse an ISO instant or finite epoch into UTC; optionally assume naive strings are UTC."""
     if isinstance(value, str):
-        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    elif isinstance(value, datetime.datetime):
+        parsed = datetime.datetime.fromisoformat(value)
+    elif isinstance(value, _LEDGER_DATETIME_TYPE):
         parsed = value
     elif isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value):
         parsed = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
     else:
         raise ValueError("expected epoch number or ISO-8601 timestamp")
+    if (parsed.tzinfo is None or parsed.utcoffset() is None) and assume_naive_utc:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("timestamp has no timezone")
     return parsed.astimezone(datetime.timezone.utc)
 
 
-def normalize_ledger_time_bound(value, parameter, operator=">="):
-    """String bounds compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00, so other offsets, Z or fractional seconds order as text, not instants; numbers and aware datetimes are converted."""
+def normalize_ledger_time_bound(value, parameter, operator=">=", precision="second"):
+    """Normalize a bound for a second-precision timestamp or canonical calendar-day column.
+
+    Timestamp strings compare as text, including offsets, Z and fractional seconds;
+    numeric and aware datetime bounds are converted. Day bounds use the ledger's
+    canonical date validation. None and empty strings retain their usual meanings.
+    """
     if operator not in (">=", ">", "<=", "<", "="):
         raise ValueError("unsupported time comparison operator")
+    if precision == "day":
+        from spendguard.store.money_ledger.ledger import validate_ledger_date_bounds
+        validate_ledger_date_bounds(since=value)
+        return None if value is None else _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
+    if precision != "second":
+        raise ValueError("unsupported ledger column precision")
     if value is None:
         return None
     try:
@@ -114,7 +130,7 @@ def normalize_ledger_time_bound(value, parameter, operator=">="):
             return _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
         if operator == "=":
             raise ValueError("day equality requires a calendar date string")
-        if not isinstance(value, (int, float, datetime.datetime)) or isinstance(value, bool):
+        if not isinstance(value, (int, float, _LEDGER_DATETIME_TYPE)) or isinstance(value, bool):
             raise ValueError("unsupported bound type")
         exact = ledger_utc_instant(value)
         if isinstance(value, (int, float)):
@@ -153,6 +169,24 @@ def normalize_ledger_bound_or_default(value, parameter, default):
     if value is None or value == "":
         value = default()
     return normalize_ledger_time_bound(value, parameter)
+
+
+def ledger_bound_utc_calendar_day(value, parameter):
+    """Derive the UTC day of a valid bound; naive datetime strings denote UTC."""
+    normalize_ledger_time_bound(value, parameter)
+    require_ledger_time_bound(value, parameter)
+    if value == "":
+        return value
+    if isinstance(value, str):
+        try:
+            datetime.date.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    try:
+        return ledger_utc_instant(value, assume_naive_utc=isinstance(value, str)).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        raise LedgerTimeBoundError(f"{parameter} cannot be represented as a UTC calendar day") from exc
 
 
 CC_RESIDENCY_SOURCE = "claude-code"
@@ -2008,6 +2042,7 @@ set_corpus_time_requirement_resolver(require_ledger_time_bound)
 _ledger_read_accessors.set_bind_ledger_time_bound_resolver(bind_ledger_time_bound)
 _ledger_read_accessors.set_normalize_ledger_time_bound_resolver(normalize_ledger_time_bound)
 _ledger_read_accessors.set_require_ledger_time_bound_resolver(require_ledger_time_bound)
+_ledger_read_accessors.set_ledger_bound_utc_calendar_day_resolver(ledger_bound_utc_calendar_day)
 _ledger_read_accessors.set_default_ledger_read_row_cap_resolver(lambda: DEFAULT_LEDGER_READ_ROW_CAP)
 _ledger_read_accessors.set_default_ledger_read_time_budget_s_resolver(lambda: DEFAULT_LEDGER_READ_TIME_BUDGET_S)
 _ledger_read_accessors.set__consumer_ledger_read_target_resolver(lambda *a, **k: _consumer_ledger_read_target(*a, **k))

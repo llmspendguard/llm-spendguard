@@ -653,9 +653,13 @@ def push_rollup(since=None, dry=False):
     cok, cwhy = contributor_ok()
     if not cok:
         return {"skipped": cwhy}   # don't push un-attributable rows (phantom member)
+    from ..store.spend_search.ledger_read_accessors import resolve_ledger_bound_utc_calendar_day
+    savings_since = None
+    if since is not None:
+        savings_since = resolve_ledger_bound_utc_calendar_day(since, "since")
     rows = _rollup_rows(since=since)
     payload = {"visibility": c.get("visibility"), "day_totals": rows,
-               "guarded_totals": _guarded_rows(since=since)}
+               "guarded_totals": _guarded_rows(since=savings_since)}
     if since is None:               # FULL push → declare a complete-set REPLACE per (channel, billed) so the server
         sel = {}                    # prunes this contributor's orphaned rows (from re-classification / re-derivation)
         for r in rows:              # → re-syncs can't re-stack into a double-count. Windowed pushes (since set) don't.
@@ -1001,6 +1005,10 @@ def run_commands(since=None):
 
 def _saas_reconciliation_command_result(rec):
     evidence = {key: rec[key] for key in ("period", "standing_gap")}
+    audit = rec.get("audit", rec.get("coverage_audit", {}))
+    if "anthropic_standing_gap" in audit:
+        evidence["anthropic_standing_gap"] = audit["anthropic_standing_gap"]
+        evidence["anthropic_batch_coverage"] = audit.get("anthropic", {})
     if not rec.get("complete", False):
         return {"complete": False, **evidence, "errors": rec.get("errors", {}),
                 "audit_errors": {name: source["error"] for name, source in rec.get("audit", {}).items()

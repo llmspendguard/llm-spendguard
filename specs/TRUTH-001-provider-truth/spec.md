@@ -30,6 +30,12 @@
 
 ## Acceptance Scenarios
 
+- **TRUTH-001-AS-26** (Owner decision, 2026-12-11; Owner decision, 2026-12-12): Anthropic succeeded results are verified only when every succeeded result is priced; missing results are unaccounted and missing counts or absent cached batches are coverage unverified. Proving test: `tests/test_anthropic_coverage_check.py`.
+- **TRUTH-001-AS-27** (Owner decision, 2026-12-11): Anthropic gaps use the OpenAI UTC creation-day placement: in-period gaps make the verdict incomplete, outside gaps remain named, and unplaceable timestamps fail closed. Proving test: `tests/test_anthropic_coverage_check.py`.
+- **TRUTH-001-AS-28** (Owner decision, 2026-12-11): The stored and rendered verdict names Anthropic evaluated when its list was read, otherwise not evaluated with a reason. Proving test: `tests/test_anthropic_coverage_check.py`.
+- **TRUTH-001-AS-29** (Owner decision, 2026-12-12): Measured Anthropic dollars remain counted when coverage is unverified, and existing reconciliation dollar writes retain their values. Proving test: `tests/test_anthropic_coverage_check.py` and `tests/test_reconcile_anthropic.py`.
+- **TRUTH-001-AS-30** (Owner decision, 2026-12-11): A batch whose results cannot be read is named unaccounted when it has succeeded requests; strict fetch still raises. Proving test: `tests/test_anthropic_coverage_check.py`.
+
 - **TRUTH-001-AS-21** (Owner decision, 2026-12-11): Given a completed batch without usage and priced provider dollars equal to ledger dollars, reconcile-ledger names the in-period unaccounted batch or out-of-period standing gap and agrees with saas reconcile and saas audit for the same period. Unknown cost is never added to a total.
 - **TRUTH-001-AS-22** (Owner decision, 2026-12-11): After a reconciliation, default doctor and MCP health show its stored batch verdict with its period and age, separately from priced-batch dollar coverage. With no verdict, they say batch completeness is not evaluated.
 - **TRUTH-001-AS-23** (Owner decision, 2026-12-11): A stored verdict for period A is never represented as a verdict for period B.
