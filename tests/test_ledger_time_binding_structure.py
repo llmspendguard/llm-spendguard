@@ -3,6 +3,10 @@
 Inventories comparisons, including reversed operands and BETWEEN, and traces
 bound calls to SQL parameters. It does not prove individual placeholder-to-bound
 association or operator compatibility. Dynamic SQL sites are inventoried.
+The additional inventory only recognizes its named time-column conventions; it
+can miss unconventional column names and comparisons assembled from fragments.
+The push guard checks the named wrapper and its direct assignment, not arbitrary
+interprocedural data flow or aliasing.
 """
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -17,45 +21,45 @@ from spendguard.store.spend_search import ledger_read
 from spendguard.store.call_corpus import call_corpus_accessors
 
 TIME_BINDING_INVENTORY = {
-    "read_intent_day_token_costs": 1, "read_represented_call_cell": 1,
-    "_read_incomplete_settlement_totals": 1, "read_intent_routing_calls": 1,
-    "read_intent_day_model_billed_split": 1, "read_filtered_ledger_count": 1,
+    "read_intent_day_token_costs": 0, "read_represented_call_cell": 1,
+    "_read_incomplete_settlement_totals": 0, "read_intent_routing_calls": 0,
+    "read_intent_day_model_billed_split": 0, "read_filtered_ledger_count": 0,
     "stream_decision_aggregate_records": 1, "read_recent_calls": 1,
     "read_spend_aggregates": 1, "read_advisor_evidence": 1,
-    "read_cost_integrity_buckets": 1, "read_receipt_lane_activity": 1,
-    "read_receipt_truncation_groups": 1, "read_call_intent_cost": 1,
-    "read_call_lane_outcomes": 1, "read_call_metered_intents": 1,
-    "count_recent_call_tests": 1, "read_lane_subscription_calls": 1,
-    "read_lane_fallback_costs": 1, "read_prompt_lint_evidence": 1,
-    "_route_realized_where_clause": 2, "read_realized_call_rates": 1,
-    "read_calibration_calls": 1, "read_calibration_actuals": 2,
+    "read_cost_integrity_buckets": 0, "read_receipt_lane_activity": 0,
+    "read_receipt_truncation_groups": 0, "read_call_intent_cost": 0,
+    "read_call_lane_outcomes": 0, "read_call_metered_intents": 0,
+    "count_recent_call_tests": 0, "read_lane_subscription_calls": 0,
+    "read_lane_fallback_costs": 0, "read_prompt_lint_evidence": 0,
+    "_route_realized_where_clause": 0, "read_realized_call_rates": 0,
+    "read_calibration_calls": 0, "read_calibration_actuals": 0,
     "read_cc_attribution_evidence": 2, "read_cc_compaction_scan": 1,
     "read_cc_conversation_turns": 1, "lane_failure_visibility_lines": 1,
-    "check_family_intent_settlements": 1, "query_intent_spend_total": 1,
+    "check_family_intent_settlements": 1, "query_intent_spend_total": 0,
     "_receipt_est_records": 1, "_batch_intents": 1,
 }
 TIME_COMPARISON_PATTERN = re.compile(
     r"(?:(?:\b(?:ts|day|occurred_at|adopted_ts)|COALESCE\s*\(\s*(?:ts|day|occurred_at|adopted_ts)\s*,\s*''\s*\))\s*(?:(?:>=|<=|>|<|=)\s*\?|BETWEEN\s+\?)"
     r"|\?\s*(?:>=|<=|>|<|=)\s*\b(?:ts|day|occurred_at|adopted_ts)\b)", re.IGNORECASE)
 TIME_COMPARISON_INVENTORY = {
-    "_read_incomplete_settlement_totals": 1, "read_intent_day_token_costs": 1,
-    "read_intent_routing_calls": 1, "read_intent_day_model_billed_split": 1,
-    "stream_decision_aggregate_records": 1, "read_call_intent_cost": 1,
-    "read_call_metered_intents": 1, "count_recent_call_tests": 1,
-    "read_lane_subscription_calls": 1, "read_lane_fallback_costs": 1,
-    "_route_realized_where_clause": 2, "read_represented_call_cell": 1,
-    "read_calibration_calls": 1, "read_calibration_actuals": 2,
+    "_read_incomplete_settlement_totals": 0, "read_intent_day_token_costs": 0,
+    "read_intent_routing_calls": 0, "read_intent_day_model_billed_split": 0,
+    "stream_decision_aggregate_records": 1, "read_call_intent_cost": 0,
+    "read_call_metered_intents": 0, "count_recent_call_tests": 0,
+    "read_lane_subscription_calls": 0, "read_lane_fallback_costs": 0,
+    "_route_realized_where_clause": 0, "read_represented_call_cell": 1,
+    "read_calibration_calls": 0, "read_calibration_actuals": 0,
     "read_cc_attribution_evidence": 2, "read_cc_conversation_turns": 1,
-    "lane_failure_visibility_lines": 1, "check_family_intent_settlements": 1,
-    "query_intent_spend_total": 1, "_receipt_est_records": 1, "_batch_intents": 1,
+    "lane_failure_visibility_lines": 1, "check_family_intent_settlements": 0,
+    "query_intent_spend_total": 0, "_receipt_est_records": 1, "_batch_intents": 1,
 }
 DYNAMIC_SQL_INVENTORY = {
     "read_intent_day_token_costs": 1, "read_intent_routing_calls": 1,
-    "read_intent_day_model_billed_split": 1, "read_filtered_ledger_count": 2,
-    "read_spend_events": 2, "read_recent_calls": 2, "read_spend_aggregates": 1,
-    "read_call_output_means": 1, "read_call_lane_outcomes": 1,
-    "read_prompt_lint_evidence": 1, "read_delegate_overage_evidence": 1,
-    "query_intent_spend_total": 1, "pull_insights": 1, "_receipt_est_records": 1,
+    "read_intent_day_model_billed_split": 1, "read_filtered_ledger_count": 1,
+    "read_spend_events": 2, "read_recent_calls": 1, "read_spend_aggregates": 1,
+    "read_call_output_means": 1, "read_call_lane_outcomes": 0,
+    "read_prompt_lint_evidence": 0, "read_delegate_overage_evidence": 1,
+    "query_intent_spend_total": 0, "check_family_intent_settlements": 1, "pull_insights": 1, "_receipt_est_records": 1,
     "_git_commits": 1, "cmd": 1,
 }
 SQL_PARAMETER_ARGUMENTS = {
@@ -68,6 +72,58 @@ TIME_BINDING_MODULES = (Path(ledger_read.__file__), Path(call_corpus_accessors._
                         SPENDGUARD_SOURCE_ROOT / "analyze/spend_reporting/receipt_tally.py",
                         SPENDGUARD_SOURCE_ROOT / "interface/mcp_server.py",
                         SPENDGUARD_SOURCE_ROOT / "analyze/reconciliation/workdone.py")
+
+# These sites include internally generated clocks and a numeric epoch column.
+# Each exemption names a comparison and why its bound is outside this contract.
+ADDITIONAL_TIME_MODULES = tuple(SPENDGUARD_SOURCE_ROOT / path for path in (
+    "analyze/cost_estimation/calibrate.py", "manage/token_operations/lane_queue.py",
+    "analyze/measurement/guard.py", "egress/signal.py",
+    "manage/token_operations/delegate_jobs.py"))
+ADDITIONAL_TIME_BINDINGS = {
+    "_in_ratio_obs": 1, "reclaim_expired_leases": 2,
+    "by_dims_guarded": 1, "saved_since": 1, "decisions_since": 1, "decisions_summary": 1,
+    "build_signals": 1, "maintain_delegate_job_lifecycle": 5,
+}
+ADDITIONAL_TIME_NORMALIZATIONS = {name: 1 for name in ADDITIONAL_TIME_BINDINGS}
+ADDITIONAL_TIME_NORMALIZATIONS["reclaim_expired_leases"] = 2
+ADDITIONAL_TIME_NORMALIZATIONS["maintain_delegate_job_lifecycle"] = 5
+ADDITIONAL_TIME_EXEMPTIONS = {
+    ("_fill_obs", "ts"): (1, "gate_calls.ts is epoch seconds, not ledger timestamp text"),
+    ("lease", "deadline_ts"): (1, "clock is generated inside the function"),
+    ("lease", "defer_until"): (1, "clock is generated inside the function"),
+    ("queue_depth", "defer_until"): (1, "clock is generated inside the function"),
+    ("purge", "lease_until"): (1, "clock is generated inside the function"),
+    ("purge", "deadline_ts"): (1, "clock is generated inside the function"),
+    ("purge", "created_ts"): (1, "cutoff is generated inside the function"),
+    ("purge", "terminal_ts,created_ts"): (1, "cutoff is generated inside the function"),
+    ("queue_management_plan", "lease_until"): (2, "clock is generated inside the function"),
+    ("queue_management_plan", "deadline_ts"): (1, "clock is generated inside the function"),
+    ("queue_management_plan", "created_ts"): (1, "cutoff is generated inside the function"),
+    ("queue_management_plan", "terminal_ts,created_ts"): (1, "cutoff is generated inside the function"),
+    ("queue_management_plan", "defer_until"): (1, "clock is generated inside the function"),
+    ("prune_delegate_jobs", "updated_ts"): (1, "cutoff uses the internally generated UTC clock"),
+    ("reap_terminal_codex_sessions", "updated_ts"): (2, "separate session-reaper clock is outside this contract"),
+}
+ADDITIONAL_TIME_COMPARISONS = {
+    ("_in_ratio_obs", "ts"): 1,
+    ("reclaim_expired_leases", "lease_until"): 2,
+    ("DECISIONS_SINCE_ROWID_CTE_SQL", "day"): 1,
+    ("by_dims_guarded", "day"): 1, ("saved_since", "day"): 1, ("decisions_since", "day"): 1,
+    ("build_signals", "ts"): 1, ("maintain_delegate_job_lifecycle", "updated_ts"): 4,
+    **{site: count for site, (count, _reason) in ADDITIONAL_TIME_EXEMPTIONS.items()},
+}
+ADDITIONAL_TIME_PATTERN = re.compile(
+    r"(?:(?:COALESCE\s*\(\s*(?P<coalesce>terminal_ts\s*,\s*created_ts|ts\s*,\s*'')\s*\)"
+    r"|\b(?P<column>\w*(?:_ts|_until|_at|_time|_date|_day)|ts|day|timestamp|datetime))\s*(?:>=|<=|>|<|=|\bBETWEEN\b)"
+    r"|\?\s*(?:>=|<=|>|<|=)\s*\b(?P<reversed>\w*(?:_ts|_until|_at|_time|_date|_day)|ts|day|timestamp|datetime)\b)", re.IGNORECASE)
+ADDITIONAL_DYNAMIC_SQL = {
+    "_backfill_cost_prediction_nano_columns": 1, "queue_row_status": 1,
+    "_archive_then_delete_queue_pass": 1, "_archive_then_retire_stale_queue_pass": 1,
+    "_backfill_savings_nano_columns": 1, "DECISIONS_SUMMARY_INTENT_SQL": 1,
+    "DECISIONS_SUMMARY_INTENT_SINCE_SQL": 1,
+    "maintain_delegate_job_lifecycle": 2, "prune_delegate_jobs": 1,
+    "reap_terminal_codex_sessions": 1,
+}
 
 
 def ledger_bound_reaches_sql_parameters(function, boundary):
@@ -159,6 +215,71 @@ def diagnose_ledger_time_binding_sites(trees, paths):
     return problems
 
 
+def delegate_orphan_bound_reaches_comparison(owner, node):
+    """Check the lifecycle's Python orphan comparison uses its bound assignment."""
+    if owner.name != "maintain_delegate_job_lifecycle":
+        return False
+    assignment = next((parent for parent in ast.walk(owner)
+                       if isinstance(parent, ast.Assign) and parent.value is node
+                       and len(parent.targets) == 1 and isinstance(parent.targets[0], ast.Name)
+                       and parent.targets[0].id == "orphan_cutoff"), None)
+    return assignment is not None and any(
+        isinstance(part, ast.Compare) and any(isinstance(operand, ast.Name) and operand.id == "orphan_cutoff"
+                                               for operand in part.comparators)
+        for part in ast.walk(owner))
+
+
+def inspect_additional_ledger_time_sites(trees, paths):
+    """Inventory all compared clock columns, including module SQL and nested functions."""
+    comparisons, bindings, normalizations, dynamic = Counter(), Counter(), Counter(), Counter()
+    problems = []
+    for tree, path in zip(trees, paths, strict=True):
+        for owner in tree.body:
+            if isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = owner.name
+            elif isinstance(owner, ast.Assign) and len(owner.targets) == 1 and isinstance(owner.targets[0], ast.Name):
+                name = owner.targets[0].id
+            else:
+                continue
+            for node in ast.walk(owner):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    for match in ADDITIONAL_TIME_PATTERN.finditer(node.value):
+                        # SET assignments are writes, not time predicates.
+                        sql = node.value.upper()
+                        if sql.lstrip().startswith("UPDATE "):
+                            outer_where = next((where.start() for where in re.finditer(r"\bWHERE\b", sql)
+                                                if sql[:where.start()].count("(") == sql[:where.start()].count(")")), len(sql))
+                            if match.start() < outer_where:
+                                continue
+                        column = (match.group("column") or match.group("coalesce") or match.group("reversed")).replace(" ", "")
+                        if column.lower().startswith("ts,"):
+                            column = "ts"
+                        comparisons[name, column] += 1
+                if isinstance(node, ast.JoinedStr) and "?" in ast.unparse(node):
+                    dynamic[name] += 1
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == "bind_ledger_time_bound"):
+                    bindings[name] += 1
+                    if (not ledger_bound_reaches_sql_parameters(owner, node)
+                            and not delegate_orphan_bound_reaches_comparison(owner, node)):
+                        problems.append(f"{path}:{node.lineno}: detached normalized time binding in {name}")
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == "normalize_ledger_time_bound"):
+                    normalizations[name] += 1
+    for site in comparisons.keys() | ADDITIONAL_TIME_COMPARISONS.keys():
+        if comparisons[site] != ADDITIONAL_TIME_COMPARISONS.get(site, 0):
+            problems.append(f"{site}: unreviewed time comparison count {comparisons[site]} expected {ADDITIONAL_TIME_COMPARISONS.get(site, 0)}")
+    for name in bindings.keys() | ADDITIONAL_TIME_BINDINGS.keys():
+        if bindings[name] != ADDITIONAL_TIME_BINDINGS.get(name, 0):
+            problems.append(f"{name}: missing or detached normalized time binding ({bindings[name]} vs {ADDITIONAL_TIME_BINDINGS.get(name, 0)})")
+    for name in normalizations.keys() | ADDITIONAL_TIME_NORMALIZATIONS.keys():
+        if normalizations[name] != ADDITIONAL_TIME_NORMALIZATIONS.get(name, 0):
+            problems.append(f"{name}: missing time normalization ({normalizations[name]} vs {ADDITIONAL_TIME_NORMALIZATIONS.get(name, 0)})")
+    if dynamic != Counter(ADDITIONAL_DYNAMIC_SQL):
+        problems.append(f"additional dynamic SQL inventory changed: {dynamic}")
+    return problems
+
+
 def test_ledger_time_binding_structure():
     trees = [ast.parse(path.read_text()) for path in TIME_BINDING_MODULES]
     assert inspect_ledger_time_binding_sites(trees), "\n".join(diagnose_ledger_time_binding_sites(trees, TIME_BINDING_MODULES)) or "dynamic SQL inventory changed"
@@ -204,6 +325,46 @@ def test_ledger_time_binding_structure():
     print(f"ledger time binding structure passed; {mutations} boundary mutations rejected; mixed-bound replacements rejected")
 
 
+def test_additional_ledger_time_binding_structure():
+    trees = [ast.parse(path.read_text()) for path in ADDITIONAL_TIME_MODULES]
+    problems = inspect_additional_ledger_time_sites(trees, ADDITIONAL_TIME_MODULES)
+    assert not problems, "\n".join(problems)
+    for tree in trees:
+        for owner in tree.body:
+            if not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(owner):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bind_ledger_time_bound":
+                    node.func.id = "unbound_time_parameter"
+                    assert inspect_additional_ledger_time_sites(trees, ADDITIONAL_TIME_MODULES), owner.name
+                    node.func.id = "bind_ledger_time_bound"
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "normalize_ledger_time_bound":
+                    node.func.id = "unbound_time_parameter"
+                    assert inspect_additional_ledger_time_sites(trees, ADDITIONAL_TIME_MODULES), owner.name
+                    node.func.id = "normalize_ledger_time_bound"
+
+
+def test_push_rollup_derives_guarded_savings_day():
+    tree = ast.parse((SPENDGUARD_SOURCE_ROOT / "egress/saas.py").read_text())
+    push = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "push_rollup")
+    assignments = [node for node in ast.walk(push) if isinstance(node, ast.Assign)
+                   and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                   and node.value.func.id == "resolve_ledger_bound_utc_calendar_day"
+                   and len(node.value.args) >= 1 and isinstance(node.value.args[0], ast.Name)
+                   and node.value.args[0].id == "since"]
+    assert len(assignments) == 1
+    targets = assignments[0].targets
+    assert len(targets) == 1 and isinstance(targets[0], ast.Name)
+    guarded = [node for node in ast.walk(push) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Name) and node.func.id == "_guarded_rows"]
+    assert len(guarded) == 1
+    since_arguments = [keyword.value for keyword in guarded[0].keywords if keyword.arg == "since"]
+    assert len(since_arguments) == 1 and isinstance(since_arguments[0], ast.Name)
+    assert since_arguments[0].id == targets[0].id, "push_rollup forwards raw since to guarded savings"
+
+
 
 if __name__ == "__main__":
     test_ledger_time_binding_structure()
+    test_additional_ledger_time_binding_structure()
+    test_push_rollup_derives_guarded_savings_day()

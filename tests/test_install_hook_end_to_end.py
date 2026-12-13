@@ -12,7 +12,7 @@ from pathlib import Path
 from spendguard.setup import (
     _NO_BUILD_ISOLATION_OPTION,
     _consumer_editable_install_command,
-    _declared_setuptools_build_requirement,
+    _declared_setuptools_build_requirement, distribution_packaging_evaluate,
 )
 
 
@@ -76,7 +76,7 @@ def run_install_hook_end_to_end_regression():
         assert importable_backend_probe.returncode == 0, (
             f"{EDITABLE_INSTALL_FAILURE_PREFIX} {declared_build_requirement} not importable "
             f"in {consumer_python}: {importable_backend_probe.stderr}")
-        assert importable_backend_probe.stdout.strip() in declared_build_requirement.specifier
+        assert distribution_packaging_evaluate("satisfies", [[declared_build_requirement, importable_backend_probe.stdout.strip()]])[0]
 
         isolated_build_reproduction = subprocess.run(
             [os.fspath(consumer_python), "-m", "pip", "install", "-e", os.fspath(PROJECT_ROOT),
@@ -135,7 +135,7 @@ def run_install_hook_end_to_end_regression():
         subprocess.run([sys.executable, "-m", "venv", os.fspath(bare_venv)], check=True, cwd=PROJECT_ROOT)
         bare_python = bare_venv / "bin" / "python"
         subprocess.run(
-            [os.fspath(bare_python), "-m", "pip", "uninstall", "--yes", declared_build_requirement.name],
+            [os.fspath(bare_python), "-m", "pip", "uninstall", "--yes", distribution_packaging_evaluate("requirements", [declared_build_requirement])[0][1]],
             check=True,
             capture_output=True,
             text=True,

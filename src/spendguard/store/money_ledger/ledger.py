@@ -1315,6 +1315,54 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
+    def receipt_reconciliation_totals(self, windows, gate_api, provider_marker, where=None, unattributed_project=None):
+        """Aggregate signed reconciliation in one bounded read for all requested windows."""
+        from spendguard.store.spend_search.ledger_read_contracts import LedgerReadRequest
+        from spendguard.store.spend_search.ledger_read_accessors import (
+            resolve_read_ledger_rows, resolve_require_ledger_time_bound,
+        )
+
+        if not windows:
+            return {}
+        for boundary in windows.values():
+            resolve_require_ledger_time_bound(boundary, "since")
+            validate_ledger_date_bounds(boundary)
+        money = " + ".join(f"COALESCE({SPEND_EVENT_NANO_COLUMNS[c]},0)" for c in LLM_USD_COLS)
+        projections, parameters = [], []
+        for boundary in windows.values():
+            for condition in (f"({money}) > 0", f"({money}) < 0",
+                              f"({money}) > 0 AND COALESCE(project_primary,'') IN ('', ?)",
+                              f"({money}) < 0 AND COALESCE(project_primary,'') IN ('', ?)"):
+                projections.append(f"SUM(CASE WHEN day >= ? AND {condition} THEN ({money}) ELSE 0 END)")
+                parameters.append(boundary)
+                if "?" in condition:
+                    parameters.append(unattributed_project)
+            projections.append("SUM(CASE WHEN day >= ? THEN 1 ELSE 0 END)")
+            parameters.append(boundary)
+        predicate, scope_parameters = self._where(min(windows.values()), None, where)
+        predicate += " AND recon_marker=? AND COALESCE(reconciled,0)=1 AND COALESCE(is_meta,0)=0 AND " + self._NOT_VOID
+        scope_parameters.append(provider_marker)
+        result = resolve_read_ledger_rows(LedgerReadRequest(
+            columns=tuple(projections), where_sql="1=1" + predicate,
+            parameters=tuple(parameters + scope_parameters)), path=self.db_path)[0].values
+        keys = ("reconciled_provider", "over_attribution", "unattributed_reconciled",
+                "unattributed_over_attribution")
+        output = {}
+        width = len(keys) + 1
+        for index, window in enumerate(windows):
+            values = result[index * width:(index + 1) * width]
+            output[window] = {key: float(abs(spend_event_nano_sum_to_decimal(value)))
+                              for key, value in zip(keys, values)}
+            split = output[window]
+            split["reconciliation_count"] = values[-1] or 0
+            split["gate_recorded"] = gate_api[window]
+            split["api_total"] = (gate_api[window] + split["reconciled_provider"] - split["over_attribution"]
+                                  if gate_api[window] is not None else None)
+            if where:
+                split.pop("unattributed_reconciled")
+                split.pop("unattributed_over_attribution")
+        return output
+
     # ── grouped / distinct / min primitives — the query shapes budget's per-provider/project/key/day/basis
     #    reports need, so `budget` is a thin facade over this class and no consumer writes raw spend_events SQL.
     #    `filt` is a facade-authored predicate over spend_events COLUMNS (never user input); `where` is exact-eq. ──

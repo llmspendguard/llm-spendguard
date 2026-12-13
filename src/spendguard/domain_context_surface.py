@@ -6,6 +6,12 @@ from types import MappingProxyType
 
 DOMAIN_EXPORT_SEPARATOR = ":"
 PRIVATE_DOMAIN_NAME_PREFIX = "_"
+# These values describe the public call-time contract shared by its producers
+# and validators.  Keeping the contract here avoids coupling one domain context
+# to another merely to compare its declarations.
+CALL_TIME_DISCLOSURE_RULE = "calls-day-start-utc"
+CALL_TIME_DISCLOSURE_KEY = "call_time_disclosure"
+CALL_TIME_NOT_APPLICABLE = "not applicable"
 
 
 def install_domain_context_surface(module_namespace, export_targets):

@@ -289,6 +289,8 @@ def _residual_obs(label, model, transport, as_of=None):
 
 def _in_ratio_obs(label, model, as_of=None):
     """IN_RATIO = paired actual_in ÷ (est_in × n_req) — exists only once predictions get paired."""
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
+    as_of = normalize_ledger_time_bound(as_of, "as_of", "<=")
     con = _con()
     try:
         q = ("SELECT label, model, CAST(actual_in AS REAL)/(est_in*n_req) FROM cost_predictions "
@@ -297,7 +299,7 @@ def _in_ratio_obs(label, model, as_of=None):
         args = []
         if as_of:
             q += " AND ts <= ?"
-            args.append(as_of)
+            args.append(bind_ledger_time_bound(as_of))
         rows = con.execute(q, args).fetchall()
     finally:
         con.close()

@@ -12,6 +12,9 @@ import tempfile
 
 import pytest
 
+from spendguard.analyze.assurance.architectural_fitness import architectural_complexity_record_path
+from spendguard.analyze.assurance.architectural_fitness import ARCHITECTURAL_FACT_RELATIVE_ROOT
+
 from spendguard.architectural_fitness import (
     collapse_architectural_shim_edges,
     collect_architectural_import_edges,
@@ -37,6 +40,7 @@ ARCHITECTURAL_FIXTURE_CORE = "fixture_foundation"
 ARCHITECTURAL_FIXTURE_APPLICATION = "fixture_application"
 ARCHITECTURAL_FIXTURE_REVIEW_KEY = "reviewed_fixture_complexity_regression"
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_KEY = "reviewed_fixture_complexity_regression_second"
+ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY = "reviewed_fixture_complexity_regression_additional"
 ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION = "Scratch regression reviewed for the architectural guard proof."
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_JUSTIFICATION = "A distinct scratch regression received its own review."
 ARCHITECTURAL_FIXTURE_SHIM_REVIEW_KEY = "reviewed_fixture_legacy_shim_debt"
@@ -120,7 +124,17 @@ ARCHITECTURAL_CYCLE_GROWTH_CASES = (
 
 def write_architectural_fixture_registry(package, shim_declarations=()):
     """Write the minimal reviewed registry needed by a scratch cycles gate."""
-    registry = {"domain_legacy_path_shims": list(shim_declarations)}
+    from spendguard.analyze.assurance.architectural_fitness import architectural_context_assignment_path
+    context_id = "fixture_cycle_context"
+    registry = {"domain_legacy_path_shims": list(shim_declarations),
+                "contexts": [{"id": context_id, "surface_module": "spendguard.fixture"}]}
+    for source in package.rglob("*.py"):
+        if source.name == "__init__.py" and source.parent != package:
+            continue
+        relative = Path("src") / package.name / source.relative_to(package)
+        fact = architectural_context_assignment_path(package, relative.as_posix())
+        fact.parent.mkdir(parents=True, exist_ok=True)
+        fact.write_text(json.dumps({"context_id": context_id}))
     (package / "domain_context_registry.json").write_text(json.dumps(registry))
 
 
@@ -255,6 +269,15 @@ def test_new_cross_context_nonsurface_import_is_red_then_recorded_green(tmp_path
     (package / "fixture_alpha.py").write_text("from . import fixture_beta\n")
     (package / "fixture_beta.py").write_text("")
     registry = architectural_boundary_fixture_registry()
+    registry["contexts"][0]["backing_modules"].remove("fixture_alpha_peer")
+    registry["contexts"][0]["backing_modules"].append("__init__")
+    from spendguard.analyze.assurance.architectural_fitness import architectural_context_assignment_path
+    for row in registry["contexts"]:
+        for module in row.pop("backing_modules"):
+            source = (Path(settings["source_root"]) / (module.replace(".", "/") + ".py")).as_posix()
+            fact = architectural_context_assignment_path(package, source)
+            fact.parent.mkdir(parents=True, exist_ok=True)
+            fact.write_text(json.dumps({"context_id": row["id"]}))
     (package / "domain_context_registry.json").write_text(json.dumps(registry))
     settings["recorded_cross_context_nonsurface_imports"] = []
     settings["boundary_exempt_shim_modules"] = []
@@ -651,13 +674,13 @@ def test_new_nonliteral_dynamic_import_fails_until_recorded(tmp_path):
     package = tmp_path / settings["source_root"]
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    write_architectural_fixture_registry(package)
     dynamic_source = package / f"{ARCHITECTURAL_FIXTURE_DYNAMIC_OWNER}.py"
     dynamic_source.write_text(
         "import importlib\n"
         f"{ARCHITECTURAL_FIXTURE_DYNAMIC_NAME} = 'unused'\n"
         f'importlib.import_module(f".{{{ARCHITECTURAL_FIXTURE_DYNAMIC_NAME}}}", __package__)\n'
     )
+    write_architectural_fixture_registry(package)
     settings["recorded_cyclic_edges"] = []
     settings["recorded_dynamic_spendguard_imports"] = []
     settings["max_largest_scc_size"] = 0
@@ -691,9 +714,9 @@ def test_cycle_magnitude_gate_fails_when_independent_ceiling_grows(
     package = tmp_path / settings["source_root"]
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    write_architectural_fixture_registry(package)
     for module_name, source in module_imports.items():
         (package / f"{module_name}.py").write_text(source)
+    write_architectural_fixture_registry(package)
     edges = collect_architectural_import_edges(collect_architectural_source_units(tmp_path, settings))
     magnitude = measure_architectural_cycle_magnitude(edges)
     settings["recorded_cyclic_edges"] = [list(edge) for edge in sorted(magnitude["cyclic_edges"])]
@@ -744,18 +767,24 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
         }
     }
     baseline_path = package / "architectural_fitness_baseline.json"
+    minor = ".".join(map(str, sys.version_info[:2]))
+    for source, metrics in settings["complexity"]["interpreters"][minor].pop("files").items():
+        record_path = architectural_complexity_record_path(tmp_path / ARCHITECTURAL_FACT_RELATIVE_ROOT, minor, source)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(metrics))
+    settings["complexity"]["interpreters"][minor].pop("measured_extremes")
     baseline_path.write_text(json.dumps(settings))
     core.write_text(ARCHITECTURAL_FIXTURE_NESTED_COMPLEXITY)
     with pytest.raises(ValueError, match="non-empty justification"):
         regenerate_architectural_complexity_baseline(tmp_path)
-    assert json.loads(baseline_path.read_text())["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
+    assert load_architectural_fitness_baseline(tmp_path)["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
     regeneration = regenerate_architectural_complexity_baseline(
         tmp_path,
         justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
         justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
     )
     assert regeneration["updated_files"] == (core_relative,)
-    regenerated_settings = json.loads(baseline_path.read_text())
+    regenerated_settings = load_architectural_fitness_baseline(tmp_path)
     assert regenerated_settings["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
     context = {"repo_root": tmp_path}
     assert run_architectural_fitness_gate(context=context, invariant="complexity").status == "PASS"
@@ -763,16 +792,21 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     no_op = regenerate_architectural_complexity_baseline(tmp_path)
     assert no_op["updated_files"] == ()
     assert baseline_path.read_bytes() == unchanged_baseline
+    reviewed_no_op = regenerate_architectural_complexity_baseline(
+        tmp_path, justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
+        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+    )
+    assert reviewed_no_op["updated_files"] == ()
     idempotently_reviewed_source = package / "fixture_idempotently_reviewed_source.py"
     idempotently_reviewed_source.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)
     idempotent_regeneration = regenerate_architectural_complexity_baseline(
         tmp_path,
         justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
-        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+        justification_key=ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY,
     )
     idempotently_reviewed_relative = idempotently_reviewed_source.relative_to(tmp_path).as_posix()
     assert idempotent_regeneration["updated_files"] == (idempotently_reviewed_relative,)
-    assert json.loads(baseline_path.read_text())["complexity"][ARCHITECTURAL_FIXTURE_REVIEW_KEY] == ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION
+    assert load_architectural_fitness_baseline(tmp_path)["complexity"][ARCHITECTURAL_FIXTURE_REVIEW_KEY] == ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION
     idempotently_reviewed_source.unlink()
     distinctly_reviewed_source = package / "fixture_distinctly_reviewed_source.py"
     distinctly_reviewed_source.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)
@@ -804,11 +838,11 @@ def test_architectural_violation_red_then_restored_green(tmp_path, architectural
     package = tmp_path / settings["source_root"]
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    write_architectural_fixture_registry(package)
     core = package / (ARCHITECTURAL_FIXTURE_CORE + ".py")
     application = package / (ARCHITECTURAL_FIXTURE_APPLICATION + ".py")
     core.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)
     application.write_text(ARCHITECTURAL_FIXTURE_CLEAN_APPLICATION)
+    write_architectural_fixture_registry(package)
     settings["layer_contract"]["independent_foundations"] = [settings["package"] + "." + ARCHITECTURAL_FIXTURE_CORE]
     settings["recorded_cyclic_edges"] = []
     settings["dead_allowlist"] = []

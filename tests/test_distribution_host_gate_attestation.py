@@ -38,6 +38,7 @@ def distribution_host_gate_fixture(proof, doctor_code=HOST_GATE_DOCTOR_OK):
     }
     with contextlib.ExitStack() as stack:
         for attribute, value in (
+            ("distribution_host_pip_capability", ([sys.executable, "-m", "pip"], None)),
             ("resolve_distribution_target", HOST_GATE_TARGET),
             ("distribution_policy", {"probe_timeout_s": distribution.DISTRIBUTION_PROBE_TIMEOUT_S}),
             ("probe_distribution_interpreter", proof),

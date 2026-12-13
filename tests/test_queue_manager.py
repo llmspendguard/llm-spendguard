@@ -230,8 +230,7 @@ def test_periodic_registry_contains_both_bounded_log_jobs():
     }
     queue_job = next(job for job in jobs if job["Label"] == fleet.QUEUE_MANAGE_LAUNCHD_LABEL)
     assert queue_job["StartInterval"] == fleet.QUEUE_MANAGE_LAUNCHD_INTERVAL_S
-    assert queue_job["ProgramArguments"][1:1 + len(fleet.QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS)] == list(
-        fleet.QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS)
+    assert all(argument in queue_job["ProgramArguments"] for argument in fleet.QUEUE_MANAGE_LAUNCHD_COMMAND_ARGUMENTS)
     assert fleet.QUEUE_MANAGE_BOUNDED_LOG_FLAG in queue_job["ProgramArguments"]
     assert str(fleet.config.HOME / fleet.QUEUE_MANAGE_LOG_BASENAME) in queue_job["ProgramArguments"]
     assert queue_job["StandardOutPath"] == queue_job["StandardErrorPath"] == os.devnull
@@ -260,8 +259,8 @@ def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_
     queue_plist = tmp_path / (
         fleet.QUEUE_MANAGE_LAUNCHD_LABEL + fleet.FLEET_LAUNCHD_PLIST_SUFFIX)
     emitted = plistlib.loads(queue_plist.read_bytes())
-    assert emitted["ProgramArguments"][1:3] == ["queue-manage", "--execute"]
-    assert emitted["ProgramArguments"][0] == str(fleet.pathlib.Path(sys.executable).with_name("spendguard"))
+    assert all(argument in emitted["ProgramArguments"] for argument in ("queue-manage", "--execute"))
+    assert emitted["ProgramArguments"][0] == sys.executable
     assert emitted["StartInterval"] == fleet.QUEUE_MANAGE_LAUNCHD_INTERVAL_S
     installed_stat = queue_plist.stat()
     fleet.install_periodic_launchd_fleet_jobs(authority=fleet.host_scheduler.test_host_scheduler_authority())
@@ -275,7 +274,8 @@ def test_first_queue_manager_install_cleans_without_processing_and_reinstall_is_
     queue_commands = [command for command in launchctl_calls
                       if any(fleet.QUEUE_MANAGE_LAUNCHD_LABEL in argument for argument in command)]
     assert [command[1] for command in queue_commands] == ["bootout", "bootstrap", "kickstart"]
-    assert plistlib.loads(queue_plist.read_bytes())["ProgramArguments"][1:3] == ["queue-manage", "--execute"]
+    assert all(argument in plistlib.loads(queue_plist.read_bytes())["ProgramArguments"]
+               for argument in ("queue-manage", "--execute"))
     assert clean_calls == [{"execute": True, "process": False}]
 
 

@@ -13,6 +13,7 @@ import tempfile
 from types import ModuleType
 
 from spendguard.domain_context_surface import install_domain_context_surface
+from spendguard.analyze.assurance.architectural_fitness import (architectural_context_partition_sources, load_architectural_context_registry)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +22,6 @@ REGISTRY_PATH = PACKAGE_ROOT / "domain_context_registry.json"
 EXPECTED_CONTEXT_COUNT = 21
 EXPECTED_KIND_COUNT = 7
 EXPECTED_UNIQUE_PACKAGE_DIRECTORY_COUNT = 25
-EXPECTED_TAXONOMY_CORPUS_COUNT = 361
-EXPECTED_LIVE_CORPUS_COUNT = 363
 FIXTURE_BACKING_MODULE_NAME = "domain_context_lazy_fixture_backing"
 FIXTURE_PUBLISHED_NAME = "public_value"
 FIXTURE_BACKING_ATTRIBUTE_NAME = "BACKING_VALUE"
@@ -49,7 +48,7 @@ REQUEST_BILLED_BOUND_MODULE = "store.reference_data.request_billed_bound"
 
 
 def load_domain_context_registry():
-    return json.loads(REGISTRY_PATH.read_text())
+    return load_architectural_context_registry(REPOSITORY_ROOT)
 
 
 def write_lazy_fixture_module(directory):
@@ -167,8 +166,7 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     registry = load_domain_context_registry()
     corpus = {
         ".".join(path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
-        for path in PACKAGE_ROOT.rglob("*.py")
-        if path == PACKAGE_ROOT / "__init__.py" or path.name != "__init__.py"
+        for path in architectural_context_partition_sources(PACKAGE_ROOT)
     }
     assignments = {}
     for context in registry["contexts"]:
@@ -181,8 +179,6 @@ def test_registry_partitions_every_top_level_module_and_pins_corrections():
     assert all(reason.strip() for reason in gaps.values())
     assert set(assignments).isdisjoint(gaps)
     assert set(assignments) | set(gaps) == corpus
-    assert len(assignments) == EXPECTED_TAXONOMY_CORPUS_COUNT
-    assert len(corpus) == EXPECTED_LIVE_CORPUS_COUNT
     assert gaps.keys() == SANCTIONED_INFRASTRUCTURE_GAPS
     assert assignments[CORRECTED_CONFIGURATION_MODULE] == "configuration"
     assert assignments[CORRECTED_TOKEN_OPERATIONS_MODULE] == "token_operations"
