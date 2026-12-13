@@ -98,6 +98,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Refuse an unprovidable runtime dependency before touching consumers, including under pip 26.3's error wording; leave one install record after editable self-heal; install scheduled fleet jobs even when unrelated consumer gaps remain. (#474, #498, #487)
 - Name provider reconciliation beside the API figure in the receipt. (#499)
 - Leave a bounded, readable log when a scheduled fleet job fails; doctor names the log and a check command beside the job's last exit. (#495)
+- Order a date-only `calls.ts` ledger row as the start of its UTC day in every bounded read, and disclose such rows; backfill writes the provider's full creation instant where one exists; a new undeclared date-only timestamp is refused; the lane recent-window counts use an instant-shaped cutoff. (#485)
 - Keep per-file complexity records out of the wheel. They were added and removed between releases and were never in a published release, so this changes nothing for installed users. (#501, #504, #503)
 
 ### Changed (internal architecture)
