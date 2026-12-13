@@ -141,7 +141,7 @@ def _c_probe():
     c_join_budgets = []
     c_threads = []
     clock = Mock(wraps=time)
-    clock.time.return_value = time.time()
+    clock.monotonic.return_value = time.monotonic()
 
     class VendorDeadlineThread:
         def __init__(self, *args, **kwargs):
@@ -159,7 +159,7 @@ def _c_probe():
                 self.worker.join(C_HARNESS_WATCHDOG_SECONDS)
                 assert not self.worker.is_alive(), "C_HARNESS_WATCHDOG_SECONDS: adapter join"
             else:
-                clock.time.return_value += timeout
+                clock.monotonic.return_value += timeout
 
         def is_alive(self):
             return self.worker.is_alive()
