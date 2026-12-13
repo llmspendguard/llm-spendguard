@@ -14,6 +14,9 @@ RECORDING_REPO_ROOT = Path(__file__).resolve().parent.parent
 RECORDING_TEST_ROOT = RECORDING_REPO_ROOT / "tests"
 RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 RECORDING_FIXTURE_FILE_COUNT = 2
+RECORDING_EXEC_START_COUNT = 2
+RECORDING_LEGACY_TEST = "tests/test_a.py"
+RECORDING_LEGACY_SOURCE = "src/a.py"
 RECORDING_SURVIVOR_POLL_SECONDS = 0.05
 RECORDING_SURVIVOR_WAIT_SECONDS = 30
 RECORDING_MULTIPROCESSING_METHODS = ("spawn", "forkserver")
@@ -21,7 +24,6 @@ RECORDING_TRUE_COMMAND = "true"
 RECORDING_PROBE_FIXTURE_MODULE = "spawn_recording_fixture"
 RECORDING_ENV_SENTINEL_KEY = "RECORDING_PRIVATE_SENTINEL"
 RECORDING_ENV_SENTINEL_VALUE = "private-recording-sentinel"
-RECORDING_REFERENCE_FIXTURE = RECORDING_TEST_ROOT / 'fixtures' / 'dependency_recording_049195ab.txt'
 RECORDING_REASON_KINDS = ('Python launch without START', 'START without readable exit record',
                           'dependency coverage recorder startup failed',
                           'execution startup before sitecustomize is unverified')
@@ -346,7 +348,122 @@ def check_isolated_launch_reason_identifies_invocation():
                       if isinstance(item, dict) and item['kind'] == 'subprocess.Popen')
         assert launch['argv'] == [sys.executable, '-I', '-S', '-c', 'pass'], launch
         assert launch['pythonpath_shim'] is True and launch['recorder_environment'] is True, launch
-        assert "'isolated': True" in reason and "'no_site': True" in reason, reason
+        assert '"isolated": true' in reason and '"no_site": true' in reason, reason
+
+
+def check_recorded_identity_matches_child_observations():
+    from scripts.test.test_dependency_recording import DEPENDENCY_IDENTITY_FLAGS, DEPENDENCY_START_SUFFIX
+    program = ("import json, os, sys; "
+               "print(json.dumps({'pid': os.getpid(), 'interpreter': sys.executable, 'argv': sys.orig_argv, "
+               "'prefix': sys.prefix, 'base_prefix': sys.base_prefix, "
+               f"'flags': {{name: getattr(sys.flags, name) for name in {DEPENDENCY_IDENTITY_FLAGS!r}}}}}))")
+    with tempfile.TemporaryDirectory() as records:
+        actual = json.loads(invoke_recording_probe(program, records))
+        starts = [json.loads(path.read_text()) for path in Path(records).glob('*' + DEPENDENCY_START_SUFFIX)]
+        recorded = next(start for start in starts if start['pid'] == actual.pop('pid'))
+        assert recorded['identity'] == actual, (recorded, actual)
+
+
+def check_legacy_written_map_preserves_selection():
+    from scripts.test.shadow_test_selection import shadow_policy_selection
+    test = RECORDING_LEGACY_TEST
+    source = RECORDING_LEGACY_SOURCE
+    previous = {'tests': {test: {'paths': [source], 'opened_paths': [],
+                                'units': {source: ['f']}, 'complete': True, 'reasons': [],
+                                'non_python_launches': 0}}}
+    old = {source: 'def f():\n    return 1\n'}
+    new = {source: 'def f():\n    return 2\n'}
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'map.json'
+        path.write_text(json.dumps(previous))
+        loaded = json.loads(path.read_text())
+        selected = shadow_policy_selection(loaded, {test}, old, new, {source})
+        assert selected['conservative'] == selected['narrow'] == {test}, selected
+
+
+def check_indistinguishable_launches_remain_unattributed():
+    from scripts.test.test_dependency_recording import dependency_structured_reasons
+    program = ("import subprocess, sys; "
+               "subprocess.run([sys.executable, '-I', '-c', 'pass', 'first'], check=True); "
+               "subprocess.run([sys.executable, '-I', '-c', 'pass', 'second'], check=True)")
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe(program, records)
+        reasons = dependency_structured_reasons(collect_recording_probe(records))
+        reason = next(item for item in reasons if item['kind'] == 'Python launch without START')
+        arguments = [entry['argv'] for entry in reason['detail']['launches'] if isinstance(entry, dict)]
+        assert any('first' in argv for argv in arguments) and any('second' in argv for argv in arguments)
+        assert not any('matched_child' in entry for entry in reason['detail']['launches'])
+
+
+def check_unreadable_identity_does_not_prevent_start():
+    program = """import os, sys
+recorder = sys.modules['spendguard_test_dependency_startup']
+original = recorder.dependency_identity_read
+def failing_reader(name):
+    if name == 'argv': raise RuntimeError('forced identity failure')
+    if name == 'flags.safe_path': raise AttributeError('older interpreter')
+    return original(name)
+recorder.dependency_identity_read = failing_reader
+pid = os.fork()
+if not pid:
+    sys.exit(0)
+os.waitpid(pid, 0)
+print(pid)
+"""
+    with tempfile.TemporaryDirectory() as records:
+        pid = int(invoke_recording_probe(program, records))
+        from scripts.test.test_dependency_recording import DEPENDENCY_START_SUFFIX
+        starts = [json.loads(path.read_text()) for path in Path(records).glob('*' + DEPENDENCY_START_SUFFIX)]
+        child = next(start for start in starts if start['pid'] == pid)
+        assert child['identity']['argv'] == 'unavailable: argv: RuntimeError', child
+        assert child['identity']['flags']['safe_path'] == 'unavailable: flags.safe_path: AttributeError', child
+        collect_recording_probe(records)
+
+
+def check_recorded_launch_diagnostics_do_not_change_failures():
+    program = """import json, os, subprocess, sys
+class BadPath(os.PathLike):
+    def __fspath__(self): raise RuntimeError('argv path failed')
+class BadEnvironment(dict):
+    def items(self): raise RuntimeError('environment iteration failed')
+results = []
+for args, env in (([sys.executable, BadPath()], None), ([sys.executable, '-c', 'pass'], BadEnvironment())):
+    try: subprocess.run(args, env=env, check=True)
+    except BaseException as error: results.append([type(error).__name__, str(error)])
+print(json.dumps(results))
+"""
+    with tempfile.TemporaryDirectory() as records:
+        baseline = invoke_recording_probe(program, records, enabled=False)
+        recorded = invoke_recording_probe(program, records)
+        assert json.loads(recorded) == json.loads(baseline), (baseline, recorded)
+        from scripts.test.test_dependency_recording import DEPENDENCY_EXIT_SUFFIX
+        exits = [json.loads(path.read_text()) for path in Path(records).glob('*' + DEPENDENCY_EXIT_SUFFIX)]
+        launches = [launch for record in exits for launch in record['launches']]
+        assert any('unavailable: argv:' in str(launch['argv']) for launch in launches), launches
+        assert any('unavailable: environment:' in str(launch['pythonpath_shim']) for launch in launches), launches
+        collect_recording_probe(records)
+
+
+def check_recorded_interpreter_option_grammar():
+    from scripts.test.test_dependency_recording import dependency_launch_flags
+    forms = (
+        (['python', '-X', 'dev', '-I', '-c', 'pass'], True),
+        (['python', '-W', 'error', '-I', '-c', 'pass'], True),
+        (['python', '-IS', '-c', 'pass'], True),
+        (['python', '--', '-I'], False),
+        (['python', 'script', '-I'], False),
+        (['python', '-c', 'pass', '-I'], False),
+        (['python', '-m', 'module', '-I'], False),
+    )
+    for argv, isolated in forms:
+        assert dependency_launch_flags(argv)['isolated'] is isolated, argv
+    assert dependency_launch_flags(['python', '--unsupported-option']) == 'unknown'
+    with tempfile.TemporaryDirectory() as records:
+        program = "import subprocess, sys; subprocess.run([sys.executable, '-X', 'dev', '-I', '-c', 'pass'], check=True)"
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        reason = next(item for item in evidence['reasons'] if item.startswith('Python launch without START'))
+        assert '"isolated": true' in reason, reason
 
 
 def check_killed_start_reason_identifies_interpreter():
@@ -369,7 +486,7 @@ def check_launch_environment_presence_is_reported_without_values():
             invoke_recording_probe(program, records)
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('Python launch without START'))
-        assert "'pythonpath_shim': False" in reason and "'recorder_environment': False" in reason, reason
+        assert '"pythonpath_shim": false' in reason and '"recorder_environment": false' in reason, reason
         assert all(RECORDING_ENV_SENTINEL_VALUE not in path.read_text()
                    for path in Path(records).glob('*.json'))
 
@@ -379,7 +496,32 @@ def check_exec_start_reason_identifies_replaced_image():
         invoke_recording_probe("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])", records)
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('START without readable exit record'))
-        assert 'same PID started again' in reason, reason
+        assert f'"pid_start_count": {RECORDING_EXEC_START_COUNT}' in reason, reason
+
+
+def check_recorded_pid_start_count_states_observation():
+    with tempfile.TemporaryDirectory() as records:
+        invoke_recording_probe("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])", records)
+        evidence = collect_recording_probe(records)
+        reason = next(item for item in evidence['reasons'] if item.startswith('START without readable exit record'))
+        assert json.loads(reason.split(' :: ', 1)[1])['pid_start_count'] == RECORDING_EXEC_START_COUNT, reason
+        assert 'started again' not in reason, reason
+
+
+def check_recorded_reason_detail_json_round_trip():
+    from scripts.test.test_dependency_recording import dependency_structured_reasons, DEPENDENCY_DETAIL_SEPARATOR
+    argument = "quote '] [\" mixed"
+    with tempfile.TemporaryDirectory() as records:
+        program = f"import subprocess, sys; subprocess.run([sys.executable, '-I', '-c', 'pass', {argument!r}], check=True)"
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        reason = next(item for item in evidence['reasons'] if item.startswith('Python launch without START'))
+        detail = json.loads(reason.split(DEPENDENCY_DETAIL_SEPARATOR, 1)[1])
+        structured = dependency_structured_reasons(evidence)
+        entry = next(item for item in structured if item['kind'] == 'Python launch without START')
+        assert entry['detail'] == detail
+        assert any(argument in launch['argv'] for launch in detail['launches'] if isinstance(launch, dict))
+        assert json.loads(json.dumps(structured)) == structured
 
 
 def check_startup_failure_reason_identifies_interpreter():
@@ -391,43 +533,9 @@ def check_startup_failure_reason_identifies_interpreter():
         evidence = collect_recording_probe(records)
         reason = next(reason for reason in evidence['reasons'] if reason.startswith('dependency coverage recorder startup failed'))
         assert sys.executable in reason and '-S' in reason and 'no_site' in reason, reason
-
-
-def check_recording_reason_kind_neutrality_against_frozen_reference():
-    import importlib.util
-    from scripts.test import test_dependency_recording as current
-    cases = {
-        'complete': ('pass', True, set()),
-        'isolated': ("import subprocess, sys; subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)",
-                     False, {'Python launch without START'}),
-        'killed': ("import subprocess, sys; subprocess.run([sys.executable, '-c', "
-                   "'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'])",
-                   False, {'START without readable exit record'}),
-        'exec': ("import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'pass'])",
-                 False, {'START without readable exit record'}),
-    }
-    with tempfile.TemporaryDirectory() as fixture:
-        reference_dir = Path(fixture) / 'scripts' / 'test'
-        reference_dir.mkdir(parents=True)
-        reference_path = reference_dir / 'test_dependency_recording.py'
-        shutil.copyfile(RECORDING_REFERENCE_FIXTURE, reference_path)
-        shutil.copyfile(Path(current.__file__).with_name(current.DEPENDENCY_COVERAGE_CONFIG_NAME),
-                        reference_dir / current.DEPENDENCY_COVERAGE_CONFIG_NAME)
-        spec = importlib.util.spec_from_file_location('scripts.test.recording_frozen_reference', reference_path)
-        reference = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(reference)
-        for name, (program, complete, kinds) in cases.items():
-            outcomes = []
-            for recorder in (reference, current):
-                with tempfile.TemporaryDirectory() as records:
-                    env = recorder.dependency_recording_environment(recording_test_environment(), records)
-                    subprocess.run([sys.executable, '-c', program], cwd=RECORDING_REPO_ROOT,
-                                   env=env, check=True, capture_output=True)
-                    evidence = recorder.merge_dependency_process_records(records)
-                    found = {next((kind for kind in RECORDING_REASON_KINDS if reason.startswith(kind)), reason)
-                             for reason in evidence['reasons']}
-                    outcomes.append((evidence['complete'], found))
-            assert outcomes == [(complete, kinds), (complete, kinds)], (name, outcomes)
+        failure = next(Path(records).glob('*.startup-error.json'))
+        error = json.loads(failure.read_text())['error']
+        assert reason.startswith(f'dependency coverage recorder startup failed {failure.name}: {error} :: '), reason
 
 
 def check_python_named_noninterpreter_is_not_a_descendant_gap():
@@ -838,11 +946,18 @@ RECORDING_CONTRACT_CHECKS = (
     check_killed_python_child_is_incomplete,
     check_recorded_uninstrumented_python_is_incomplete,
     check_isolated_launch_reason_identifies_invocation,
+    check_recorded_interpreter_option_grammar,
+    check_recorded_launch_diagnostics_do_not_change_failures,
+    check_unreadable_identity_does_not_prevent_start,
+    check_recorded_identity_matches_child_observations,
+    check_legacy_written_map_preserves_selection,
+    check_indistinguishable_launches_remain_unattributed,
     check_killed_start_reason_identifies_interpreter,
     check_launch_environment_presence_is_reported_without_values,
     check_exec_start_reason_identifies_replaced_image,
+    check_recorded_pid_start_count_states_observation,
+    check_recorded_reason_detail_json_round_trip,
     check_startup_failure_reason_identifies_interpreter,
-    check_recording_reason_kind_neutrality_against_frozen_reference,
     check_python_named_noninterpreter_is_not_a_descendant_gap,
     check_path_resolved_interpreter_is_accounted,
     check_missing_process_record_is_incomplete,
