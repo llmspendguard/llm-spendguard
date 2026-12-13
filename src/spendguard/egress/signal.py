@@ -13,7 +13,8 @@ def build_signals(since=None):
     """Per (project, intent, model) signal rows from the recovered call corpus + batch costs + quality."""
     from .. import config, backfill, conv
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
-    since = since or config.month_start_utc()
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since if since not in (None, "") else config.month_start_utc(), "since", ">="))
     bcost = {}
     for _prov, model, cost, _it, _ot, day, bid in (backfill._openai_rows() + backfill._anthropic_rows()):
         if (day or "") >= since:
