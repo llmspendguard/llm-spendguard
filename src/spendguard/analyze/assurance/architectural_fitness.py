@@ -173,6 +173,8 @@ def collect_architectural_source_units(root, settings):
         if parts[-1] == "__init__":
             parts = parts[:-1]
         name = ".".join((settings["package"], *parts))
+        if name in units:
+            raise ValueError(f"Architectural module collision {name}: {units[name][0]} and {path}")
         units[name] = (path, ast.parse(path.read_text(), filename=str(path)))
     if not units:
         raise ValueError("Architectural source scope is empty")
