@@ -23,6 +23,7 @@ from spendguard.store.call_corpus.call_corpus_accessors import (
     CALL_OBSERVATION_NANO_COLUMNS, set_bind_ledger_time_bound_resolver as set_corpus_time_binder_resolver,
     set_ledger_nullable_call_time_predicate_resolver as set_corpus_nullable_call_time_predicate_resolver,
     set_normalize_ledger_time_bound_resolver as set_corpus_time_normalizer_resolver,
+    set_require_ledger_time_bound_resolver as set_corpus_time_requirement_resolver,
     __getattr__ as corpus_accessor_resolver_factory,
 )
 from .ledger_deadline_polling import LedgerDeadlinePolling
@@ -81,6 +82,10 @@ def _applied_call_time_bound(bound):
 
 class LedgerTimeBoundError(ValueError):
     """A ledger time bound does not have a supported representation."""
+
+
+class LedgerTimeBoundRequired(LedgerTimeBoundError):
+    """A required ledger time bound was omitted."""
 
 
 _LEDGER_TIME_BOUND_TOKEN = object()
@@ -172,6 +177,20 @@ def normalize_ledger_time_bound(value, parameter, operator=">="):
             f"{parameter} must be None, an empty or ISO date/datetime string, "
             "finite epoch seconds, or a timezone-aware datetime"
         ) from exc
+
+
+def require_ledger_time_bound(bound, parameter):
+    """Reject an omitted required bound after normalization."""
+    require_ledger_time_bounds(**{parameter: bound})
+    return bound
+
+
+def require_ledger_time_bounds(**bounds):
+    """Reject all omitted required bounds after normalization."""
+    missing = [parameter for parameter, bound in bounds.items() if bound is None]
+    if missing:
+        subject = " and ".join(missing)
+        raise LedgerTimeBoundRequired(f"{subject} {'is' if len(missing) == 1 else 'are'} required")
 
 
 def normalize_ledger_bound_or_default(value, parameter, default):
@@ -1115,14 +1134,10 @@ def _consumer_read_rows(connection, sql, parameters):
 def read_intent_day_token_costs(intent_prefix, since_day=None, path=None):
     """Read daily intent call tokens and cost, retaining unknown measures as NULL."""
     from spendguard.store.money_ledger.ledger import validate_ledger_date_bounds
-    if isinstance(since_day, str) and any(separator in since_day for separator in ("T", "t", " ")):
-        try:
-            datetime.datetime.fromisoformat(since_day)
-        except ValueError:
-            validate_ledger_date_bounds(since=since_day)
-    else:
-        validate_ledger_date_bounds(since=since_day)
+    from .call_time_disclosure import CALL_TIME_DAY_GRANULARITY
+    validate_ledger_date_bounds(since=since_day)
     since_day = normalize_ledger_time_bound(since_day, "since_day")
+    require_ledger_time_bound(since_day, "since_day")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since_day)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
@@ -1139,12 +1154,14 @@ def read_intent_day_token_costs(intent_prefix, since_day=None, path=None):
                    {measures['cost']} AS cost, {priced} AS priced, {status} AS cost_status
             FROM calls WHERE {fragment} AND intent LIKE ?
             GROUP BY substr(ts,1,10), intent ORDER BY day, intent
-        """, (*bound_params, intent_prefix)), connection, "since_day", ">=", _applied_call_time_bound(since_day), bind_ledger_time_bound)
+        """, (*bound_params, intent_prefix)), connection, "since_day", ">=", _applied_call_time_bound(since_day), bind_ledger_time_bound,
+            granularity=CALL_TIME_DAY_GRANULARITY)
 
 
 def read_intent_routing_calls(intent_prefix, since=None, path=None):
     """Read routing evidence for every matching call with NULL for absent columns."""
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
@@ -1161,6 +1178,7 @@ def read_intent_routing_calls(intent_prefix, since=None, path=None):
 def read_intent_day_model_billed_split(intent_prefix, since=None, path=None):
     """Read billed calls and zero-cost token delivery by intent, day and model."""
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
@@ -1497,6 +1515,7 @@ def read_cost_integrity_buckets(since_days, path=None):
 
 def read_receipt_lane_activity(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     return _read_call_sql_with_disclosure(LedgerSQLReadRequest(_substitute_ledger_boundary_token(
         RECEIPT_LANE_ACTIVITY_SQL, RECEIPT_LANE_TIME_BOUNDARY_TOKEN, fragment), bound_params), path,
@@ -1505,6 +1524,7 @@ def read_receipt_lane_activity(since, path=None):
 
 def read_receipt_truncation_groups(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     return _read_call_sql_with_disclosure(LedgerSQLReadRequest(_substitute_ledger_boundary_token(
         RECEIPT_TRUNCATION_GROUPS_SQL, RECEIPT_TRUNCATION_TIME_BOUNDARY_TOKEN, fragment), bound_params), path,
@@ -1552,6 +1572,7 @@ def read_call_flow(since_rowid=0, chain=None, path=None):
 
 def read_call_intent_cost(intent, since, path=None):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_CALL_INTENT_COST_COLUMNS,
         "intent=? AND " + fragment, (intent, *bound_params)), path, (("since", ">=", _applied_call_time_bound(since)),),
@@ -1596,6 +1617,7 @@ def read_call_lane_outcomes(executor, since=None, call_class=None, path=None, *,
 
 def read_call_metered_intents(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     where = "cost > 0 AND " + fragment + " AND COALESCE(NULLIF(executor,''),'') IN ('','api') AND kind='realtime' AND (intent IS NULL OR intent NOT LIKE ?)"
     return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_METERED_COLUMNS, where,
@@ -1605,6 +1627,7 @@ def read_call_metered_intents(since, path=None):
 
 def count_recent_call_tests(intent, since, kinds, model=None, path=None):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     where = "intent=? AND " + fragment + " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
     parameters = (intent, *bound_params, *kinds)
@@ -1629,6 +1652,7 @@ def read_known_call_intents(include_internal=False, path=None, include_empty=Fal
 
 def read_lane_subscription_calls(since, valued, path=None, *, _stream=False):
     since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
     if not valued:
         if _stream:
             from .call_time_disclosure import empty_call_time_disclosed_stream
@@ -1783,6 +1807,8 @@ def read_realized_adoptions(intent=None, path=None):
 
 
 def read_realized_call_rates(intent, adopted_ts, path=None):
+    adopted_ts = normalize_ledger_time_bound(adopted_ts, "adopted_ts", ">=")
+    require_ledger_time_bound(adopted_ts, "adopted_ts")
     before_bound = normalize_ledger_time_bound(adopted_ts, "adopted_ts", "<")
     after_bound = normalize_ledger_time_bound(adopted_ts, "adopted_ts", ">=")
     before, before_params = ledger_nullable_call_time_predicate("ts", before_bound, "<")
@@ -1830,8 +1856,10 @@ def read_represented_call_cell(intent, model, day, path=None):
 
 
 def _routing_history_disclosure_bounds(lower, upper):
-    return (("since", ">=", normalize_ledger_time_bound(lower, "since")),
-            ("as_of", "<=", normalize_ledger_time_bound(upper, "as_of", "<=")))
+    # These are optional report bounds, even though the helper receives both arguments.
+    optional_lower, optional_upper = lower, upper
+    return (("since", ">=", normalize_ledger_time_bound(optional_lower, "since")),
+            ("as_of", "<=", normalize_ledger_time_bound(optional_upper, "as_of", "<=")))
 
 
 def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
@@ -1976,6 +2004,7 @@ def read_calibration_actuals(chain=None, intent=None, since=None, until=None, pa
     if chain is not None:
         where, parameters = "chain=?", (chain,)
     else:
+        require_ledger_time_bounds(since=since, until=until)
         lower, lower_params = ledger_nullable_call_time_predicate("ts", since)
         upper, upper_params = ledger_nullable_call_time_predicate("ts", until, "<=")
         where, parameters = "intent=? AND " + lower + " AND " + upper, (intent, *lower_params, *upper_params)
@@ -2184,6 +2213,7 @@ from . import ledger_read_accessors as _ledger_read_accessors
 set_corpus_time_binder_resolver(bind_ledger_time_bound)
 set_corpus_nullable_call_time_predicate_resolver(ledger_nullable_call_time_predicate)
 set_corpus_time_normalizer_resolver(normalize_ledger_time_bound)
+set_corpus_time_requirement_resolver(require_ledger_time_bound)
 def _attach_ledger_direct_call_time_disclosure(*args, **kwargs):
     from .call_time_disclosure import attach_direct_call_time_disclosure as attach_direct
     return attach_direct(*args, **kwargs)
@@ -2207,6 +2237,7 @@ _ledger_read_accessors.set__attach_corpus_call_time_disclosure_resolver(_attach_
 _ledger_read_accessors.set__reattach_corpus_call_time_disclosure_resolver(_reattach_corpus_call_time_disclosure)
 _ledger_read_accessors.set_bind_ledger_time_bound_resolver(bind_ledger_time_bound)
 _ledger_read_accessors.set_normalize_ledger_time_bound_resolver(normalize_ledger_time_bound)
+_ledger_read_accessors.set_require_ledger_time_bound_resolver(require_ledger_time_bound)
 _ledger_read_accessors.set_default_ledger_read_row_cap_resolver(lambda: DEFAULT_LEDGER_READ_ROW_CAP)
 _ledger_read_accessors.set_default_ledger_read_time_budget_s_resolver(lambda: DEFAULT_LEDGER_READ_TIME_BUDGET_S)
 _ledger_read_accessors.set__consumer_ledger_read_target_resolver(lambda *a, **k: _consumer_ledger_read_target(*a, **k))

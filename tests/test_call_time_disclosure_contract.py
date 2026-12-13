@@ -44,10 +44,10 @@ DISCLOSURE_REQUIRED_NULL_READERS = {
 }
 
 
-def assert_disclosure_null_entry(entry, parameter, operator):
+def assert_disclosure_null_entry(entry, parameter, operator, bound_text=CALL_TIME_NULL_BOUND):
     assert (entry.parameter, entry.operator, entry.bound_text, entry.day,
             entry.day_resolution_rows, entry.included) == (
-                parameter, operator, CALL_TIME_NULL_BOUND, CALL_TIME_NO_DAY,
+                parameter, operator, bound_text, CALL_TIME_NO_DAY,
                 CALL_TIME_NOT_APPLICABLE, CALL_TIME_NOT_APPLICABLE)
 
 
@@ -150,7 +150,7 @@ def disclosure_reader_invocations(path, bound):
         "read_prompt_lint_evidence": lambda: ledger_read.read_prompt_lint_evidence(since=bound, path=path),
         "read_routing_history_report": lambda: ledger_read.read_routing_history_report(DISCLOSURE_INTENT, since=bound),
         "read_calibration_calls": lambda: ledger_read.read_calibration_calls("internal%", as_of=bound, path=path),
-        "read_calibration_actuals": lambda: ledger_read.read_calibration_actuals(intent=DISCLOSURE_INTENT, since=bound, path=path),
+        "read_calibration_actuals": lambda: ledger_read.read_calibration_actuals(intent=DISCLOSURE_INTENT, since=bound, until="", path=path),
     }
 
 
@@ -158,6 +158,13 @@ def check_disclosure_reader_values(path):
     with mock.patch.object(config, "db_path", return_value=path):
         for bound, count in ((BOUNDARY_DAY, 1), (BOUNDARY_EMPTY_DAY, 0), (None, None)):
             for name, invoke in disclosure_reader_invocations(path, bound).items():
+                if bound is None and name in DISCLOSURE_REQUIRED_NULL_READERS:
+                    try:
+                        invoke()
+                    except ledger_read.LedgerTimeBoundRequired as error:
+                        assert ("since_day" if name == "read_intent_day_token_costs" else "since") in str(error)
+                        continue
+                    raise AssertionError((name, "required bound accepted"))
                 result = invoke()
                 try:
                     disclosure = get_call_time_disclosure(result)
@@ -169,15 +176,10 @@ def check_disclosure_reader_values(path):
                 entries = disclosure.bounds
                 if name == "read_calibration_actuals":
                     assert len(entries) == 2, name
-                    assert_disclosure_null_entry(entries[1], "until", "<=")
+                    assert_disclosure_null_entry(entries[1], "until", "<=", "")
                     entries = entries[:1]
                 if bound is None:
-                    if name in DISCLOSURE_REQUIRED_NULL_READERS:
-                        entry, = entries
-                        assert_disclosure_null_entry(entry, parameter, ">=")
-                        assert not disclosure.no_bounds
-                    else:
-                        assert disclosure.no_bounds and not entries, name
+                    assert disclosure.no_bounds and not entries, name
                     continue
                 assert not disclosure.no_bounds, name
                 entry, = entries
@@ -191,8 +193,22 @@ def check_disclosure_connection_readers(path):
     with config.open_ledger_connection(path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(calls)")}
         for bound, count in ((BOUNDARY_DAY, 1), (BOUNDARY_EMPTY_DAY, 0), (None, None)):
+            if bound is None:
+                for parameter, invoke in (
+                    ("since", lambda bound=bound: call_corpus_accessors.check_family_intent_settlements(connection, bound, DISCLOSURE_INTENT, True, lambda conn, since, intent: {"n": 0}, RuntimeError)),
+                    ("cut", lambda bound=bound: call_corpus_accessors.query_intent_spend_total(connection, columns, bound, DISCLOSURE_INTENT, True, ledger_read._prefer_nano_else_legacy_column, {"cost": "cost_nano"}, ledger_read.NANO_USD_PER_USD)),
+                ):
+                    try:
+                        invoke()
+                    except ledger_read.LedgerTimeBoundRequired as error:
+                        assert parameter in str(error)
+                    else:
+                        raise AssertionError("required bound accepted")
             results = {
                 "_read_incomplete_settlement_totals": (ledger_read._read_incomplete_settlement_totals(connection, bound), "since"),
+            }
+            if bound is not None:
+                results.update({
                 "check_family_intent_settlements": (call_corpus_accessors.check_family_intent_settlements(
                     connection, bound, DISCLOSURE_INTENT, True,
                     lambda conn, since, intent: {"n": 0}, RuntimeError), "since"),
@@ -200,7 +216,7 @@ def check_disclosure_connection_readers(path):
                     connection, columns, bound, DISCLOSURE_INTENT, True,
                     ledger_read._prefer_nano_else_legacy_column, {"cost": "cost_nano"},
                     ledger_read.NANO_USD_PER_USD), "cut"),
-            }
+                })
             for name, (result, parameter) in results.items():
                 disclosure = get_call_time_disclosure(result)
                 if bound is None:
@@ -223,14 +239,21 @@ def check_disclosure_upper_bounds(path):
                 "read_recent_calls": lambda bound=bound: ledger_read.read_recent_calls(until=bound, path=path),
                 "read_routing_history_report": lambda bound=bound: ledger_read.read_routing_history_report(DISCLOSURE_INTENT, as_of=bound),
                 "read_calibration_calls": lambda bound=bound: ledger_read.read_calibration_calls("internal%", as_of=bound, path=path),
-                "read_calibration_actuals": lambda bound=bound: ledger_read.read_calibration_actuals(intent=DISCLOSURE_INTENT, until=bound, path=path),
+                "read_calibration_actuals": lambda bound=bound: ledger_read.read_calibration_actuals(intent=DISCLOSURE_INTENT, since="", until=bound, path=path),
             }
             for name, invoke in invocations.items():
+                if bound is None and name == "read_calibration_actuals":
+                    try:
+                        invoke()
+                    except ledger_read.LedgerTimeBoundRequired as error:
+                        assert "until" in str(error)
+                        continue
+                    raise AssertionError((name, "required bound accepted"))
                 disclosure = get_call_time_disclosure(invoke())
                 entries = disclosure.bounds
                 if name == "read_calibration_actuals":
                     assert len(entries) == 2
-                    assert_disclosure_null_entry(entries[0], "since", ">=")
+                    assert_disclosure_null_entry(entries[0], "since", ">=", "")
                     entries = entries[1:]
                 if bound is None:
                     if name == "read_calibration_actuals":
@@ -264,6 +287,13 @@ def check_disclosure_computed_cutoff(path):
 
 def check_disclosure_rate_row(path):
     for text, count in ((BOUNDARY_DAY, 1), (BOUNDARY_EMPTY_DAY, 0), (None, None)):
+        if text is None:
+            try:
+                ledger_read.read_realized_call_rates(DISCLOSURE_INTENT, text, path=path)
+            except ledger_read.LedgerTimeBoundRequired as error:
+                assert "adopted_ts" in str(error)
+                continue
+            raise AssertionError("required bound accepted")
         result = ledger_read.read_realized_call_rates(DISCLOSURE_INTENT, text, path=path)
         bare = ledger_read.LedgerReadRow(result.columns, result.values)
         assert isinstance(result, ledger_read.LedgerReadRow) and result == bare and hash(result) == hash(bare)

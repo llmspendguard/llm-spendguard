@@ -106,6 +106,22 @@ class CallTimeDisclosedFloat(float):
     pass
 
 
+class CallTimeDisclosedNone:
+    """Carry evidence for a successful read whose value is None."""
+
+    def __init__(self, disclosure):
+        self.call_time_disclosure = disclosure
+
+    def __bool__(self):
+        return False
+
+    def __eq__(self, other):
+        return other is None or isinstance(other, CallTimeDisclosedNone)
+
+    def __hash__(self):
+        return hash(None)
+
+
 CALL_TIME_RESULT_TYPES = {tuple: CallTimeDisclosedTuple, list: CallTimeDisclosedList,
                           dict: CallTimeDisclosedDict, int: CallTimeDisclosedInt,
                           float: CallTimeDisclosedFloat}
@@ -169,7 +185,7 @@ def attach_call_time_disclosure(result, disclosure):
     Other derived builtins (slices, comprehensions, and |) lose evidence and get_call_time_disclosure raises on them.
     """
     if result is None:
-        return disclosure
+        return CallTimeDisclosedNone(disclosure)
     if is_dataclass(result) and isinstance(result, Mapping):
         wrapped = replace(result)
         object.__setattr__(wrapped, "call_time_disclosure", disclosure)
@@ -188,14 +204,15 @@ def _bind_direct_call_disclosure_bound(bound, binder):
     return binder(bound)
 
 
-def attach_direct_call_time_disclosure(result, connection, parameter, operator, bound, binder, *, available_columns=None):
+def attach_direct_call_time_disclosure(result, connection, parameter, operator, bound, binder, *, available_columns=None,
+                                       granularity=CALL_TIME_INSTANT_GRANULARITY):
     """Attach a single optional normalized bound on an already-owned connection."""
     if bound is not None and available_columns is not None and "ts" not in available_columns:
         # The legacy settlement reader explicitly accepts a missing calls schema.
         # Its unchanged result cannot carry a truthful equality-probe disclosure.
         return result
     bound_text = _bind_direct_call_disclosure_bound(bound, binder)
-    bounds = () if bound is None else ((parameter, operator, bound_text),)
+    bounds = () if bound is None else ((parameter, operator, bound_text, granularity),)
     return attach_call_time_disclosure(result, build_call_time_disclosure(connection, bounds))
 
 

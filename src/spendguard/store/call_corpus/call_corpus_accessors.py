@@ -373,28 +373,32 @@ def check_family_intent_settlements(connection, since, intent, family, read_tota
     ledger_nullable_call_time_predicate = __getattr__("resolve_ledger_nullable_call_time_predicate")
     bind_ledger_time_bound = __getattr__("resolve_bind_ledger_time_bound")
     normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
-    since_bound = normalize_ledger_time_bound(since, "since")
-    time_predicate, time_parameters = ledger_nullable_call_time_predicate("ts", since_bound)
-    since = bind_ledger_time_bound(since_bound)
+    require_ledger_time_bound = __getattr__("resolve_require_ledger_time_bound")
+    since = normalize_ledger_time_bound(since, "since")
+    require_ledger_time_bound(since, "since")
+    since_bound = bind_ledger_time_bound(since)
+    time_predicate, time_parameters = ledger_nullable_call_time_predicate("ts", since, bound_text=since_bound)
     labels = [intent]
     if family:
         labels = [row[0] for row in connection.execute(
             f"SELECT DISTINCT intent FROM calls WHERE substr(intent, 1, length(?)) = ? AND {time_predicate}",
             (intent, intent, *time_parameters))]
     for label in labels:
-        incomplete = read_totals(connection, since=since, intent=label)
+        incomplete = read_totals(connection, since=since_bound, intent=label)
         if incomplete["n"]:
             raise settlement_error(incomplete["n"], incomplete["input_cost_floor"])
     return __getattr__("resolve_attach_corpus_call_time_disclosure")(
-        None, connection, _family_settlement_disclosure_bounds(since, family))
+        None, connection, _family_settlement_disclosure_bounds(since_bound, family))
 
 
 
 def query_intent_spend_total(connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column, nano_columns, nano_per_usd):
     ledger_nullable_call_time_predicate = __getattr__("resolve_ledger_nullable_call_time_predicate")
     normalize_ledger_time_bound = __getattr__("resolve_normalize_ledger_time_bound")
-    cut_bound = normalize_ledger_time_bound(cut, "cut")
-    time_predicate, time_parameters = ledger_nullable_call_time_predicate("ts", cut_bound)
+    require_ledger_time_bound = __getattr__("resolve_require_ledger_time_bound")
+    cut = normalize_ledger_time_bound(cut, "cut")
+    require_ledger_time_bound(cut, "cut")
+    time_predicate, time_parameters = ledger_nullable_call_time_predicate("ts", cut)
     legacy_cost_column, nano_cost_column = next(iter(nano_columns.items()))
     selected_cost_column = _prefer_nano_else_legacy_column(
         available_columns, nano_cost_column, legacy_cost_column)

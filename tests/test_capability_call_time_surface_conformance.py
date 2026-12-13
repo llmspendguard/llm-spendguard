@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from test_call_day_start_boundary import (BOUNDARY_DAY, BOUNDARY_EMPTY_DAY,
-    BOUNDARY_START, BOUNDARY_LATER, seed_boundary_partition_ledger)
+    BOUNDARY_START, BOUNDARY_LATER, BOUNDARY_PREVIOUS_DAY, BOUNDARY_NEXT_DAY,
+    seed_boundary_partition_ledger)
 from spendguard import config, route_realized, get_call_time_disclosure, CallTimeDisclosure
 from spendguard.interface.cli import ledger_read_cli
 from spendguard.interface.capability_registry import load_capability_registry
@@ -15,7 +16,7 @@ from spendguard.interface.mcp_server import (capability_ledger_read_operation,
     capability_route_realized_operation)
 from spendguard.store.spend_search import ledger_read
 from spendguard.store.spend_search.call_time_disclosure import (
-    CALL_TIME_INSTANT_GRANULARITY, CALL_TIME_NULL_BOUND, CALL_TIME_NO_DAY, CALL_TIME_NOT_APPLICABLE,
+    CALL_TIME_INSTANT_GRANULARITY, CALL_TIME_DAY_GRANULARITY,
 )
 from spendguard.store.money_ledger.ledger import SpendLedger
 
@@ -28,6 +29,11 @@ SURFACE_CASES = ((BOUNDARY_LATER, BOUNDARY_DAY, 1, False),
                  (BOUNDARY_DAY, BOUNDARY_DAY, 1, True),
                  (BOUNDARY_EMPTY_DAY, BOUNDARY_EMPTY_DAY, 0, True),
                  (None, None, None, None))
+SURFACE_DAY_CASES = ((BOUNDARY_PREVIOUS_DAY, BOUNDARY_PREVIOUS_DAY, 1, True),
+                     (BOUNDARY_DAY, BOUNDARY_DAY, 1, True),
+                     (BOUNDARY_NEXT_DAY, BOUNDARY_NEXT_DAY, 1, True),
+                     (BOUNDARY_EMPTY_DAY, BOUNDARY_EMPTY_DAY, 0, True),
+                     (None, None, None, None))
 SURFACE_OPERATIONS = {
     "read_recent_calls": "calls",
     "read_filtered_ledger_count": "count",
@@ -41,7 +47,8 @@ SURFACE_OPERATIONS = {
 def expected_surface_boundary_disclosure(bound, day, count, included, parameter):
     bounds = [] if bound is None else [{"parameter": parameter, "operator": ">=",
         "bound_text": bound, "day": day, "day_resolution_rows": count, "included": included,
-        "granularity": CALL_TIME_INSTANT_GRANULARITY}]
+        "granularity": (CALL_TIME_DAY_GRANULARITY if parameter == "since_day"
+                        else CALL_TIME_INSTANT_GRANULARITY)}]
     return {"rule_id": DISCLOSURE_RULE, "bounds": bounds, "no_bounds": bound is None}
 
 
@@ -102,16 +109,26 @@ def check_capability_call_time_surface_conformance():
         with patch.object(config, "db_path", return_value=path), \
              patch.object(route_realized, "get_db_path", return_value=path):
             for name in SURFACE_OPERATIONS:
-                for bound, day, count, included in SURFACE_CASES:
+                cases = SURFACE_DAY_CASES if name == "read_intent_day_token_costs" else SURFACE_CASES
+                for bound, day, count, included in cases:
                     parameter = "since_day" if name == "read_intent_day_token_costs" else "since"
                     expected = expected_surface_boundary_disclosure(bound, day, count, included, parameter)
-                    if bound is None and name.startswith("read_intent_"):
-                        expected = expected_surface_boundary_disclosure(
-                            CALL_TIME_NULL_BOUND, CALL_TIME_NO_DAY, CALL_TIME_NOT_APPLICABLE,
-                            CALL_TIME_NOT_APPLICABLE, parameter)
                     results = {}
                     for surface in exercised:
                         try:
+                            if bound is None and name.startswith("read_intent_"):
+                                try:
+                                    if surface == "api":
+                                        invoke_surface_boundary_api(name, bound, path)
+                                    else:
+                                        invoke_surface_boundary_transport(name, bound, path, surface)
+                                except (ledger_read.LedgerTimeBoundRequired, ValueError) as error:
+                                    assert parameter in str(error), (surface, error)
+                                    assert isinstance(error, ledger_read.LedgerTimeBoundRequired) or (
+                                        surface == "cli" and "LedgerTimeBoundRequired" in str(error))
+                                    exercised[surface].add(name)
+                                    continue
+                                raise AssertionError((name, surface, "required bound accepted"))
                             if surface == "api":
                                 result = invoke_surface_boundary_api(name, bound, path)
                                 disclosure = get_call_time_disclosure(result)

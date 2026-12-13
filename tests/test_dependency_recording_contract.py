@@ -16,6 +16,9 @@ RECORDING_ENV_KEY = "SPENDGUARD_TEST_DEPENDENCY_MAP"
 RECORDING_FIXTURE_FILE_COUNT = 2
 RECORDING_SURVIVOR_POLL_SECONDS = 0.05
 RECORDING_SURVIVOR_WAIT_SECONDS = 30
+RECORDING_MULTIPROCESSING_METHODS = ("spawn", "forkserver")
+RECORDING_TRUE_COMMAND = "true"
+RECORDING_PROBE_FIXTURE_MODULE = "spawn_recording_fixture"
 sys.path.insert(0, str(RECORDING_REPO_ROOT))
 
 
@@ -208,6 +211,68 @@ def check_recorded_fork_descendant_dependencies():
         evidence = collect_recording_probe(records)
         assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
         assert_recording_probe_has_no_unexpected_gaps(evidence)
+
+
+def check_uninstrumented_multiprocessing_child_is_incomplete():
+    from scripts.test.test_dependency_recording import DEPENDENCY_PROCESS_DIR_ENV
+    for method in RECORDING_MULTIPROCESSING_METHODS:
+        with tempfile.TemporaryDirectory() as records:
+            program = ("import multiprocessing, os\n"
+                       f"os.environ.pop({DEPENDENCY_PROCESS_DIR_ENV!r}, None)\n"
+                       f"child = multiprocessing.get_context({method!r}).Process(target=os.getpid)\n"
+                       "child.start()\nchild.join()\nassert child.exitcode == 0\n")
+            invoke_recording_probe(program, records)
+            evidence = collect_recording_probe(records)
+            assert not evidence["complete"], (method, evidence)
+            assert any("Python launch" in reason for reason in evidence["reasons"]), (method, evidence)
+
+
+def check_recorded_multiprocessing_spawn_descendant_dependencies():
+    with tempfile.TemporaryDirectory(dir=RECORDING_TEST_ROOT) as fixture, tempfile.TemporaryDirectory() as records:
+        module = Path(fixture) / (RECORDING_PROBE_FIXTURE_MODULE + ".py")
+        module.write_text("VALUE = 1\n")
+        program = ("import importlib, multiprocessing, sys\n"
+                   f"sys.path.insert(0, {fixture!r})\n"
+                   "child = multiprocessing.get_context('spawn').Process("
+                   f"target=importlib.import_module, args=({RECORDING_PROBE_FIXTURE_MODULE!r},))\n"
+                   "child.start()\nchild.join()\nassert child.exitcode == 0\n")
+        invoke_recording_probe(program, records)
+        evidence = collect_recording_probe(records)
+        assert str(module.relative_to(RECORDING_REPO_ROOT)) in evidence["paths"], evidence
+        assert_recording_probe_has_no_unexpected_gaps(evidence)
+
+
+def check_parent_launch_entries_match_started_children():
+    from scripts.test.test_dependency_recording import DEPENDENCY_EXIT_SUFFIX, DEPENDENCY_START_SUFFIX
+    python_code = "import os, sys\nprint(os.getpid(), flush=True)\n"
+    fork_code = "pid = os.fork()\nif not pid: sys.exit(0)\nos.waitpid(pid, 0)\n"
+    pass_argv = "[sys.executable, '-c', 'pass']"
+    methods = (
+        ("subprocess", "import subprocess\nsubprocess.run(" + pass_argv + ", check=True)\n", 0),
+        ("subprocess reimport", "sys.modules.pop('subprocess', None)\nimport subprocess\nsubprocess.run(" + pass_argv + ", check=True)\n", 0),
+        ("posix_spawn", "pid = os.posix_spawn(sys.executable, " + pass_argv + ", os.environ)\nos.waitpid(pid, 0)\n", 0),
+        ("fork", fork_code, 0),
+        ("forkpty", "pid, fd = os.forkpty()\nif not pid: sys.exit(0)\nos.waitpid(pid, 0)\nos.close(fd)\n", 0),
+        ("fork_exec", "import multiprocessing.util\npid = multiprocessing.util.spawnv_passfds(os.fsencode(sys.executable), " + pass_argv + ", [])\nos.waitpid(pid, 0)\n", 0),
+        ("multiprocessing spawn", "import multiprocessing\nchild = multiprocessing.get_context('spawn').Process(target=os.getpid)\nchild.start()\nchild.join()\nassert child.exitcode == 0\n", 0),
+        ("multiprocessing forkserver", "import multiprocessing\nchild = multiprocessing.get_context('forkserver').Process(target=os.getpid)\nchild.start()\nchild.join()\nassert child.exitcode == 0\n", 0),
+        ("non-Python fork_exec", f"import multiprocessing.util, shutil\ncommand = shutil.which({RECORDING_TRUE_COMMAND!r})\nassert command\npid = multiprocessing.util.spawnv_passfds(os.fsencode(command), [command], [])\nos.waitpid(pid, 0)\n", 1),
+        ("system", f"import shutil\ncommand = shutil.which({RECORDING_TRUE_COMMAND!r})\nassert command\nassert os.system(command) == 0\n", 1),
+    )
+    for name, operation, expected_non_python in methods:
+        with tempfile.TemporaryDirectory() as records:
+            output = invoke_recording_probe(python_code + operation, records)
+            parent_pid = int(output)
+            starts = [json.loads(path.read_text()) for path in Path(records).glob("*" + DEPENDENCY_START_SUFFIX)]
+            exits = [json.loads(path.read_text()) for path in Path(records).glob("*" + DEPENDENCY_EXIT_SUFFIX)]
+            parent_records = [record for record in exits if record["pid"] == parent_pid]
+            assert len(parent_records) == 1, (name, parent_records)
+            parent = parent_records[0]
+            started_children = sum(record["parent_pid"] == parent_pid for record in starts)
+            if not expected_non_python:
+                assert started_children > 0, (name, starts)
+            assert len(parent["launches"]) == started_children, (name, parent["launches"], started_children)
+            assert len(parent["non_python_launches"]) == expected_non_python, (name, parent["non_python_launches"])
 
 
 def check_recorded_abrupt_fork_is_incomplete():
@@ -672,6 +737,9 @@ RECORDING_CONTRACT_CHECKS = (
     check_path_resolved_interpreter_is_accounted,
     check_missing_process_record_is_incomplete,
     check_recorded_fork_descendant_dependencies,
+    check_parent_launch_entries_match_started_children,
+    check_uninstrumented_multiprocessing_child_is_incomplete,
+    check_recorded_multiprocessing_spawn_descendant_dependencies,
     check_recorded_abrupt_fork_is_incomplete,
     check_uninstrumented_posix_spawn_is_incomplete,
     check_exec_without_exit_is_incomplete,

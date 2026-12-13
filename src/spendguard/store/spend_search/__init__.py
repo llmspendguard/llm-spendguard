@@ -9,6 +9,8 @@ install_domain_context_surface(globals(), {
     "print_lane_failure_visibility": "spendguard.store.spend_search.ledger_read:print_lane_failure_visibility",
     "LedgerDeadlinePolling": "spendguard.store.spend_search.ledger_deadline_polling:LedgerDeadlinePolling",
     "LedgerQueryDeadline": "spendguard.store.spend_search.ledger_read:LedgerQueryDeadline",
+    "LedgerTimeBoundError": "spendguard.store.spend_search.ledger_read:LedgerTimeBoundError",
+    "LedgerTimeBoundRequired": "spendguard.store.spend_search.ledger_read:LedgerTimeBoundRequired",
     "LedgerReadError": "spendguard.store.spend_search.ledger_read:LedgerReadError",
     "LedgerReadOpenError": "spendguard.store.spend_search.ledger_read:LedgerReadOpenError",
     "LedgerReadRequest": "spendguard.store.spend_search.ledger_read:LedgerReadRequest",

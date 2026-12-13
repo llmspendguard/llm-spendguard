@@ -447,25 +447,26 @@ def test_applied_null_bounds_are_disclosed(tmp_path):
 
     path = tmp_path / "null-bound.sqlite"
     seed_boundary_partition_ledger(path)
-    results = (
-        ledger_read.read_calibration_actuals(intent="boundary", path=path),
-        ledger_read.read_intent_day_token_costs("boundary%", path=path),
-        ledger_read.read_intent_routing_calls("boundary%", path=path),
-        ledger_read.read_intent_day_model_billed_split("boundary%", path=path),
-        ledger_read.read_receipt_lane_activity(None, path=path),
-        ledger_read.read_receipt_truncation_groups(None, path=path),
-        ledger_read.read_call_intent_cost("boundary", None, path=path),
-        ledger_read.read_call_metered_intents(None, path=path),
-        ledger_read.count_recent_call_tests("boundary", None, ("realtime",), path=path),
-        ledger_read.read_lane_subscription_calls(None, {"api"}, path=path),
-        ledger_read.read_realized_call_rates("boundary", None, path=path),
+    invocations = (
+        ("since and until", lambda: ledger_read.read_calibration_actuals(intent="boundary", path=path)),
+        ("since_day", lambda: ledger_read.read_intent_day_token_costs("boundary%", path=path)),
+        ("since", lambda: ledger_read.read_intent_routing_calls("boundary%", path=path)),
+        ("since", lambda: ledger_read.read_intent_day_model_billed_split("boundary%", path=path)),
+        ("since", lambda: ledger_read.read_receipt_lane_activity(None, path=path)),
+        ("since", lambda: ledger_read.read_receipt_truncation_groups(None, path=path)),
+        ("since", lambda: ledger_read.read_call_intent_cost("boundary", None, path=path)),
+        ("since", lambda: ledger_read.read_call_metered_intents(None, path=path)),
+        ("since", lambda: ledger_read.count_recent_call_tests("boundary", None, ("realtime",), path=path)),
+        ("since", lambda: ledger_read.read_lane_subscription_calls(None, {"api"}, path=path)),
+        ("adopted_ts", lambda: ledger_read.read_realized_call_rates("boundary", None, path=path)),
     )
-    assert not results[0]
-    for result in results:
-        disclosure = get_call_time_disclosure(result)
-        assert not disclosure.no_bounds
-        assert all(entry.bound_text == "null bound" and entry.included == "not applicable"
-                   for entry in disclosure.bounds)
+    for parameter, invoke in invocations:
+        try:
+            invoke()
+        except ledger_read.LedgerTimeBoundRequired as error:
+            assert parameter in str(error)
+        else:
+            raise AssertionError((parameter, "required bound accepted"))
     assert get_call_time_disclosure(ledger_read.read_calibration_actuals(chain="missing", path=path)).no_bounds
 
 
