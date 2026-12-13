@@ -3,15 +3,19 @@
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import errno
 import json
 import math
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +31,114 @@ FLAKE_RUN_INDEX_ENV = "FLAKE_RUN_INDEX"
 FLAKE_TRACEBACK_FRAME = re.compile(r'^\s*File "(?P<file>.+)", line (?P<line>\d+)')
 FLAKE_BURNER_PROGRAM = "while True: pass"
 FLAKE_IMPORT_PROBE = "import spendguard; print(spendguard.__file__)"
+# Two log files and the two ends of Popen's exec-error pipe at launch.
+FLAKE_LAUNCH_DESCRIPTORS = 4
+# The results stream may be open concurrently with launch.
+FLAKE_RESULTS_DESCRIPTORS = 1
+# Import and version probes use two capture pipes plus Popen's exec-error pipe.
+FLAKE_CAPTURE_PROBE_DESCRIPTORS = 6
+# Cleanup keeps the root, current directory, and one traversal/scandir descriptor.
+FLAKE_CLEANUP_DESCRIPTORS = 3
+# Copyfile opens a source and destination simultaneously; read_text opens one.
+FLAKE_COPY_DESCRIPTORS = 2
+FLAKE_READ_DESCRIPTORS = 1
+FLAKE_OPEN_FD_DIRECTORY = "/dev/fd"
+FLAKE_OPEN_FD_SOURCES = (FLAKE_OPEN_FD_DIRECTORY, "/proc/self/fd")
+
+
+def flake_require_descriptor_capacity():
+    soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # listdir's own descriptor has closed by the time each candidate is checked.
+    baseline = 0
+    for source in FLAKE_OPEN_FD_SOURCES:
+        try:
+            candidates = os.listdir(source)
+            break
+        except OSError as exc:
+            if exc.errno == errno.EMFILE:
+                raise ValueError("descriptor limit cannot admit one run") from exc
+    else:
+        raise ValueError("open-descriptor count cannot be determined")
+    for name in candidates:
+        try:
+            descriptor = int(name)
+            if soft_limit != resource.RLIM_INFINITY and descriptor >= soft_limit:
+                continue
+            os.fstat(descriptor)
+        except OSError:
+            continue
+        baseline += 1
+    needed = max(FLAKE_LAUNCH_DESCRIPTORS + FLAKE_RESULTS_DESCRIPTORS,
+                 FLAKE_CLEANUP_DESCRIPTORS + FLAKE_RESULTS_DESCRIPTORS,
+                 FLAKE_CAPTURE_PROBE_DESCRIPTORS)
+    if soft_limit != resource.RLIM_INFINITY and soft_limit - baseline < needed:
+        raise ValueError("descriptor limit cannot admit one run")
+    return None if soft_limit == resource.RLIM_INFINITY else soft_limit - baseline
+
+
+class FlakeDescriptorBudget:
+    def __init__(self, capacity):
+        self.available = capacity
+        self.condition = threading.Condition()
+
+    @contextmanager
+    def reserve(self, slots):
+        with self.condition:
+            self.condition.wait_for(lambda: self.available >= slots)
+            self.available -= slots
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.available += slots
+                self.condition.notify_all()
+
+
+def flake_open_cleanup_directory(root_fd, components):
+    current_fd = os.dup(root_fd)
+    try:
+        for component in components:
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except BaseException:
+        os.close(current_fd)
+        raise
+
+
+def flake_remove_run_tree(path):
+    """Remove a private run tree without retaining one descriptor per depth."""
+    root_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        pending = [((), False)]
+        while pending:
+            components, visited = pending.pop()
+            if visited:
+                parent_fd = flake_open_cleanup_directory(root_fd, components[:-1])
+                try:
+                    os.rmdir(components[-1], dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+                continue
+            directory_fd = flake_open_cleanup_directory(root_fd, components)
+            try:
+                with os.scandir(directory_fd) as entries:
+                    names = [entry.name for entry in entries]
+                if components:
+                    pending.append((components, True))
+                for name in names:
+                    mode = os.stat(name, dir_fd=directory_fd, follow_symlinks=False).st_mode
+                    if stat.S_ISDIR(mode):
+                        pending.append(((*components, name), False))
+                    else:
+                        os.unlink(name, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        os.close(root_fd)
+    os.rmdir(path)
 
 
 def flake_measurement_arguments(argv=None):
@@ -124,22 +236,27 @@ def flake_sigterm_interrupt(_signum, _frame):
     raise KeyboardInterrupt
 
 
-def flake_measure_one(index, args, test_file, work_dir, child_env, active_children, active_lock, stop_requested):
+def flake_measure_one(index, args, test_file, work_dir, child_env, active_children, active_lock, stop_requested, descriptor_budget=None):
+    if descriptor_budget is None:
+        capacity = flake_require_descriptor_capacity()
+        descriptor_budget = FlakeDescriptorBudget(
+            capacity if capacity is not None else
+            FLAKE_LAUNCH_DESCRIPTORS + FLAKE_CLEANUP_DESCRIPTORS + FLAKE_COPY_DESCRIPTORS)
     run_dir = Path(tempfile.mkdtemp(prefix=f"run-{index}-", dir=work_dir))
-    spendguard_home = run_dir / "spendguard_home"
-    temp_home = run_dir / "tmp"
-    spendguard_home.mkdir()
-    temp_home.mkdir()
-    stdout_path = run_dir / "stdout"
-    stderr_path = run_dir / "stderr"
-    env = child_env.copy()
-    env.update({"SPENDGUARD_HOME": str(spendguard_home), "TMPDIR": str(temp_home),
-                FLAKE_RUN_INDEX_ENV: str(index)})
-    timed_out = False
     process = None
     try:
-        with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-            with active_lock:
+        spendguard_home = run_dir / "spendguard_home"
+        temp_home = run_dir / "tmp"
+        spendguard_home.mkdir()
+        temp_home.mkdir()
+        stdout_path = run_dir / "stdout"
+        stderr_path = run_dir / "stderr"
+        env = child_env.copy()
+        env.update({"SPENDGUARD_HOME": str(spendguard_home), "TMPDIR": str(temp_home),
+                    FLAKE_RUN_INDEX_ENV: str(index)})
+        timed_out = False
+        with active_lock, descriptor_budget.reserve(FLAKE_LAUNCH_DESCRIPTORS):
+            with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
                 if stop_requested.is_set():
                     raise RuntimeError("measurement stopped")
                 process = subprocess.Popen(
@@ -160,14 +277,17 @@ def flake_measure_one(index, args, test_file, work_dir, child_env, active_childr
                "spendguard_home": str(spendguard_home), "tmpdir": str(temp_home),
                "failure_location": None, "stdout": None, "stderr": None}
         if failure:
-            stderr = stderr_path.read_text(errors="replace")
-            stdout = stdout_path.read_text(errors="replace")
+            with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):
+                stderr = stderr_path.read_text(errors="replace")
+            with descriptor_budget.reserve(FLAKE_READ_DESCRIPTORS):
+                stdout = stdout_path.read_text(errors="replace")
             row["failure_location"] = flake_traceback_location(stderr + "\n" + stdout, test_file)
             failures_dir = args.out_dir / "failures"
             failures_dir.mkdir(exist_ok=True)
             for stream, path in (("stdout", stdout_path), ("stderr", stderr_path)):
                 saved = failures_dir / f"run-{index}.{stream}"
-                shutil.copyfile(path, saved)
+                with descriptor_budget.reserve(FLAKE_COPY_DESCRIPTORS):
+                    shutil.copyfile(path, saved)
                 row[stream] = str(saved)
         return row
     finally:
@@ -176,7 +296,8 @@ def flake_measure_one(index, args, test_file, work_dir, child_env, active_childr
             with active_lock:
                 active_children.discard(process)
         if not args.keep_work:
-            shutil.rmtree(run_dir)
+            with descriptor_budget.reserve(FLAKE_CLEANUP_DESCRIPTORS):
+                flake_remove_run_tree(run_dir)
 
 
 def flake_fisher_two_sided(a_failed, a_total, b_failed, b_total):
@@ -208,17 +329,25 @@ def flake_compare_summaries(paths):
 
 
 def flake_measure_under_load(args):
+    capacity = flake_require_descriptor_capacity()
+    descriptor_budget = FlakeDescriptorBudget(capacity if capacity is not None else
+        args.parallel * max(FLAKE_LAUNCH_DESCRIPTORS, FLAKE_CLEANUP_DESCRIPTORS) + FLAKE_RESULTS_DESCRIPTORS)
     test_file = args.test_file.resolve()
     args.out_dir = args.out_dir.resolve()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     work_dir = args.out_dir / "work"
-    work_dir.mkdir(exist_ok=True)
-    source_root = (args.source_root or Path.cwd()).resolve()
-    pythonpath_root = (args.pythonpath_root or
-                       (source_root / "src" if (source_root / "src").is_dir() else source_root)).resolve()
-    child_env = flake_child_environment(pythonpath_root)
-    imported_package = flake_import_location(args.python, source_root, child_env)
-    import_matches_source = imported_package.is_relative_to(source_root)
+    try:
+        work_dir.mkdir(exist_ok=True)
+        source_root = (args.source_root or Path.cwd()).resolve()
+        pythonpath_root = (args.pythonpath_root or
+                           (source_root / "src" if (source_root / "src").is_dir() else source_root)).resolve()
+        child_env = flake_child_environment(pythonpath_root)
+        imported_package = flake_import_location(args.python, source_root, child_env)
+        import_matches_source = imported_package.is_relative_to(source_root)
+    except BaseException:
+        if not args.keep_work and work_dir.exists():
+            flake_remove_run_tree(work_dir)
+        raise
     started_at = datetime.now(timezone.utc).isoformat()
     active_children = set()
     active_lock = threading.Lock()
@@ -234,8 +363,8 @@ def flake_measure_under_load(args):
         (args.out_dir / "burner_pids.json").write_text(json.dumps([burner.pid for burner in burners]))
         pool = ThreadPoolExecutor(max_workers=args.parallel)
         futures = [pool.submit(flake_measure_one, index, args, test_file, work_dir, child_env,
-                               active_children, active_lock, stop_requested) for index in range(args.total)]
-        with (args.out_dir / "runs.jsonl").open("w") as results_file:
+                               active_children, active_lock, stop_requested, descriptor_budget) for index in range(args.total)]
+        with descriptor_budget.reserve(FLAKE_RESULTS_DESCRIPTORS), (args.out_dir / "runs.jsonl").open("w") as results_file:
             for future in as_completed(futures):
                 row = future.result()
                 rows.append(row)
@@ -253,7 +382,7 @@ def flake_measure_under_load(args):
         for burner in burners:
             flake_stop_process(burner)
         if not args.keep_work:
-            shutil.rmtree(work_dir)
+            flake_remove_run_tree(work_dir)
         signal.signal(signal.SIGTERM, previous_sigterm_handler)
     failed = sum(row["exit_code"] != 0 or row["timed_out"] for row in rows)
     timed_out = sum(row["timed_out"] for row in rows)
