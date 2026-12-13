@@ -280,8 +280,8 @@
             "mi": 50.033651319260244
           },
           "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
-            "max_cc": 14,
-            "mi": 56.053834155605344
+            "max_cc": 12,
+            "mi": 56.084763675829976
           },
           "src/spendguard/analyze/reconciliation/reconcile_calls.py": {
             "max_cc": 8,
@@ -1582,6 +1582,10 @@
           "src/spendguard/store/spend_search/call_time_disclosure.py": {
             "max_cc": 5,
             "mi": 39.42442060799567
+          },
+          "src/spendguard/analyze/reconciliation/anthropic_coverage_evidence.py": {
+            "max_cc": 15,
+            "mi": 49.09923555801065
           }
         },
         "measured_extremes": {
@@ -1699,7 +1703,8 @@
     "reviewed_deadletter_retained_journal_once": "The outcomes module gained the retained-evidence digest, a bounded last-line journal reader, the partial-tail separator and the no-op-rewrite skip, so an unchanged retained spool is journaled once per change instead of once per drain; MI drops because those helpers live in the module that owns the journal format, not in a new module.",
     "reviewed_openai_batch_completeness": "Extract period-scoped OpenAI completeness audit into cohesive module",
     "reviewed_ledger_bound_routing_complexity": "Route ledger bounds through the shared normalizer without increasing maximum cyclomatic complexity.",
-    "reviewed_ledger_time_bound_routes": "Signal time bounds now use the shared ledger normalizer; the maximum cyclomatic complexity is unchanged."
+    "reviewed_ledger_time_bound_routes": "Signal time bounds now use the shared ledger normalizer; the maximum cyclomatic complexity is unchanged.",
+    "reviewed_merged_anthropic_reconciliation": "Record the merged reconciliation implementation measurement."
   },
   "dead_allowlist": [
     {
