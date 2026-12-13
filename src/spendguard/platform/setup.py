@@ -12,14 +12,12 @@ from ..capability_cli_parsing import add_registered_cli_argument, registered_cli
 import os, json
 import contextlib
 import importlib
-import importlib.machinery
 import importlib.util
 import sys
 import fcntl
 from pathlib import Path
 import threading
 import time
-import types
 from .. import config, config_schema
 
 
@@ -107,14 +105,11 @@ def _declared_setuptools_build_requirement(repo_root):
     """Return this checkout's setuptools build requirement from its pyproject SSOT."""
     import tomllib
     from pathlib import Path
-    Requirement = distribution_packaging_submodule("requirements").Requirement
-
     build_configuration = tomllib.loads((Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())
     build_requirements = build_configuration["build-system"]["requires"]
-    for requirement_text in build_requirements:
-        parsed_requirement = Requirement(requirement_text)
-        if parsed_requirement.name.lower() == _SETUPTOOLS_DISTRIBUTION_NAME:
-            return parsed_requirement
+    for requirement_text, requirement_name in distribution_packaging_evaluate("requirements", build_requirements):
+        if requirement_name.lower() == _SETUPTOOLS_DISTRIBUTION_NAME:
+            return requirement_text
     raise RuntimeError("pyproject.toml build-system.requires does not declare setuptools")
 
 
@@ -125,7 +120,7 @@ def _consumer_has_satisfying_setuptools(python_executable, setuptools_requiremen
         [str(python_executable), "-c", _SETUPTOOLS_VERSION_PROBE],
         capture_output=True, text=True, timeout=timeout)
     return (probe_result.returncode == 0
-            and probe_result.stdout.strip() in setuptools_requirement.specifier)
+            and distribution_packaging_evaluate("satisfies", [[setuptools_requirement, probe_result.stdout.strip()]])[0])
 
 
 def _pip_index_is_disabled(environment):
@@ -1965,7 +1960,6 @@ def lock_distribution_user_site_processes(site, quarantine_root=None, *, timeout
 _platform_accessors.set_lock_distribution_user_site_processes_resolver(lock_distribution_user_site_processes)
 
 
-DISTRIBUTION_PACKAGING_PRIVATE_NAME = "_spendguard_bundled_packaging"
 DISTRIBUTION_PACKAGING_WHEEL_GLOB = "pip-*.whl"
 
 
@@ -1981,29 +1975,75 @@ def distribution_bundled_pip_wheels():
     return directory, list(directory.glob(DISTRIBUTION_PACKAGING_WHEEL_GLOB))
 
 
-def distribution_packaging_submodule(name):
-    """Load a packaging submodule from installed, pip-vendored, or bundled sources."""
+DISTRIBUTION_PACKAGING_SUBPROCESS_TIMEOUT_SECONDS = 30
+DISTRIBUTION_PACKAGING_EVALUATOR = r'''
+import importlib
+
+def evaluate_distribution_packaging_payload(source, operation, payload):
+    if operation == "wheels":
+        parse = importlib.import_module(source + ".utils").parse_wheel_filename
+        result = []
+        for item in payload:
+            try:
+                name, version, _, _ = parse(item)
+                result.append([str(name), str(version)])
+            except ValueError:
+                result.append(None)
+        return result
+    if operation in ("requirements", "requirements_optional", "satisfies"):
+        requirement = importlib.import_module(source + ".requirements").Requirement
+        result = []
+        for item in payload:
+            try:
+                parsed = requirement(item[0] if operation == "satisfies" else item)
+                result.append(item[1] in parsed.specifier if operation == "satisfies" else [item, parsed.name])
+            except ValueError:
+                if operation != "requirements_optional":
+                    raise
+                result.append(None)
+        return result
+    if operation == "versions":
+        version = importlib.import_module(source + ".version").Version
+        return [version(actual) >= version(minimum) for actual, minimum in payload]
+    raise ValueError("unknown packaging operation: " + operation)
+'''
+DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT = DISTRIBUTION_PACKAGING_EVALUATOR + r'''
+import json, sys
+request = json.load(sys.stdin)
+json.dump(evaluate_distribution_packaging_payload("pip._vendor.packaging", request["operation"], request["payload"]), sys.stdout)
+'''
+
+
+def distribution_packaging_evaluate(operation, payload):
+    """Evaluate packaging operations and return JSON-compatible data only."""
+    import subprocess
+    from .distribution_user_site import distribution_clean_environment
     failures = []
+    namespace = {}
+    exec(DISTRIBUTION_PACKAGING_EVALUATOR, namespace)
     for source in ("packaging", "pip._vendor.packaging"):
         try:
-            return importlib.import_module(f"{source}.{name}")
+            return namespace["evaluate_distribution_packaging_payload"](source, operation, payload)
         except ImportError as exc:
             failures.append(f"{source}: {exc}")
     try:
-        private = DISTRIBUTION_PACKAGING_PRIVATE_NAME
-        if private in sys.modules:
-            return importlib.import_module(f"{private}.{name}")
         directory, wheels = distribution_bundled_pip_wheels()
         if len(wheels) != 1:
             raise ImportError(f"expected one pip wheel in {directory}, found {len(wheels)}")
-        if private not in sys.modules:
-            package = types.ModuleType(private)
-            package.__path__ = [f"{wheels[0]}/pip/_vendor/packaging"]
-            package.__package__ = private
-            package.__spec__ = importlib.machinery.ModuleSpec(private, loader=None, is_package=True)
-            package.__spec__.submodule_search_locations = package.__path__
-            sys.modules[private] = package
-        return importlib.import_module(f"{private}.{name}")
-    except (ImportError, OSError) as exc:
+        environment = distribution_clean_environment()
+        environment["PYTHONPATH"] = str(wheels[0])
+        result = subprocess.run([sys.executable, "-c", DISTRIBUTION_PACKAGING_SUBPROCESS_SCRIPT],
+                                input=json.dumps({"operation": operation, "payload": payload}),
+                                capture_output=True, text=True, env=environment,
+                                timeout=DISTRIBUTION_PACKAGING_SUBPROCESS_TIMEOUT_SECONDS)
+        if result.returncode:
+            raise ImportError(f"subprocess exit {result.returncode}: {result.stderr}")
+        return json.loads(result.stdout)
+    except subprocess.TimeoutExpired as exc:
+        stderr = exc.stderr or b""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        failures.append(f"ensurepip bundled wheel: {exc}; stderr: {stderr}")
+    except (ImportError, OSError, subprocess.SubprocessError, ValueError) as exc:
         failures.append(f"ensurepip bundled wheel: {exc}")
     raise DistributionPackagingUnavailable("packaging unavailable: " + "; ".join(failures))

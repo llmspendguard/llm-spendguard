@@ -3,6 +3,7 @@ import subprocess
 import ensurepip
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,12 @@ from spendguard.platform import distribution
 HOST_PIP_TEST_REQUIREMENT = "platformdirs"
 HOST_PIP_TEST_TIMEOUT = 120
 HOST_PIP_TEST_VERSION = "1.0"
+HOST_PIP_TEST_NEWER_VERSION = "23.0.1+local"
+HOST_PIP_TEST_MINIMUM_VERSION = "23.0.1"
+HOST_PIP_TEST_OLDER_VERSION = "23.0"
+HOST_PIP_TEST_VERSION_SOURCE = "pip/_vendor/packaging/version.py"
+HOST_PIP_TEST_FUTURE_IMPORT = b"from __future__ import annotations\n"
+HOST_PIP_TEST_ABSOLUTE_IMPORT = b"from pip._vendor.packaging import _structures\n"
 
 
 def test_distribution_pipless_host_resolver():
@@ -56,6 +63,21 @@ def test_distribution_bundled_packaging_without_host_packages():
     import os
     import textwrap
     with tempfile.TemporaryDirectory() as directory:
+        from spendguard.platform import setup as helper
+        _, wheels = helper.distribution_bundled_pip_wheels()
+        assert len(wheels) == 1
+        synthetic_wheel = Path(directory) / wheels[0].name
+        with zipfile.ZipFile(wheels[0]) as source, zipfile.ZipFile(synthetic_wheel, "w") as target:
+            for member in source.namelist():
+                if member.startswith("pip/_vendor/packaging/") and not member.endswith("/"):
+                    content = source.read(member)
+                    if member == HOST_PIP_TEST_VERSION_SOURCE:
+                        assert HOST_PIP_TEST_FUTURE_IMPORT in content
+                        content = content.replace(HOST_PIP_TEST_FUTURE_IMPORT,
+                                                  HOST_PIP_TEST_FUTURE_IMPORT + HOST_PIP_TEST_ABSOLUTE_IMPORT, 1)
+                    target.writestr(member, content)
+            target.writestr("pip/__init__.py", "")
+            target.writestr("pip/_vendor/__init__.py", "")
         host = Path(directory) / "host"
         subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(host)], check=True)
         site = next(host.glob("lib/python*/site-packages"))
@@ -70,16 +92,19 @@ def test_distribution_bundled_packaging_without_host_packages():
                     target.symlink_to(package)
         script = textwrap.dedent('''
             import importlib.util, sys
+            from unittest.mock import patch
             for name in ("pip", "packaging"):
                 assert importlib.util.find_spec(name) is None, name
             import tempfile, subprocess
             from pathlib import Path
             from spendguard.platform import setup as helper, distribution as subject
-            Version = helper.distribution_packaging_submodule("version").Version
-            Requirement = helper.distribution_packaging_submodule("requirements").Requirement
-            assert Version("23.0.1+local") >= Version("23.0.1")
-            assert Version("23.0") < Version("23.0.1")
-            assert Requirement("platformdirs>=1").name == "platformdirs"
+            versions = [[sys.argv[5], sys.argv[6]], [sys.argv[7], sys.argv[6]]]
+            assert helper.distribution_packaging_evaluate("versions", versions) == [True, False]
+            assert helper.distribution_packaging_evaluate("requirements", [sys.argv[3]]) == [[sys.argv[3], sys.argv[3]]]
+            wheel = Path(sys.argv[4])
+            with patch.object(helper, "distribution_bundled_pip_wheels", return_value=(wheel.parent, [wheel])):
+                assert helper.distribution_packaging_evaluate("versions", versions) == [True, False]
+                assert helper.distribution_packaging_evaluate("requirements", [sys.argv[3]]) == [[sys.argv[3], sys.argv[3]]]
             prefix, error = subject.distribution_host_pip_capability()
             assert error is None and prefix[1].endswith(".whl/pip"), (prefix, error)
             assert subject.distribution_editable_preflight_requirements(sys.argv[1])
@@ -99,7 +124,9 @@ def test_distribution_bundled_packaging_without_host_packages():
         ''')
         env = dict(os.environ, PYTHONPATH=str(Path(distribution.__file__).parents[2]), PYTHONNOUSERSITE="1")
         subprocess.run([str(host / "bin" / "python"), "-c", script, str(Path(distribution.__file__).parents[3]),
-                        str(HOST_PIP_TEST_TIMEOUT), HOST_PIP_TEST_REQUIREMENT], env=env, check=True)
+                        str(HOST_PIP_TEST_TIMEOUT), HOST_PIP_TEST_REQUIREMENT, str(synthetic_wheel),
+                        HOST_PIP_TEST_NEWER_VERSION, HOST_PIP_TEST_MINIMUM_VERSION, HOST_PIP_TEST_OLDER_VERSION],
+                       env=env, check=True)
 
 
 def test_distribution_host_pip_pep440_versions():

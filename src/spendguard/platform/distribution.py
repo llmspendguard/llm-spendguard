@@ -196,16 +196,11 @@ def mark_distribution_ephemeral_dir(path):
 def cached_distribution_wheels(version):
     """Return cached wheels whose parsed distribution and version match exactly."""
     from .manifest import MANIFEST_DISTRIBUTION_NAME
-    parse_wheel_filename = setup.distribution_packaging_submodule("utils").parse_wheel_filename
-    matches = []
     cache = distribution_wheel_cache_path()
-    for candidate in cache.glob("*.whl") if cache.is_dir() else ():
-        try:
-            name, wheel_version, _build, _tags = parse_wheel_filename(candidate.name)
-        except ValueError:
-            continue
-        if str(name) == MANIFEST_DISTRIBUTION_NAME and str(wheel_version) == version:
-            matches.append(candidate)
+    candidates = list(cache.glob("*.whl")) if cache.is_dir() else []
+    parsed = setup.distribution_packaging_evaluate("wheels", [candidate.name for candidate in candidates])
+    matches = [candidate for candidate, item in zip(candidates, parsed)
+               if item is not None and item == [MANIFEST_DISTRIBUTION_NAME, version]]
     return sorted(matches)
 
 
@@ -1333,13 +1328,13 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
 def distribution_preflight_requirements(wheel_path):
     """Read declared requirement strings and their parsed names from the release wheel."""
     from email.parser import BytesParser
-    Requirement = setup.distribution_packaging_submodule("requirements").Requirement
     with zipfile.ZipFile(wheel_path) as wheel:
         entries = [name for name in wheel.namelist() if name.endswith(distribution_user_site.USER_RUNTIME_METADATA_SUFFIX)]
         if len(entries) != 1:
             raise ValueError("wheel must contain exactly one METADATA")
         metadata = BytesParser().parsebytes(wheel.read(entries[0]))
-    return [(text, Requirement(text).name) for text in metadata.get_all("Requires-Dist", [])]
+    return [tuple(item) for item in setup.distribution_packaging_evaluate(
+        "requirements", metadata.get_all("Requires-Dist", []))]
 
 
 def distribution_editable_preflight_requirements(checkout):
@@ -1348,10 +1343,9 @@ def distribution_editable_preflight_requirements(checkout):
         import tomllib
     except ModuleNotFoundError:
         import tomli as tomllib
-    Requirement = setup.distribution_packaging_submodule("requirements").Requirement
     with (Path(checkout) / DISTRIBUTION_BUILD_PROJECT_FILENAME).open("rb") as manifest:
         dependencies = tomllib.load(manifest)["project"].get("dependencies", [])
-    return [(text, Requirement(text).name) for text in dependencies]
+    return [tuple(item) for item in setup.distribution_packaging_evaluate("requirements", dependencies)]
 
 
 DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON = (
@@ -1392,10 +1386,11 @@ def distribution_host_pip_capability():
             parts = result.stdout.split()
             if len(parts) < 2 or parts[0] != DISTRIBUTION_PIP_VERSION_LABEL:
                 raise ValueError(f"invalid pip version output: {result.stdout!r}")
-            Version = setup.distribution_packaging_submodule("version").Version
-            minimum_text = str(max(map(Version, (DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION,
-                                                  DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION))))
-            if Version(parts[1]) < Version(minimum_text):
+            minimums = (DISTRIBUTION_MINIMUM_HOST_PIP_PYTHON_VERSION,
+                        DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION)
+            checks = setup.distribution_packaging_evaluate("versions", [[parts[1], minimum] for minimum in minimums])
+            minimum_text = " and ".join(minimums)
+            if not all(checks):
                 failures.append(f"{label}: host pip {parts[1]} is too old; upgrade host pip to at least {minimum_text}")
                 continue
             return prefix, None
@@ -1442,24 +1437,21 @@ def distribution_preflight_consumer(python, policy, requirements, options, *, in
     outcome["pip"] = run_distribution_resolver([*prefix, *arguments])
     outcome["evaluated"] = outcome["pip"]["returncode"] is not None
     if outcome["pip"]["returncode"] != 0:
+        missing_texts = []
         for requirement, name in requirements:
             probe = run_distribution_resolver([*prefix, requirement])
             probe.update(requirement=requirement, name=name)
             if probe["returncode"] != 0:
                 outcome["unprovidable_requirements"].append(name)
-                Requirement = setup.distribution_packaging_submodule("requirements").Requirement
-                for line in probe["stderr"].splitlines():
-                    marker = DISTRIBUTION_PIP_NO_MATCH_MESSAGE
-                    if marker in line:
-                        try:
-                            missing_name = Requirement(line.split(marker, 1)[1]).name
-                            if missing_name not in outcome["unprovidable_requirements"]:
-                                outcome["unprovidable_requirements"].append(missing_name)
-                        except ValueError:
-                            pass
+                missing_texts.extend(line.split(DISTRIBUTION_PIP_NO_MATCH_MESSAGE, 1)[1]
+                                 for line in probe["stderr"].splitlines()
+                                 if DISTRIBUTION_PIP_NO_MATCH_MESSAGE in line)
             if probe["returncode"] is None:
                 outcome["evaluated"] = False
             outcome["probes"].append(probe)
+        for parsed in setup.distribution_packaging_evaluate("requirements_optional", missing_texts):
+            if parsed and parsed[1] not in outcome["unprovidable_requirements"]:
+                outcome["unprovidable_requirements"].append(parsed[1])
     return outcome
 
 
@@ -1526,7 +1518,7 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                     build_options = [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_FIND_LINKS_OPTION,
                                      str(Path(offline_python_build.__file__).with_name(DISTRIBUTION_BUILD_WHEELHOUSE_DIRECTORY))]
                     build_outcome = distribution_preflight_consumer(
-                        python, policy, [(str(build_requirement), build_requirement.name)], build_options, host_pip_prefix=host_pip_prefix)
+                        python, policy, setup.distribution_packaging_evaluate("requirements", [build_requirement]), build_options, host_pip_prefix=host_pip_prefix)
                     outcome["build"] = build_outcome
                     outcome["evaluated"] = outcome["evaluated"] and build_outcome["evaluated"]
                     outcome["unprovidable_requirements"].extend(build_outcome["unprovidable_requirements"])
