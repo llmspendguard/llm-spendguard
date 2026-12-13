@@ -97,6 +97,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Have doctor name unowned or undeterminable states, including missing scheduled jobs, residency refresh, receipt basis ownership and inconclusive tripwire results. (#471)
 - Refuse an unprovidable runtime dependency before touching consumers, including under pip 26.3's error wording; leave one install record after editable self-heal; install scheduled fleet jobs even when unrelated consumer gaps remain. (#474, #498, #487)
 - Name provider reconciliation beside the API figure in the receipt. (#499)
+- Leave a bounded, readable log when a scheduled fleet job fails; doctor names the log and a check command beside the job's last exit. (#495)
 - Keep per-file complexity records out of the wheel. They were added and removed between releases and were never in a published release, so this changes nothing for installed users. (#501, #504, #503)
 
 ### Changed (internal architecture)
