@@ -20,6 +20,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 from spendguard import serve, adapters   # noqa: E402
+from spendguard.generate.execution.execution_accessors import DEADLINE_EXCEEDED, TRANSPORT_ERROR  # noqa: E402
 
 fails = 0
 
@@ -56,7 +57,10 @@ try:
        repr(a))
     moon = [x for x in a["results"] if x["vendor"] == "moonshot"][0]
     ck("a failed vendor is serialized with kind+error, NEVER text (no false success on the wire)",
-       "text" not in moon and moon["kind"] == "transport_error")
+       "text" not in moon and bool(moon.get("error")) and
+       ((moon["kind"] == TRANSPORT_ERROR and _BROKE["error"] in moon["error"]) or
+        (moon["kind"] == DEADLINE_EXCEEDED and "deadline" in moon["error"] and "exhausted" in moon["error"])),
+       f"kind={moon.get('kind')!r}, error={moon.get('error')!r}")
     oks = [x for x in a["results"] if x["kind"] == "ok"]
     ck("the OK vendors carry their answer text", all(x.get("text") == '{"ok": 1}' for x in oks) and len(oks) == 3,
        repr(a))
