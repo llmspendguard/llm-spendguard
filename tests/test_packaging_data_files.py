@@ -50,6 +50,12 @@ def main():
                             f"package-data={sorted(shipped)}" if resource not in shipped else "")
 
     records_root = os.path.join(PKG, "architectural_complexity_records")
+    from setuptools import find_namespace_packages
+    data_packages = ("spendguard.architectural_complexity_records", "spendguard.architectural_complexity_reviews")
+    discovery = dict(pp["tool"]["setuptools"]["packages"]["find"], where=os.path.join(REPO, "src"))
+    discovered = find_namespace_packages(**discovery)
+    record_script_check(fails, "complexity data directories are not packages",
+                        not any(name == data or name.startswith(data + ".") for name in discovered for data in data_packages))
     records = {path for path in glob.glob(os.path.join(records_root, "**", "*"), recursive=True) if os.path.isfile(path)}
     selected = {path for pattern in shipped for path in glob.glob(os.path.join(PKG, pattern), recursive=True)
                 if os.path.isfile(path) and os.path.commonpath((records_root, path)) == records_root}

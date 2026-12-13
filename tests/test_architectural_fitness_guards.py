@@ -35,6 +35,7 @@ ARCHITECTURAL_FIXTURE_CORE = "fixture_foundation"
 ARCHITECTURAL_FIXTURE_APPLICATION = "fixture_application"
 ARCHITECTURAL_FIXTURE_REVIEW_KEY = "reviewed_fixture_complexity_regression"
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_KEY = "reviewed_fixture_complexity_regression_second"
+ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY = "reviewed_fixture_complexity_regression_additional"
 ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION = "Scratch regression reviewed for the architectural guard proof."
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_JUSTIFICATION = "A distinct scratch regression received its own review."
 ARCHITECTURAL_FIXTURE_SHIM_REVIEW_KEY = "reviewed_fixture_legacy_shim_debt"
@@ -767,12 +768,17 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     no_op = regenerate_architectural_complexity_baseline(tmp_path)
     assert no_op["updated_files"] == ()
     assert baseline_path.read_bytes() == unchanged_baseline
+    reviewed_no_op = regenerate_architectural_complexity_baseline(
+        tmp_path, justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
+        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+    )
+    assert reviewed_no_op["updated_files"] == ()
     idempotently_reviewed_source = package / "fixture_idempotently_reviewed_source.py"
     idempotently_reviewed_source.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)
     idempotent_regeneration = regenerate_architectural_complexity_baseline(
         tmp_path,
         justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
-        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+        justification_key=ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY,
     )
     idempotently_reviewed_relative = idempotently_reviewed_source.relative_to(tmp_path).as_posix()
     assert idempotent_regeneration["updated_files"] == (idempotently_reviewed_relative,)

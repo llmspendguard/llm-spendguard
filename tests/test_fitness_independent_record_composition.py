@@ -5,6 +5,9 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
+
+from spendguard.analyze.assurance import architectural_fitness as fitness
 
 from spendguard.analyze.assurance.architectural_fitness import (
     load_architectural_fitness_baseline,
@@ -34,6 +37,10 @@ FITNESS_COMPOSITION_LONG_COMPONENT = "deep_source_component_" * 5
 FITNESS_COMPOSITION_LONG_FILENAME = "long_source_name_" * 4 + ".py"
 FITNESS_COMPOSITION_PATH_MINIMUM_LENGTH = 130
 FITNESS_COMPOSITION_COMPONENT_BYTE_LIMIT = 255
+FITNESS_COMPOSITION_BAD_NUMBERS = (float("nan"), float("inf"), True)
+FITNESS_COMPOSITION_VALID_METRICS = {"max_cc": 1, "mi": 100}
+FITNESS_COMPOSITION_REPOSITORY = Path(__file__).resolve().parents[1]
+FITNESS_COMPOSITION_MANIFEST = "capability_readiness_manifest.json"
 
 
 def prepare_fitness_composition_tree(root):
@@ -153,7 +160,135 @@ def test_fitness_composition_deep_source_round_trip():
         assert relative in load_architectural_fitness_baseline(root)["complexity"]["interpreters"][minor]["files"]
 
 
+def test_fitness_composition_invalid_numeric_records():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        minor = ".".join(map(str, sys.version_info[:2]))
+        source = (package / "__init__.py").relative_to(root).as_posix()
+        baseline_path = package / FITNESS_COMPOSITION_BASELINE
+        baseline = json.loads(baseline_path.read_text())
+        baseline["complexity"]["interpreters"][minor]["files"].clear()
+        baseline_path.write_text(json.dumps(baseline))
+        record = architectural_complexity_record_path(package, minor, source)
+        record.parent.mkdir(parents=True)
+        for bad_number in FITNESS_COMPOSITION_BAD_NUMBERS:
+            for metric in ("max_cc", "mi"):
+                values = FITNESS_COMPOSITION_VALID_METRICS.copy()
+                values[metric] = bad_number
+                record.write_text(json.dumps(values))
+                result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
+                assert result.status == "FAIL" and str(record) in result.detail, result
+        record.write_text(json.dumps(["max_cc", "mi"]))
+        result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
+        assert result.status == "FAIL" and str(record) in result.detail, result
+
+
+def test_fitness_composition_missing_declared_records():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        baseline_path = package / FITNESS_COMPOSITION_BASELINE
+        baseline = json.loads(baseline_path.read_text())
+        minor = ".".join(map(str, sys.version_info[:2]))
+        baseline["complexity"]["interpreters"][minor]["files"].clear()
+        baseline["complexity"]["interpreters"][minor].pop("measured_extremes")
+        baseline_path.write_text(json.dumps(baseline))
+        for create_directory in (False, True):
+            if create_directory:
+                (package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).mkdir()
+            result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
+            assert result.status == "FAIL" and ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY in result.detail, result
+        baseline["complexity"] = {"measured_python_minors": [], "interpreters": {}}
+        baseline_path.write_text(json.dumps(baseline))
+        assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "UNREVIEWED"
+
+
+def test_fitness_composition_interrupted_review_recovers():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        for name in FITNESS_COMPOSITION_NAMES:
+            (package / name).write_text(FITNESS_COMPOSITION_SOURCE)
+        original = fitness.write_architectural_complexity_fact
+        writes = []
+
+        def interrupt_fitness_record_write(package, path, value):
+            if FITNESS_COMPOSITION_NAMES[1] + ARCHITECTURAL_JSON_SUFFIX == path.name:
+                raise OSError("interrupted fixture write")
+            original(package, path, value)
+            writes.append(path)
+
+        with patch.object(fitness, "write_architectural_complexity_fact", side_effect=interrupt_fitness_record_write):
+            try:
+                regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW,
+                                                           justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "interrupted")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("writer did not interrupt")
+        assert any(path.name == FITNESS_COMPOSITION_NAMES[0] + ARCHITECTURAL_JSON_SUFFIX for path in writes)
+        result = run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity")
+        assert (result.status == "FAIL" and "incomplete" in result.detail.lower()
+                and FITNESS_COMPOSITION_REVIEW_PREFIX + "interrupted" in result.detail
+                and FITNESS_COMPOSITION_NAMES[1] in result.detail), result
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW,
+                                                   justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "interrupted")
+        assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "PASS"
+
+
+def test_fitness_composition_review_key_collision_on_noop():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        (package / FITNESS_COMPOSITION_NAMES[0]).write_text(FITNESS_COMPOSITION_SOURCE)
+        key = FITNESS_COMPOSITION_REVIEW_PREFIX + "collision"
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW, justification_key=key)
+        before = snapshot_fitness_composition_tree(root)
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW, justification_key=key)
+        assert snapshot_fitness_composition_tree(root) == before
+        try:
+            regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW + " changed", justification_key=key)
+        except ValueError as error:
+            assert key in str(error)
+        else:
+            raise AssertionError("different review was accepted")
+        (package / FITNESS_COMPOSITION_NAMES[1]).write_text(FITNESS_COMPOSITION_SOURCE)
+        try:
+            regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW, justification_key=key)
+        except ValueError as error:
+            assert key in str(error)
+        else:
+            raise AssertionError("different record set was accepted for an existing review")
+
+
+def test_fitness_composition_readiness_describes_record_storage():
+    manifest = json.loads((FITNESS_COMPOSITION_REPOSITORY / FITNESS_COMPOSITION_PACKAGE / FITNESS_COMPOSITION_MANIFEST).read_text())
+    item = next(row for row in manifest["items"] if row["id"] == "architecture-complexity-ratchet")
+    assert ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY in item["reason"]
+
+
+def test_fitness_composition_later_review_supersedes_earlier():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = prepare_fitness_composition_tree(root)
+        source = package / FITNESS_COMPOSITION_NAMES[0]
+        source.write_text(FITNESS_COMPOSITION_SOURCE)
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW,
+                                                   justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "first")
+        source.write_text(FITNESS_COMPOSITION_WORSE)
+        regenerate_architectural_complexity_baseline(root, justification=FITNESS_COMPOSITION_REVIEW,
+                                                   justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "second")
+        assert run_architectural_fitness_gate(context={"repo_root": root}, invariant="complexity").status == "PASS"
+
+
 if __name__ == "__main__":
+    test_fitness_composition_invalid_numeric_records()
+    test_fitness_composition_missing_declared_records()
+    test_fitness_composition_interrupted_review_recovers()
+    test_fitness_composition_review_key_collision_on_noop()
+    test_fitness_composition_readiness_describes_record_storage()
+    test_fitness_composition_later_review_supersedes_earlier()
     test_fitness_composition_shared_ceiling_and_ratchet()
     print("ratchet, stale record, loaded shape and shared ceiling: PASS")
     test_fitness_composition_independent_writer_merge()

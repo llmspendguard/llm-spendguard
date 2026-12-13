@@ -51,6 +51,7 @@ spendguard = "spendguard.interface.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["spendguard.architectural_complexity_records*", "spendguard.architectural_complexity_reviews*"]
 
 [tool.setuptools.package-data]
 # The catalog is authored runtime price and capability data, required in installed wheels.
