@@ -173,6 +173,8 @@ def collect_architectural_source_units(root, settings):
         if parts[-1] == "__init__":
             parts = parts[:-1]
         name = ".".join((settings["package"], *parts))
+        if name in units:
+            raise ValueError(f"Architectural module collision {name}: {units[name][0]} and {path}")
         units[name] = (path, ast.parse(path.read_text(), filename=str(path)))
     if not units:
         raise ValueError("Architectural source scope is empty")
@@ -783,6 +785,7 @@ def run_architectural_fitness_gate(*, context, invariant):
                 )
             current = measure_architectural_complexity(root, settings)
             recorded = select_architectural_interpreter_baseline(settings)
+            violations.extend(f"{name}: recorded complexity baseline has no source file" for name in sorted(set(recorded["files"]) - set(current)))
             for name, metrics in current.items():
                 baseline = recorded["files"].get(name)
                 if baseline is None:
