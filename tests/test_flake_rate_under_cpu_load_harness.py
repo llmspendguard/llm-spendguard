@@ -1,6 +1,8 @@
 """The CPU load harness measures isolated script runs without treating flakes as a gate."""
 
 import errno
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,8 +11,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 
 FLAKE_TEST_ROOT = Path(__file__).resolve().parent.parent
@@ -31,13 +35,276 @@ FLAKE_FIXTURE_FAILURE_LINE = 4
 FLAKE_FD_SOFT_LIMIT = 64
 FLAKE_FD_PARALLEL = 36
 FLAKE_FD_SLEEP_SECONDS = 2
-FLAKE_PROCESS_START_WAIT_SECONDS = 15
-FLAKE_PROCESS_STOP_WAIT_SECONDS = 5
+FLAKE_FD_DEEP_TREE_LIMIT = 16
+FLAKE_FD_DEEP_TREE_DEPTH = 24
 FLAKE_PROCESS_POLL_SECONDS = 0.05
-FLAKE_LONG_RUNNING_SECONDS = 60
+FLAKE_EVENT_BACKSTOP_SECONDS = 300
 
 
 class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
+    def test_flake_high_inherited_descriptor_does_not_consume_capacity(self):
+        program = '''import importlib.util, os, resource, sys
+spec = importlib.util.spec_from_file_location("fd_probe", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+baseline = len([n for n in os.listdir(m.FLAKE_OPEN_FD_DIRECTORY) if n.isdigit() and os.path.exists(m.FLAKE_OPEN_FD_DIRECTORY + "/" + n)])
+needed = max(m.FLAKE_LAUNCH_DESCRIPTORS + m.FLAKE_RESULTS_DESCRIPTORS, m.FLAKE_CLEANUP_DESCRIPTORS + m.FLAKE_RESULTS_DESCRIPTORS, m.FLAKE_CAPTURE_PROBE_DESCRIPTORS)
+limit = baseline + needed
+os.dup2(0, limit + needed)
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+m.flake_require_descriptor_capacity()
+'''
+        result = subprocess.run([sys.executable, '-c', program, str(FLAKE_HARNESS_PATH)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_flake_enumeration_unavailable_is_named(self):
+        spec = importlib.util.spec_from_file_location('flake_unavailable_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        with mock.patch.object(harness.os, 'listdir', side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(ValueError, 'open-descriptor count cannot be determined'):
+                harness.flake_require_descriptor_capacity()
+
+    def test_flake_run_setup_failure_removes_run_directory(self):
+        spec = importlib.util.spec_from_file_location('flake_setup_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            args = mock.Mock(keep_work=False)
+            with mock.patch.object(Path, 'mkdir', side_effect=OSError('setup failure')):
+                with self.assertRaises(OSError):
+                    harness.flake_measure_one(0, args, root, root, {}, set(), threading.Lock(), threading.Event())
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_flake_import_probe_failure_removes_work_directory(self):
+        spec = importlib.util.spec_from_file_location('flake_import_failure_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            args = mock.Mock(test_file=root / 'fixture', out_dir=root / 'output', source_root=root,
+                             pythonpath_root=root, python=sys.executable, keep_work=False)
+            with mock.patch.object(harness, 'flake_import_location', side_effect=ValueError('probe failure')):
+                with self.assertRaises(ValueError):
+                    harness.flake_measure_under_load(args)
+            self.assertFalse((args.out_dir / 'work').exists())
+
+    def test_flake_admission_allows_cleanup_and_launch_together(self):
+        spec = importlib.util.spec_from_file_location('flake_budget_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        budget = harness.FlakeDescriptorBudget(harness.FLAKE_CLEANUP_DESCRIPTORS + harness.FLAKE_LAUNCH_DESCRIPTORS)
+        with budget.reserve(harness.FLAKE_CLEANUP_DESCRIPTORS):
+            with budget.reserve(harness.FLAKE_LAUNCH_DESCRIPTORS):
+                self.assertEqual(budget.available, 0)
+
+    def test_flake_cleanup_admission_does_not_serialize_launch(self):
+        spec = importlib.util.spec_from_file_location('flake_overlap_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        for capacity in (harness.FLAKE_CLEANUP_DESCRIPTORS + harness.FLAKE_LAUNCH_DESCRIPTORS,
+                         max(harness.FLAKE_CLEANUP_DESCRIPTORS, harness.FLAKE_LAUNCH_DESCRIPTORS)):
+            with self.subTest(capacity=capacity), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fixture = root / 'fixture.py'
+                fixture.write_text('pass\n')
+                args = mock.Mock(python=sys.executable, source_root=root, timeout=None,
+                                 keep_work=False, out_dir=root)
+                budget = harness.FlakeDescriptorBudget(capacity)
+                cleaning, release, launched, waiting = (threading.Event() for _ in range(4))
+                original_remove, original_popen = harness.flake_remove_run_tree, harness.subprocess.Popen
+                original_wait = budget.condition.wait
+
+                def held_cleanup(path, cleaning=cleaning, release=release, original_remove=original_remove):
+                    if not cleaning.is_set():
+                        cleaning.set()
+                        if not release.wait(FLAKE_EVENT_BACKSTOP_SECONDS):
+                            raise AssertionError('cleanup release backstop')
+                    original_remove(path)
+
+                def observed_wait(*args, waiting=waiting, original_wait=original_wait, **kwargs):
+                    waiting.set()
+                    return original_wait(*args, **kwargs)
+
+                def observed_popen(*args, original_popen=original_popen, launched=launched, **kwargs):
+                    child = original_popen(*args, **kwargs)
+                    launched.set()
+                    return child
+
+                lock, active, stop = threading.Lock(), set(), threading.Event()
+                with (mock.patch.object(harness, 'flake_remove_run_tree', held_cleanup),
+                      mock.patch.object(budget.condition, 'wait', observed_wait),
+                      ThreadPoolExecutor(max_workers=2) as pool):
+                    first = pool.submit(harness.flake_measure_one, 0, args, fixture, root,
+                                        os.environ.copy(), active, lock, stop, budget)
+                    try:
+                        self.assertTrue(cleaning.wait(FLAKE_EVENT_BACKSTOP_SECONDS))
+                        with mock.patch.object(harness.subprocess, 'Popen', observed_popen):
+                            second = pool.submit(harness.flake_measure_one, 1, args, fixture, root,
+                                                 os.environ.copy(), active, lock, stop, budget)
+                            if capacity >= harness.FLAKE_CLEANUP_DESCRIPTORS + harness.FLAKE_LAUNCH_DESCRIPTORS:
+                                self.assertTrue(launched.wait(FLAKE_EVENT_BACKSTOP_SECONDS))
+                                self.assertFalse(release.is_set())
+                            else:
+                                self.assertTrue(waiting.wait(FLAKE_EVENT_BACKSTOP_SECONDS))
+                                self.assertFalse(launched.is_set())
+                            release.set()
+                            self.assertEqual(second.result(timeout=FLAKE_EVENT_BACKSTOP_SECONDS)['exit_code'], 0)
+                        self.assertEqual(first.result(timeout=FLAKE_EVENT_BACKSTOP_SECONDS)['exit_code'], 0)
+                    finally:
+                        release.set()
+
+    def test_flake_real_children_reach_requested_parallelism(self):
+        spec = importlib.util.spec_from_file_location('flake_real_parallel_probe', FLAKE_HARNESS_PATH)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture, release = root / 'fixture.py', root / 'release'
+            fixture.write_text('import os, pathlib, time\n'
+                               'release = pathlib.Path(os.environ["FLAKE_TEST_RELEASE"])\n'
+                               f'while not release.exists(): time.sleep({FLAKE_PROCESS_POLL_SECONDS})\n')
+            env = os.environ.copy()
+            env['FLAKE_TEST_RELEASE'] = str(release)
+            args = mock.Mock(python=sys.executable, source_root=root, timeout=None,
+                             keep_work=False, out_dir=root)
+            budget = harness.FlakeDescriptorBudget(FLAKE_FIXTURE_PARALLEL * harness.FLAKE_LAUNCH_DESCRIPTORS)
+            active, lock, stop, started = set(), threading.Lock(), threading.Event(), threading.Event()
+            original_popen = harness.subprocess.Popen
+            children = []
+
+            def observe_real_popen(*args, **kwargs):
+                child = original_popen(*args, **kwargs)
+                children.append(child)
+                if len(children) == FLAKE_FIXTURE_PARALLEL:
+                    started.set()
+                return child
+
+            with (mock.patch.object(harness.subprocess, 'Popen', observe_real_popen),
+                  ThreadPoolExecutor(max_workers=FLAKE_FIXTURE_PARALLEL) as pool):
+                futures = [pool.submit(harness.flake_measure_one, i, args, fixture, root, env,
+                                       active, lock, stop, budget) for i in range(FLAKE_FIXTURE_PARALLEL)]
+                try:
+                    self.assertTrue(started.wait(FLAKE_EVENT_BACKSTOP_SECONDS))
+                    self.assertEqual(sum(child.poll() is None for child in children), FLAKE_FIXTURE_PARALLEL)
+                finally:
+                    release.touch()
+                for future in futures:
+                    self.assertEqual(future.result(timeout=FLAKE_EVENT_BACKSTOP_SECONDS)['exit_code'], 0)
+
+    def test_flake_cleanup_deep_tree_under_fd_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "deep.py"
+            fixture.write_text(
+                "from pathlib import Path\nimport os\n"
+                "path = Path(os.environ['SPENDGUARD_HOME'])\n"
+                f"for _ in range({FLAKE_FD_DEEP_TREE_DEPTH}):\n"
+                " path = path / 'd'\n path.mkdir()\n"
+            )
+
+            def lower_deep_tree_limit():
+                resource.setrlimit(resource.RLIMIT_NOFILE,
+                                   (FLAKE_FD_DEEP_TREE_LIMIT, FLAKE_FD_DEEP_TREE_LIMIT))
+
+            completed = subprocess.run(
+                [sys.executable, str(FLAKE_HARNESS_PATH), "--test-file", str(fixture),
+                 "--out-dir", str(root / "output")], preexec_fn=lower_deep_tree_limit,
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_flake_descriptor_floor_has_named_error(self):
+        program = (
+            "import importlib.util, resource, sys\n"
+            "spec = importlib.util.spec_from_file_location('flake_floor_probe', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "resource.setrlimit(resource.RLIMIT_NOFILE, (0, 0))\n"
+            "module.flake_require_descriptor_capacity()\n"
+        )
+        result = subprocess.run([sys.executable, "-c", program, str(FLAKE_HARNESS_PATH)],
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("descriptor limit cannot admit one run", result.stderr)
+        self.assertIn("ValueError", result.stderr)
+
+    def test_flake_running_children_preserve_parallelism(self):
+        spec = importlib.util.spec_from_file_location("flake_parallel_probe", FLAKE_HARNESS_PATH)
+        harness_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness_module)
+        all_started = threading.Barrier(FLAKE_FIXTURE_PARALLEL, timeout=FLAKE_EVENT_BACKSTOP_SECONDS)
+        observed = []
+
+        class ObservedChild:
+            returncode = 0
+
+            def wait(self, timeout=None):
+                observed.append(self)
+                all_started.wait()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture.py"
+            fixture.write_text("pass\n")
+            args = mock.Mock(python=sys.executable, source_root=root, timeout=None,
+                             keep_work=False, out_dir=root)
+            lock = threading.Lock()
+            with (mock.patch.object(harness_module.subprocess, "Popen", side_effect=lambda *a, **k: ObservedChild()),
+                  mock.patch.object(harness_module, "flake_stop_process"),
+                  ThreadPoolExecutor(max_workers=FLAKE_FIXTURE_PARALLEL) as pool):
+                futures = [pool.submit(harness_module.flake_measure_one, index, args, fixture, root,
+                                       os.environ.copy(), set(), lock, threading.Event())
+                           for index in range(FLAKE_FIXTURE_PARALLEL)]
+                for future in futures:
+                    self.assertEqual(future.result()["exit_code"], 0)
+        self.assertEqual(len(observed), FLAKE_FIXTURE_PARALLEL)
+
+    def test_flake_logs_open_only_after_launch_lock(self):
+        spec = importlib.util.spec_from_file_location("flake_harness_probe", FLAKE_HARNESS_PATH)
+        harness_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness_module)
+        attempted = threading.Event()
+        lock = threading.Lock()
+        lock.acquire()
+
+        class ObservedLaunchLock:
+            def __enter__(self):
+                attempted.set()
+                lock.acquire()
+
+            def __exit__(self, *_args):
+                lock.release()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture.py"
+            fixture.write_text("pass\n")
+            args = mock.Mock(python=sys.executable, source_root=root, timeout=None,
+                             keep_work=False, out_dir=root)
+            opened = []
+            original_open = Path.open
+
+            def observed_log_open(path, *args, **kwargs):
+                if args and args[0] == "wb":
+                    opened.append(path)
+                return original_open(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", observed_log_open):
+                worker = threading.Thread(target=harness_module.flake_measure_one,
+                    args=(0, args, fixture, root, os.environ.copy(), set(),
+                          ObservedLaunchLock(), threading.Event()))
+                worker.start()
+                try:
+                    self.assertTrue(attempted.wait(FLAKE_EVENT_BACKSTOP_SECONDS))
+                    self.assertEqual(opened, [], "logs opened before launch admission")
+                finally:
+                    lock.release()
+                    worker.join()
+
     def test_flake_parallel_runs_fit_below_fd_limit(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -101,11 +368,11 @@ class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
             fixture_pid_marker = root / "fixture-pid"
             fixture = root / "long_running.py"
             fixture.write_text(
-                "import os, pathlib, subprocess, sys, time\n"
+                "import os, pathlib, subprocess, sys, threading\n"
                 f"pathlib.Path({str(fixture_pid_marker)!r}).write_text(str(os.getpid()))\n"
-                f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({FLAKE_LONG_RUNNING_SECONDS})'])\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import threading; threading.Event().wait()'])\n"
                 f"pathlib.Path({str(marker)!r}).write_text(str(child.pid))\n"
-                f"time.sleep({FLAKE_LONG_RUNNING_SECONDS})\n"
+                "threading.Event().wait()\n"
             )
             harness = subprocess.Popen(
                 [sys.executable, str(FLAKE_HARNESS_PATH), "--test-file", str(fixture),
@@ -113,14 +380,14 @@ class FlakeRateUnderCpuLoadHarnessTest(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             try:
-                deadline = time.monotonic() + FLAKE_PROCESS_START_WAIT_SECONDS
+                deadline = time.monotonic() + FLAKE_EVENT_BACKSTOP_SECONDS
                 while not marker.exists() and time.monotonic() < deadline:
                     time.sleep(FLAKE_PROCESS_POLL_SECONDS)
                 self.assertTrue(marker.exists(), "fixture did not start")
                 burners = json.loads((root / "output" / "burner_pids.json").read_text())
                 self.assertTrue(burners)
                 harness.send_signal(signal.SIGTERM)
-                harness.communicate(timeout=FLAKE_PROCESS_STOP_WAIT_SECONDS)
+                harness.communicate(timeout=FLAKE_EVENT_BACKSTOP_SECONDS)
                 self.assertNotEqual(harness.returncode, 0)
                 for pid in [*burners, int(fixture_pid_marker.read_text())]:
                     with self.assertRaises(OSError) as stopped:

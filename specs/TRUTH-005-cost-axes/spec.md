@@ -21,6 +21,11 @@ Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence 
 
 Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
 
+- **TRUTH-005-AS-09** Given gate-recorded API spend and a positive provider reconciliation, when the receipt tally is read, the gate-recorded component equals the unchanged API amount for each window and the signed components sum to a separately labelled combined figure and the receipt names the addition without mixing estimated subscription value into billed dollars. Proving test: `tests/test_reconciled_provider_receipt.py::positive_provider_reconciliation`.
+- **TRUTH-005-AS-10** Given a negative provider reconciliation, when the receipt is rendered, over-attribution is shown separately as a subtraction and the components equal the separate combined figure while the API amount remains gate-recorded. Proving test: `tests/test_reconciled_provider_receipt.py::negative_provider_reconciliation`.
+- **TRUTH-005-AS-11** Given reconciliation for multiple projects and an unattributed reconciliation, project and conversation provenance include only their own reconciliation rows; only all-repositories provenance includes and names unattributed reconciliation. Proving test: `tests/test_reconciled_provider_receipt.py::scoped_provider_reconciliation`.
+- **TRUTH-005-AS-12** Given gate-recorded spend alone, receipt rendering is unchanged by the provenance data. Proving test: `tests/test_reconciled_provider_receipt.py::gate_only_receipt_unchanged`.
+
 - **TRUTH-005-AS-01**
   - Given: For period P, project A has 25 measured usage units of 100 total, API cost 10, observed subscription fee 40, remote 20 and external 8. The allocation policy is PROPOSED.
   - When: Run `spendguard receipt` for project A.

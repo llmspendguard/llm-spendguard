@@ -903,15 +903,16 @@ def finalize_bakeoff_measurement(call_id, provider, requested_model, served_mode
 @serialize_call_observation_mutation
 def insert(provider, model, kind, cost, in_tok=0, out_tok=0, ts=None, intent=None, chain=None,
            quality=None, quality_src=None, quality_conf=None, who="backfill", effort=None, project=None,
-           call_class=None, origin_session=None):
+           call_class=None, origin_session=None, ts_resolution=None):
     """Low-level insert used by backfill (ungated) and the bakeoff/titration (per-EFFORT arms, with an inline quality
     label). Returns call_id. Shares the ATTRIBUTION brain (_attribute) with record_call — so a paid row here enforces
     intent + records the project exactly like a live call, never a second un-attributed INSERT (the
     record-call-outcome DRIFT). `effort` = the reasoning tier this row was produced at (sliceable evidence)."""
+    from .call_timestamp_resolution import prepare_call_insert_timestamp
+    ts = prepare_call_insert_timestamp(ts, ts_resolution)
     intent, chain, proj, call_class, origin_session = _resolve_attribution(
         model, cost, intent, chain, project, call_class, origin_session)
     cid = _uuid()
-    ts = ts or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     settlement_values = _call_settlement_values(provider, model, kind, cost, in_tok, out_tok)
     with _lock:
         _calls_db().execute(
@@ -986,7 +987,8 @@ def intent_spend(intent, window_s=86400, family=False):
         total = query_intent_spend_total(
             connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column,
             CALL_OBSERVATION_NANO_COLUMNS, NANO_USD_PER_USD)
-        return float(total)
+        from spendguard.store.spend_search.ledger_read_accessors import resolve__reattach_corpus_call_time_disclosure
+        return resolve__reattach_corpus_call_time_disclosure(float(total), total)
     except LedgerSettlementIncomplete:
         raise
     except Exception:
@@ -1134,6 +1136,13 @@ def cmd_summary(argv=None):
     return 0
 
 
+def _load_call_timestamp_contract():
+    """Load the timestamp provider only when a surface consumer needs it."""
+    from . import call_timestamp_resolution
+    return call_timestamp_resolution
+
+
+_call_corpus_accessors.set_call_timestamp_contract_resolver(_load_call_timestamp_contract)
 _call_corpus_accessors.set_calls_insert_resolver(lambda *a, **k: insert(*a, **k))
 _call_corpus_accessors.set_calls_cost_summary_resolver(lambda *a, **k: cost_summary(*a, **k))
 _call_corpus_accessors.set_calls_record_call_resolver(lambda *a, **k: record_call(*a, **k))

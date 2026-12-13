@@ -33,8 +33,8 @@ A supplied clean-environment report must match the current input fingerprint and
 - [ ] **no-release-on-red-ci** — Release promotion fails closed when CI is red or unknown.
   Gate: `spendguard.capability_readiness_gates:run_capability_script_readiness_gate`; inputs: `{"scripts": ["tests/test_release_green_pointer.py"]}`.
 
-- [ ] **env-parity-in-verification** — Current source passes required checks in independent clean environments.
-  Gate: `spendguard.capability_readiness_gates:assess_capability_environment_evidence`; inputs: `{"patterns": ["src/spendguard/**/*.py", "src/spendguard/capability*.json", "src/spendguard/interface/capability*.jsonl", "src/spendguard/architectural_fitness_baseline.json", "scripts/test/*.py", "tests/**/*.py", "pyproject.toml", ".github/workflows/*", "docs/*.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", "README.md", "CHANGELOG.md", "src/spendguard/platform/distribution_build_wheels/*.whl"], "required_checks": ["ruff", "name-uniqueness", "surface-suites", "offline-audit", "catalog-portable", "keys-single-source"]}`.
+- [ ] **env-parity-in-verification** — Current source passes required checks in independent clean environments; assignment facts strengthen the source fingerprint.
+  Gate: `spendguard.capability_readiness_gates:assess_capability_environment_evidence`; inputs: `{"patterns": ["src/spendguard/**/*.py", "src/spendguard/capability*.json", "src/spendguard/interface/capability*.jsonl", "src/spendguard/architectural_fitness_baseline.json", "architecture/architectural_complexity_*/**/*.json", "architecture/domain_context_assignments/**/*.json", "scripts/test/*.py", "tests/**/*.py", "pyproject.toml", ".github/workflows/*", "docs/*.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", "README.md", "CHANGELOG.md", "src/spendguard/platform/distribution_build_wheels/*.whl"], "required_checks": ["ruff", "name-uniqueness", "surface-suites", "offline-audit", "catalog-portable", "keys-single-source"]}`.
 
 - [ ] **catalog-gateway-integrity** — The catalog gateway owns physical access and authoring; authored, seed and SQLite records agree across the complete catalog.
   Gate: `spendguard.capability_readiness_gates:run_capability_script_readiness_gate`; inputs: `{"scripts": ["tests/test_catalog_gateway_integrity.py", "tests/test_model_catalog_completeness.py"]}`.
@@ -116,7 +116,7 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
 
 - [ ] **architecture-complexity-ratchet** — Radon cyclomatic complexity and maintainability index must not regress past measured per-file baselines.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "complexity"}`.
-  Review: Every current file is independently measured for the declared Python minor, currently 3.11, in architectural_fitness_baseline.json. New files require reviewed measurements; undeclared minors are unreviewed.
+  Review: Every current file is independently measured for each declared Python minor in architectural_complexity_records; review notes live in architectural_complexity_reviews and the shared baseline declares scope. New files require reviewed measurements; undeclared minors are unreviewed.
 
 - [ ] **architecture-duplication-ratchet** — Pylint symilar duplicate significant lines and groups must not exceed measured current duplication.
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "duplication"}`.
