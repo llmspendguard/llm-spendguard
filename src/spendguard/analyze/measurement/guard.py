@@ -18,7 +18,7 @@ import spendguard.manage.admission.admission_accessors as budget
 from decimal import Decimal, localcontext
 import logging
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function
-from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_decision_aggregate_dicts
+from spendguard.store.spend_search.ledger_read_accessors import resolve_stream_decision_aggregate_dicts, resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
 from ...money_scale import NANO_USD_PER_USD, real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches
 
 SAVINGS_NANO_COLUMNS = {column: f"{column}_nano" for column in ("amount",)}
@@ -183,6 +183,7 @@ def _lognormal_cumulants(mu, cv):
 
 def by_dims_guarded(since=None):
     """Per (day, project, source): event count + SUMMED cumulants — the additive payload the server rolls up."""
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day"))
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_stream_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("savings"):
@@ -220,6 +221,7 @@ def saved_since(since=None):
     collapsed to per-source means for a local readout). `certain` sums the MEASURED sources (CERTAIN); everything
     else is `counterfactual` — kept SEPARATE so the two are never blurred into one over-confident number. This is a
     THIRD axis (avoided $), never added into real-$ (billed) or est-value (plan)."""
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day"))
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_stream_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("savings"):
@@ -320,6 +322,7 @@ def record_decision(intent, requested_model, chosen_model, counterfactual_usd, a
 
 def decisions_since(since=None):
     """Per-decision rows since `since` (day, YYYY-MM-DD), newest first — the forensic detail behind the tally."""
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day"))
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSQLReadRequest
     from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_read_table_exists as ledger_read_table_exists, resolve_read_ledger_sql as read_ledger_sql
     if not Path(config.db_path()).exists() or not ledger_read_table_exists("decisions"):
@@ -339,6 +342,7 @@ def decisions_summary(since=None, intent_limit=None):
     """Aggregate the decision rows → {decisions, saved_usd, by_intent:[{intent, decisions, saved_usd}]} — the value
     proof, per intent. Without a limit, Σ(by_intent saved) == saved_usd is the un-regressable completeness check;
     a limit deliberately returns only the highest-saving intent groups while preserving the all-row totals."""
+    since = bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day"))
     if intent_limit is None:
         by_intent, total, count = {}, 0.0, 0
         for d in _stream_decision_aggregate_rows(since):
