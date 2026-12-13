@@ -267,6 +267,14 @@ __all__ = ["install", "require", "register", "install_litellm", "install_bedrock
            "ItemLedger", "compute_job_fingerprint", "guard_resume", "compare_fingerprints", "read_fingerprint",
            "write_fingerprint", "JobPlanDrift", "JobMethodUndecided"]
 from .interface.capability_surface_generation import build_capability_api_exports as _build_capability_api_exports
+__all__.extend(["CallTimeDisclosure", "get_call_time_disclosure"])
+
+
+def __getattr__(name):
+    if name in ("CallTimeDisclosure", "get_call_time_disclosure"):
+        from . import store
+        return getattr(store.spend_search, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _capability_api_exports, CAPABILITY_API_COVERAGE = _build_capability_api_exports()
 globals().update(_capability_api_exports)

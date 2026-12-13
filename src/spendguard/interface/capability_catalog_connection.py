@@ -28,7 +28,6 @@ import sys
 import tempfile
 import warnings
 
-from .capability_sqlite_values import CAPABILITY_SOURCE_SUFFIXES
 
 CAPABILITY_CATALOG_RESOURCE = "capability_catalog.sqlite3"
 CAPABILITY_SIGNATURE_SUFFIX = ".signature.json"
@@ -72,14 +71,12 @@ def capability_signature_walk_error(error):
 
 def capability_input_signature():
     """Stat every source input, including newly added and removed files."""
+    from .capability_ast_source_extraction import capability_catalog_input_paths
     root = Path(__file__).resolve().parents[1]
     entries = []
-    for directory, _, names in os.walk(root, onerror=capability_signature_walk_error):
-        for name in names:
-            path = Path(directory) / name
-            if path.suffix in CAPABILITY_SOURCE_SUFFIXES:
-                stat = path.stat()
-                entries.append((str(path.relative_to(root)), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ctime_ns", None) if os.name == "posix" else None))
+    for path in capability_catalog_input_paths(root):
+        stat = path.stat()
+        entries.append((str(path.relative_to(root)), stat.st_size, stat.st_mtime_ns, getattr(stat, "st_ctime_ns", None) if os.name == "posix" else None))
     return sorted(entries)
 
 

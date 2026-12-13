@@ -192,9 +192,23 @@ def test_missing_declared_refresh_is_red():
 
 
 
+def test_launchd_generic_failure_reports_declared_log_and_check_command():
+    log_path = pathlib.Path(isolated_state_home) / fleet.ORPHAN_REAP_LOG_BASENAME
+    check_command = "fixture-check-command"
+    declaration = {"LogPath": str(log_path), "CheckCommand": check_command}
+    plist = {"ProgramArguments": [sys.executable], "StartInterval": FIXTURE_INTERVAL_SECONDS}
+    with mock.patch.object(fleet, "launchd_health_last_exit", return_value=(1, None)):
+        result = fleet.launchd_health_inspect_job(
+            fleet.ORPHAN_REAP_LAUNCHD_LABEL, plist, FIXTURE_UID, time.time(),
+            FIXTURE_SPAWN_TIMEOUT_SECONDS, declaration)
+    assert str(log_path) in result["detail"]
+    assert check_command in result["detail"]
+
+
 if __name__ == "__main__":
     exercise_launchd_health_read_boundary()
     exercise_launchd_host_health_inventory()
     test_tripwire_launchd_exit_meanings()
     test_missing_declared_refresh_is_red()
+    test_launchd_generic_failure_reports_declared_log_and_check_command()
     print("launchd host health inventory: PASS")
