@@ -31,6 +31,7 @@ DEPENDENCY_DESCRIPTOR_BUFFER_SIZE = 1024  # fcntl.fcntl's maximum byte-buffer si
 DEPENDENCY_LINUX_DESCRIPTOR_DIR = "/proc/self/fd"
 DEPENDENCY_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPENDENCY_INTERPRETER_ROOTS = tuple(Path(prefix).resolve() for prefix in (sys.prefix, sys.base_prefix))
+DEPENDENCY_DETAIL_SEPARATOR = ' :: '
 DEPENDENCY_START_SUFFIX = ".start.json"
 DEPENDENCY_EXIT_SUFFIX = ".exit.json"
 DEPENDENCY_SHIM_NAME = "sitecustomize.py"
@@ -42,6 +43,131 @@ DEPENDENCY_COVERAGE_CONFIG_ENV = "SPENDGUARD_TEST_DEPENDENCY_COVERAGE_CONFIG"
 DEPENDENCY_COVERAGE_DATA_NAME = ".coverage"
 DEPENDENCY_STARTUP_ERROR_SUFFIX = ".startup-error.json"
 DEPENDENCY_PYTHON_NAME = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|pypy.*)", re.IGNORECASE)
+DEPENDENCY_SHORT_OPTIONS_WITH_ARGUMENTS = frozenset('WX')
+DEPENDENCY_SHORT_OPTIONS_WITHOUT_ARGUMENTS = frozenset('bBdEhiIOPqRsSuvVx')
+DEPENDENCY_TERMINATING_SHORT_OPTIONS = frozenset('cmhV')
+DEPENDENCY_LONG_OPTIONS_WITH_ARGUMENTS = frozenset(('--check-hash-based-pycs',))
+DEPENDENCY_TERMINATING_LONG_OPTIONS = frozenset(('--help', '--help-env', '--help-xoptions', '--help-all', '--version'))
+DEPENDENCY_IDENTITY_FLAGS = ('isolated', 'no_site', 'ignore_environment', 'no_user_site', 'safe_path')
+DEPENDENCY_REQUIRED_ENV = (DEPENDENCY_PROCESS_DIR_ENV, DEPENDENCY_COVERAGE_ROOT_ENV,
+                           DEPENDENCY_COVERAGE_DATA_ENV, DEPENDENCY_COVERAGE_CONFIG_ENV,
+                           'COVERAGE_PROCESS_START')
+
+
+def dependency_identity_read(name):
+    if name.startswith('flags.'):
+        return getattr(sys.flags, name.partition('.')[2])
+    attribute = 'orig_argv' if name == 'argv' else ('executable' if name == 'interpreter' else name)
+    return getattr(sys, attribute)
+
+
+def dependency_identity_field(name):
+    try:
+        return json.loads(json.dumps(dependency_identity_read(name)))
+    except BaseException as error:
+        return f'unavailable: {name}: {type(error).__name__}'
+
+
+def dependency_interpreter_identity():
+    identity = {name: dependency_identity_field(name) for name in ('interpreter', 'argv', 'prefix', 'base_prefix')}
+    identity['flags'] = {name: dependency_identity_field('flags.' + name) for name in DEPENDENCY_IDENTITY_FLAGS}
+    return identity
+
+
+def dependency_diagnostic_text(value, label):
+    try:
+        if value is None:
+            return None
+        if type(value) not in (str, bytes):
+            return f'unavailable: {label}: UnsafeType'
+        return os.fsdecode(value)
+    except BaseException as error:
+        return f'unavailable: {label}: {type(error).__name__}'
+
+
+def dependency_launch_environment_presence(environment, shim_directory):
+    if shim_directory is None:
+        return 'unknown', 'unknown'
+    try:
+        if environment is None:
+            env = os.environ.copy()
+        elif type(environment) is dict:
+            env = environment
+        else:
+            return ('unavailable: environment: UnsafeType',) * 2
+        if any(type(key) not in (str, bytes) or type(value) not in (str, bytes)
+               for key, value in env.items()):
+            return ('unavailable: environment: UnsafeType',) * 2
+        decoded = {os.fsdecode(key): value for key, value in env.items()}
+        shim = os.path.realpath(shim_directory)
+        pythonpath = os.fsdecode(decoded.get('PYTHONPATH', ''))
+        present = 'PYTHONPATH' in decoded and any(
+            os.path.realpath(entry or os.curdir) == shim for entry in pythonpath.split(os.pathsep))
+        return present, all(key in decoded for key in DEPENDENCY_REQUIRED_ENV)
+    except BaseException as error:
+        state = f'unavailable: environment: {type(error).__name__}'
+        return state, state
+
+
+def dependency_launch_details(kind, executable=None, argv=None, environment=None, *, shim_directory=None):
+    try:
+        if type(argv) in (list, tuple):
+            arguments = [dependency_diagnostic_text(item, 'argv') for item in argv]
+        else:
+            arguments = dependency_diagnostic_text(argv, 'argv')
+    except BaseException as error:
+        arguments = f'unavailable: argv: {type(error).__name__}'
+    shim_present, recorder_present = dependency_launch_environment_presence(environment, shim_directory)
+    return {'kind': kind, 'executable': dependency_diagnostic_text(executable, 'executable'),
+            'argv': arguments, 'pythonpath_shim': shim_present, 'recorder_environment': recorder_present}
+
+
+def dependency_launch_flags(argv):
+    flags = {name: False for name in DEPENDENCY_IDENTITY_FLAGS}
+    if not isinstance(argv, list) or any(not isinstance(argument, str) for argument in argv):
+        return 'unknown'
+    switches = {'I': ('isolated', 'ignore_environment', 'no_user_site', 'safe_path'),
+                'S': ('no_site',), 'E': ('ignore_environment',), 's': ('no_user_site',),
+                'P': ('safe_path',)}
+    arguments = iter(argv[1:])
+    for argument in arguments:
+        if not argument.startswith('-') or argument in ('-', '--'):
+            break
+        if argument.startswith('--'):
+            if argument in DEPENDENCY_TERMINATING_LONG_OPTIONS:
+                break
+            if argument in DEPENDENCY_LONG_OPTIONS_WITH_ARGUMENTS:
+                if next(arguments, None) is None:
+                    return 'unknown'
+                continue
+            return 'unknown'
+        for index, switch in enumerate(argument[1:], 1):
+            if switch in DEPENDENCY_TERMINATING_SHORT_OPTIONS:
+                return flags
+            if switch in DEPENDENCY_SHORT_OPTIONS_WITH_ARGUMENTS:
+                if index == len(argument) - 1 and next(arguments, None) is None:
+                    return 'unknown'
+                break
+            if switch not in DEPENDENCY_SHORT_OPTIONS_WITHOUT_ARGUMENTS:
+                return 'unknown'
+            for name in switches.get(switch, ()):
+                flags[name] = True
+    return flags
+
+
+def dependency_valid_launch_record(item):
+    if isinstance(item, str):
+        return True
+    if not isinstance(item, dict) or set(item) != {'kind', 'executable', 'argv',
+                                                   'pythonpath_shim', 'recorder_environment'}:
+        return False
+    return (isinstance(item['kind'], str)
+            and (item['executable'] is None or isinstance(item['executable'], str))
+            and (item['argv'] is None or isinstance(item['argv'], str)
+                 or isinstance(item['argv'], list) and all(isinstance(value, str) for value in item['argv']))
+            and all(type(item[key]) is bool or (isinstance(item[key], str) and
+                    (item[key] == 'unknown' or item[key].startswith('unavailable: ')))
+                    for key in ('pythonpath_shim', 'recorder_environment')))
 
 def require_dependency_coverage_startup():
     """Verify the launched interpreter's distribution-owned startup hook in isolation."""
@@ -88,7 +214,18 @@ def dependency_recording_environment(env, record_dir):
     directory.mkdir(parents=True, exist_ok=True)
     shim = directory / DEPENDENCY_SHIM_NAME
     shim.write_text(
-        "import importlib.util, importlib.machinery, os, sys\n"
+        "import importlib.util, importlib.machinery, os, sys, json\n"
+        "def _identity_field(name, owner, attr):\n"
+        " try: return json.loads(json.dumps(getattr(owner, attr)))\n"
+        " except BaseException as error: return 'unavailable: ' + name + ': ' + type(error).__name__\n"
+        "def _identity_flag(name):\n"
+        " try: return _identity_field('flags.' + name, sys.flags, name)\n"
+        " except BaseException as error: return 'unavailable: flags.' + name + ': ' + type(error).__name__\n"
+        "def _startup_identity():\n"
+        " fields = {'interpreter': 'executable', 'argv': 'orig_argv', 'prefix': 'prefix', 'base_prefix': 'base_prefix'}\n"
+        " identity = {name: _identity_field(name, sys, attr) for name, attr in fields.items()}\n"
+        f" identity['flags'] = {{name: _identity_flag(name) for name in {DEPENDENCY_IDENTITY_FLAGS!r}}}\n"
+        " return identity\n"
         "try:\n"
         f" if os.environ.get({DEPENDENCY_PROCESS_DIR_ENV!r}):\n"
         "  import coverage\n"
@@ -102,7 +239,9 @@ def dependency_recording_environment(env, record_dir):
         "except BaseException as _error:\n"
         " try:\n"
         "  import json\n"
-        f"  open(os.path.join(os.path.dirname(__file__), str(os.getpid()) + {DEPENDENCY_STARTUP_ERROR_SUFFIX!r}), 'w').write(json.dumps(str(_error)))\n"
+        "  try: _identity = _startup_identity()\n"
+        "  except BaseException as _identity_error: _identity = 'unavailable: identity: ' + type(_identity_error).__name__\n"
+        f"  open(os.path.join(os.path.dirname(__file__), str(os.getpid()) + {DEPENDENCY_STARTUP_ERROR_SUFFIX!r}), 'w').write(json.dumps({{'error': str(_error), 'identity': _identity}}))\n"
         " except BaseException: pass\n"
         "finally:\n"
         " _dir = os.path.realpath(os.path.dirname(__file__))\n"
@@ -229,7 +368,20 @@ def start_dependency_process_record(tracer, startup_gap):
                 target = (state["launches"] if any(dependency_is_python_executable(candidate)
                                                     for candidate in candidates)
                           else state["non_python_launches"])
-                target.append(os.fsdecode(candidates[0]))
+                try:
+                    encoded_env = arguments[5]
+                    if encoded_env is None:
+                        child_env = None
+                    elif type(encoded_env) in (list, tuple) and all(type(entry) is bytes for entry in encoded_env):
+                        child_env = dict(entry.split(b'=', 1) for entry in encoded_env)
+                    else:
+                        child_env = encoded_env
+                    detail = dependency_launch_details('_posixsubprocess.fork_exec', candidates[0],
+                                                       arguments[0], child_env, shim_directory=directory)
+                except BaseException as error:
+                    detail = dependency_launch_details('_posixsubprocess.fork_exec')
+                    detail['argv'] = f'unavailable: launch: {type(error).__name__}'
+                target.append(detail)
             return child_pid
 
         _posixsubprocess.fork_exec = dependency_fork_exec_with_launch_record
@@ -247,7 +399,8 @@ def start_dependency_process_record(tracer, startup_gap):
         state["active"] = True
         start_path = directory / (token + DEPENDENCY_START_SUFFIX)
         try:
-            start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": os.getppid()}) + "\n")
+            start_path.write_text(json.dumps({"pid": os.getpid(), "parent_pid": os.getppid(),
+                                              'identity': dependency_interpreter_identity()}) + "\n")
         except FileNotFoundError:
             state['active'] = False
 
@@ -273,19 +426,19 @@ def start_dependency_process_record(tracer, startup_gap):
                 state["opened"].add(path)
         elif event == "subprocess.Popen" and args:
             target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
-            target.append(os.fsdecode(args[0]))
+            target.append(dependency_launch_details(event, args[0], args[1], args[3], shim_directory=directory))
         elif event == "os.fork":
-            state["launches"].append("fork")
+            state["launches"].append(dependency_launch_details(event, shim_directory=directory))
         elif event == "os.forkpty":
-            state["launches"].append(DEPENDENCY_FORKPTY_LAUNCH)
+            state["launches"].append(dependency_launch_details(event, shim_directory=directory))
         elif event == "os.system" and args:
-            state["non_python_launches"].append(os.fsdecode(args[0]))
+            state["non_python_launches"].append(dependency_launch_details(event, args[0], shim_directory=directory))
         elif event in ("os.exec", "os.posix_spawn") and args:
             # subprocess emits its own Popen audit before calling os.posix_spawn.
             frame = sys._getframe(1)
             if event != "os.posix_spawn" or frame.f_globals.get("__name__") != DEPENDENCY_SUBPROCESS_MODULE_NAME:
                 target = state["launches"] if dependency_is_python_executable(args[0]) else state["non_python_launches"]
-                target.append(os.fsdecode(args[0]))
+                target.append(dependency_launch_details(event, args[0], args[1], args[2], shim_directory=directory))
 
     def dump_dependency_process_record():
         if not state['active'] or not directory.is_dir():
@@ -324,10 +477,23 @@ def start_dependency_process_record(tracer, startup_gap):
     atexit.register(dump_dependency_process_record)
 
 
+def dependency_add_reason(reasons, structured, kind, leading, detail=None):
+    payload = {} if detail is None else detail
+    reasons.append(leading if detail is None else leading + DEPENDENCY_DETAIL_SEPARATOR
+                   + json.dumps(payload, sort_keys=True, ensure_ascii=True))
+    structured.append({'kind': kind, 'detail': payload})
+
+
+def dependency_structured_reasons(evidence):
+    """Return the structured reasons captured while merging one test's records."""
+    return evidence['reason_details']
+
+
 def merge_dependency_process_records(record_dir, root_pid=None):
     """Merge process evidence and mark missing dumps or Python starts incomplete."""
     directory = Path(record_dir)
     paths, opened, reasons = set(), set(), []
+    structured = []
     lines_by_path = {}
     starts = {}
     non_python_launches = 0
@@ -336,21 +502,30 @@ def merge_dependency_process_records(record_dir, root_pid=None):
             detail = json.loads(path.read_text())
         except (OSError, ValueError) as error:
             detail = f"unreadable error: {error}"
-        reasons.append(f'dependency coverage recorder startup failed {path.name}: {detail}')
+        if isinstance(detail, dict) and 'error' in detail:
+            dependency_add_reason(reasons, structured, 'dependency coverage recorder startup failed',
+                                  f"dependency coverage recorder startup failed {path.name}: {detail['error']}",
+                                  {'identity': detail.get('identity', 'unknown')})
+        else:
+            dependency_add_reason(reasons, structured, 'dependency coverage recorder startup failed',
+                                  f'dependency coverage recorder startup failed {path.name}: {detail}')
     for path in sorted(directory.glob("*" + DEPENDENCY_START_SUFFIX)):
         token = path.name.removesuffix(DEPENDENCY_START_SUFFIX)
         try:
             start = json.loads(path.read_text())
-            if (not isinstance(start, dict) or set(start) != {'pid', 'parent_pid'}
-                    or any(type(start[key]) is not int for key in start)):
+            if (not isinstance(start, dict)
+                    or set(start) not in ({'pid', 'parent_pid'}, {'pid', 'parent_pid', 'identity'})
+                    or any(type(start[key]) is not int for key in ('pid', 'parent_pid'))
+                    or ('identity' in start and not isinstance(start['identity'], dict))):
                 raise ValueError('invalid START shape')
             starts[token] = start
         except (OSError, ValueError, TypeError) as error:
-            reasons.append(f"unreadable START {path.name}: {error}")
+            dependency_add_reason(reasons, structured, "unreadable START", f"unreadable START {path.name}: {error}")
     if not starts:
-        reasons.append("no START record")
+        dependency_add_reason(reasons, structured, "no START record", "no START record")
     elif root_pid is not None and not any(start["pid"] == root_pid for start in starts.values()):
-        reasons.append(f"test process {root_pid} has no START record")
+        dependency_add_reason(reasons, structured, "test process has no START record",
+                              f"test process {root_pid} has no START record")
     child_counts = {}
     for start in starts.values():
         parent = start["parent_pid"]
@@ -366,7 +541,10 @@ def merge_dependency_process_records(record_dir, root_pid=None):
                     or type(record['startup_execution_gap']) is not bool
                     or any(not isinstance(record[key], list)
                            or any(not isinstance(item, str) for item in record[key])
-                           for key in ('paths', 'opened_paths', 'launches', 'non_python_launches', 'gaps'))):
+                           for key in ('paths', 'opened_paths', 'gaps'))
+                    or any(not isinstance(record[key], list)
+                           or any(not dependency_valid_launch_record(item) for item in record[key])
+                           for key in ('launches', 'non_python_launches'))):
                 raise ValueError('invalid exit shape or missing execution data')
             execution = record['executed_lines']
             if not isinstance(execution, dict) or any(
@@ -377,22 +555,31 @@ def merge_dependency_process_records(record_dir, root_pid=None):
             paths.update(record["paths"])
             opened.update(record["opened_paths"])
             non_python_launches += len(record['non_python_launches'])
-            reasons.extend(record['gaps'])
+            for gap in record['gaps']:
+                dependency_add_reason(reasons, structured, gap, gap)
             if record.get("startup_execution_gap") is not False:
-                reasons.append(f"execution startup before sitecustomize is unverified {token}")
+                dependency_add_reason(reasons, structured, "execution startup before sitecustomize is unverified",
+                                      f"execution startup before sitecustomize is unverified {token}")
             execution = record.get("executed_lines")
             if not isinstance(execution, dict) or any(
                 not isinstance(path, str) or not isinstance(lines, list)
                 or any(type(line) is not int for line in lines) for path, lines in execution.items()
             ):
-                reasons.append(f"missing or unreadable execution data {token}")
+                dependency_add_reason(reasons, structured, "missing or unreadable execution data",
+                                      f"missing or unreadable execution data {token}")
             else:
                 for path, lines in execution.items():
                     lines_by_path.setdefault(path, set()).update(lines)
             if len(record["launches"]) > child_counts.get(start["pid"], 0):
-                reasons.append(f"Python launch without START from pid {start['pid']}")
+                details = [dict(item, flags=dependency_launch_flags(item.get('argv')))
+                           if isinstance(item, dict) else item for item in record['launches']]
+                dependency_add_reason(reasons, structured, "Python launch without START",
+                                      f"Python launch without START from pid {start['pid']}", {"launches": details})
         except (OSError, ValueError, KeyError, TypeError) as error:
-            reasons.append(f"START without readable exit record {exit_path.name}: {error}")
+            count = sum(other['pid'] == start['pid'] for other in starts.values())
+            dependency_add_reason(reasons, structured, "START without readable exit record",
+                                  f"START without readable exit record {exit_path.name}: {error}",
+                                  {'identity': start.get('identity', 'unknown'), 'pid_start_count': count})
     if __package__:
         from .test_dependency_map_reader import execution_units_for_lines
     else:
@@ -403,6 +590,8 @@ def merge_dependency_process_records(record_dir, root_pid=None):
             source = (DEPENDENCY_REPO_ROOT / path).read_text()
             units[path] = sorted(execution_units_for_lines(source, lines))
         except (OSError, UnicodeError, SyntaxError, ValueError) as error:
-            reasons.append(f"unreadable execution source {path}: {error}")
+            dependency_add_reason(reasons, structured, "unreadable execution source",
+                                  f"unreadable execution source {path}: {error}")
     return {"paths": sorted(paths), "opened_paths": sorted(opened), "units": units,
-            "complete": not reasons, "reasons": reasons, "non_python_launches": non_python_launches}
+            "complete": not reasons, "reasons": reasons, "reason_details": structured,
+            "non_python_launches": non_python_launches}
