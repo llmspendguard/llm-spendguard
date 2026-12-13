@@ -103,6 +103,39 @@ class CapabilityParameter:
     json_conversion: str | None = None
 
 
+def capability_schema_from_declaration(declaration: dict[str, Any]) -> CapabilitySchemaNode:
+    """Decode a recursive declarative schema without importing runtime callables."""
+    # Schema children are decoded recursively so consumers can traverse one
+    # immutable representation regardless of nesting. An absent items schema
+    # differs from a declared child; an empty list of alternatives is valid.
+    return CapabilitySchemaNode(
+        type=declaration["type"],
+        properties=tuple((key, capability_schema_from_declaration(value))
+                         for key, value in declaration.get("properties", {}).items()),
+        items=capability_schema_from_declaration(declaration["items"]) if declaration.get("items") else None,
+        enum=tuple(declaration.get("enum", ())),
+        python_annotation=declaration.get("python_annotation"),
+        alternatives=tuple(capability_schema_from_declaration(value)
+                           for value in declaration.get("alternatives", ())),
+    )
+
+
+def capability_parameter_from_declaration(parameter: dict[str, Any]) -> CapabilityParameter:
+    """Preserve declaration defaults as data; omission never evaluates or injects them."""
+    # A default value and its provenance are separate: None can itself be an
+    # explicit default, so default_declared cannot be inferred from the value.
+    return CapabilityParameter(
+        name=parameter["name"], schema=capability_schema_from_declaration(parameter["schema"]),
+        required=parameter["required"], default=parameter.get("default"),
+        default_declared=parameter.get("default_declared", False),
+        default_source=parameter.get("default_source"), help=parameter["help"],
+        kind=parameter.get("kind", "POSITIONAL_OR_KEYWORD"),
+        cli_projection_id=parameter.get("cli_projection_id"),
+        surface_restrictions=tuple(parameter.get("surface_restrictions", {}).items()),
+        json_conversion=parameter.get("json_conversion"),
+    )
+
+
 @dataclass(frozen=True)
 class CapabilityCallableVariant:
     reference: str
@@ -115,6 +148,7 @@ class CapabilityCallableVariant:
     argument_mapping: bool = False
     surface_restrictions: tuple[tuple[str, str], ...] = ()
     result_serializer: str | None = None
+    result_contract: str | None = None
     cli_names: tuple[str, ...] = ()
     cli_result_is_exit_code: bool = False
 
@@ -151,34 +185,6 @@ class Capability:
     variants: tuple[CapabilityCallableVariant, ...] = ()
 
 
-def capability_schema_from_declaration(declaration: dict[str, Any]) -> CapabilitySchemaNode:
-    """Decode a recursive declarative schema without importing runtime callables."""
-    return CapabilitySchemaNode(
-        type=declaration["type"],
-        properties=tuple((key, capability_schema_from_declaration(value))
-                         for key, value in declaration.get("properties", {}).items()),
-        items=capability_schema_from_declaration(declaration["items"]) if declaration.get("items") else None,
-        enum=tuple(declaration.get("enum", ())),
-        python_annotation=declaration.get("python_annotation"),
-        alternatives=tuple(capability_schema_from_declaration(value)
-                           for value in declaration.get("alternatives", ())),
-    )
-
-
-def capability_parameter_from_declaration(parameter: dict[str, Any]) -> CapabilityParameter:
-    """Preserve declaration defaults as data; omission never evaluates or injects them."""
-    return CapabilityParameter(
-        name=parameter["name"], schema=capability_schema_from_declaration(parameter["schema"]),
-        required=parameter["required"], default=parameter.get("default"),
-        default_declared=parameter.get("default_declared", False),
-        default_source=parameter.get("default_source"), help=parameter["help"],
-        kind=parameter.get("kind", "POSITIONAL_OR_KEYWORD"),
-        cli_projection_id=parameter.get("cli_projection_id"),
-        surface_restrictions=tuple(parameter.get("surface_restrictions", {}).items()),
-        json_conversion=parameter.get("json_conversion"),
-    )
-
-
 def resolve_capability_callable(reference: str):
     """Resolve an explicitly declared module:qualname only when a surface invokes it."""
     module_name, qualified_name = reference.split(":", 1)
@@ -190,12 +196,25 @@ def resolve_capability_callable(reference: str):
     return bound_callable
 
 
+def validate_capability_result_contract_declarations(declaration, allowed_contract):
+    """Reject variant result contracts that have no shared projection."""
+    # Fail while loading the inventory rather than allowing an unsupported
+    # contract to silently omit evidence when a surface later invokes it.
+    for variant in declaration.get("variants", ()):
+        if variant.get("result_contract") not in (None, allowed_contract):
+            raise ValueError(f"Unknown result contract: {variant['result_contract']}")
+
+
 def load_capability_registry() -> tuple[Capability, ...]:
     """Read the packaged baseline; pending contracts remain explicit and fail closed."""
+    # Keep loading data-only: resolving implementation references here would
+    # turn an inventory import into eager imports across the application.
     resource = files(__package__).joinpath(CAPABILITY_REGISTRY_RESOURCE)
     capabilities = []
+    from spendguard.domain_context_surface import CALL_TIME_DISCLOSURE_RULE
     for line in resource.read_text(encoding="utf-8").splitlines():
         declaration = json.loads(line)
+        validate_capability_result_contract_declarations(declaration, CALL_TIME_DISCLOSURE_RULE)
         capabilities.append(Capability(
             id=declaration["id"], semantic_id=declaration["semantic_id"],
             description=declaration["description"],
@@ -221,6 +240,7 @@ def load_capability_registry() -> tuple[Capability, ...]:
                 argument_mapping=variant.get("argument_mapping", False),
                 surface_restrictions=tuple(variant.get("surface_restrictions", {}).items()),
                 result_serializer=variant.get("result_serializer"),
+                result_contract=variant.get("result_contract"),
                 cli_names=tuple(variant.get("cli_names", ())),
                 cli_result_is_exit_code=variant.get("cli_result_is_exit_code", False),
             ) for variant in declaration.get("variants", [])),

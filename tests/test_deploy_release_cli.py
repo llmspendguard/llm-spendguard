@@ -63,6 +63,12 @@ def forbidden_deploy_installer(*_args, **_kwargs):
     raise AssertionError("CLI fixture attempted a real installer subprocess")
 
 
+# All dispatches are hermetic, including those that pass the scheduler authority boundary.
+from spendguard.manage.token_operations import codex_broker_owner  # noqa: E402
+codex_broker_owner.install_codex_broker_owner_launchd = lambda **_kwargs: None
+fleet.install_periodic_launchd_fleet_jobs = lambda **_kwargs: []
+fleet.restart_stale = lambda **_kwargs: {}
+
 config.single_instance_lock = fixture_deploy_lock
 gate._stale_editable_install = lambda: (True, "fixture-code", "fixture-metadata")
 deploy_cli_module._deploy_execute_subprocess = forbidden_deploy_installer
@@ -211,6 +217,35 @@ _consumer_audit.audit_consumer_workspaces = lambda deployed_sha, auto_arm, dry_r
     "dry_run": dry_run, "consumers": [],
 }
 _consumer_audit.render_consumer_audit_table = lambda _result: "fixture consumer audit"
+fleet_gap_install_calls = []
+def fixture_gap_fleet_install(*, installed=None, **_kwargs):
+    fleet_gap_install_calls.append(True)
+    jobs = [{"label": label, "kickstart_rc": 0, "path": "fixture"} for label in _fleet_labels]
+    installed.extend(jobs)
+    return jobs
+
+def fixture_gap_partial_fleet_install(*, installed=None, **_kwargs):
+    installed.extend({"label": label, "kickstart_rc": 0, "path": "fixture"} for label in _fleet_labels[:-1])
+    raise RuntimeError("fixture installer failure")
+
+with patch.object(fleet, "install_periodic_launchd_fleet_jobs", fixture_gap_fleet_install), \
+        patch("spendguard.manage.token_operations.codex_broker_owner.install_codex_broker_owner_launchd"):
+    gap_rc, gap_out = _run(["deploy", "--no-gate", "--no-restart", "--no-refresh"])
+record_script_check(fails, "consumer gaps still install and report fleet jobs", fleet_gap_install_calls
+                    and gap_rc == EXPECTED_PROMOTED_GAPS_EXIT and CONSUMER_GAP_MESSAGE in gap_out
+                    and all(label in gap_out for label in _fleet_labels) and "fleet job — installed" in gap_out)
+with patch.object(fleet, "install_periodic_launchd_fleet_jobs", fixture_gap_partial_fleet_install), \
+        patch("spendguard.manage.token_operations.codex_broker_owner.install_codex_broker_owner_launchd"):
+    gap_failure_rc, gap_failure_out = _run(["deploy", "--no-gate", "--no-restart", "--no-refresh"])
+record_script_check(fails, "consumer gaps and partial fleet failure both reported", gap_failure_rc == EXPECTED_PROMOTED_GAPS_EXIT
+                    and CONSUMER_GAP_MESSAGE in gap_failure_out and "fixture installer failure" in gap_failure_out
+                    and _fleet_labels[-1] in gap_failure_out and all(label not in gap_failure_out for label in _fleet_labels[:-1]))
+with patch.object(fleet, "install_periodic_launchd_fleet_jobs", side_effect=AssertionError("plist installation attempted")) as dry_installer, \
+        patch("spendguard.manage.token_operations.codex_broker_owner.install_codex_broker_owner_launchd") as dry_broker:
+    dry_gap_rc, dry_gap_out = _run(["deploy", "--no-gate", "--no-restart", "--no-refresh", "--dry-run"])
+record_script_check(fails, "dry-run with consumer gaps previews fleet without installing plists", dry_gap_rc == EXPECTED_PROMOTED_GAPS_EXIT
+                    and not dry_installer.called and not dry_broker.called and CONSUMER_GAP_MESSAGE in dry_gap_out
+                    and all(label in dry_gap_out for label in _fleet_labels) and "would install" in dry_gap_out)
 rc, out = _run(["deploy", "--no-gate", "--no-restart", "--no-refresh"])
 record_script_check(fails, "deploy promotes but exits non-zero when consumer verification retains a gap",
    rc == EXPECTED_PROMOTED_GAPS_EXIT and PROMOTED_COMMIT_MESSAGE in out.splitlines() and CONSUMER_GAP_MESSAGE in out.splitlines())

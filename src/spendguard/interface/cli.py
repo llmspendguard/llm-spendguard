@@ -20,7 +20,6 @@ import sys
 
 _DEPLOY_PROMOTED_GAPS_EXIT = 3
 _DEPLOY_HOME_ENVIRONMENT_KEY = "SPENDGUARD_HOME"
-_DEPLOY_EDITABLE_INSTALL_ARGUMENTS = ("-m", "pip", "install", "-e", ".", "--no-cache-dir")
 _DEPLOY_GATE_PATH_PARTS = ("scripts", "test", "chunked_suite.py")
 
 
@@ -36,19 +35,23 @@ def _deploy_align_active_editable_install(repo_root):
     stale, code_version, metadata_version = gate._stale_editable_install()
     if not stale:
         return True, ""
-    command = [sys.executable, *_DEPLOY_EDITABLE_INSTALL_ARGUMENTS]
+    from ..platform.setup import refresh_consumer_editable_package
+    from ..platform.fleet import _CONSUMER_EDITABLE_REFRESH_TIMEOUT_S
     remediation = f"`{sys.executable} -m pip install -e . --no-cache-dir`"
-    print("deploy: editable-install drift detected "
-          f"(running code {code_version} != metadata {metadata_version}); self-healing with {remediation}…")
+    records = gate._editable_install_record_paths()
+    detail = (f"duplicate install records: {', '.join(records)}" if len(records) > 1 else
+              f"running code {code_version} != metadata {metadata_version}")
+    print(f"deploy: editable-install drift detected ({detail}); self-healing with {remediation}…")
     try:
-        completed = _deploy_execute_subprocess(command, cwd=str(repo_root), capture_output=True, text=True)
+        refresh_consumer_editable_package(sys.executable, repo_root, _CONSUMER_EDITABLE_REFRESH_TIMEOUT_S,
+                                          execute=_deploy_execute_subprocess, expected_version=code_version)
     except Exception as exc:
-        return False, f"editable-install self-heal could not run; run {remediation}: {exc}"
-    if completed.returncode:
-        detail = (completed.stderr or completed.stdout or "pip install failed").strip().replace("\n", " ")
-        return False, f"editable-install self-heal failed; run {remediation}: {detail}"
+        return False, f"editable-install self-heal failed; run {remediation}: {exc}"
     still_stale, repaired_code_version, repaired_metadata_version = gate._stale_editable_install()
     if still_stale:
+        records = gate._editable_install_record_paths()
+        if len(records) > 1:
+            return False, f"duplicate install records remain: {', '.join(records)}; run {remediation}"
         return False, ("editable-install version drift remains after self-heal "
                        f"(running code {repaired_code_version} != metadata {repaired_metadata_version}); "
                        f"run {remediation}")
@@ -527,6 +530,26 @@ def _deploy_install_periodic_fleet(authority):
     return None
 
 
+def _deploy_audit_consumer_gaps(options, promoted_sha):
+    if registered_cli_option_token('deploy/--skip-consumer-verify') in options:
+        return None
+    from ..consumer_audit import audit_consumer_workspaces, render_consumer_audit_table
+    result = audit_consumer_workspaces(
+        promoted_sha, auto_arm=registered_cli_option_token('deploy/--no-auto-arm') not in options,
+        dry_run=registered_cli_option_token('deploy/--dry-run') in options,
+    )
+    print(render_consumer_audit_table(result))
+    return result
+
+
+def _deploy_consumer_and_fleet_verdict(result, fleet_verdict):
+    if result and result["remaining_gaps"]:
+        print(f"deploy: promoted; armed {result['armed']}; "
+              f"{result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
+        return fleet_verdict if fleet_verdict is not None else _DEPLOY_PROMOTED_GAPS_EXIT
+    return fleet_verdict
+
+
 def cli_core_deploy(rest, cmd, argv):
         import pathlib as _pl
         from .. import config as _config
@@ -584,25 +607,20 @@ def cli_core_deploy(rest, cmd, argv):
                 return _deploy_failed_verdict(f"green-pointer promotion failed: {exc}")
         print(f"deploy: 🟢 promoted {rec['short']} ({rec['describe']}) → green pointer  [{rec['gate']}]")
         print("        verifying the running MCP server against the promoted commit.")
-        if registered_cli_option_token('deploy/--skip-consumer-verify') not in r:
-            from ..consumer_audit import audit_consumer_workspaces, render_consumer_audit_table
-            _consumer_result = audit_consumer_workspaces(
-                rec["sha"], auto_arm=registered_cli_option_token('deploy/--no-auto-arm') not in r, dry_run=registered_cli_option_token('deploy/--dry-run') in r,
-            )
-            print(render_consumer_audit_table(_consumer_result))
-            if _consumer_result["remaining_gaps"]:
-                from .. import fleet as _fleet
-                print("deploy: did not install or refresh fleet jobs (consumer gaps): " + ", ".join(job["Label"] for job in _fleet.periodic_launchd_job_registry()), file=sys.stderr)
-                print(f"deploy: promoted; armed {_consumer_result['armed']}; "
-                      f"{_consumer_result['remaining_gaps']} consumers STILL not on latest/gated", file=sys.stderr)
-                return _DEPLOY_PROMOTED_GAPS_EXIT
+        _consumer_result = _deploy_audit_consumer_gaps(r, rec["sha"])
         from .. import fleet as _fleet
-        from ..platform.host_scheduler_boundary import HostSchedulerAuthority
-        try:
-            _fleet_authority = HostSchedulerAuthority()
-        except Exception as _authority_error:
-            return _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_authority_error) + ")")
-        _fleet_install_verdict = _deploy_install_periodic_fleet(_fleet_authority)
+        _fleet_install_verdict = None
+        if registered_cli_option_token('deploy/--dry-run') in r:
+            for _job in _fleet.periodic_launchd_job_registry():
+                print(f"deploy: fleet job — would install or refresh {_job['Label']}")
+        else:
+            from ..platform.host_scheduler_boundary import HostSchedulerAuthority
+            try:
+                _fleet_authority = HostSchedulerAuthority()
+                _fleet_install_verdict = _deploy_install_periodic_fleet(_fleet_authority)
+            except Exception as _authority_error:
+                _fleet_install_verdict = _deploy_promoted_gap_verdict("fleet jobs not installed (installer failed: " + str(_authority_error) + ")")
+        _fleet_install_verdict = _deploy_consumer_and_fleet_verdict(_consumer_result, _fleet_install_verdict)
         if _fleet_install_verdict is not None:
             return _fleet_install_verdict
         # UPDATE PROPAGATION: the MCP fleet self-respawns onto the green commit, but OTHER long-lived consumers

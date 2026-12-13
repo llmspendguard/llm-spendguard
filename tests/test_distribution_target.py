@@ -130,7 +130,8 @@ def test_distribution_interpreter_gate_proof_red_then_green():
                 dist, "probe_distribution_interpreter", return_value={**GOOD_PROBE_FIXTURE, "gate_enforcing": enforcing}), patch.object(
                 dist, "attest_distribution_api_consumers", return_value=[]), patch.object(
                 dist, "attest_distribution_daemons", return_value=[]), patch.object(
-                dist, "attest_distribution_host", return_value=healthy_host):
+                dist, "attest_distribution_host", return_value=healthy_host), patch.object(
+                dist, "evaluate_distribution_preflight", return_value=(None, {"evaluated": True, "passed": True, "failures": [], "surfaces": []})):
             result = dist.distribute_fleet(check=True, settings={})
         assert bool(result["exit_code"]) is (not enforcing)
         interpreter_rows = [row for row in result["surfaces"] if row["kind"] == "framework-python"]

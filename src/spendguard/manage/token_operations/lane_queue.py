@@ -592,15 +592,18 @@ def reclaim_expired_leases(connection=None, now=None):
     so reclaim and claim remain atomic.  Otherwise this function takes the same queue write lock itself.  Returns
     counts by outcome; failures are named rather than raised into a queue caller.
     """
-    now = now or _iso(_utcnow())
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
+    now = now if now is not None and now != "" else _iso(_utcnow())
+    lease_cutoff = normalize_ledger_time_bound(now, "now", "<")
+    now = normalize_ledger_time_bound(now, "now", "<=")
 
     def _reclaim_locked(active_connection):
         failed = active_connection.execute(
             "UPDATE lane_queue SET state='failed', terminal_reason='retry_budget_exhausted',terminal_ts=?,updated_ts=? "
-            "WHERE state='leased' AND lease_until<? AND attempts>=max_attempts", (now, now, now)).rowcount
+            "WHERE state='leased' AND lease_until<? AND attempts>=max_attempts", (now, now, bind_ledger_time_bound(lease_cutoff))).rowcount
         pending = active_connection.execute(
             "UPDATE lane_queue SET state='pending', worker=NULL, updated_ts=? "
-            "WHERE state='leased' AND lease_until<? AND attempts<max_attempts", (now, now)).rowcount
+            "WHERE state='leased' AND lease_until<? AND attempts<max_attempts", (now, bind_ledger_time_bound(lease_cutoff))).rowcount
         return {"reclaimed_to_pending": pending, "failed_exhausted": failed}
 
     if connection is not None:

@@ -651,8 +651,13 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
     from .execution_journal import (EXECUTION_TERMINAL_STATES, _durable_execution_has_live_process,
                                     recover_durable_execution)
     from .warm_stdio_daemon import _warm_owner_identity_state, WARM_OWNER_IDENTITY_DEAD
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_time_bound as normalize_ledger_time_bound, resolve_bind_ledger_time_bound as bind_ledger_time_bound
 
-    current = now or datetime.datetime.now(datetime.timezone.utc)
+    clock = normalize_ledger_time_bound(now if now not in (None, "") else datetime.datetime.now(datetime.timezone.utc), "now", "<=")
+    current = datetime.datetime.fromisoformat(bind_ledger_time_bound(clock, precision="fractional"))
+    current = current.replace(tzinfo=current.tzinfo or datetime.timezone.utc)
+    current = current.astimezone(datetime.timezone.utc)
+    written_clock = bind_ledger_time_bound(normalize_ledger_time_bound(current, "now", "<="))
     settings = _delegate_jobs_maintenance_settings()
     report = {"mode": "execute" if execute else "dry-run", "reclaimed": [], "recovered": [], "archived": [],
               "skipped": [], "errors": [], "checkpoint": False, "vacuum": "not-needed",
@@ -664,9 +669,9 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
     with _open_delegate_jobs_connection() as connection:
         connection.row_factory = sqlite3.Row
         if reap_running:
-            cutoff = (current - datetime.timedelta(seconds=settings["stale_running_grace_s"])).isoformat()
-            orphan_cutoff = (current - datetime.timedelta(
-                seconds=settings["orphan_running_grace_s"])).isoformat()
+            cutoff = bind_ledger_time_bound(normalize_ledger_time_bound(current - datetime.timedelta(seconds=settings["stale_running_grace_s"]), "now", "<"))
+            orphan_cutoff = bind_ledger_time_bound(normalize_ledger_time_bound(current - datetime.timedelta(
+                seconds=settings["orphan_running_grace_s"]), "now", ">="))
             report["reap_eligible_total"] = connection.execute(
                 "SELECT COUNT(*) FROM delegate_jobs WHERE state=? AND updated_ts<?",
                 (DELEGATE_JOB_RUNNING_STATE, cutoff)).fetchone()[0]
@@ -687,7 +692,7 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
                         updated = connection.execute(
                             "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                             "WHERE job_id=? AND state=?",
-                            (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_ORPHAN_REASON,
+                            (DELEGATE_JOB_RECLAIMED_STATE, written_clock, DELEGATE_JOB_ORPHAN_REASON,
                              row["job_id"], DELEGATE_JOB_RUNNING_STATE))
                         if updated.rowcount != 1:
                             report["reclaimed"].remove(row["job_id"])
@@ -728,7 +733,7 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
             updated = connection.execute(
                 "UPDATE delegate_jobs SET state=?,updated_ts=?,terminal_reason=? "
                 "WHERE job_id=? AND state=?",
-                (DELEGATE_JOB_RECLAIMED_STATE, current.isoformat(), DELEGATE_JOB_RECLAIM_REASON,
+                (DELEGATE_JOB_RECLAIMED_STATE, written_clock, DELEGATE_JOB_RECLAIM_REASON,
                  job_id, DELEGATE_JOB_RUNNING_STATE))
         if updated.rowcount != 1:
             report["errors"].append(f"{job_id}: terminal state CAS conflict")
@@ -737,7 +742,7 @@ def maintain_delegate_job_lifecycle(*, execute=False, reap_running=True, retain_
     with _open_delegate_jobs_connection() as connection:
         connection.row_factory = sqlite3.Row
         if retain_payloads:
-            cutoff = (current - datetime.timedelta(days=settings["payload_retention_days"])).isoformat()
+            cutoff = bind_ledger_time_bound(normalize_ledger_time_bound(current - datetime.timedelta(days=settings["payload_retention_days"]), "now", "<"))
             placeholders = ",".join("?" for _ in DELEGATE_JOB_TERMINAL_STATES)
             report["archive_eligible_total"] = connection.execute(
                 f"SELECT COUNT(*) FROM delegate_jobs WHERE state IN ({placeholders}) "

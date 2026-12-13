@@ -30,6 +30,7 @@ EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
 def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     target = wheel_fixture_target(tmp_path)
     (tmp_path / '.git').mkdir(exist_ok=True)
+    (tmp_path / distribution.DISTRIBUTION_BUILD_PROJECT_FILENAME).write_text('[project]\ndependencies = []\n')
     interpreters = [{"python": str(tmp_path / str(index) / "bin" / "python"),
                      "venv": str(tmp_path / str(index)), "kind": "venv"}
                     for index in range(EDITABLE_POOL_FIXTURE_WORKERS)]
@@ -46,7 +47,7 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
                      "dirty": False, "gate_enforcing": True,
                      "import_path": str(tmp_path / "spendguard" / "__init__.py"), "site_packages": []}
 
-    def editable_pool_fixture_refresh(python, checkout, timeout):
+    def editable_pool_fixture_refresh(python, checkout, timeout, *, wheel_cache):
         assert checkout == str(tmp_path)
         assert timeout == WHEEL_FIXTURE_POLICY["install_timeout_s"]
         with events_lock:
@@ -93,6 +94,11 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
             (distribution, "distribution_dev_venv_status", {"return_value": (True, None)}),
             (distribution, "prepare_distribution_checkout", {"return_value": str(tmp_path)}),
             (distribution, "ensure_distribution_wheel", {}),
+            (distribution, "distribution_preflight_requirements", {"return_value": []}),
+            (distribution.release, "_git_src", {"return_value": '[project]\nname = "fixture"\nversion = "1"\ndependencies = []\n[build-system]\nrequires = ["setuptools"]\n'}),
+            (distribution, "distribution_editable_preflight_requirements", {"return_value": []}),
+            (distribution, "distribution_preflight_consumer", {"side_effect": lambda python, *_, **kwargs: {
+                "surface": python, "evaluated": True, "unprovidable_requirements": []}}),
             (distribution.fleet, "_refresh_editable_install", {"side_effect": editable_pool_fixture_refresh}),
             (distribution.setup, "install_hook", {"side_effect": editable_pool_fixture_hook}),
             (distribution, "probe_distribution_interpreter", {"side_effect": editable_pool_fixture_probe}),
@@ -253,6 +259,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
 
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
     tmp_path = tmp_path.resolve()
+    (tmp_path / distribution.DISTRIBUTION_BUILD_PROJECT_FILENAME).write_text('[project]\ndependencies = []\n')
     (tmp_path / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir()
     dev_python = str(tmp_path / "dev" / "bin" / "python")
     consumer_python = str(tmp_path / "consumer" / "bin" / "python")
@@ -306,10 +313,15 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
             distribution, "inspect_distribution_install", side_effect=fixture_kind), patch.object(
             distribution, "prepare_distribution_checkout", return_value=str(tmp_path)), patch.object(
             distribution, "ensure_distribution_wheel"), patch.object(
+            distribution, "distribution_preflight_requirements", return_value=[]), patch.object(
+            distribution.release, "_git_src", return_value='[project]\nname = "fixture"\nversion = "1"\ndependencies = []\n[build-system]\nrequires = ["setuptools"]\n'), patch.object(
+            distribution.setup, "_consumer_editable_install_command", return_value=["pip", "install"]), patch.object(
+            distribution, "distribution_preflight_consumer",
+            side_effect=lambda python, *_, **kwargs: {"surface": python, "evaluated": True, "unprovidable_requirements": [], "pip": {"returncode": 0}}), patch.object(
             distribution.setup, "refresh_consumer_wheel_package",
             side_effect=lambda python, cache, version, timeout: installs.append(("wheel", python, version))), patch.object(
             distribution.fleet, "_refresh_editable_install",
-            side_effect=lambda python, checkout, timeout: installs.append(("editable", python, checkout))), patch.object(
+            side_effect=lambda python, checkout, timeout, **kwargs: installs.append(("editable", python, checkout))), patch.object(
             distribution.setup, "install_hook", side_effect=fixture_install_hook), patch.object(
             distribution, "probe_distribution_interpreter", side_effect=fixture_probe), patch.object(
             distribution, "attest_distribution_api_consumers", return_value=[]), patch.object(

@@ -127,7 +127,8 @@ def _reconcile_all_time_period_explanation(audit, batches):
         )
 
 
-def audit_completeness(since=None, until=None, batches=None, batch_fetch_error=None, provider_errors=None):
+def audit_completeness(since=None, until=None, batches=None, batch_fetch_error=None, provider_errors=None,
+                       anthropic_batches=None, anthropic_failures=None, anthropic_cache=None):
     """Triple-check the batch reconciliation is COMPLETE (regular keys only). Enumerate EVERY provider batch;
     the only ones legitimately without usage are genuine zero-cost (0 completed requests). Any batch with
     completed requests but no usage is flagged UNACCOUNTED — surfaced, never silently dropped. complete=True
@@ -162,6 +163,7 @@ def audit_completeness(since=None, until=None, batches=None, batch_fetch_error=N
     except Exception as e:
         audit["openai"] = {"error": str(e)}
         audit["standing_gap"] = {"status": "not evaluated"}
+    cache = {}
     try:
         import json
         import os
@@ -183,13 +185,16 @@ def audit_completeness(since=None, until=None, batches=None, batch_fetch_error=N
     audit["providers_evaluated"] = {
         "openai": ({"status": "not evaluated", "reason": audit["openai"]["error"]}
                    if "error" in audit["openai"] else {"status": "evaluated"}),
-        "anthropic": {"status": "not evaluated", "reason": "no Anthropic batch audit exists"},
+        "anthropic": {"status": "not evaluated", "reason": str((provider_errors or {}).get("anthropic", "no Anthropic batch audit exists"))},
     }
     audit["complete"] = (audit["providers_evaluated"]["openai"]["status"] == "evaluated"
                          and "error" not in audit["anthropic"] and not audit["openai"].get("unaccounted"))
+    from .anthropic_coverage_evidence import apply_anthropic_coverage_audit
+    apply_anthropic_coverage_audit(audit, anthropic_batches, cache if anthropic_cache is None else anthropic_cache,
+                                   anthropic_failures, since, until)
     if since is None and until is None and "error" not in audit["openai"]:
         _reconcile_all_time_period_explanation(audit, batches)
-    if audit["providers_evaluated"]["openai"]["status"] == "evaluated":
+    if any(item["status"] == "evaluated" for item in audit["providers_evaluated"].values()):
         judged = {**audit, "judged_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         from .batch_verdict_storage import _store_batch_audit_verdict
         _store_batch_audit_verdict(judged)
@@ -364,9 +369,11 @@ def reconcile_into_ledger(since=None):
                 prov[("openai", d)] = prov.get(("openai", d), 0.0) + float(v)
     except Exception as e:
         errors["openai"] = str(e)
+    anthropic_evidence = {}
     try:
         from . import reconcile_anthropic as anth
-        an, _ = anth.cost_by_day(since=since)
+        from .anthropic_coverage_evidence import capture_anthropic_evidence_from
+        (an, _), anthropic_evidence = capture_anthropic_evidence_from(lambda: anth.cost_by_day(since=since), anthropic_evidence)
         for d, v in an.items():
             if d >= since:
                 prov[("anthropic", d)] = prov.get(("anthropic", d), 0.0) + float(v)
@@ -384,17 +391,21 @@ def reconcile_into_ledger(since=None):
             _billed_rows[_prov_name] = None
             errors.setdefault(_prov_name, str(e))
     audit = audit_completeness(since=since, batches=batches, provider_errors=errors,
-                               batch_fetch_error=RuntimeError(errors["openai"]) if batches is None else None)
+                               batch_fetch_error=RuntimeError(errors["openai"]) if batches is None else None,
+                               **({"anthropic_batches": anthropic_evidence.get("batches"),
+                                   "anthropic_failures": anthropic_evidence.get("failures"),
+                                   "anthropic_cache": anthropic_evidence.get("cache")}
+                                  if "batches" in anthropic_evidence else {}))
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
-                    standing_gap={"status": "not evaluated"}, true_down=td,
+                    standing_gap={"status": "not evaluated"}, true_down=td, coverage_audit=audit,
                     errors={**errors, "unpriced_estimates": td["unpriced_incomplete"]},
                     complete=False, gap_rebuild_refused="unpriced estimate rows; existing gap rows preserved"))
     partial_provider_truth = bool(td.get("read_gaps")) or any(rows is None for rows in _billed_rows.values())
     if partial_provider_truth and ownership["unowned"]:
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},
-                    standing_gap={"status": "not evaluated"}, true_down=td, errors={**errors, "ledger_read": td["read_gaps"]},
+                    standing_gap={"status": "not evaluated"}, true_down=td, coverage_audit=audit, errors={**errors, "ledger_read": td["read_gaps"]},
                     ownership_migration=ownership, complete=False,
                     gap_rebuild_refused="unowned reconciliation gap rows; existing gap rows preserved"))
     readable_providers = tuple(provider for provider, rows in _billed_rows.items()
@@ -756,19 +767,30 @@ def sync(since=None):
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
     batches = None
+    anthropic_evidence = {}
     try:
         from .reconcile_openai import fetch_batches, load_key
         batches = list(fetch_batches(load_key()))
-        prov, pending = _provider_batch_by_day(since, batches=batches)
+        from .anthropic_coverage_evidence import capture_anthropic_evidence_from
+        (prov, pending), anthropic_evidence = capture_anthropic_evidence_from(
+            lambda: _provider_batch_by_day(since, batches=batches), anthropic_evidence)
     except Exception as e:
         failed_provider = getattr(e, "provider", "openai")
         audit_completeness(since=since, batches=batches,
                            batch_fetch_error=e if batches is None else None,
-                           provider_errors={failed_provider: str(e)})
+                           provider_errors={failed_provider: str(e)},
+                           **({"anthropic_batches": anthropic_evidence.get("batches"),
+                               "anthropic_failures": anthropic_evidence.get("failures"),
+                               "anthropic_cache": anthropic_evidence.get("cache")}
+                              if "batches" in anthropic_evidence else {}))
         error = f"could not determine provider totals or reconciliation status ({type(e).__name__}: {e})"
         print(error)
         return {"error": error}
-    audit = audit_completeness(since=since, batches=batches)
+    audit = audit_completeness(since=since, batches=batches,
+                               **({"anthropic_batches": anthropic_evidence.get("batches"),
+                                   "anthropic_failures": anthropic_evidence.get("failures"),
+                                   "anthropic_cache": anthropic_evidence.get("cache")}
+                                  if "batches" in anthropic_evidence else {}))
     from .batch_verdict_storage import print_current_batch_audit
     print_current_batch_audit(audit, since)
     accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + reconciled backfill = ACCOUNTED
