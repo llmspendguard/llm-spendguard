@@ -1462,7 +1462,8 @@ def distribution_preflight_allows_install(check, dry_run, checkout, refused):
 
 
 def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, policy, wheel_candidates,
-                                    editable_candidates=(), checkout=None, user_site_plans=None, host_pip_prefix=None):
+                                    editable_candidates=(), checkout=None, user_site_plans=None, host_pip_prefix=None,
+                                    candidate_sites=None):
     """Resolve every candidate using its own offline installation command."""
     preflight = {"evaluated": False, "passed": False, "failures": [], "surfaces": []}
     if selected_wheel is None and (check or dry_run):
@@ -1484,6 +1485,10 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
         python, item, _ = entry
         try:
             live_probe = probe_distribution_interpreter(python, policy)
+            if candidate_sites is not None and item.get("venv"):
+                sites = live_probe.get("site_packages", ())
+                if sites:
+                    candidate_sites[python] = str(Path(sites[0]).resolve())
             user_plan = (user_site_plans or {}).get(python)
             artifacts = user_plan.get("artifacts", ()) if user_plan else ()
             committed = (distribution_user_site.has_committed_distribution_user_backup(
@@ -1557,36 +1562,58 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
 
 
 def prepare_distribution_preflight_refusal(preflight, wheel_candidates, editable_candidates,
-                                            install_results, editable_results, rows):
-    """Mark all candidate installations refused, retaining a specific remediation."""
+                                            install_results, editable_results, rows, user_site_plans, candidate_sites):
+    """Refuse failed consumers and hold other consumers sharing their install target."""
     if not preflight["failures"]:
-        return None
-    if any(failure["surface"] == "release-wheel" for failure in preflight["failures"]):
+        return {}
+    failures = {failure["surface"]: failure for failure in preflight["failures"]}
+    global_failure = failures.get("release-wheel")
+    if global_failure:
         rows.append(distribution_surface_row("release-wheel", "enumeration", action="preflight-refused",
                                              reason="refused by preflight: wheel metadata unavailable"))
-    names = sorted({name for failure in preflight["failures"] for name in failure["unprovidable_requirements"]})
-    user_runtime_failures = [failure for failure in preflight["failures"]
-                             if failure.get("error") == DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON]
-    pip_failures = [failure for failure in preflight["failures"] if failure.get("consumer_pip_failed")]
-    remedy = (DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON if user_runtime_failures
-              else DISTRIBUTION_CONSUMER_PIP_MISSING_REASON if pip_failures
-              else f"place a compatible wheel in {distribution_wheel_cache_path()}")
-    refusal = "refused by preflight: " + (", ".join(names) if names else "resolution failed") + "; " + remedy
+    candidates = wheel_candidates + editable_candidates
+    def target_for(entry):
+        python, item, _ = entry
+        return candidate_sites.get(python) if item.get("venv") else user_site_plans[python]["site"]
+    failed_targets = {}
+    for entry in candidates:
+        if entry[0] in failures:
+            failed_targets.setdefault(target_for(entry), []).append(entry[0])
+    blocked = {}
+    for entry in candidates:
+        python = entry[0]
+        failure = failures.get(python) or global_failure
+        if failure:
+            names = sorted(failure["unprovidable_requirements"])
+            remedy = (DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
+                      if failure.get("error") == DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
+                      else DISTRIBUTION_CONSUMER_PIP_MISSING_REASON if failure.get("consumer_pip_failed")
+                      else failure.get("error") or f"place a compatible wheel in {distribution_wheel_cache_path()}")
+            reason = "refused by preflight: " + (", ".join(names) if names else "resolution failed") + "; " + remedy
+            blocked[python] = ("preflight-refused", reason)
+        elif target_for(entry) in failed_targets or None in failed_targets or target_for(entry) is None:
+            related = failed_targets.get(target_for(entry), []) + failed_targets.get(None, [])
+            if target_for(entry) is None:
+                related = [name for names in failed_targets.values() for name in names]
+            blocked[python] = ("preflight-held", "held by shared or unproven target: " + ", ".join(sorted(set(related))))
     for python, _item, _install in wheel_candidates:
-        install_results[python] = ("preflight-refused", refusal)
+        if python in blocked:
+            install_results[python] = blocked[python]
     for python, _item, _error in editable_candidates:
-        editable_results[python] = ("preflight-refused", refusal, None, [])
-    return refusal
+        if python in blocked:
+            editable_results[python] = (*blocked[python], None, [])
+    return blocked
 
 
-def annotate_distribution_preflight_rows(rows, pip_failures, preflight, refusal, wheel_candidates, editable_candidates):
+def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked, wheel_candidates, editable_candidates):
     """Attach unabridged pip evidence and refusal status to affected surfaces."""
     candidate_surfaces = {entry[0] for entry in wheel_candidates + editable_candidates}
     for row in rows:
         if row["surface"] in pip_failures:
             row["pip"] = pip_failures[row["surface"]]
-        if refusal and row["surface"] in candidate_surfaces:
-            row.update(action_taken="preflight-refused", straggler_reason=refusal, on_version=False, healthy=False)
+        if row["surface"] in blocked and row["surface"] in candidate_surfaces:
+            action, reason = blocked[row["surface"]]
+            row.update(action_taken=action, straggler_reason=reason, on_version=False, healthy=False)
             failure = next((f for f in preflight["failures"] if f["surface"] == row["surface"]), None)
             if failure and "pip" in failure:
                 row["pip"] = failure["pip"]
@@ -1605,7 +1632,8 @@ def preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_r
     """Keep the wheel-build failure visible when preflight cannot inspect that wheel."""
     if wheel_error:
         for python, _item, _install in wheel_candidates:
-            install_results[python] = ("wheel-install-failed", wheel_error)
+            if python not in install_results:
+                install_results[python] = ("wheel-install-failed", wheel_error)
 
 
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
@@ -1709,11 +1737,15 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         install_results = {}
         wheel_candidates, editable_candidates = select_distribution_install_candidates(planned)
         editable_results = {}
+        candidate_sites = {}
         selected_wheel, preflight = evaluate_distribution_preflight(
             selected_wheel, check, dry_run, target, policy, wheel_candidates,
-            editable_candidates, checkout, user_site_plans, host_pip_prefix)
+            editable_candidates, checkout, user_site_plans, host_pip_prefix, candidate_sites)
         refused = bool(preflight["failures"])
-        if distribution_preflight_allows_install(check, dry_run, checkout, refused):
+        blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
+            preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows, user_site_plans,
+            candidate_sites))
+        if distribution_preflight_allows_install(check, dry_run, checkout, False):
             configured_workers = int(config._cfg_get(
                 DISTRIBUTION_CONFIG_SECTION, DISTRIBUTION_MAX_WORKERS_SETTING,
                 DISTRIBUTION_DEFAULT_MAX_WORKERS))
@@ -1721,7 +1753,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
                 futures = {executor.submit(
                     install_distribution_wheel_after_live_probe, python, item, install, policy, target): (python, item)
-                    for python, item, install in wheel_candidates if not wheel_error}
+                    for python, item, install in wheel_candidates if not wheel_error and python not in blocked}
                 for future in as_completed(futures):
                     python, item = futures[future]
                     try:
@@ -1737,7 +1769,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 futures = {executor.submit(
                     converge_editable_dev_venv_after_live_probe, python, item, classification_error,
                     user_site_plans, selected_wheel, target, policy, checkout): python
-                    for python, item, classification_error in editable_candidates}
+                    for python, item, classification_error in editable_candidates if python not in blocked}
                 for future in as_completed(futures):
                     python = futures[future]
                     try:
@@ -1745,15 +1777,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                     except Exception as exc:
                         editable_results[python] = ("none", f"convergence failed: {exc}", None, [])
 
-        refusal = (None if check or dry_run else prepare_distribution_preflight_refusal(
-            preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows))
         preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_results)
 
         append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                              user_site_plans, install_results, wheel_error, checkout_error,
                                              policy, target, rows)
-        annotate_distribution_preflight_rows(rows, pip_failures, preflight, refusal,
-                                             [] if wheel_error else wheel_candidates, editable_candidates)
+        annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
+                                             wheel_candidates, editable_candidates)
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run and not refused:
             try:
