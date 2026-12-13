@@ -8,6 +8,8 @@ import tempfile
 
 import pytest
 
+from spendguard.analyze.assurance.architectural_fitness import architectural_complexity_record_path
+
 from spendguard.architectural_fitness import (
     collapse_architectural_shim_edges,
     collect_architectural_import_edges,
@@ -33,6 +35,7 @@ ARCHITECTURAL_FIXTURE_CORE = "fixture_foundation"
 ARCHITECTURAL_FIXTURE_APPLICATION = "fixture_application"
 ARCHITECTURAL_FIXTURE_REVIEW_KEY = "reviewed_fixture_complexity_regression"
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_KEY = "reviewed_fixture_complexity_regression_second"
+ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY = "reviewed_fixture_complexity_regression_additional"
 ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION = "Scratch regression reviewed for the architectural guard proof."
 ARCHITECTURAL_FIXTURE_SECOND_REVIEW_JUSTIFICATION = "A distinct scratch regression received its own review."
 ARCHITECTURAL_FIXTURE_SHIM_REVIEW_KEY = "reviewed_fixture_legacy_shim_debt"
@@ -740,18 +743,24 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
         }
     }
     baseline_path = package / "architectural_fitness_baseline.json"
+    minor = ".".join(map(str, sys.version_info[:2]))
+    for source, metrics in settings["complexity"]["interpreters"][minor].pop("files").items():
+        record_path = architectural_complexity_record_path(package, minor, source)
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(metrics))
+    settings["complexity"]["interpreters"][minor].pop("measured_extremes")
     baseline_path.write_text(json.dumps(settings))
     core.write_text(ARCHITECTURAL_FIXTURE_NESTED_COMPLEXITY)
     with pytest.raises(ValueError, match="non-empty justification"):
         regenerate_architectural_complexity_baseline(tmp_path)
-    assert json.loads(baseline_path.read_text())["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
+    assert load_architectural_fitness_baseline(tmp_path)["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
     regeneration = regenerate_architectural_complexity_baseline(
         tmp_path,
         justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
         justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
     )
     assert regeneration["updated_files"] == (core_relative,)
-    regenerated_settings = json.loads(baseline_path.read_text())
+    regenerated_settings = load_architectural_fitness_baseline(tmp_path)
     assert regenerated_settings["complexity"]["interpreters"][".".join(map(str, sys.version_info[:2]))]["files"][application_relative] == preserved_application_metrics
     context = {"repo_root": tmp_path}
     assert run_architectural_fitness_gate(context=context, invariant="complexity").status == "PASS"
@@ -759,16 +768,21 @@ def test_complexity_regeneration_preserves_active_ratchet(tmp_path):
     no_op = regenerate_architectural_complexity_baseline(tmp_path)
     assert no_op["updated_files"] == ()
     assert baseline_path.read_bytes() == unchanged_baseline
+    reviewed_no_op = regenerate_architectural_complexity_baseline(
+        tmp_path, justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
+        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+    )
+    assert reviewed_no_op["updated_files"] == ()
     idempotently_reviewed_source = package / "fixture_idempotently_reviewed_source.py"
     idempotently_reviewed_source.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)
     idempotent_regeneration = regenerate_architectural_complexity_baseline(
         tmp_path,
         justification=ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION,
-        justification_key=ARCHITECTURAL_FIXTURE_REVIEW_KEY,
+        justification_key=ARCHITECTURAL_FIXTURE_ADDITIONAL_REVIEW_KEY,
     )
     idempotently_reviewed_relative = idempotently_reviewed_source.relative_to(tmp_path).as_posix()
     assert idempotent_regeneration["updated_files"] == (idempotently_reviewed_relative,)
-    assert json.loads(baseline_path.read_text())["complexity"][ARCHITECTURAL_FIXTURE_REVIEW_KEY] == ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION
+    assert load_architectural_fitness_baseline(tmp_path)["complexity"][ARCHITECTURAL_FIXTURE_REVIEW_KEY] == ARCHITECTURAL_FIXTURE_REVIEW_JUSTIFICATION
     idempotently_reviewed_source.unlink()
     distinctly_reviewed_source = package / "fixture_distinctly_reviewed_source.py"
     distinctly_reviewed_source.write_text(ARCHITECTURAL_FIXTURE_CLEAN_CORE)

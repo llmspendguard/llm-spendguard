@@ -4,16 +4,24 @@ import ast
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from ... import config
 from .capability_readiness import CapabilityReadinessEvidence
 
 ARCHITECTURAL_BASELINE_RESOURCE = "architectural_fitness_baseline.json"
+ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY = "architectural_complexity_records"
+ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY = "architectural_complexity_reviews"
+ARCHITECTURAL_JSON_SUFFIX = ".json"
+ARCHITECTURAL_PYTHON_SOURCE_SUFFIX = ".py"
+ARCHITECTURAL_FACT_STAGING_PREFIX = ".architectural-fact-"
+ARCHITECTURAL_FACT_STAGING_MODE = 0o600
 ARCHITECTURAL_PACKAGE_RELATIVE_ROOT = Path("src") / "spendguard"
 ARCHITECTURAL_LAYER_CONFIGURATION_FILENAME = "architecture.ini"
 ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX = "reviewed_"
@@ -30,9 +38,115 @@ ARCHITECTURAL_LEGACY_SHIM_MODULE_KEY = "legacy_module"
 ARCHITECTURAL_CURRENT_SHIM_MODULE_KEY = "current_module"
 
 
-def load_architectural_fitness_baseline(root):
-    """Read the reviewed, versioned architectural scope and measurements."""
-    return json.loads((Path(root) / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_BASELINE_RESOURCE).read_text())
+def architectural_complexity_record_path(package, minor, source):
+    """Mirror the repository-relative source path beneath its interpreter minor."""
+    if not minor or Path(minor).name != minor or not source or Path(source).as_posix() != source:
+        raise ValueError(f"Invalid complexity record identity: {minor!r}, {source!r}")
+    if (Path(source).is_absolute() or ".." in Path(source).parts
+            or Path(source).suffix != ARCHITECTURAL_PYTHON_SOURCE_SUFFIX):
+        raise ValueError(f"Invalid complexity source path: {source}")
+    return package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / minor / (source + ARCHITECTURAL_JSON_SUFFIX)
+
+
+def assemble_architectural_complexity_records(package, complexity, *, allow_incomplete=False):
+    """Merge independently stored records and reviews, rejecting invalid identities."""
+    records_dir = package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY
+    for path in sorted(records_dir.rglob("*")):
+        if path.is_dir():
+            continue
+        try:
+            relative = path.relative_to(records_dir)
+            minor, *source_parts = relative.parts
+            source_record = Path(*source_parts).as_posix()
+            if not source_record.endswith(ARCHITECTURAL_JSON_SUFFIX):
+                raise ValueError("invalid record suffix")
+            source = source_record.removesuffix(ARCHITECTURAL_JSON_SUFFIX)
+            if path != architectural_complexity_record_path(package, minor, source):
+                raise ValueError("noncanonical record path")
+            files = complexity["interpreters"][minor].setdefault("files", {})
+            if source in files:
+                raise ValueError("duplicate record")
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict) or set(record) != {"max_cc", "mi"} or any(
+                isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                for value in record.values()
+            ):
+                raise ValueError("invalid metrics")
+            files[source] = record
+        except (ValueError, KeyError, TypeError, UnicodeError, OSError) as exc:
+            raise ValueError(f"Invalid architectural complexity record {path}: {exc}") from exc
+    for minor in complexity.get("measured_python_minors", ()):
+        if minor not in complexity["interpreters"]:
+            raise ValueError(
+                f"No reviewed architectural complexity baseline: No architectural complexity records "
+                f"for declared Python {minor} in {records_dir}"
+            )
+    for minor, recorded in complexity["interpreters"].items():
+        files = recorded.setdefault("files", {})
+        if not files and minor in complexity.get("measured_python_minors", ()):
+            raise ValueError(f"No architectural complexity records for declared Python {minor} in {records_dir}")
+        if files:
+            recorded["measured_extremes"] = {
+                "max_cc": max(row["max_cc"] for row in files.values()),
+                "mi": min(row["mi"] for row in files.values()),
+            }
+    reviews = package / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+    transactions = []
+    for path in sorted(reviews.glob("*")):
+        try:
+            key = path.stem
+            if path.name != key + ARCHITECTURAL_JSON_SUFFIX or not key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX):
+                raise ValueError("invalid review key")
+            value = json.loads(path.read_text())
+            if isinstance(value, dict):
+                transactions.append((path, value))
+                value = value["justification"]
+            if key in complexity or not isinstance(value, str):
+                raise ValueError("duplicate or invalid review")
+            complexity[key] = value
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise ValueError(f"Invalid architectural complexity review {path}: {exc}") from exc
+    if not allow_incomplete:
+        verify_architectural_review_transactions(complexity, transactions)
+
+
+def verify_architectural_review_transactions(complexity, transactions, *, ignore_path=None):
+    """Require every reviewed update to be present or superseded by another review."""
+    for path, transaction in transactions:
+        if path == ignore_path:
+            continue
+        try:
+            minor = transaction["minor"]
+            records = transaction["records"]
+            files = complexity["interpreters"][minor]["files"]
+            if not isinstance(records, dict) or not records:
+                raise ValueError("empty transaction")
+            pending = []
+            for source, change in records.items():
+                reachable = [change["new"]]
+                for candidate in reachable:
+                    for _, later in transactions:
+                        if later["minor"] == minor and source in later["records"]:
+                            successor = later["records"][source]
+                            if successor["old"] == candidate and successor["new"] not in reachable:
+                                reachable.append(successor["new"])
+                if files.get(source) not in reachable:
+                    pending.append(source)
+            if pending:
+                raise ValueError(f"Incomplete architectural complexity update {path}: pending {', '.join(pending)}")
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"Invalid architectural complexity review {path}: {exc}") from exc
+
+
+def load_architectural_fitness_baseline(root, *, allow_incomplete=False):
+    """Read the reviewed architectural scope and assemble independent measurements."""
+    package = Path(root) / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+    settings = json.loads((package / ARCHITECTURAL_BASELINE_RESOURCE).read_text())
+    if "complexity" in settings:
+        assemble_architectural_complexity_records(package, settings["complexity"], allow_incomplete=allow_incomplete)
+    elif (package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY).exists():
+        raise ValueError(f"Complexity settings missing for records in {package / ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY}")
+    return settings
 
 
 def load_architectural_context_registry(root):
@@ -572,10 +686,40 @@ def architectural_complexity_metrics_regress(current_metrics, stored_metrics):
     )
 
 
+def write_architectural_complexity_fact(package, path, value):
+    """Replace one fact atomically without the shared baseline's backup."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = package / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, ARCHITECTURAL_FACT_STAGING_MODE)
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(json.dumps(value, indent=2) + "\n")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def write_architectural_complexity_review(package, path, value):
+    """Publish a complete immutable review without replacing another writer's note."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = package / (ARCHITECTURAL_FACT_STAGING_PREFIX + uuid.uuid4().hex)
+    try:
+        write_architectural_complexity_fact(package, temporary, value)
+        try:
+            os.link(temporary, path)
+        except FileExistsError as error:
+            if json.loads(path.read_text()) != value:
+                raise ValueError(f"The justification key already records a different update: {path.stem}") from error
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def regenerate_architectural_complexity_baseline(root, justification=None, justification_key=None):
     """Record only this interpreter's measured regressions after explicit review."""
     root = Path(root).resolve()
-    settings = load_architectural_fitness_baseline(root)
+    settings = load_architectural_fitness_baseline(root, allow_incomplete=True)
     recorded = select_architectural_interpreter_baseline(settings)
     measured_files = measure_architectural_complexity(root, settings)
     updated_files = {
@@ -583,6 +727,23 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         for name, metrics in measured_files.items()
         if architectural_complexity_metrics_regress(metrics, recorded["files"].get(name))
     }
+    recorded_justification = settings["complexity"].get(justification_key)
+    if recorded_justification is not None and recorded_justification != justification:
+        raise ValueError(f"The justification key already records a different review: {justification_key}")
+    package = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+    minor = ".".join(map(str, sys.version_info[:2]))
+    reviews = package / ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+    transactions = [(path, json.loads(path.read_text())) for path in sorted(reviews.glob("*"))]
+    transactions = [(path, value) for path, value in transactions if isinstance(value, dict)]
+    review_path = reviews / (str(justification_key) + ARCHITECTURAL_JSON_SUFFIX)
+    verify_architectural_review_transactions(settings["complexity"], transactions, ignore_path=review_path)
+    previous = next((value for path, value in transactions if path == review_path), None)
+    if previous is not None:
+        if (previous["minor"] != minor or set(updated_files) - set(previous["records"])
+                or any(measured_files.get(source) != change["new"] for source, change in previous["records"].items())):
+            raise ValueError(f"The justification key already records a different update: {justification_key}")
+        updated_files = {source: change["new"] for source, change in previous["records"].items()
+                         if recorded["files"].get(source) != change["new"]}
     if not updated_files:
         return {"updated_files": (), "justification_key": None, "measured_extremes": recorded["measured_extremes"]}
     if not isinstance(justification, str) or not justification.strip():
@@ -591,36 +752,25 @@ def regenerate_architectural_complexity_baseline(root, justification=None, justi
         not isinstance(justification_key, str)
         or not justification_key.startswith(ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX)
         or justification_key == ARCHITECTURAL_COMPLEXITY_REVIEW_KEY_PREFIX
+        or Path(justification_key).name != justification_key
     ):
         raise ValueError("The justification key must start with 'reviewed_'")
-    recorded_justification = settings["complexity"].get(justification_key)
-    if recorded_justification is not None and recorded_justification != justification:
-        raise ValueError(f"The justification key already records a different review: {justification_key}")
-    baseline_path = root / ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / ARCHITECTURAL_BASELINE_RESOURCE
-    regenerated_extremes = {}
-
-    def mutate_architectural_complexity_baseline(data):
-        fresh_recorded = select_architectural_interpreter_baseline(data)
-        recorded_file_names = list(fresh_recorded["files"])
-        fresh_recorded["files"].update(updated_files)
-        if recorded_file_names == sorted(recorded_file_names):
-            fresh_recorded["files"] = dict(sorted(fresh_recorded["files"].items()))
-        regenerated_extremes.update({
-            "max_cc": max(metrics["max_cc"] for metrics in fresh_recorded["files"].values()),
-            "mi": min(metrics["mi"] for metrics in fresh_recorded["files"].values()),
-        })
-        fresh_recorded["measured_extremes"] = dict(regenerated_extremes)
-        data["complexity"][justification_key] = justification
-
-    config.update_json(
-        baseline_path,
-        mutate_architectural_complexity_baseline,
-        reason="architectural complexity ratchet regeneration",
-        # The documented 0 sentinel keeps atomic replace and the always-on path~ backup, while suppressing only
-        # redundant timestamped .json history (git is the deep backup) that violates the package-data invariant.
-        keep_backups=0,
-        required=True,
-    )
+    if recorded_justification is not None and previous is None:
+        raise ValueError(f"The justification key already records a different update: {justification_key}")
+    if previous is None:
+        review = {"justification": justification, "minor": minor, "records": {
+            source: {"old": recorded["files"].get(source), "new": metrics}
+            for source, metrics in updated_files.items()
+        }}
+        write_architectural_complexity_review(package, review_path, review)
+    for source, metrics in updated_files.items():
+        path = architectural_complexity_record_path(package, minor, source)
+        write_architectural_complexity_fact(package, path, metrics)
+    recorded["files"].update(updated_files)
+    regenerated_extremes = {
+        "max_cc": max(metrics["max_cc"] for metrics in recorded["files"].values()),
+        "mi": min(metrics["mi"] for metrics in recorded["files"].values()),
+    }
     return {
         "updated_files": tuple(sorted(updated_files)),
         "justification_key": justification_key,
