@@ -75,6 +75,15 @@ def bind_ledger_time_bound(bound, precision="second"):
     return str(bound)
 
 
+def ledger_time_bound_constrains(bound):
+    """Decide whether a normalized bound adds a time predicate."""
+    if bound is None:
+        return False
+    if not isinstance(bound, _LedgerNormalizedTimeBound):
+        raise TypeError("time comparison requires a normalized ledger time bound")
+    return not (bound.operator in ("<=", "<") and bound == "")
+
+
 def ledger_utc_instant(value, *, assume_naive_utc=False):
     """Parse an ISO instant or finite epoch into UTC; optionally assume naive strings are UTC."""
     if isinstance(value, str):
@@ -1221,7 +1230,7 @@ def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None
     time_column = "day" if table == LEDGER_EVENTS_TABLE else "ts"
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
-        if value is not None:
+        if ledger_time_bound_constrains(value):
             predicates.append(f"{time_column} {operator} ?")
             parameters.append(bind_ledger_time_bound(value))
     for column, value in (where or {}).items():
@@ -1317,7 +1326,7 @@ def read_recent_calls(since=None, until=None, where=None, limit=None, path=None)
     until = normalize_ledger_time_bound(until, "until", "<=")
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
-        if value is not None:
+        if ledger_time_bound_constrains(value):
             predicates.append(f"ts {operator} ?")
             parameters.append(bind_ledger_time_bound(value))
     for column, value in (where or {}).items():
@@ -1340,7 +1349,7 @@ def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, 
         raise ValueError(f"Unsupported ledger aggregate dimensions {dimensions!r}")
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
-        if value is not None:
+        if ledger_time_bound_constrains(value):
             predicates.append(f"day {operator} ?")
             parameters.append(bind_ledger_time_bound(value))
     schema_rows = read_ledger_sql(LedgerSQLReadRequest(COST_INTEGRITY_SCHEMA_SQL, (LEDGER_EVENTS_TABLE,)), path)
@@ -1368,7 +1377,7 @@ def read_advisor_evidence(as_of=None, intent=None, path=None, *, _stream=False):
     as_of = normalize_ledger_time_bound(as_of, "as_of", "<=")
     predicates = ["(intent IS NULL OR intent NOT LIKE ?)"]
     parameters = [ADVISOR_INTERNAL_INTENT_PATTERN]
-    if as_of is not None:
+    if ledger_time_bound_constrains(as_of):
         predicates.append("substr(ts,1,10)<=?")
         parameters.append(bind_ledger_time_bound(as_of))
     if intent is not None:
@@ -1642,7 +1651,7 @@ def _route_realized_where_clause(intent, since=None, as_of=None):
     if since is not None:
         predicates.append("ts>=?")
         args.append(bind_ledger_time_bound(since))
-    if as_of is not None:
+    if ledger_time_bound_constrains(as_of):
         predicates.append("ts<=?")
         args.append(bind_ledger_time_bound(as_of))
     return " AND ".join(predicates), args
@@ -1820,7 +1829,7 @@ def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_ce
     parameters = (meta_pattern,)
     if backtest:
         where += " AND kind IN ('batch','realtime')"
-    if as_of is not None and as_of != "":
+    if ledger_time_bound_constrains(as_of):
         where += " AND ts<=?"
         parameters += (bind_ledger_time_bound(as_of),)
     columns = ("DISTINCT intent", "model", "kind") if distinct_cells else CALIBRATION_CALL_COLUMNS
@@ -1838,7 +1847,10 @@ def read_calibration_actuals(chain=None, intent=None, since=None, until=None, pa
         where, parameters = "chain=?", (chain,)
     else:
         require_ledger_time_bounds(since=since, until=until)
-        where, parameters = "intent=? AND ts>=? AND ts<=?", (intent, bind_ledger_time_bound(since), bind_ledger_time_bound(until))
+        where, parameters = "intent=? AND ts>=?", (intent, bind_ledger_time_bound(since))
+        if ledger_time_bound_constrains(until):
+            where += " AND ts<=?"
+            parameters += (bind_ledger_time_bound(until),)
     return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters), path)
 
 

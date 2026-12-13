@@ -122,7 +122,8 @@ def invoke_time_reader(module, reader_name, boundary, bound, path):
         arguments["until" if boundary == "since" else "since"] = (
             TIME_BOUND_LATER_DAY if boundary == "since" else "1970-01-01")
         arguments["intent"] = "regression"
-    arguments[boundary] = bound
+    if bound is not None:
+        arguments[boundary] = bound
     if "path" in signature.parameters:
         arguments["path"] = path
     with patch.object(config, "db_path", return_value=path):
@@ -133,13 +134,45 @@ def invoke_time_reader(module, reader_name, boundary, bound, path):
 
 
 def check_all_time_reader_equivalences(legacy, path):
+    functions = {node.name: node for node in ast.parse(TIME_BOUND_READER_SOURCE.read_text()).body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    def bound_operators(function, boundary, visited):
+        if function.name in visited:
+            return set()
+        visited.add(function.name)
+        operators = set()
+        for node in ast.walk(function):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            if (node.func.id == "normalize_ledger_time_bound" and len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name) and node.args[0].id == boundary
+                    and isinstance(node.args[1], ast.Constant) and node.args[1].value == boundary):
+                operators.add(node.args[2].value if len(node.args) > 2 and isinstance(node.args[2], ast.Constant)
+                              else ">=" if len(node.args) == 2 else None)
+            elif node.func.id in functions:
+                operators.update(bound_operators(functions[node.func.id], boundary, visited))
+        return operators
+
     for reader_name, boundaries in TIME_BOUND_READER_PARAMETERS.items():
         for boundary in boundaries:
+            operators = bound_operators(functions[reader_name], boundary, set())
+            assert operators and operators <= {">=", ">", "<=", "<"} and not (
+                operators & {">=", ">"} and operators & {"<=", "<"}), ("unclassified time bound", reader_name, boundary, operators)
             for original in (TIME_BOUND_AT, TIME_BOUND_DAY, "", TIME_BOUND_AT.replace("+00:00", "Z"),
                              TIME_BOUND_AWARE.astimezone(datetime.timezone(datetime.timedelta(hours=5))).isoformat(),
                              (TIME_BOUND_AWARE + datetime.timedelta(microseconds=500000)).isoformat()):
                 current = invoke_time_reader(ledger_read, reader_name, boundary, original, path)
-                prior = invoke_time_reader(legacy, reader_name, boundary, original, path)
+                if original == "" and operators <= {"<=", "<"}:
+                    try:
+                        prior = invoke_time_reader(ledger_read, reader_name, boundary, None, path)
+                    except ledger_read.LedgerTimeBoundRequired:
+                        latest = max(datetime.datetime.fromisoformat(value).replace(tzinfo=datetime.timezone.utc)
+                                     for value in (TIME_BOUND_DAY, TIME_BOUND_BEFORE, TIME_BOUND_AT,
+                                                   TIME_BOUND_AFTER, TIME_BOUND_LATER_DAY))
+                        prior = invoke_time_reader(ledger_read, reader_name, boundary,
+                                                   (latest + datetime.timedelta(days=1)).isoformat(), path)
+                else:
+                    prior = invoke_time_reader(legacy, reader_name, boundary, original, path)
                 assert current == prior, (reader_name, boundary, original, current, prior)
             expected = invoke_time_reader(ledger_read, reader_name, boundary, TIME_BOUND_AT, path)
             for equivalent in (TIME_BOUND_EPOCH, int(TIME_BOUND_EPOCH), TIME_BOUND_AWARE):
@@ -376,8 +409,13 @@ def check_absolute_time_bound_regressions():
         for bound in (TIME_BOUND_AT, TIME_BOUND_DAY, ""):
             for parameter in ("since", "until"):
                 options = {parameter: bound, "path": path}
+                if parameter == "until" and bound == "":
+                    expected = ledger_read.read_recent_calls(path=path)
+                    assert expected
+                else:
+                    expected = legacy.read_recent_calls(**options)
                 assert extract_absolute_time_rows(ledger_read.read_recent_calls(**options)) == extract_absolute_time_rows(
-                    legacy.read_recent_calls(**options)), options
+                    expected), options
         # A date-only row sorts before the same day's timestamp: since excludes it; until includes it.
         assert TIME_BOUND_DAY not in [row["ts"] for row in legacy.read_recent_calls(since=TIME_BOUND_AT, path=path)]
         assert TIME_BOUND_DAY in [row["ts"] for row in legacy.read_recent_calls(until=TIME_BOUND_AT, path=path)]
