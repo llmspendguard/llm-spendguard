@@ -2,45 +2,28 @@
 from .capability_registry import CAPABILITIES, resolve_capability_callable
 
 
-def normalize_capability_tool_result(value):
-    """Preserve structured return values using standard JSON representations."""
-    from dataclasses import asdict, is_dataclass
-    from datetime import date, datetime
-    from enum import Enum
-    from decimal import Decimal
-    from pathlib import PurePath
-    from collections.abc import Mapping
+def __getattr__(name):
+    if name in ("normalize_capability_tool_result", "project_capability_result_disclosure",
+                "render_call_time_disclosure_text"):
+        from . import capability_result_projection
+        return getattr(capability_result_projection, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-    if is_dataclass(value) and not isinstance(value, type):
-        return normalize_capability_tool_result(asdict(value))
-    if isinstance(value, Mapping):
-        if all(isinstance(key, str) for key in value):
-            return {key: normalize_capability_tool_result(item) for key, item in value.items()}
-        return {"entries": [
-            {"key": normalize_capability_tool_result(key), "value": normalize_capability_tool_result(item)}
-            for key, item in value.items()
-        ]}
-    if isinstance(value, (tuple, list)):
-        return [normalize_capability_tool_result(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        import json
-        normalized = [normalize_capability_tool_result(item) for item in value]
-        return sorted(normalized, key=lambda item: json.dumps(item, sort_keys=True))
-    if isinstance(value, Enum):
-        return normalize_capability_tool_result(value.value)
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, PurePath):
-        return str(value)
-    if value is None or isinstance(value, (str, bool, int, float)):
-        return value
-    raise TypeError(f"Capability returned unsupported JSON value: {type(value).__qualname__}")
+
+def describe_capability_result_contract(variant):
+    """Render the declared result evidence for each generated contract."""
+    if variant.result_contract is None:
+        return None
+    from spendguard.store.spend_search import CALL_TIME_DISCLOSURE_KEY
+    return (f"Result carries {CALL_TIME_DISCLOSURE_KEY} ({variant.result_contract}); "
+            "read it with spendguard.get_call_time_disclosure(result).to_dict().")
 
 
 def capture_capability_tool_call(variant, arguments):
     """Keep printed reports out of MCP stdio and retain them as explicit output."""
+    from .capability_result_projection import (
+        normalize_capability_tool_result, project_capability_result_disclosure,
+    )
     from io import StringIO
     from .capability_thread_capture import route_capability_thread_streams
 
@@ -52,6 +35,8 @@ def capture_capability_tool_call(variant, arguments):
     elif variant.result_serializer == "overage_attribution_with_evidence":
         result = {"attribution": dict(result), "discarded_evidence": result.discarded_evidence}
     payload = normalize_capability_tool_result(result)
+    if getattr(variant, "result_contract", None) is not None:
+        payload = project_capability_result_disclosure(variant, result, {"result": payload})
     if output.getvalue() or errors.getvalue():
         return {"result": payload, "stdout": output.getvalue(), "stderr": errors.getvalue()}
     return payload
@@ -64,6 +49,9 @@ def capability_contract_documentation(capability, variant):
                  for surface, reason in variant.surface_restrictions)
     if variant.result_serializer:
         lines.append(f"JSON return serializer: {variant.result_serializer}.")
+    contract = describe_capability_result_contract(variant)
+    if contract:
+        lines.append(contract)
     lines.extend(
         f"  {parameter.name} ({parameter.schema.python_annotation or parameter.schema.type}): "
         f"{parameter.help} Required: {parameter.required}."
@@ -111,10 +99,14 @@ class CapabilityApiCallable:
         ])
 
     def __call__(self, *args, **kwargs):
+        from .capability_result_projection import project_capability_result_disclosure
         if self.variant.constants or self.variant.parameter_renames or self.variant.argument_mapping:
             supplied = self.__signature__.bind(*args, **kwargs).arguments
-            return invoke_capability_tool_variant(self.variant, supplied)
-        return resolve_capability_callable(self.variant.reference)(*args, **kwargs)
+            result = invoke_capability_tool_variant(self.variant, supplied)
+        else:
+            result = resolve_capability_callable(self.variant.reference)(*args, **kwargs)
+        project_capability_result_disclosure(self.variant, result, {})
+        return result
 
 
 def make_capability_api_wrapper(capability, variant):

@@ -94,6 +94,19 @@ def _mcp_http_request_ledger_lifetime(connection):
             observer.join()
 
 
+def project_legacy_mcp_envelope(reader, result, envelope):
+    """Apply the declared result contract to a legacy MCP envelope."""
+    from .capability_registry import CAPABILITIES
+    from .capability_surface_generation import project_capability_result_disclosure
+
+    name = reader.__name__.removeprefix("resolve_")
+    matches = [variant for capability in CAPABILITIES for variant in capability.variants
+               if variant.reference.rpartition(":")[2] == name]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one capability declaration for {name}, found {len(matches)}")
+    return project_capability_result_disclosure(matches[0], result, envelope)
+
+
 def capability_ledger_read_operation(args: dict):
     """Read the local ledger through the bounded library; never open or migrate it."""
     from .. import receipt
@@ -118,18 +131,16 @@ def capability_ledger_read_operation(args: dict):
         if not args.get("intent_prefix"):
             raise ValueError(f"{operation} requires intent_prefix")
         if operation == "intent-day-token-costs":
-            if args.get("since_day") is None:
-                raise ValueError("intent-day-token-costs requires since_day")
-            rows = read_intent_day_token_costs(
-                args["intent_prefix"], args["since_day"], path=path)
+            reader = read_intent_day_token_costs
+            rows = reader(
+                args["intent_prefix"], args.get("since_day"), path=path)
         else:
-            if args.get("since") is None:
-                raise ValueError(f"{operation} requires since")
             reader = (read_intent_routing_calls
                       if operation == "intent-routing-calls"
                       else read_intent_day_model_billed_split)
-            rows = reader(args["intent_prefix"], args["since"], path=path)
-        return {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]}
+            rows = reader(args["intent_prefix"], args.get("since"), path=path)
+        return project_legacy_mcp_envelope(
+            reader, rows, {"complete": True, "returned": len(rows), "rows": [dict(row) for row in rows]})
     if operation == "conversation-spend-since":
         if path is not None:
             raise ValueError("conversation-spend-since uses configured ledger; set SPENDGUARD_HOME instead of path")
@@ -141,9 +152,10 @@ def capability_ledger_read_operation(args: dict):
     if operation == "metrics":
         return ledger_read_metrics()
     if operation == "count":
-        return {"count": read_filtered_ledger_count(
+        count = read_filtered_ledger_count(
             table=args.get("table", LEDGER_EVENTS_TABLE),
-            since=args.get("since"), until=args.get("until"), path=path)}
+            since=args.get("since"), until=args.get("until"), path=path)
+        return project_legacy_mcp_envelope(read_filtered_ledger_count, count, {"count": count})
     if operation == "event":
         event = read_ledger_event(args["event_id"], path=path)
         rows = () if event is None else (event,)
@@ -157,8 +169,11 @@ def capability_ledger_read_operation(args: dict):
     money_columns = frozenset(USD_COLS) | {"cost"}
     rendered = [{key: receipt._money(float(value)) if key in money_columns and value is not None else value
                  for key, value in row.items()} for row in rows]
-    return {"complete": True, "returned": len(rendered), "rows": rendered,
-            "note": "Actual money and estimated subscription value are separate fields; never summed."}
+    envelope = {"complete": True, "returned": len(rendered), "rows": rendered,
+                "note": "Actual money and estimated subscription value are separate fields; never summed."}
+    if operation == "calls":
+        return project_legacy_mcp_envelope(read_recent_calls, rows, envelope)
+    return envelope
 
 
 # ── tool implementations (each returns a JSON-able dict; the dispatcher wraps it in MCP content) ──
@@ -713,8 +728,10 @@ def capability_route_cost_operation(args: dict):
 def capability_route_realized_operation(args: dict):
     """REALIZED routing history from the calls ledger; read-only and $0, not a projection."""
     from .. import route_realized
-    return route_realized.route_realized_report(args["intent"], since=args.get("since"),
-                                                  as_of=args.get("as_of"), limit=args.get("limit", 20))
+    reader = route_realized.route_realized_report
+    result = reader(args["intent"], since=args.get("since"),
+                    as_of=args.get("as_of"), limit=args.get("limit", 20))
+    return project_legacy_mcp_envelope(reader, result, dict(result))
 
 
 def capability_route_horizon_operation(args: dict):

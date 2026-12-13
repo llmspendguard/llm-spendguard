@@ -187,6 +187,10 @@
       "surface_module": "spendguard.store.spend_search",
       "layer": "L1",
       "published_names": [
+        "CALL_TIME_DISCLOSURE_KEY",
+        "CALL_TIME_DISCLOSURE_RULE",
+        "CALL_TIME_NOT_APPLICABLE",
+        "CallTimeDisclosure",
         "LedgerDeadlinePolling",
         "LedgerQueryDeadline",
         "LedgerReadError",
@@ -214,6 +218,7 @@
         "count_recent_call_tests",
         "current_ledger_request_scope",
         "effective_ledger_admission_deadline",
+        "get_call_time_disclosure",
         "intersect_ledger_operation_deadlines",
         "ledger_bound_utc_calendar_day",
         "ledger_evidence_persistence_scope",
@@ -293,6 +298,7 @@
         "interpret_embed_batch_body",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
+        "resolve_call_timestamp_contract",
         "resolve_calls_current",
         "resolve_calls_intent_spend",
         "resolve_calls_record_call",
@@ -569,7 +575,10 @@
       "surface_module": "spendguard.interface",
       "layer": "L4",
       "published_names": [
+        "print_realized_routing_cli_result",
+        "project_capability_result_disclosure",
         "registered_cli_command_name",
+        "render_call_time_disclosure_text",
         "route_capability_thread_streams"
       ]
     }
