@@ -68,14 +68,11 @@ def test_distribution_bundled_packaging_without_host_packages():
         synthetic_wheel = Path(directory) / wheels[0].name
         with zipfile.ZipFile(wheels[0]) as source, zipfile.ZipFile(synthetic_wheel, "w") as target:
             assert HOST_PIP_TEST_VERSION_SOURCE in source.namelist()
-            for member in source.namelist():
-                if member.startswith("pip/_vendor/packaging/") and not member.endswith("/"):
-                    content = source.read(member)
-                    if member == HOST_PIP_TEST_VERSION_SOURCE:
-                        content = content + b'\n' + HOST_PIP_TEST_ABSOLUTE_IMPORT
-                    target.writestr(member, content)
-            target.writestr("pip/__init__.py", "")
-            target.writestr("pip/_vendor/__init__.py", "")
+            for member in source.infolist():
+                content = source.read(member)
+                if member.filename == HOST_PIP_TEST_VERSION_SOURCE:
+                    content = content + b'\n' + HOST_PIP_TEST_ABSOLUTE_IMPORT
+                target.writestr(member, content)
         host = Path(directory) / "host"
         subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(host)], check=True)
         site = next(host.glob("lib/python*/site-packages"))
