@@ -24,11 +24,15 @@ import traceback
 
 from ...pricing import batch_cost, realtime_cost, normalize
 from ... import bulk_resilience, config
+from .execution_accessors import (
+    _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
+)
 
 from ...config import HOME as _HOME, api_key as _api_key
 AUDIT_DIR = str(_HOME)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
+PREFLIGHT_OUTPUT_TOKEN_CAP = 16
 _owned_chat_batch_directories = {}
 
 
@@ -80,7 +84,7 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
 
     OUTPUT is estimated by the measured/declared/ceiling basis (expected_output.batch_output_estimate, keyed by
     `intent`), NOT the send ceiling — the ceiling over-stated ~100x and made the cap unusable. A caller's measured
-    `avg_out_tokens` still overrides (the 'measured avg' basis); absent it, the per-model basis is named honestly."""
+    `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`."""
     from ... import content_tokens, expected_output
     n = 0
     in_tok = 0
@@ -94,7 +98,7 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
     # model — the normal shape when you fan one job across tiers — was therefore costed entirely at whichever
     # rate the caller passed, in either direction. Accumulate per model and sum the per-model costs.
     by_model = {}
-    measured = avg_out_tokens is not None and avg_out_tokens > 0   # 0/negative isn't a real sample → use the max_tokens ceiling, don't zero out output cost
+    declared = avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None
     used_heuristic = False
     try:
         import tiktoken  # noqa
@@ -131,32 +135,29 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
             slot["in"] += t
             img += d["images"] + d["pdf_pages"]
             media = media or bool(d["images"] or d["pdf_pages"])
-        # The ESTIMATE basis — measured(intent) → measured(model) → declared → ceiling, per model, named honestly in
-        # out_basis — NOT the send ceiling (which over-stated ~100x and made the cap unusable). A caller's measured
-        # avg_out_tokens still OVERRIDES below ('measured avg'); the ceiling now lives only as the last-resort basis.
+        # Use the same per-request measured/declared/ceiling ladder as the upload gate.
         _o, out_basis = expected_output.batch_output_estimate(
-            row_model, intent=intent, declared_out=None,
+            row_model, intent=intent, declared_out=declared,
             ceiling=(body.get("max_tokens") or body.get("max_completion_tokens")))
         out_est += _o
         slot["out"] += _o
-    out_tok = int(avg_out_tokens * n) if measured else out_est
+    out_tok = out_est
     cost_fn = batch_cost if batch else realtime_cost
-    # Price each model's own tokens at its own rate, then sum. A measured average output is spread over the
-    # requests that produced it, pro-rata per model, rather than being priced at one arbitrary model's rate.
+    # Price each model's own tokens at its own rate, then sum.
     cost = 0.0
     for mdl, slot in by_model.items():
-        m_out = int(avg_out_tokens * slot["n"]) if measured else slot["out"]
+        m_out = slot["out"]
         cost += cost_fn(mdl, slot["in"], m_out)
     models_seen = sorted(by_model)
     return dict(requests=n, in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
-                out_basis=("measured avg" if measured else out_basis),
+                out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),
                 # NAME THE MIXTURE. A single `model` field on a multi-model file reads as "this is what you
                 # are buying" and hid the fact that the total spans rates; the per-model split is the receipt.
                 models=[{"model": normalize(k), "requests": v["n"],
                          "in_tok": v["in"], "cost": cost_fn(k, v["in"],
-                                                            int(avg_out_tokens * v["n"]) if measured else v["out"])}
+                                                            v["out"])}
                         for k, v in sorted(by_model.items())],
                 mode=("batch" if batch else "realtime"))
 
@@ -296,16 +297,23 @@ def _batch_admission_options(deadline_at, stage):
 
 
 def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=None):
-    """MANDATORY pre-flight for a batch door: send the FIRST built request LIVE to the provider, synchronously, and
-    require a 2xx BEFORE the batch of N is committed and BEFORE any estimate is booked. One request costs fractions of
-    a cent; it catches the whole class an estimate cannot see — a model-wrong parameter (max_tokens vs
-    max_completion_tokens), a rejected reasoning_effort, an unservable response_format schema, an auth failure, a
-    deprecated/stale model id — turning 1,930/1,930 HTTP 400 into ONE actionable error at the boundary we actually ship
-    across (and so a 'completed' batch with 0 successes can never settle as phantom spend). The probe rides the gated
-    SDK (recorded), output capped tiny (it is a liveness check, not the real generation). Returns {"ok": True} or
-    {"ok": False, "error": <verbatim provider error>, "hint": <agentic 'did you mean' for a stale id>}. NEVER raises —
-    a probe that itself errors returns ok:False, so the caller REFUSES rather than guessing (fail-closed).
-    Deadline-bearing probes instead raise BatchAdmissionDeadlineRefused with full failure evidence."""
+    """Check the first request before booking or submitting a batch.
+
+    Output is capped tiny for this liveness check. Anthropic streams until the
+    first provider event proves acceptance, then closes the stream.
+    The SDK create method remains gated: its ordinary realtime estimate and budget
+    admission happen before the request, and its stream proxy records observed usage
+    on exit. Disable only the gate's optional output autotuning for this probe.
+
+    OpenAI chat still probes with its existing small output cap; embeddings use the
+    first input as built. An admission deadline, when supplied, bounds the OpenAI
+    request and changes errors into BatchAdmissionDeadlineRefused exceptions.
+
+    A suggestion is appropriate only when an HTTP response identifies the requested
+    model as unknown. SDK-side failures do not constitute a provider verdict, and a
+    suggestion identical to the requested model would not help the caller.
+    Otherwise return a failure so the batch door refuses rather than guessing.
+    """
     try:
         req = first_request or {}
         body = dict(req.get("body") or req.get("params") or {})   # OpenAI jsonl line = 'body'; Anthropic request = 'params'
@@ -320,17 +328,20 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             if endpoint == "/v1/embeddings":
                 client.embeddings.create(**body, **_batch_admission_options(deadline_at, "preflight"))             # one input → cheap; exercises model id / auth / dimensions
             else:
-                probe = dict(body)                           # cap output tiny: shape acceptance (param/schema/effort), not output
-                for _k in ("max_completion_tokens", "max_tokens"):
-                    if _k in probe:
-                        probe[_k] = min(int(probe[_k] or 16), 16)
-                client.chat.completions.create(**probe, **_batch_admission_options(deadline_at, "preflight"))      # tests the EXACT param name + response_format + reasoning_effort
+                from spendguard.store.reference_data import models
+                probe = _preflight_capped_body(body, ("max_completion_tokens", "max_tokens"), PREFLIGHT_OUTPUT_TOKEN_CAP,
+                                               models.tokens_param(raw, dialect="openai"))
+                create = client.chat.completions.create
+                create(**probe, **_preflight_gate_options(create, config), **_batch_admission_options(deadline_at, "preflight"))
         elif provider == "anthropic":
             import anthropic
             client = anthropic.Anthropic(api_key=_api_key("ANTHROPIC_API_KEY"))
-            probe = dict(body)
-            probe["max_tokens"] = min(int(probe.get("max_tokens") or 16), 16)
-            client.messages.create(**probe)
+            create = client.messages.create
+            from spendguard.store.reference_data import models
+            probe = _preflight_capped_body(body, ("max_tokens",), PREFLIGHT_OUTPUT_TOKEN_CAP,
+                                           models.tokens_param(raw, dialect="anthropic"))
+            with create(**probe, stream=True, **_preflight_gate_options(create, config)) as stream:
+                next(iter(stream))
         else:
             return {"ok": True}                              # unknown door — do not block (never reached for the two doors)
         return {"ok": True}
@@ -342,11 +353,8 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             raise BatchAdmissionDeadlineRefused(
                 f"REFUSED: batch admission preflight failed: {e!r}\n{traceback.format_exc()}") from e
         hint = ""
-        try:                                                 # agentic 'did you mean' for a stale/unknown id — the SAME
-            from . import vendor_call as _vc                 # resolver the realtime dispatch pre-flight uses (closest_served)
-            _same, _live = _vc.closest_served(provider, raw)
-            if _same:
-                hint = f"  (did you mean {_same!r} — the currently-served same model?)"
+        try:
+            hint = _preflight_unknown_model_hint(e, provider, raw)
         except Exception:
             pass
         return {"ok": False, "error": str(e)[:300], "hint": hint}
@@ -380,6 +388,10 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # storm_submit's governed realtime path; native Batch has no execution-deadline channel.
     _batch_admission_options(deadline_at, "admission")
     est = estimate_submission_jsonl_cost(jsonl_path, model, batch=batch, avg_out_tokens=avg_out_tokens, intent=intent)
+    from spendguard.store.call_corpus import call_corpus_accessors as _estimate_context
+    estimate_result = _estimate_context.resolve_calls_current().get("batch_estimate_result")
+    if estimate_result is not None:
+        estimate_result.update(est)
     if submit:
         bulk_resilience.require_resilient(est["requests"], chunked=False, checkpointed=False,
                                           force=force, where="guarded_submit",
@@ -456,7 +468,9 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # caller's exact context so the intent set here never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
-    _call_corpus_accessors.resolve_calls_set_context(intent=intent, defer_batch_booking=True)
+    _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
+    _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=(
+        avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None), defer_batch_booking=True)
     try:
         from openai import OpenAI
         client = OpenAI(api_key=_api_key("OPENAI_API_KEY"))
@@ -560,6 +574,8 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
     # finally so the intent never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
+    estimate_result = {}
+    _call_corpus_accessors._local.ctx = {**_prev_ctx, "batch_estimate_result": estimate_result}
     if intent:
         _call_corpus_accessors.resolve_calls_set_context(intent=intent)
     fd, tasks_path = _tf.mkstemp(prefix="spendguard-batch-tasks-", suffix=".jsonl")   # FRESH temp — never a caller path
@@ -579,7 +595,10 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
         bid = guarded_submit(req_path, model, cap_dollars, batch=True, submit=submit,
                              endpoint="/v1/chat/completions", intent=intent, metadata=metadata,
                              preflight=preflight, force=force, avg_out_tokens=avg_out_tokens)   # a caller's MEASURED per-request output
-        return {**base, "batch_id": bid, "jsonl": req_path, "requests": n}
+        result = {**base, "batch_id": bid, "jsonl": req_path, "requests": n}
+        if estimate_result:
+            result["estimate"] = estimate_result
+        return result
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g
         if isinstance(e, _g.resolve_deliberate_stop_types()):
@@ -707,6 +726,7 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     import spendguard.manage.admission.admission_accessors as gate
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
+    _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=expected_out_tokens, defer_batch_booking=True)
     try:
         requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema)
@@ -742,7 +762,7 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
             _pf = _preflight_first_request("anthropic", requests[0] if requests else {}, "/v1/messages")
             if not _pf["ok"]:
                 return {**out, "error": f"PRE-FLIGHT FAILED — NOT submitting {n:,} requests and NOT booking the "
-                        f"estimate. First request rejected by the Messages API: {_pf['error']}{_pf.get('hint', '')} "
+                        f"estimate. First request preflight failed: {_pf['error']}{_pf.get('hint', '')} "
                         f"(set preflight=False to bypass deliberately)."}
         import anthropic
         client = anthropic.Anthropic(api_key=_api_key("ANTHROPIC_API_KEY"))
