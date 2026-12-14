@@ -35,10 +35,10 @@ from .ledger_read_contracts import (
     LEDGER_CALLS_TABLE, LEDGER_EVENTS_TABLE, LEDGER_INSIGHTS_TABLE,
     LEDGER_READ_DECIMAL_ARITY, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK,
     SPEND_EVENT_READ_COLUMNS, LedgerQueryDeadline, LedgerReadError,
-    LedgerReadOpenError, LedgerReadRequest, LedgerReadSchemaError,
+    LedgerReadOpenError, LedgerReadCorruptDatabaseError, LedgerReadRequest, LedgerReadSchemaError,
     LedgerReadTableAbsent, LedgerReadTimeout, LedgerReadTooLarge,
     LedgerRequestAbandoned, LedgerSQLReadRequest, LedgerSettlementIncomplete,
-    set_ledger_read_request_default_resolvers,
+    set_ledger_read_request_default_resolvers, ledger_sqlite_error_is_transient,
 )
 from ...money_scale import NANO_USD_PER_USD
 
@@ -384,11 +384,14 @@ def ledger_open_failure_exception(error, time_budget, started):
     """Classify consumer failures by their actual deadline; retain legacy behavior elsewhere."""
     code = getattr(error, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
     expired = time.monotonic() - started >= time_budget
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return LedgerReadCorruptDatabaseError(
+            f"Ledger read cannot open existing database: {type(error).__name__}: {error}")
     if _INTENT_BUDGET_ERROR_SCOPE.get():
         if expired:
             return expired_sqlite_read_exception(error, time_budget)
         return LedgerReadOpenError(f"Ledger read cannot open existing database: {type(error).__name__}: {error}")
-    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_INTERRUPT):
+    if code == sqlite3.SQLITE_INTERRUPT:
         return LedgerQueryDeadline(time_budget)
     if code == sqlite3.SQLITE_BUSY or expired:
         return LedgerReadTimeout(time_budget)
@@ -403,7 +406,7 @@ def ledger_query_expiry_exception(error, expired, time_budget, started):
             return LedgerQueryDeadline(time_budget)
         if code == sqlite3.SQLITE_BUSY:
             return LedgerReadTimeout(time_budget)
-    if expired or time.monotonic() - started >= time_budget:
+    if expired or (ledger_sqlite_error_is_transient(error) and time.monotonic() - started >= time_budget):
         return expired_sqlite_read_exception(error, time_budget)
     return None
 

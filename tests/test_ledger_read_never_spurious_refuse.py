@@ -200,8 +200,11 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
         corrupt_path = self.path.with_suffix(".corrupt")
         corrupt_path.write_bytes(b"deliberately invalid sqlite database for negative control")
         with patch.object(config, "db_path", return_value=corrupt_path):
-            with self.assertRaises(ledger_read.LedgerQueryDeadline):
+            with self.assertRaises(ledger_read.LedgerReadOpenError) as refusal:
                 budget.spent_since(self.today)
+            self.assertEqual(type(refusal.exception).__name__, "LedgerReadCorruptDatabaseError")
+            self.assertNotIsInstance(refusal.exception, ledger_read.LedgerReadTimeout)
+            self.assertIn("file is not a database", str(refusal.exception))
 
     def test_cancelled_transport_still_refuses(self):
         with ledger_read.ledger_request_scope() as scope:

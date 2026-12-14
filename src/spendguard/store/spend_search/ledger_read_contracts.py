@@ -96,6 +96,10 @@ class LedgerReadOpenError(LedgerReadSchemaError):
     """The ledger could not be opened before any consumer query ran."""
 
 
+class LedgerReadCorruptDatabaseError(LedgerReadOpenError):
+    """An existing ledger is corrupt or is not a SQLite database."""
+
+
 class LedgerReadTableAbsent(LedgerReadSchemaError):
     """A required table is absent in the same snapshot as the consumer read."""
 
