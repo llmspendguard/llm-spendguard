@@ -9,7 +9,8 @@ from unittest.mock import patch
 # The child must import spendguard only after this file creates its own home.
 LEAK_DEADLINE_OWNED_HOME = "--leak-deadline-owned-home"
 LEAK_DEADLINE_REEXEC_BOOTSTRAP = (
-    "import runpy, sys; path = sys.argv.pop(1); "
+    "import os, runpy, sys; path = sys.argv.pop(1); "
+    "sys.path.insert(0, os.path.dirname(os.path.abspath(path))); "
     "sys.argv[0] = path; runpy.run_path(path, run_name='__main__')"
 )
 if len(sys.argv) < 3 or sys.argv[-2] != LEAK_DEADLINE_OWNED_HOME:

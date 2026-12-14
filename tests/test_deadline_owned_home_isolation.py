@@ -7,6 +7,10 @@ import subprocess
 import sys
 import tempfile
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deadline-owned-home-isolation-")
+
 from spendguard import config
 
 DEADLINE_ISOLATION_TEST_FILES = (
