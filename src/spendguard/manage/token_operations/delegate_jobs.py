@@ -51,6 +51,7 @@ DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT = "turn.completed"
 DELEGATE_JOB_CODEX_TURN_LIFECYCLE_EVENTS = ("turn.started", DELEGATE_JOB_CODEX_TURN_COMPLETED_EVENT,
                                             "turn.failed", "error")
 DELEGATE_JOB_WARM_TURN_STARTED_EVENT = "turn/started"
+DELEGATE_JOB_WARM_THREAD_STARTED_EVENT = "thread/started"
 DELEGATE_JOB_WARM_TURN_COMPLETED_EVENT = "turn/completed"
 DELEGATE_JOB_WARM_ITEM_COMPLETED_EVENT = "item/completed"
 DELEGATE_JOB_WARM_USAGE_EVENT = "thread/tokenUsage/updated"
@@ -337,22 +338,23 @@ def read_codex_child_turn_completion(stdout):
 
 
 def parse_codex_warm_child_notification(event):
-    """Parse the fixed app-server identity fields without inferring turn completion."""
     if not isinstance(event, dict) or not isinstance(event.get("params"), dict):
         return None
     params = event["params"]
     turn = params.get("turn") or {}
     nested_id = turn.get("id") if isinstance(turn, dict) else None
-    turn_id = params.get("turnId") or nested_id
     conflicting_ids = bool(params.get("turnId") and nested_id and params["turnId"] != nested_id)
-    return event.get("method"), params, turn, (params.get("threadId"), turn_id), conflicting_ids
+    return event.get("method"), params, turn, (params.get("threadId"), params.get("turnId") or nested_id), conflicting_ids
+
+
+def codex_warm_root_turn_is_proven(thread_starts, root_thread, started):
+    return bool(started and all(started) and thread_starts.get(root_thread)) and all(
+        parent is None for parent in thread_starts[root_thread])
 
 
 def read_codex_warm_child_completion(stdout):
-    """Extract the last started app-server turn only when its own completion is captured."""
-    started = completed = None
-    texts = []
-    usage = (None, None)
+    started, completed, root_thread, thread_starts = None, None, (), {}
+    texts, usage = [], (None, None)
     lines = (stdout or "").splitlines(keepends=True)
     for index, line in enumerate(lines):
         if not line.strip():
@@ -369,6 +371,14 @@ def read_codex_warm_child_completion(stdout):
             continue
         method, params, turn, identity, conflicting_ids = parsed
         thread = identity[0]
+        if method == DELEGATE_JOB_WARM_THREAD_STARTED_EVENT:
+            if isinstance(thread_record := params.get("thread"), dict):
+                thread_starts.setdefault(thread_record.get("id"), []).append(thread_record.get("parentThreadId", ()))
+            continue
+        if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT and root_thread == ():
+            root_thread = thread
+        if thread != root_thread:
+            continue
         if conflicting_ids:
             started = completed = None
             continue
@@ -382,13 +392,14 @@ def read_codex_warm_child_completion(stdout):
         elif method == DELEGATE_JOB_WARM_TURN_COMPLETED_EVENT:
             completed = identity if identity == started and isinstance(turn, dict) \
                 and turn.get("status") == DELEGATE_JOB_WARM_COMPLETED_STATUS else None
-        elif method == DELEGATE_JOB_WARM_USAGE_EVENT and started and thread == started[0]:
+        elif method == DELEGATE_JOB_WARM_USAGE_EVENT and started:
             token_usage = params.get("tokenUsage") or {}
             total = token_usage.get("total") or {} if isinstance(token_usage, dict) else {}
             if isinstance(total, dict):
                 usage = (total.get("inputTokens"), total.get("outputTokens"))
     text = "".join(texts).strip()
-    if not started or completed != started or not all(started) or not text:
+    if (completed != started or not text
+            or not codex_warm_root_turn_is_proven(thread_starts, root_thread, started)):
         return None
     return {"text": text, "thread": started[0], "in_tok": usage[0], "out_tok": usage[1]}
 
@@ -402,7 +413,8 @@ def promote_lost_delegate_job_from_child_completion(row, recovered):
     between the journal and the job row cannot strand the job as lost.
     """
     from .codex_daemon import codex_event_stream_usage
-    from .execution_journal import (EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_payload_paths,
+    from .execution_journal import (EXECUTION_INFERENTIAL_AUTHORITY, _durable_execution_owner_alive,
+                                    durable_execution_payload_paths,
                                     parse_execution_codex_thread, terminalize_durable_execution)
     lost, success = (DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_LOST_STATE],
                      DELEGATE_JOB_JOURNAL_STATES[DELEGATE_JOB_DONE_STATE])
@@ -410,7 +422,8 @@ def promote_lost_delegate_job_from_child_completion(row, recovered):
                      and recovered.get("terminal_authority") == EXECUTION_INFERENTIAL_AUTHORITY)
     promoted_unfinished = (recovered.get("state") == success
                            and row["state"] in (DELEGATE_JOB_RUNNING_STATE, DELEGATE_JOB_LOST_STATE)
-                           and recovered.get("terminal_reason") == DELEGATE_JOB_CHILD_COMPLETION_REASON)
+                           and recovered.get("terminal_reason") == DELEGATE_JOB_CHILD_COMPLETION_REASON
+                           and not _durable_execution_owner_alive(recovered))
     # result_source is set only when the result came from the envelope rather than the child's own result.txt.
     if (dict(row).get("provider") != DELEGATE_JOB_CHILD_COMPLETION_PROVIDER or not (inferred_loss or promoted_unfinished)
             or recovered.get("result_source")):

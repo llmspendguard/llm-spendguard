@@ -121,6 +121,9 @@ WARM_COMPLETION_MESSAGE = "synthetic final reply"
 WARM_OTHER_MESSAGE = "another synthetic final reply"
 WARM_COMPLETION_INPUT_TOKENS = 17
 WARM_COMPLETION_OUTPUT_TOKENS = 8
+WARM_OTHER_INPUT_TOKENS = 91
+WARM_OTHER_OUTPUT_TOKENS = 37
+WARM_THREAD_STARTED_EVENT = "thread/started"
 WARM_TURN_STARTED_EVENT = "turn/started"
 WARM_TURN_COMPLETED_EVENT = "turn/completed"
 WARM_ITEM_COMPLETED_EVENT = "item/completed"
@@ -139,7 +142,7 @@ def warm_completion_event(method, turn_id=WARM_COMPLETION_TURN,
 
 def warm_completion_stream(status=WARM_COMPLETED_STATUS,
                            include_message=True, include_completion=True):
-    events = [warm_completion_event(WARM_TURN_STARTED_EVENT,
+    events = [warm_thread_started_event(), warm_completion_event(WARM_TURN_STARTED_EVENT,
                                     turn={"id": WARM_COMPLETION_TURN})]
     if include_message:
         events.append(warm_completion_event(WARM_ITEM_COMPLETED_EVENT,
@@ -149,6 +152,27 @@ def warm_completion_stream(status=WARM_COMPLETED_STATUS,
     if include_completion:
         events.append(warm_completion_event(WARM_TURN_COMPLETED_EVENT,
                                             turn={"id": WARM_COMPLETION_TURN, "status": status}))
+    return events
+
+
+def warm_thread_started_event(thread_id=WARM_COMPLETION_THREAD, parent_thread_id=None):
+    return {"method": WARM_THREAD_STARTED_EVENT,
+            "params": {"thread": {"id": thread_id, "parentThreadId": parent_thread_id}}}
+
+
+def warm_subagent_stream(include_completion=True):
+    events = [warm_thread_started_event(WARM_OTHER_THREAD, WARM_COMPLETION_THREAD),
+              warm_completion_event(WARM_TURN_STARTED_EVENT, WARM_OTHER_TURN, WARM_OTHER_THREAD,
+                                    turn={"id": WARM_OTHER_TURN}),
+              warm_completion_event(WARM_ITEM_COMPLETED_EVENT, WARM_OTHER_TURN, WARM_OTHER_THREAD,
+                                    item={"type": WARM_MESSAGE_TYPE, "phase": WARM_FINAL_ANSWER_PHASE,
+                                          "text": WARM_OTHER_MESSAGE}),
+              warm_completion_event(WARM_USAGE_EVENT, WARM_OTHER_TURN, WARM_OTHER_THREAD,
+                                    tokenUsage={"total": {"inputTokens": WARM_OTHER_INPUT_TOKENS,
+                                                          "outputTokens": WARM_OTHER_OUTPUT_TOKENS}})]
+    if include_completion:
+        events.append(warm_completion_event(WARM_TURN_COMPLETED_EVENT, WARM_OTHER_TURN, WARM_OTHER_THREAD,
+                                            turn={"id": WARM_OTHER_TURN, "status": WARM_COMPLETED_STATUS}))
     return events
 
 
@@ -170,7 +194,7 @@ def test_completed_warm_child_promotes_with_its_message_and_usage():
              (WARM_COMPLETION_INPUT_TOKENS, WARM_COMPLETION_OUTPUT_TOKENS)),
             (WARM_OTHER_MESSAGE, [], (None, None))):
         events = warm_completion_stream()
-        events[1]["params"]["item"]["text"] = message
+        events[2]["params"]["item"]["text"] = message
         job_id, execution_id = warm_completion_lost_job(events + usage)
         delegate_jobs.recover_delegate_job_execution(job_id)
         result = delegate_jobs.read_delegate_job_result(job_id)
@@ -241,8 +265,79 @@ def test_warm_promotion_resumes_after_journal_write():
             raise AssertionError("projection interruption was not surfaced")
     assert execution_journal.recover_durable_execution(execution_id)["state"] == "success"
     assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_RUNNING_STATE
-    delegate_jobs.recover_delegate_job_execution(job_id)
+    with patch.object(execution_journal, "_durable_execution_owner_alive", return_value=False):
+        delegate_jobs.recover_delegate_job_execution(job_id)
     assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+
+
+def test_unfinished_root_is_not_promoted_by_completed_subagent():
+    events = warm_completion_stream(include_completion=False) + warm_subagent_stream()
+    job_id, execution_id = warm_completion_lost_job(events)
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+    assert delegate_jobs.read_delegate_job_result(job_id).get("text") != WARM_OTHER_MESSAGE
+    assert execution_journal.recover_durable_execution(execution_id)["state"] == "lost"
+
+
+def test_completed_root_survives_later_open_subagent_turn():
+    job_id, _ = warm_completion_lost_job(warm_completion_stream() + warm_subagent_stream(False))
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    result = delegate_jobs.read_delegate_job_result(job_id)
+    assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
+    assert result["text"] == WARM_COMPLETION_MESSAGE, result
+
+
+def test_interleaved_subagent_messages_and_usage_do_not_enter_root_result():
+    root = warm_completion_stream()
+    root_usage = warm_completion_event(
+        WARM_USAGE_EVENT, tokenUsage={"total": {"inputTokens": WARM_COMPLETION_INPUT_TOKENS,
+                                                "outputTokens": WARM_COMPLETION_OUTPUT_TOKENS}})
+    subagent = warm_subagent_stream()
+    events = root[:2] + subagent[:3] + root[2:3] + subagent[3:] + [root_usage, root[-1]]
+    job_id, _ = warm_completion_lost_job(events)
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    result = delegate_jobs.read_delegate_job_result(job_id)
+    assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
+    assert result["text"] == WARM_COMPLETION_MESSAGE, result
+    assert (result["execution"]["in_tok"], result["execution"]["out_tok"]) == (
+        WARM_COMPLETION_INPUT_TOKENS, WARM_COMPLETION_OUTPUT_TOKENS), result
+
+
+def test_interrupted_root_is_not_promoted_by_completed_subagent():
+    events = warm_completion_stream(status=WARM_INTERRUPTED_STATUS) + warm_subagent_stream()
+    job_id, _ = warm_completion_lost_job(events)
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_root_requires_parentless_thread_start_proof():
+    root = warm_completion_stream()
+    for events in (root[1:], [warm_thread_started_event(parent_thread_id=WARM_OTHER_THREAD)] + root[1:]):
+        job_id, _ = warm_completion_lost_job(events)
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_live_running_owner_is_not_promoted_by_captured_subagent_completion():
+    events = warm_completion_stream(include_completion=False) + warm_subagent_stream()
+    job_id = delegate_jobs.create_delegate_job(
+        kind="agentic", task_fingerprint=__name__, cwd=os.getcwd(), provider=CHILD_COMPLETION_PROVIDER,
+        intent=None, dirty_before=set())
+    execution_id = delegate_jobs._delegate_job_row(job_id)["execution_id"]
+    paths = execution_journal.durable_execution_payload_paths(execution_id)
+    paths["stdout"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    execution_journal.adopt_durable_execution_owner(execution_id, os.getpid())
+    before = dict(delegate_jobs._delegate_job_row(job_id))
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert dict(delegate_jobs._delegate_job_row(job_id)) == before
+    assert execution_journal.recover_durable_execution(execution_id)["state"] == "running"
+
+    promoted_job_id, promoted_execution_id = warm_completion_lost_job(warm_completion_stream())
+    execution_journal.terminalize_durable_execution(
+        promoted_execution_id, "success", expected_state="lost", result=WARM_COMPLETION_MESSAGE,
+        terminal_reason=delegate_jobs.DELEGATE_JOB_CHILD_COMPLETION_REASON)
+    delegate_jobs.recover_delegate_job_execution(promoted_job_id)
+    assert delegate_jobs._delegate_job_row(promoted_job_id)["state"] == delegate_jobs.DELEGATE_JOB_RUNNING_STATE
 
 
 if __name__ == "__main__":
