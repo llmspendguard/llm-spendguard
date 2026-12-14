@@ -147,6 +147,7 @@ def record_reading(*, intent, kind, judge_mix, sample_ids, rubric, candidates, v
     from what actually ran) vs 'configured' (the resolved config judge, which the bandit could have swapped unless
     pinned) — so a reader is never misled about whether it is what ran. `values` = {candidate: good_rate | {...}}.
     `ts` is stamped by the caller at call time."""
+    # This reading timestamp is persisted.
     ts = time.time() if ts is None else float(ts)
     jm = sorted(set(judge_mix or []))
     s_hash, r_hash = sample_hash(sample_ids), rubric_hash(rubric)

@@ -118,6 +118,7 @@ def _mark_stamped() -> None:
         from ..spend_reporting import spend_reporting_accessors
         p = spend_reporting_accessors.resolve__receipt_aggregate_cache_path()
         p.parent.mkdir(parents=True, exist_ok=True)
+        # This as-of stamp is persisted.
         config.update_json(p, lambda d: d.__setitem__("lane_value_asof", time.time()) or d, reason="lane-value")
     except Exception:
         pass
@@ -139,6 +140,7 @@ def refresh_lane_value_if_stale(max_age_s: int = _REFRESH_MAX_AGE_S) -> None:
             except Exception:
                 last = 0
                 lane_values = None
+        # This measures the age of a stamp persisted by another process.
         if (time.time() - float(last or 0)) < max_age_s and lane_values:
             return
     except Exception:

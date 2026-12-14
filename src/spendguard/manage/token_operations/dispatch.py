@@ -245,6 +245,7 @@ class _LearnedLimits:
                 cur["rpm"] = int(rpm)
             if conn and int(conn) > 0:
                 cur["conn"] = int(conn)     # learned CONCURRENT-CONNECTION cap — a connection-429 has no tpm/rpm header
+            # This learned-limit stamp is persisted.
             cur["source"], cur["ts"] = source, time.time()
             data[v] = cur
             return data
@@ -1362,6 +1363,7 @@ def _admission_fallback_error(pool, exc, event=None):
 def _admission_record(pool, event, payload):
     """Append exactly one compact, bounded record; telemetry never controls admission."""
     try:
+        # This admission event instant is read by other processes.
         now = time.time()
         directory = _admission_event_directory() / pool.encode().hex()
         directory.mkdir(parents=True, exist_ok=True)
@@ -1385,6 +1387,7 @@ def _admission_record(pool, event, payload):
 def _admission_events():
     """Read every retained event in the window and delete only fully expired buckets."""
     root = _admission_event_directory()
+    # This window cutoff is compared with other processes' event instants.
     now = time.time()
     cutoff = now - ADMISSION_WINDOW_S
     events = []
@@ -1438,6 +1441,7 @@ def _admission_holders(pool):
                     try:
                         holder = json.load(stream)
                         os.kill(holder["pid"], 0)
+                        # This measures the age of a slot stamped by another process.
                         holder["age_s"] = max(0.0, time.time() - holder["started_at"])
                     except (ValueError, UnicodeError, KeyError, OSError):
                         holder = {"pid": None, "age_s": None, "error": "holder metadata unavailable"}
@@ -1581,6 +1585,7 @@ def _try_admit_measured(pool, limit, wait_s):
             slot = None
         if slot is not None:
             try:
+                # This slot-holder start instant is read by other processes.
                 holder = dict(caller, started_at=time.time())
                 encoded = json.dumps(holder).encode()
                 os.ftruncate(slot.fd, 0)

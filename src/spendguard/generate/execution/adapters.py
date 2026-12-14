@@ -2162,7 +2162,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     return _abox["m"]
                 with c.messages.stream(**_kw) as s:
                     return s.get_final_message()
-            t0 = time.time()
+            t0 = time.monotonic()
             try:
                 m = _anth_msg(kw)
             except _CallDeadline:
@@ -2397,7 +2397,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # ONE param-name authority (models.tokens_param) — the Batch door reads the SAME function via
             # apply_call_params, so the primary send can never drift from it again (the gpt-6.1-sol 400 storm). The
             # heal ladder below still tries the other spelling if the provider rejects this one.
-            t0 = time.time()
+            t0 = time.monotonic()
             try:                                              # chat dialect → max_completion_tokens; ladder heals exceptions
                 r = _bounded_create(**okw)
             except Exception as e:
@@ -2578,7 +2578,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             except Exception:                                 # is no separate write charge (_cache_write stays 0).
                 _cache_read = 0
             _finish = getattr(r.choices[0], "finish_reason", None)     # "length" when it hit the cap
-        dt = time.time() - t0
+        dt = time.monotonic() - t0
         try:
             # provider=prov: this is the RECORDED cost — a bare id hosted by several vendors must price to THIS vendor, not a guess
             cost = pricing.realtime_cost(raw, in_tok, out_tok, cached_in_tok=_cache_read, cache_creation_tok=_cache_write, provider=prov)
@@ -2628,7 +2628,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.time() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
+        return {**base, "latency": time.monotonic() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "retry_after": _retry,

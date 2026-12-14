@@ -88,6 +88,7 @@ def verify_system(probe=False):
                      "ok": bool(present), "note": ("key present" if present else f"MISSING {key_env} — fallback would strand")})
 
     econ = []
+    # This is compared with the provider's absolute reset.
     now = time.time()
     for e in lane_economics.economics():
         b = e.get("binding")

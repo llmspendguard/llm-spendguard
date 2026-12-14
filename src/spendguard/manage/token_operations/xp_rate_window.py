@@ -107,10 +107,10 @@ def _commit_rate_window_reservation(key, limits, est_tokens, clock):
         return result
 
 
-def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=time.sleep):
+def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=time.sleep, *, elapsed_clock=time.monotonic):
     """Reserve one admission for `key` under the multi-window `limits`, waiting (bounded by deadline_s) until the
-    shared window has room. Returns seconds waited. Raises RateDeadline if the aggregate rate stays saturated past the
-    deadline. A shared-store infrastructure failure raises RateDeadline with the complete reason. `clock`/`sleep` are injectable for tests."""
+    shared window has room. Returns seconds waited; raises RateDeadline on saturation or a shared-store failure.
+    `clock` supplies wall time; `elapsed_clock` measures elapsed time. Both clocks and `sleep` are injectable."""
     if _xp_rate_off() or not limits:
         return 0.0
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
@@ -119,14 +119,14 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
         reservation_expiry = effective_ledger_admission_deadline(time.monotonic() + float(deadline_s))
     except LedgerReadError as error:
         raise RateDeadline(f"'{key}' shared rate reservation deadline exhausted") from error
-    t0 = clock()
+    t0 = elapsed_clock()
 
     def remaining_rate_window_budget():
         try:
             effective_ledger_admission_deadline(reservation_expiry)
         except LedgerReadError as error:
             raise RateDeadline(f"'{key}' shared rate reservation deadline exhausted") from error
-        return min(float(deadline_s) - (clock() - t0), reservation_expiry - time.monotonic())
+        return min(float(deadline_s) - (elapsed_clock() - t0), reservation_expiry - time.monotonic())
 
     while True:
         remaining = remaining_rate_window_budget()
@@ -147,5 +147,5 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
             raise RateDeadline(f"xp_rate_window.reserve: '{key}' shared rate store failed "
                                f"({type(error).__name__}: {error})") from error
         if ok:
-            return clock() - t0
+            return elapsed_clock() - t0
         sleep(min(wait + 0.001, max(0.0, remaining_rate_window_budget())))

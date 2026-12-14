@@ -62,6 +62,7 @@ class RunPodProvider:
         except Exception:
             return []
         pods = ((((d or {}).get("data") or {}).get("myself") or {}).get("pods")) or []
+        # This converts provider uptime into an absolute start instant.
         now = now or time.time()
         out = []
         for p in pods:
