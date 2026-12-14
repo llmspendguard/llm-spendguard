@@ -372,8 +372,7 @@ def codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text):
 def read_codex_warm_child_completion(stdout):
     """Recover a complete root turn from newline-delimited warm notifications."""
     started, completed, root_thread, thread_starts = None, None, (), {}
-    texts, usage = [], (None, None)
-    invalid_open_turn = False
+    texts, usage, invalid_open_turn = [], (None, None), False
     lines = (stdout or "").split("\n")
     for index, line in enumerate(lines):
         if not line.strip():
@@ -397,7 +396,9 @@ def read_codex_warm_child_completion(stdout):
                 return None
             continue
         if not isinstance(thread, str):
-            return None
+            if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT:
+                return None
+            continue
         if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT and root_thread == ():
             root_thread = thread
         if thread != root_thread:
@@ -421,8 +422,7 @@ def read_codex_warm_child_completion(stdout):
             total = token_usage.get("total") or {} if isinstance(token_usage, dict) else {}
             if isinstance(total, dict):
                 usage = (total.get("inputTokens"), total.get("outputTokens"))
-    text = "".join(texts).strip()
-    if (invalid_open_turn or completed != started or not text
+    if (invalid_open_turn or completed != started or not (text := "".join(texts).strip())
             or not codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text)):
         return None
     return {"text": text, "thread": started[0], "in_tok": usage[0], "out_tok": usage[1]}

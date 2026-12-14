@@ -128,6 +128,8 @@ WARM_TURN_STARTED_EVENT = "turn/started"
 WARM_TURN_COMPLETED_EVENT = "turn/completed"
 WARM_ITEM_COMPLETED_EVENT = "item/completed"
 WARM_USAGE_EVENT = "thread/tokenUsage/updated"
+WARM_RATE_LIMITS_EVENT = "account/rateLimits/updated"
+WARM_WARNING_EVENT = "warning"
 WARM_COMPLETED_STATUS = "completed"
 WARM_INTERRUPTED_STATUS = "interrupted"
 WARM_MESSAGE_TYPE = "agentMessage"
@@ -143,7 +145,9 @@ def warm_completion_event(method, turn_id=WARM_COMPLETION_TURN,
 def warm_completion_stream(status=WARM_COMPLETED_STATUS,
                            include_message=True, include_completion=True):
     events = [warm_thread_started_event(), warm_completion_event(WARM_TURN_STARTED_EVENT,
-                                    turn={"id": WARM_COMPLETION_TURN})]
+                                    turn={"id": WARM_COMPLETION_TURN}),
+              {"method": WARM_RATE_LIMITS_EVENT, "params": {}},
+              {"method": WARM_WARNING_EVENT, "params": {"threadId": None}}]
     if include_message:
         events.append(warm_completion_event(WARM_ITEM_COMPLETED_EVENT,
                                             item={"type": WARM_MESSAGE_TYPE,
@@ -194,7 +198,7 @@ def test_completed_warm_child_promotes_with_its_message_and_usage():
              (WARM_COMPLETION_INPUT_TOKENS, WARM_COMPLETION_OUTPUT_TOKENS)),
             (WARM_OTHER_MESSAGE, [], (None, None))):
         events = warm_completion_stream()
-        events[2]["params"]["item"]["text"] = message
+        next(event for event in events if event["method"] == WARM_ITEM_COMPLETED_EVENT)["params"]["item"]["text"] = message
         job_id, execution_id = warm_completion_lost_job(events + usage)
         delegate_jobs.recover_delegate_job_execution(job_id)
         result = delegate_jobs.read_delegate_job_result(job_id)
@@ -211,10 +215,12 @@ def test_completed_warm_child_promotes_with_its_message_and_usage():
 def test_incomplete_warm_child_evidence_stays_lost():
     started_later = warm_completion_event(WARM_TURN_STARTED_EVENT,
                                           turn_id=WARM_LATER_TURN, turn={"id": WARM_LATER_TURN})
-    mismatched_completion = warm_completion_stream()[:-1] + [warm_completion_event(
+    without_completion = [event for event in warm_completion_stream()
+                          if event["method"] != WARM_TURN_COMPLETED_EVENT]
+    mismatched_completion = without_completion + [warm_completion_event(
         WARM_TURN_COMPLETED_EVENT, turn_id=WARM_OTHER_TURN,
         turn={"id": WARM_OTHER_TURN, "status": WARM_COMPLETED_STATUS})]
-    mismatched_thread = warm_completion_stream()[:-1] + [warm_completion_event(
+    mismatched_thread = without_completion + [warm_completion_event(
         WARM_TURN_COMPLETED_EVENT, thread_id=WARM_OTHER_THREAD,
         turn={"id": WARM_COMPLETION_TURN, "status": WARM_COMPLETED_STATUS})]
     cases = {
@@ -248,8 +254,9 @@ def test_warm_final_message_preserves_unicode_line_separators():
         commentary = WARM_COMPLETION_MESSAGE
         final_message = f"final{separator}answer"
         events = warm_completion_stream()
-        events[2]["params"]["item"]["text"] = commentary
-        events.insert(3, warm_completion_event(
+        next(event for event in events if event["method"] == WARM_ITEM_COMPLETED_EVENT)["params"]["item"]["text"] = commentary
+        events.insert(next(index for index, event in enumerate(events)
+                           if event["method"] == WARM_TURN_COMPLETED_EVENT), warm_completion_event(
             WARM_ITEM_COMPLETED_EVENT,
             item={"type": WARM_MESSAGE_TYPE, "phase": WARM_FINAL_ANSWER_PHASE,
                   "text": final_message}))
@@ -266,10 +273,12 @@ def test_warm_final_message_preserves_unicode_line_separators():
 
 def test_warm_bad_terminated_line_before_completion_stays_lost():
     events = warm_completion_stream()
-    job_id, execution_id = warm_completion_lost_job(events[:3], suffix="{invalid\n")
+    job_id, execution_id = warm_completion_lost_job(
+        [event for event in events if event["method"] != WARM_TURN_COMPLETED_EVENT], suffix="{invalid\n")
     paths = execution_journal.durable_execution_payload_paths(execution_id)
     with paths["stdout"].open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(events[-1]) + "\n")
+        stream.write(json.dumps(next(event for event in events
+                                     if event["method"] == WARM_TURN_COMPLETED_EVENT)) + "\n")
     delegate_jobs.recover_delegate_job_execution(job_id)
     assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
 
@@ -277,16 +286,24 @@ def test_warm_bad_terminated_line_before_completion_stays_lost():
 def test_warm_odd_thread_id_and_surrogate_message_stay_lost():
     for thread_id in ([], {}):
         events = warm_completion_stream()
-        events[0] = warm_thread_started_event(thread_id)
+        next(event for event in events if event["method"] == WARM_THREAD_STARTED_EVENT)["params"]["thread"]["id"] = thread_id
         job_id, _ = warm_completion_lost_job(events)
         delegate_jobs.recover_delegate_job_execution(job_id)
         assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
 
     events = warm_completion_stream()
-    events[2]["params"]["item"]["text"] = "bad\ud83d"
+    next(event for event in events if event["method"] == WARM_ITEM_COMPLETED_EVENT)["params"]["item"]["text"] = "bad\ud83d"
     job_id, execution_id = warm_completion_lost_job(events)
     paths = execution_journal.durable_execution_payload_paths(execution_id)
     paths["stdout"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_warm_turn_started_without_string_thread_id_stays_lost():
+    events = warm_completion_stream()
+    next(event for event in events if event["method"] == WARM_TURN_STARTED_EVENT)["params"]["threadId"] = None
+    job_id, _ = warm_completion_lost_job(events)
     delegate_jobs.recover_delegate_job_execution(job_id)
     assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
 
@@ -350,7 +367,12 @@ def test_interleaved_subagent_messages_and_usage_do_not_enter_root_result():
         WARM_USAGE_EVENT, tokenUsage={"total": {"inputTokens": WARM_COMPLETION_INPUT_TOKENS,
                                                 "outputTokens": WARM_COMPLETION_OUTPUT_TOKENS}})
     subagent = warm_subagent_stream()
-    events = root[:2] + subagent[:3] + root[2:3] + subagent[3:] + [root_usage, root[-1]]
+    root_start = [event for event in root if event["method"] in (WARM_THREAD_STARTED_EVENT,
+                                                                   WARM_TURN_STARTED_EVENT)]
+    root_middle = [event for event in root if event["method"] not in (
+        WARM_THREAD_STARTED_EVENT, WARM_TURN_STARTED_EVENT, WARM_TURN_COMPLETED_EVENT)]
+    root_completion = next(event for event in root if event["method"] == WARM_TURN_COMPLETED_EVENT)
+    events = root_start + subagent[:3] + root_middle + subagent[3:] + [root_usage, root_completion]
     job_id, _ = warm_completion_lost_job(events)
     delegate_jobs.recover_delegate_job_execution(job_id)
     result = delegate_jobs.read_delegate_job_result(job_id)
@@ -369,7 +391,8 @@ def test_interrupted_root_is_not_promoted_by_completed_subagent():
 
 def test_root_requires_parentless_thread_start_proof():
     root = warm_completion_stream()
-    for events in (root[1:], [warm_thread_started_event(parent_thread_id=WARM_OTHER_THREAD)] + root[1:]):
+    without_start = [event for event in root if event["method"] != WARM_THREAD_STARTED_EVENT]
+    for events in (without_start, [warm_thread_started_event(parent_thread_id=WARM_OTHER_THREAD)] + without_start):
         job_id, _ = warm_completion_lost_job(events)
         delegate_jobs.recover_delegate_job_execution(job_id)
         assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
