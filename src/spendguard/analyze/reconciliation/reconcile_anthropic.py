@@ -17,7 +17,6 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
 from ...capability_cli_parsing import add_registered_cli_argument
 import os, json, argparse, socket
 
-from .anthropic_cached_batch_repair import repair_cached_anthropic_batch
 from ... import pricing
 from ...config import ANTHROPIC_CACHE as CACHE_PATH, api_key as _api_key, KEYS_ENV as _KEYS_ENV
 CACHE_PATH = str(CACHE_PATH)
@@ -163,6 +162,7 @@ def refresh_cache(k, cache, strict_fetch=False, since=None):
     # The context variable isolates concurrent reconciliations; callers that do not
     # request evidence still refresh the cache using the same provider reads.
     from ...store.call_corpus import resolve_call_timestamp_contract
+    from .anthropic_cached_batch_repair import repair_cached_anthropic_batch
     from .anthropic_coverage_evidence import anthropic_coverage_capture
     batches = list_batches(k)
     evidence = anthropic_coverage_capture.get({})
