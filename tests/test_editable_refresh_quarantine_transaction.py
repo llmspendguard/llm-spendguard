@@ -1,4 +1,8 @@
 """Editable record cleanup commits successful venv snapshots and rolls back failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-editable-refresh-quarantine-transaction-")
 import json
 import subprocess
 from pathlib import Path

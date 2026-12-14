@@ -1,11 +1,14 @@
 """Declared batch output survives both public submitters and their provider-door checks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-declared-output-reaches-create-time-check-")
 import os
 import sys
 import tempfile
 import types
 from unittest.mock import patch
 
-os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="declared-output-home-"))
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 os.environ.pop("GATE_ALLOW", None)
 

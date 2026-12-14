@@ -1,4 +1,8 @@
 """A live supervised consumer can use the attested promoted checkout."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-consumer-runtime-target-identity-")
 import contextlib
 import json
 import os

@@ -1,4 +1,8 @@
 """The SaaS push includes the complete UTC savings day for an instant bound."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-rollup-since-utc-savings-day-")
 from contextlib import contextmanager
 import datetime
 from pathlib import Path

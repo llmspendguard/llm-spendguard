@@ -1,4 +1,8 @@
 """Cross-surface call-time disclosure against an independently specified boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-call-time-surface-conformance-")
 import json
 from contextlib import redirect_stdout
 from io import StringIO
