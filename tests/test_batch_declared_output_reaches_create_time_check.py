@@ -113,6 +113,7 @@ def assert_declared_batch_estimates(provider, intent):
     pre, create = (entry[1] for entry in estimates)
     assert pre["out_basis"] == "declared" and pre["out_tok"] == DECLARED_OUTPUT * len(TASKS), pre
     assert create["out_basis"] == "declared" and create["out_tok"] == DECLARED_OUTPUT * len(TASKS), create
+    assert result["estimate"]["out_basis"] == create["out_basis"], result
     assert pre["cost"] == create["cost"], (pre, create)
     expected_calls = (["files.create", "batches.create"] if provider == "openai"
                       else ["messages.batches.create"])
