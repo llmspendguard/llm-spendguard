@@ -1033,6 +1033,14 @@ def _set_state(**kw):
         pass
 
 
+class SaasCadenceWaitingReason(str):
+    """The configured interval has not yet elapsed."""
+
+
+class SaasCadenceDeferredResult(dict):
+    """A sync skipped solely because its next scheduled time has not arrived."""
+
+
 def due():
     """(is_due, reason). Due if sync_interval != off AND (never synced OR interval elapsed since last_sync)."""
     interval = saas_connection().get("sync_interval", "daily")
@@ -1043,7 +1051,7 @@ def due():
     elapsed = time.time() - last
     if elapsed >= secs:
         return True, ("never synced" if not last else f"{int(elapsed)//3600}h since last sync (interval {interval})")
-    return False, f"next sync in ~{int((secs - elapsed)//3600)}h (interval {interval})"
+    return False, SaasCadenceWaitingReason(f"next sync in ~{int((secs - elapsed)//3600)}h (interval {interval})")
 
 
 SAAS_SYNC_PHASE_NAMES = (
@@ -1157,7 +1165,8 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
     if if_due:
         d, why = timed_saas_sync_phase(SAAS_SYNC_PHASE.due, due)
         if not d:
-            return {"skipped": why, "plan_usage_basis": plan_usage_basis}
+            result = {"skipped": why, "plan_usage_basis": plan_usage_basis}
+            return SaasCadenceDeferredResult(result) if isinstance(why, SaasCadenceWaitingReason) else result
     cok, cwhy = timed_saas_sync_phase(SAAS_SYNC_PHASE.contributor, contributor_ok)
     if not cok:
         return {"skipped": cwhy, "plan_usage_basis": plan_usage_basis}   # one clear message, not three skip-notes
@@ -1376,7 +1385,7 @@ def cmd(argv=None):
     if sub == "sync":                                 # respects cadence with --if-due (cron/report-safe)
         r = sync(if_due=registered_cli_option_token('saas/--if-due') in argv)
         print("sync:", r)
-        return 0 if "skipped" not in r else 1
+        return 0 if "skipped" not in r or isinstance(r, SaasCadenceDeferredResult) else 1
     if sub == "push":                                 # force a push now (ignores cadence); --dry = print payload, no send
         if registered_cli_option_token('saas/--dry') in argv:
             print(json.dumps(push_rollup(dry=True), indent=2)); return 0
