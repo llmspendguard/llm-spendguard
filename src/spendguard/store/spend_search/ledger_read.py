@@ -291,8 +291,6 @@ def intent_budget_read_error_boundary(read_projection):
             _INTENT_BUDGET_ERROR_SCOPE.reset(token)
     return read_intent_budget_with_error_scope
 CONSUMER_EMPTY_LEDGER_MEMORY_PATH = ":memory:"
-CONSUMER_PRIOR_SPEND_TABLES = (LEDGER_EVENTS_TABLE, "charges", "gate_ledger", "gate_calls", "gate_latency",
-                               "batch_jobs", "offload_pending", "billed_violation_events")
 
 
 @contextmanager
@@ -316,9 +314,7 @@ def _provide_consumer_empty_spend_view(connection):
 
 
 def consumer_calls_schema_is_uninitialised(connection, call_migration):
-    """Recognize an absent calls schema only within the empty-ledger compatibility scope."""
-    if not _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get():
-        return False
+    """Recognize an absent calls schema by its missing migration marker."""
     try:
         marker = connection.execute(
             "SELECT version FROM ledger_schema_migrations WHERE migration=?",
@@ -330,19 +326,6 @@ def consumer_calls_schema_is_uninitialised(connection, call_migration):
     return marker is None
 
 
-def require_no_unattributed_consumer_spend(connection):
-    """Refuse evidence of prior activity when calls cannot provide attribution."""
-    for table in CONSUMER_PRIOR_SPEND_TABLES:
-        present = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-        if present and connection.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
-            evidence = ("prior spend exists" if table == LEDGER_EVENTS_TABLE
-                        else "prior spend cannot be ruled out because activity exists")
-            raise LedgerReadSchemaError(
-                f"{evidence} in {table} but per-intent spend cannot be determined "
-                "because calls were never recorded")
-
-
 def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale,
                                call_migration, *, recheck=True):
     """Read calls spend, recognizing only a proven uninitialized calls schema as empty."""
@@ -352,9 +335,12 @@ def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_
         check_family_intent_settlements(
             connection, cut, intent, family, resolve__read_incomplete_settlement_totals, LedgerSettlementIncomplete)
     except sqlite3.OperationalError as failure:
-        if columns or str(failure) != "no such table: calls" or not consumer_calls_schema_is_uninitialised(connection, call_migration):
+        if columns or str(failure) != "no such table: calls" or not _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get():
             raise
-        require_no_unattributed_consumer_spend(connection)
+        if not consumer_calls_schema_is_uninitialised(connection, call_migration):
+            raise LedgerReadSchemaError(
+                f"Ledger records calls as created but the table is missing: {type(failure).__name__}: {failure}"
+            ) from failure
         if recheck and Path(config.db_path()).exists():
             with _ledger_read_connection() as fresh_connection:
                 fresh_path = fresh_connection.execute("PRAGMA database_list").fetchone()[2]
