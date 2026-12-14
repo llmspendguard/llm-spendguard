@@ -6,6 +6,10 @@ stays queued_batch → re-collected next round, never lost, never over-reported)
 
 Offline + deterministic ($0): fakes callio.collect_chat_tasks; no provider call. Isolation: SPENDGUARD_HOME → mkdtemp.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-collect-batched-settle-consistency-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-collect-consistency-")

@@ -4,6 +4,10 @@ Every metered chokepoint (realtime _rt_precheck_usd + batch _decide) raises Mete
 SpendGateRefused subclass, so it PROPAGATES like any deliberate stop. $0 subscription lanes bypass the gate's SDK
 path, so they are untouched (not exercised here — this pins the gate switch itself). Pins the context + env switch,
 the FAIL-CLOSED env parse (an unrecognised value refuses, never allows), and deliberate-stop membership. Offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-refuse-metered-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

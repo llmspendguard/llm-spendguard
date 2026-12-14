@@ -1,5 +1,9 @@
 """Verify architectural fitness record storage and fingerprints."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fitness-record-storage-is-lossless-")
+
 import copy
 import json
 from pathlib import Path

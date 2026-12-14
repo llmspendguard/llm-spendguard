@@ -9,6 +9,10 @@ the lane above its old sub-floor _FALLBACK of 16384, which could itself truncate
   (d) nothing known → the 32K FLOOR ("if it is not published, the floor is 32000").
 Offline: pricing + catalog are stubbed; no network, no key.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-zai-output-budget-")
 import os
 import sys
 import tempfile

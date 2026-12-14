@@ -4,6 +4,10 @@ Read-only diagnostic: import this file and call nano_equivalence_self_check(conn
 It reopens conn's on-disk main database with mode=ro, and returns named gaps
 and signed deltas. It never initializes a schema or opens a writer.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-nano-equivalence-drift-guard-")
 import contextlib
 import itertools
 import sqlite3

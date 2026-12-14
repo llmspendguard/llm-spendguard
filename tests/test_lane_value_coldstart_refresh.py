@@ -1,4 +1,8 @@
 """Cold-start coverage for lane-value refresh gating. Offline: no ledger or network access."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-value-coldstart-refresh-")
 import json
 import os
 import sys

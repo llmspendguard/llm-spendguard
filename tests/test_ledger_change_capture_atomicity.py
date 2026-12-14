@@ -1,4 +1,8 @@
 """Differential transaction and mutation-path coverage for rollup capture."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-change-capture-atomicity-")
 import sqlite3
 import tempfile
 import threading

@@ -1,5 +1,9 @@
 """Offline test for the submit gate (estimate + cap) and the packing/cache projection. Isolated home
 (guarded_submit writes an audit json into SPENDGUARD_HOME). NO network — submit=False throughout."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-submit-")
 import os, sys, json, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -18,7 +22,8 @@ def check(name, cond):
 
 
 # a small OpenAI /v1/chat/completions batch jsonl
-path = tempfile.mktemp(suffix=".jsonl")
+path_fd, path = tempfile.mkstemp(suffix=".jsonl")
+os.close(path_fd)
 with open(path, "w") as f:
     for x in ("aspirin", "metformin", "lisinopril"):
         f.write(json.dumps({"custom_id": x, "method": "POST", "url": "/v1/chat/completions",

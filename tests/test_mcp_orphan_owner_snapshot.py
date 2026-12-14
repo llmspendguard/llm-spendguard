@@ -1,4 +1,8 @@
 """Owner-side process snapshots must keep live and unverifiable MCP trees."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-orphan-owner-snapshot-")
 from unittest.mock import patch
 
 from spendguard.manage.token_operations.mcp_orphan_inventory import (

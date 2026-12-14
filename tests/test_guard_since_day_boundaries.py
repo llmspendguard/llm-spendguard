@@ -1,4 +1,8 @@
 """Day-granular guard readers reject bounds in any other shape."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-guard-since-day-boundaries-")
 from contextlib import contextmanager
 import datetime
 from pathlib import Path

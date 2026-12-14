@@ -1,4 +1,8 @@
 """Launcher grammars must match package identities without fuzzy substring matching."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-launcher-identity-")
 import shlex
 import tempfile
 from pathlib import Path

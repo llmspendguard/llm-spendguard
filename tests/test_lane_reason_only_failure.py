@@ -1,4 +1,8 @@
 """A producer can return a failure whose exception message is empty."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-reason-only-failure-")
 import contextlib
 import io
 import json

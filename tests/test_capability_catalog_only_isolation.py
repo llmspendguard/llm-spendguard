@@ -1,4 +1,8 @@
 """Execute surface generators without the declaration inputs they must stop reading."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-catalog-only-isolation-")
 import argparse
 from contextlib import closing
 import importlib.util

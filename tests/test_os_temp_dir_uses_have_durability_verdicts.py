@@ -1,5 +1,9 @@
 """Every OS temporary-directory API use has an explicit durability verdict."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-os-temp-dir-uses-have-durability-verdicts-')
+
 import ast
 import json
 from pathlib import Path

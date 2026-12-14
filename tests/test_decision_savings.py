@@ -9,6 +9,10 @@ and — only for a metered→cheaper-metered swap — a guarded saving. Pins:
   · saved is a THIRD axis in spend_overview — separate keys, never summed into real-$ or est-value
   · end-to-end: a best-value call through adapters.call leaves a decision row with requested→chosen provenance
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-decision-savings-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

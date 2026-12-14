@@ -1,4 +1,8 @@
 """Unknown-price faults stay named and isolated across concurrent integrity scans."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-unpriceable-realtime-integrity-")
 import copy
 from concurrent.futures import ThreadPoolExecutor
 import io

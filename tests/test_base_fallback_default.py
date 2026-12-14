@@ -3,6 +3,10 @@ all possible"). When a chosen model's lane AND metered API both fail, a NORMAL c
 reliable BASE model (from the catalog SSOT) and yields SOME answer — but a PINNED/measurement call (no_substitution /
 metered_only, where the model IS the measurement) does NOT: it relies on transient retry + a measured deadline
 instead, so a consensus panel/judge is never silently moved to a different model. Offline: _call_guarded is stubbed."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-base-fallback-default-")
 import os
 import sys
 import tempfile

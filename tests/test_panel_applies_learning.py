@@ -8,6 +8,10 @@ effort:<intent> fact) and never swaps the model. Applying the learning WITHIN ea
   · a member with no learned effort falls through to its family floor (still not swapped)
   · end-to-end: two members stay two distinct vendors, each at its own learned effort
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-panel-applies-learning-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

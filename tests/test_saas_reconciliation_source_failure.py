@@ -1,4 +1,8 @@
 """SaaS must not transmit partial reconciliation figures as complete."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-reconciliation-source-failure-")
 import contextlib
 import io
 import json

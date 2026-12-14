@@ -11,6 +11,10 @@ from reading batch history, and now a backfill dated today. The pattern is alway
 means something other than "money spent in this window" being summed as if it did — so the fix is the same
 shape too: the row's own `basis` says what kind of number it is, and the reader honours it.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconstructed-rows-never-exhaust-a-cap-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

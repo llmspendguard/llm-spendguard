@@ -1,4 +1,8 @@
 """Offline metadata-only schema checks after queue and gate migrations complete."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-scoped-queue-gate-schema-cost-")
 import sqlite3
 
 from spendguard import bulkgate, lane_queue

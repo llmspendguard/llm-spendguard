@@ -4,6 +4,10 @@
   • LiteLLM coverage — `record_litellm` (the success-callback) records ANY provider LiteLLM normalizes into the same
     ledger, but SKIPS openai/azure (already captured by the SDK gate) so nothing is double-counted; fail-open;
     `install()` wires it idempotently. Offline, mocked, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-provider-coverage-")
 import os, sys, tempfile, types
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

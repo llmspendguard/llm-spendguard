@@ -2,6 +2,10 @@
 flat-fee plan: one-shot headless `claude -p` (no agent loop), the provider key env var STRIPPED from
 the child (a plan call can never silently become metered API), $0 recorded on the billed axis, and any
 failure FALLS BACK to the caged API path. Offline (stubbed subprocess + which), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-subscription-exec-")
 import os
 from unittest.mock import patch
 import sys

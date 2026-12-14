@@ -2,6 +2,10 @@
 used to assemble its rows + subtotals inline with the network fetches + prints; pulling the arithmetic out makes
 it unit-testable with zero network. This is the decoupling pattern (the same map/reduce shape as reconcile).
 Offline; no home needed (build_rows is pure)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-report-build-")
 import sys
 from _script_checks import record_script_check
 from spendguard import report

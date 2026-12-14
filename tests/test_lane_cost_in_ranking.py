@@ -3,6 +3,10 @@ STOP ranking a plan lane as free. The floor is out_tok × the lane's eff (route_
 lane_economics.economics()); a metered arm (no lane for its provider) is unchanged; an empty map (no converged lane)
 leaves the prior $0 behaviour (fail-open). Hermetic: lane_economics.economics / advise.evidence stubbed; no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-cost-in-ranking-")
 import os
 import sys
 import tempfile

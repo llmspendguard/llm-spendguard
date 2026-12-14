@@ -1,4 +1,8 @@
 """Offline proof of additive REAL/nano calls storage; readers retain REAL sums."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sqlite3
 import runpy
 from pathlib import Path
@@ -6,9 +10,8 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import calls, ledger_read
 from spendguard.ledger_schema_migrations import CALL_NANO_SCHEMA_MIGRATION

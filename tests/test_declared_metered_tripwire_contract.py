@@ -1,6 +1,10 @@
 """Regression contracts for declared metered work and protected executors."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-declared-metered-tripwire-contract-")
+
 import ast
 import contextlib
 import io

@@ -3,6 +3,10 @@
 Compression replaces the historic character cap: bodies below and above the configured legacy cap must both
 round-trip whole and remain replayable. The schema flag remains for legacy-row compatibility only.
 Offline, no spend (record_io_sample is a local DB write)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-callio-truncation-flag-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

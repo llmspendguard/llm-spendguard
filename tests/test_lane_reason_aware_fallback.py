@@ -13,6 +13,10 @@ Pins:
   (d) a size ceiling is learned ONLY when a failure is ABOVE a size the lane has PROVEN it can answer;
   (e) a real 'API also failed' cools the lane (down).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-reason-aware-fallback-")
 import os
 import sys
 import tempfile

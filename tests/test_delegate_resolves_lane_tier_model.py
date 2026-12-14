@@ -11,6 +11,10 @@ on-lane retry/backoff ladder ran ~18s before an eventual clean call. The fix res
 Offline: adapters.call is monkeypatched to CAPTURE the model id (no live call), and the lane_models config is
 injected, so the test asserts the dispatched id purely from the resolution logic — no network, no LLM, no plan probe.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-resolves-lane-tier-model-")
 import os
 import sys
 import tempfile

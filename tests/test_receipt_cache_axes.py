@@ -1,4 +1,8 @@
 """Cache token columns flow through budget.input_cache_split into the human receipt, including honest no-data."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-cache-axes-")
 import os
 import sys
 import tempfile

@@ -1,12 +1,15 @@
 """A caught nested failure must not commit partial event/audit or DDL work."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import json
 import sys
 from unittest.mock import patch
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger_deadletter, ledger_writer
 from spendguard.store.configuration import ledger_connection

@@ -11,6 +11,10 @@ fanning and then zips by position crosses rows onto the wrong item. `return_keye
   · estimate_fan: $0, counts DISTINCT calls (content-key dedup), resolves the SAME arms bulk_delegate would, and
     prices the most-expensive-arm metered estimate from pricing (never a literal), OUTPUT from the measured p99.
 Offline: arms/pricing are monkeypatched — no lanes, no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-keyed-and-estimate-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

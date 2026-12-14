@@ -1,4 +1,8 @@
 """Offline lock, partial-publish and process-death catalog transaction proofs."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-gateway-transactions-")
 import copy
 import base64
 import json

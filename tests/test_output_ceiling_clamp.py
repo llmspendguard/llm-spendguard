@@ -16,6 +16,10 @@ Pins that resolution + that the caller/recommend are ignored:
 
 Offline: the ceiling sources, the predictor, and the raw sender are stubbed; no network, no model call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-output-ceiling-clamp-")
 import os
 import sys
 import tempfile

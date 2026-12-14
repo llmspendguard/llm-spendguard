@@ -1,4 +1,8 @@
 """Pin completeness across each independent audit source and the SaaS command."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconcile-audit-source-matrix-")
 import contextlib
 import io
 import itertools

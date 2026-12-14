@@ -10,6 +10,10 @@ Invariants guarded here:
   • A 'metered' spec is one whose provider has NO subscription lane AND is a provider we can actually call.
 
 Hermetic: isolated home, deterministic stubbed pricing + balances, zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-substitute-fallback-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
