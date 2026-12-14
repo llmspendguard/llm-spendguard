@@ -4,7 +4,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-codex-pool-age-monotonic-")
 
 import threading
-import time
 from collections import Counter, deque
 from types import SimpleNamespace
 

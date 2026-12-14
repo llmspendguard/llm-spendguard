@@ -4,7 +4,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-saas-link-monotonic-")
 
 import sys
-import time
 from types import SimpleNamespace
 
 from spendguard.egress import saas
