@@ -95,17 +95,18 @@ def test_request_scope_schema_admission_is_inside_deadline():
         with patch.object(ledger_writer, "admit_live_ledger_writer", observe_schema_writer_admission):
             deadline_s = LEDGER_ADMISSION_INITIAL_REFUSAL_S
             # Expiry before admission proves nothing; grow the deadline until it
-            # expires inside writer admission.
+            # expires inside writer admission. Connection setup reports TimeoutError.
             while deadline_s < config.LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S:
                 admission_entered.clear()
                 try:
                     with ledger_read.ledger_request_scope(deadline_s=deadline_s):
                         with config.ledger_op(WRITER_SETUP_REPRO_POOL_KEY, lambda connection: None):
                             raise AssertionError("schema admission must expire before yielding")
-                except ledger_read.LedgerQueryDeadline as refusal:
+                except (ledger_read.LedgerQueryDeadline, TimeoutError) as refusal:
                     assert writer_holding(), "setup deadline must precede writer release"
                     if admission_entered.is_set():
-                        assert refusal.budget == deadline_s
+                        assert isinstance(refusal, ledger_read.LedgerQueryDeadline), repr(refusal)
+                        assert refusal.budget == deadline_s, f"{refusal.budget=}, {deadline_s=}"
                         break
                 else:
                     raise AssertionError("setup admission must refuse the expired read")
