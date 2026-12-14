@@ -66,11 +66,11 @@ def vendor_call_names_governor_failure_not_deadline():
     assert result.kind == REFUSAL_GOVERNOR, observed
     refusal_check_store_text(result.error, error, observed)
     try:
-        result.text
+        text_read = result.text
     except vendor_call.NotOk:
         pass
     else:
-        raise AssertionError(f"{observed}; .text did not raise NotOk")
+        raise AssertionError(f"{observed}; .text read {text_read!r} instead of raising NotOk")
     assert transport.call_count == 0, f"{observed}; transport calls={transport.call_count}"
 
 
