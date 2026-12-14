@@ -116,6 +116,41 @@ def test_openai_batch_probe_real_sdk(mode="apply"):
     assert admission.call_args.args[-1] == PROBE_CAP, admission.call_args
 
 
+
+def test_uncapped_jsonl_probe_preserves_uploaded_bytes():
+    import sys
+    import types
+    from spendguard import models
+
+    body = {"model": OPENAI_MODEL, "messages": [{"role": "user", "content": PROBE_TEXT}]}
+    original = (json.dumps({"custom_id": "offline", "method": "POST", "url": "/v1/chat/completions", "body": body}) + "\n").encode()
+    probes, uploads = [], []
+    def client(**kwargs):
+        return types.SimpleNamespace(
+            chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=lambda **kw: probes.append(kw))),
+            files=types.SimpleNamespace(create=lambda **kw: (uploads.append(kw["file"].read()) or types.SimpleNamespace(id=BATCH_ID))),
+            batches=types.SimpleNamespace(create=lambda **kw: types.SimpleNamespace(id=BATCH_ID)))
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(original)
+        file.flush()
+        with patch.dict(sys.modules, {"openai": types.SimpleNamespace(OpenAI=client)}):
+            submit.guarded_submit(file.name, OPENAI_MODEL, None, avg_out_tokens=EXPECTED_OUTPUT)
+    assert len(probes) == 1 and probes[0][models.tokens_param(OPENAI_MODEL, dialect="openai")] == PROBE_CAP, probes
+    assert uploads == [original], uploads
+
+
+def test_uncapped_anthropic_probe():
+    import contextlib
+    import types
+    probes = []
+    @contextlib.contextmanager
+    def create(**kwargs):
+        probes.append(kwargs)
+        yield iter([object()])
+    with patch.object(anthropic, "Anthropic", return_value=types.SimpleNamespace(messages=types.SimpleNamespace(create=create))):
+        result = submit._preflight_first_request("anthropic", {"params": {"model": PROBE_MODEL, "messages": []}}, "/v1/messages")
+    assert result["ok"] and len(probes) == 1 and probes[0]["max_tokens"] == PROBE_CAP, (result, probes)
+
 def test_preflight_hint_origin_and_identity():
     request = {"params": {"model": PROBE_MODEL, "max_tokens": LONG_OUTPUT, "messages": [{"role": "user", "content": PROBE_TEXT}]}}
     def unexpected_transport(req):
@@ -153,6 +188,8 @@ def main():
     for mode in ("apply", ""):
         test_long_batch_probe_real_sdk(mode)
         test_openai_batch_probe_real_sdk(mode)
+    test_uncapped_jsonl_probe_preserves_uploaded_bytes()
+    test_uncapped_anthropic_probe()
     test_preflight_hint_origin_and_identity()
     test_preflight_gate_path()
     print("OK test_batch_preflight_accepts_long_output_request")

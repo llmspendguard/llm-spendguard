@@ -731,12 +731,14 @@ def _preflight_gate_options(create, config):
     return {}
 
 
-def _preflight_capped_body(body, keys, preflight_output_token_cap):
-    """Copy the request and bound its existing output controls for liveness."""
+def _preflight_capped_body(body, keys, preflight_output_token_cap, default_key):
+    """Copy the request and bound its output for liveness."""
     probe = dict(body)
     for key in keys:
         if key in probe:
             probe[key] = min(int(probe[key] or preflight_output_token_cap), preflight_output_token_cap)
+    if not any(key in probe for key in keys):
+        probe[default_key] = preflight_output_token_cap
     return probe
 
 

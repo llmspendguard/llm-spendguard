@@ -328,14 +328,18 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             if endpoint == "/v1/embeddings":
                 client.embeddings.create(**body, **_batch_admission_options(deadline_at, "preflight"))             # one input → cheap; exercises model id / auth / dimensions
             else:
-                probe = _preflight_capped_body(body, ("max_completion_tokens", "max_tokens"), PREFLIGHT_OUTPUT_TOKEN_CAP)
+                from spendguard.store.reference_data import models
+                probe = _preflight_capped_body(body, ("max_completion_tokens", "max_tokens"), PREFLIGHT_OUTPUT_TOKEN_CAP,
+                                               models.tokens_param(raw, dialect="openai"))
                 create = client.chat.completions.create
                 create(**probe, **_preflight_gate_options(create, config), **_batch_admission_options(deadline_at, "preflight"))
         elif provider == "anthropic":
             import anthropic
             client = anthropic.Anthropic(api_key=_api_key("ANTHROPIC_API_KEY"))
             create = client.messages.create
-            probe = _preflight_capped_body(body, ("max_tokens",), PREFLIGHT_OUTPUT_TOKEN_CAP)
+            from spendguard.store.reference_data import models
+            probe = _preflight_capped_body(body, ("max_tokens",), PREFLIGHT_OUTPUT_TOKEN_CAP,
+                                           models.tokens_param(raw, dialect="anthropic"))
             with create(**probe, stream=True, **_preflight_gate_options(create, config)) as stream:
                 next(iter(stream))
         else:
@@ -464,6 +468,7 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # caller's exact context so the intent set here never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
+    _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=(
         avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None), defer_batch_booking=True)
     try:
@@ -721,6 +726,7 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
     import spendguard.manage.admission.admission_accessors as gate
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
+    _call_corpus_accessors.resolve_calls_current().pop("batch_expected_out", None)
     _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=expected_out_tokens, defer_batch_booking=True)
     try:
         requests, n = build_message_batch_requests(items, model, system=system, max_out=max_out, schema=schema)

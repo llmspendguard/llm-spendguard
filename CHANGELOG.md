@@ -92,6 +92,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- The batch pre-flight probe always carries its 16-token output cap, including for a prebuilt request that names no output cap; before, such a probe was an unbounded generation. The submitted batch is unchanged.
+- A batch submit that declares no per-request output no longer inherits the declaration of an earlier submit on the same thread; before, its create-time check could use that unrelated figure. Applies to the OpenAI and Anthropic batch paths.
+
 - The batch pre-flight probe keeps its tiny output cap through the gate in every mode. With `SPENDGUARD_AUTOTUNE=apply` the gate raised the probe's 16-token cap to 32,000 or more: the Anthropic SDK then refused the call ("Streaming is required for operations that may take longer than 10 minutes"), so every Anthropic batch was refused before submission, and the OpenAI probe was sent as a real generation. The Anthropic probe is also made on the streaming transport. The batch body is unchanged and callers change nothing.
 - The pre-flight "did you mean" hint is offered only when the provider says the model is unknown, and never repeats the id that was requested.
 - OpenAI batch admission uses the caller's declared per-request output (`avg_out_tokens`) at the create-time check, as the Anthropic batch path does with `expected_out_tokens`; both checks report the basis `declared`, and `submit_chat_tasks` returns its pre-submit estimate.

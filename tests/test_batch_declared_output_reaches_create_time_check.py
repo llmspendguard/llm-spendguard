@@ -15,6 +15,7 @@ from spendguard.store.call_corpus import call_corpus_accessors  # noqa: E402
 OPENAI_MODEL = "gpt-5-nano"
 ANTHROPIC_MODEL = "claude-sonnet-4-5"
 DECLARED_OUTPUT = 1200
+STALE_DECLARATION = 1
 TASKS = ["First independent request", "Second independent request"]
 OPENAI_INTENT = "test:declared-openai-public"
 ANTHROPIC_INTENT = "test:declared-anthropic-public"
@@ -31,7 +32,7 @@ DECLARED_OUTPUT_CONTRACT = (
 )
 
 
-def run_declared_output_public_batch(provider, intent, cap=None):
+def run_declared_output_public_batch(provider, intent, cap=None, declaration=DECLARED_OUTPUT):
     """Capture real estimates and invoke the real gate before the offline provider boundary."""
     estimates, provider_calls = [], []
     real_decide = gate._decide_and_account
@@ -88,11 +89,11 @@ def run_declared_output_public_batch(provider, intent, cap=None):
         try:
             with config.scoped_intent_cap((intent,), cap) if cap is not None else _no_declared_cap():
                 if provider == "openai":
-                    result = submit.submit_chat_tasks(TASKS, OPENAI_MODEL, avg_out_tokens=DECLARED_OUTPUT,
+                    result = submit.submit_chat_tasks(TASKS, OPENAI_MODEL, avg_out_tokens=declaration,
                                                       intent=intent, preflight=False)
                 else:
                     result = submit.submit_message_batch(TASKS, ANTHROPIC_MODEL,
-                                                         expected_out_tokens=DECLARED_OUTPUT,
+                                                         expected_out_tokens=declaration,
                                                          intent=intent, preflight=False)
                     if result.get("estimate"):
                         estimates.insert(0, ("presubmit", result["estimate"].copy()))
@@ -145,6 +146,19 @@ def test_scoped_cap_refuses_declared_batch_before_provider_for_both():
         assert refusal is None and result and result["batch_id"] == FAKE_ID and provider_calls, (result, refusal)
 
 
+
+def test_undeclared_batch_does_not_inherit_context():
+    for provider, intent in (("openai", OPENAI_INTENT), ("anthropic", ANTHROPIC_INTENT)):
+        calls.set_context(batch_expected_out=STALE_DECLARATION)
+        try:
+            result, estimates, provider_calls, refusal = run_declared_output_public_batch(provider, intent, declaration=None)
+            create = dict(estimates)["create"]
+            assert result and provider_calls and refusal is None
+            assert create["out_basis"] != "declared" and create["out_tok"] != STALE_DECLARATION * len(TASKS), create
+            assert calls.current()["batch_expected_out"] == STALE_DECLARATION
+        finally:
+            calls.current().pop("batch_expected_out", None)
+
 def test_declared_output_generated_contracts():
     from spendguard.interface.capability_cli_help_generation import render_capability_cli_help
     from spendguard.interface.capability_registry import CAPABILITIES
@@ -166,6 +180,7 @@ def main():
     test_openai_declared_output_reaches_upload_gate()
     test_anthropic_declared_output_reaches_batch_create_gate()
     test_scoped_cap_refuses_declared_batch_before_provider_for_both()
+    test_undeclared_batch_does_not_inherit_context()
     test_declared_output_generated_contracts()
     print("OK test_batch_declared_output_reaches_create_time_check")
 
