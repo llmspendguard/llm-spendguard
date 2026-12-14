@@ -34,6 +34,10 @@ LANE_STORE_FAILURE_LIMITS = [(1.0, 1, None)]
 LANE_STORE_FAILURE_TASK = "lane-store-failure"
 LANE_STORE_FAILURE_INTENT = "lane-store-failure:probe"
 LANE_STORE_FAILURE_EXPECTED_REASON = "dispatch"
+LANE_STORE_FAILURE_RPM = 60
+LANE_STORE_FAILURE_DEADLINE = 1.0
+LANE_STORE_FAILURE_ERROR_PREFIX = "shared rate store"
+LANE_STORE_REAL_ACQUIRE = _dispatch.acquire
 
 fails = []
 
@@ -113,21 +117,25 @@ def lane_store_failure_refuses_without_transport():
         except sqlite3.Error as error:
             store_error = error
     calls = []
-    def acquire_with_store_failure(*args, **kwargs):
-        try:
-            return rate.reserve(LANE_STORE_FAILURE_TASK, LANE_STORE_FAILURE_LIMITS)
-        except rate.RateDeadline as error:
-            raise DispatchTimeout(str(error)) from error
     def count_lane_transport(*args, **kwargs):
         calls.append(True)
         return dict(_SERVED)
-    _dispatch.acquire = acquire_with_store_failure
-    adapters.call = count_lane_transport
-    with patch.object(rate, "_xp_rate_off", return_value=False), \
+    governor = _dispatch.Governor()
+    with patch.object(_dispatch, "acquire", LANE_STORE_REAL_ACQUIRE), \
+         patch.object(adapters, "call", count_lane_transport), \
+         patch.object(adapters, "_lane_for", return_value=None), \
+         patch.object(_dispatch, "_GOV", governor), \
+         patch.object(_dispatch, "_off", return_value=False), \
+         patch.object(rate, "_xp_rate_off", return_value=False), \
+         patch.object(_dispatch, "_catalog_rate", return_value=(LANE_STORE_FAILURE_RPM, 0)), \
+         patch.object(_dispatch, "_learned_conn", return_value=0), \
+         patch.object(_dispatch._LearnedLimits, "for_vendor", return_value={}), \
          patch.object(rate, "_commit_rate_window_reservation", side_effect=store_error):
-        row = lane_balance.bulk_delegate([LANE_STORE_FAILURE_TASK], LANE_STORE_FAILURE_INTENT, force=True)[0]
+        row = lane_balance.bulk_delegate([LANE_STORE_FAILURE_TASK], LANE_STORE_FAILURE_INTENT,
+                                         deadline_s=LANE_STORE_FAILURE_DEADLINE, force=True)[0]
     observed = f"observed {type(row).__name__}: {row}; transport calls={calls}"
     assert row.get("reason") == LANE_STORE_FAILURE_EXPECTED_REASON and row.get("text") is None and not calls, observed
+    assert LANE_STORE_FAILURE_ERROR_PREFIX in row.get("error", ""), observed
 
 
 try:

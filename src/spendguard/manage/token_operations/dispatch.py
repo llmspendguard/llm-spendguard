@@ -1184,17 +1184,18 @@ def admit(vendor, model, deadline_s, no_metered_fallback=False, est_tokens=0, sh
     t0 = time.monotonic()
     lane_deadline = (float(deadline_s) * LANE_QUEUE_SHARE) if (rode_lane and shed) else float(deadline_s)
     try:
-        acquire(vendor, model, lane_deadline, skip_lane=skip_lane, est_tokens=est_tokens)
-        return _Admission(True, False, True, vendor, model, skip_lane=skip_lane)
-    except DispatchTimeout as dt:
-        left = float(deadline_s) - (time.monotonic() - t0)
-        if shed and rode_lane and not no_metered_fallback and left > 0:
-            try:
-                acquire(vendor, model, left, skip_lane=True, est_tokens=est_tokens)   # gate on the metered vendor cap, not the saturated lane
-                return _Admission(True, True, True, vendor, model, skip_lane=True)
-            except DispatchTimeout as dt2:
-                return _Admission(False, False, False, vendor, model, False, error=str(dt2))
-        return _Admission(False, False, False, vendor, model, False, error=str(dt))
+        try:
+            acquire(vendor, model, lane_deadline, skip_lane=skip_lane, est_tokens=est_tokens)
+            return _Admission(True, False, True, vendor, model, skip_lane=skip_lane)
+        except DispatchTimeout as dt:
+            left = float(deadline_s) - (time.monotonic() - t0)
+            if shed and rode_lane and not no_metered_fallback and left > 0:
+                try:
+                    acquire(vendor, model, left, skip_lane=True, est_tokens=est_tokens)   # gate on the metered vendor cap, not the saturated lane
+                    return _Admission(True, True, True, vendor, model, skip_lane=True)
+                except DispatchTimeout as dt2:
+                    return _Admission(False, False, False, vendor, model, False, error=str(dt2))
+            return _Admission(False, False, False, vendor, model, False, error=str(dt))
     except Exception as _ge:
         # An unavailable governor cannot prove admission. Reuse the normal refusal result and retain the
         # complete infrastructure reason; a warning followed by ok=True would silently remove governance.
