@@ -6,6 +6,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- Admit the first capped submit on a never-initialised calls ledger instead of reporting a false timeout, and report non-deadline ledger errors accurately.
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
@@ -95,6 +96,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - OpenAI batch admission now uses the caller's declared per-request output, as the Anthropic batch path does.
 - Distribute per runtime: one runtime that cannot take a required dependency no longer stops distribution to every other runtime, and each refused runtime reports only its own missing requirements. A passing interpreter that shares an install target with a refused or unproved one is held back and names it; a registry entry whose interpreter no longer exists holds nothing. A failure in every runtime still touches nothing, and any refused or held runtime keeps the exit code non-zero. (#510)
 - Distribute installs once per install target when one environment is registered under several interpreter names, instead of running concurrent installs into the same directory; consumers of a runtime that was not installed are not restarted. (#510)
+- Distribute reports a running service as converged when it runs from the promoted checkout at the target version and commit. A consumer's runtime is identified by its install target (exact interpreter path, then the environment's directory, then the attested promoted checkout), so a host that runs its daemon from the promoted checkout can report success again and distribute restarts that daemon itself. Consumers of a refused or held target are still not restarted, and the reason names why.
 - The release workflow's archive check runs with the source path and after setuptools is installed; the first 0.16.63 release run failed there before uploading anything. (#509)
 
 ## [0.16.63] — 2026-12-13
