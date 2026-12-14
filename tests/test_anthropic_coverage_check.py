@@ -264,7 +264,7 @@ class AnthropicCoveragePins(unittest.TestCase):
                     with patch.object(reconcile_anthropic, "_get_text", side_effect=response if isinstance(response, Exception) else None, return_value=response) as fetch:
                         before = ledger_sync.audit_completeness(since=day, batches=[], anthropic_batches=[batch], anthropic_cache=cache)
                         self.assertFalse(before["complete"])
-                        new, _ = capture_anthropic_evidence_from(lambda: reconcile_anthropic.refresh_cache("key", cache, strict_fetch=True, since=day), evidence)
+                        new, _ = capture_anthropic_evidence_from(lambda cache=cache: reconcile_anthropic.refresh_cache("key", cache, strict_fetch=True, since=day), evidence)
                         self.assertEqual(new, 0)
                         after = ledger_sync.audit_completeness(since=day, batches=[], anthropic_batches=[batch], anthropic_cache=cache, anthropic_failures=evidence["failures"])
                         self.assertEqual(after["complete"], outcome == "success")
