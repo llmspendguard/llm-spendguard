@@ -24,9 +24,10 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   - A refusal because the governor itself failed reaches the caller named as that. `vendor_call.call` returns
     the new result kind `governor_unavailable` (it returned `deadline_exceeded`), and `adapters.call`'s error
     reads `dispatch governor_unavailable (...)`. A genuine saturation or timeout keeps `deadline_exceeded`.
-    The new kind is a failure kind and is in `RETRYABLE`, as the old label was.
-  - `dispatch.admit` returns that refusal on both settings of `shed`; with `shed=True` a rate-store failure
-    during the metered retry escaped as an exception.
+    The new kind is a failure kind and is not in `RETRYABLE`: the rate window already retries a busy, locked
+    or interrupted store itself, so a retry would only repeat the refusal.
+  - `dispatch.admit` with `shed=True` names a rate-store failure during its metered retry the same way; it
+    returned that refusal worded as a deadline.
   - `SpendLedger.spent_dec`'s cleanup wrapped a failed reconnect as a query deadline; it now keeps its own
     class and text (an internal path).
   - If you call `dispatch.acquire` directly: a rate-store failure now raises `RateWindowStoreFailure`. It

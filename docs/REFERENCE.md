@@ -435,7 +435,7 @@ truncated or empty body can never be read as a successful answer. Failure kinds:
 | `overloaded` | 429 / 529 — rate-limited/overloaded | **yes** (honors `Retry-After`) |
 | `payload_rejected` | 400 / 413 / 401 / 403 — bad, oversized, or unauthenticated request | no (permanent) |
 | `deadline_exceeded` | didn't answer within the total deadline | no (budget already spent) |
-| `governor_unavailable` | refused at admission because the governor itself failed (for example its shared rate store); the error names the failure | not in-process (no attempt was made); the durable queue retries it |
+| `governor_unavailable` | refused at admission because the governor itself failed (for example its shared rate store); the error names the failure | no (the rate window already retried a busy or locked store before refusing) |
 | `unfunded` | the account cannot pay (402/429 + billing message) | no (a human must act) |
 | `schema_violation` | ok body that failed the declared JSON Schema | no |
 

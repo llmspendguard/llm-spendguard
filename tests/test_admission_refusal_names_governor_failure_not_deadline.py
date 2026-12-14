@@ -1,6 +1,7 @@
 """Admission failures preserve their cause and never reach a provider."""
 import sqlite3
 import sys
+import tempfile
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
@@ -120,11 +121,37 @@ def hand_built_refusal_without_a_kind_is_a_deadline():
     assert kind == REFUSAL_DEADLINE, f"observed {type(admission).__name__} refusal_kind={kind!r} error={admission.error!r}"
 
 
-def governor_unavailable_is_a_retryable_failure_kind():
+def governor_unavailable_is_a_failure_kind_that_is_not_retryable():
     kind = getattr(execution_accessors, "GOVERNOR_UNAVAILABLE", None)
-    for name in ("KINDS", "FAILURES", "RETRYABLE"):
+    for name in ("KINDS", "FAILURES"):
         values = getattr(execution_accessors, name)
         assert kind == REFUSAL_GOVERNOR and kind in values, f"observed kind={kind!r} {name}={values!r}"
+    assert kind not in execution_accessors.RETRYABLE, f"observed RETRYABLE={execution_accessors.RETRYABLE!r}"
+
+
+def queue_settle_fails_a_governor_unavailable_row_instead_of_requeueing():
+    from _queue_gated_fixture import install_queue_fixture_gates
+    from spendguard import lane_queue as lq
+
+    with tempfile.TemporaryDirectory(prefix="spendguard-refusal-queue-") as home, patch.dict(
+        "os.environ", {"SPENDGUARD_HOME": home}
+    ):
+        install_queue_fixture_gates(lq)
+        observed_states = {}
+        for outcome, expected in ((REFUSAL_GOVERNOR, "failed"), (execution_accessors.TRANSPORT_ERROR, "pending")):
+            intent = f"{REFUSAL_INTENT}-{outcome}"
+            rid = lq.enqueue(intent, REFUSAL_PROMPT)
+            row = next(row for row in lq.lease(2) if row["intent"] == intent)
+            lq.settle(row["id"], {"outcome": outcome, "text": None, "error": REFUSAL_STORE_TEXT})
+            with lq._queue_op() as connection:
+                state, attempts = connection.execute(
+                    "SELECT state, attempts FROM lane_queue WHERE id=?", (rid,)
+                ).fetchone()
+            assert attempts < lq.MAX_ATTEMPTS_DEFAULT, f"observed attempts={attempts}"
+            observed_states[outcome] = (state, expected)
+        for outcome in (execution_accessors.TRANSPORT_ERROR, REFUSAL_GOVERNOR):
+            state, expected = observed_states[outcome]
+            assert state == expected, f"observed outcome={outcome!r} state={state!r}"
 
 
 def first_ok_files_governor_unavailable_as_a_failure():
@@ -141,7 +168,8 @@ def first_ok_files_governor_unavailable_as_a_failure():
 if __name__ == "__main__":
     cases = (vendor_call_names_governor_failure_not_deadline, adapters_call_names_governor_failure_not_deadline,
              vendor_call_genuine_timeout_is_still_deadline_exceeded, adapters_call_genuine_timeout_is_still_deadline_exceeded,
-             hand_built_refusal_without_a_kind_is_a_deadline, governor_unavailable_is_a_retryable_failure_kind,
+             hand_built_refusal_without_a_kind_is_a_deadline, governor_unavailable_is_a_failure_kind_that_is_not_retryable,
+             queue_settle_fails_a_governor_unavailable_row_instead_of_requeueing,
              first_ok_files_governor_unavailable_as_a_failure)
     failures = 0
     for case in cases:
