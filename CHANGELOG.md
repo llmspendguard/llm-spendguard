@@ -88,6 +88,36 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.64] — 2026-12-13
+
+### Fixed
+
+- Distribute per runtime: one runtime that cannot take a required dependency no longer stops distribution to every other runtime, and each refused runtime reports only its own missing requirements. A passing interpreter that shares an install target with a refused or unproved one is held back and names it; a registry entry whose interpreter no longer exists holds nothing. A failure in every runtime still touches nothing, and any refused or held runtime keeps the exit code non-zero. (#510)
+- Distribute installs once per install target when one environment is registered under several interpreter names, instead of running concurrent installs into the same directory; consumers of a runtime that was not installed are not restarted. (#510)
+- Distribute reports a running service as converged when it runs from the promoted checkout at the target version and commit. A consumer's runtime is identified by its install target (exact interpreter path, then the environment's directory, then the attested promoted checkout), so a host that runs its daemon from the promoted checkout can report success again and distribute restarts that daemon itself. Consumers of a refused or held target are still not restarted, and the reason names why.
+- The release workflow's archive check runs with the source path and after setuptools is installed; the first 0.16.63 release run failed there before uploading anything. (#509)
+
+## [0.16.63] — 2026-12-13
+
+### Fixed
+
+- Judge reconciliation completeness for the reconciled period. Older unpriceable batches appear as a named standing gap with unknown cost; all surfaces use the same batch-completeness verdict, and Anthropic batch coverage is checked and named. (#479, #481, #491)
+- Refuse an omitted required ledger time bound with a named error; treat an empty upper bound as no upper filter, and normalize time bounds at ten more sites. (#484, #490, #489)
+- Have doctor name unowned or undeterminable states, including missing scheduled jobs, residency refresh, receipt basis ownership and inconclusive tripwire results. (#471)
+- Refuse an unprovidable runtime dependency before touching consumers, including under pip 26.3's error wording; leave one install record after editable self-heal; install scheduled fleet jobs even when unrelated consumer gaps remain. (#474, #498, #487)
+- Name provider reconciliation beside the API figure in the receipt. (#499)
+- Leave a bounded, readable log when a scheduled fleet job fails; doctor names the log and a check command beside the job's last exit. (#495)
+- Order a date-only `calls.ts` ledger row as the start of its UTC day in every bounded read, and disclose such rows; backfill writes the provider's full creation instant where one exists; a new undeclared date-only timestamp is refused; the lane recent-window counts use an instant-shaped cutoff. (#485)
+- Measure a call's total deadline, backoff cap, recorded latency and fan-out wait on the monotonic clock, so a host sleep or a stepped wall clock no longer exhausts a deadline or skews learned time budgets. (#497)
+- Delegate: the orphan reaper no longer kills a detached worker whose journal is still running; lost-owner worktree recovery is serialized and records an empty capture instead of failing on a git index lock; a codex child's own completed turn supersedes an inferred lost verdict. (#496, #488, #492)
+- Keep per-file complexity records out of the wheel. They were added and removed between releases and were never in a published release, so this changes nothing for installed users. (#501, #504, #503)
+
+### Changed (internal architecture)
+
+- Add dependency recording and shadow test selection, account for child launches, and add a test flake-rate harness with descriptor-budgeted launches. (#478, #480, #483, #486, #502)
+- An incomplete dependency record names the launch and the child that lost the evidence; the failed-vendor serve test no longer depends on retry timing. (#507, #494)
+- Record the decided effort and gate-error rules; store complexity records and domain context assignments per file and guard their integrity. (#482, #500, #501, #503)
+
 ## [0.16.46] — 2026-12-04
 
 - Start Codex pool recovery threads under the pool lock before publishing them to readers.

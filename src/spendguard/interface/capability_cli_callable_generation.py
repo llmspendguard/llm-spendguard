@@ -33,6 +33,9 @@ def populate_callable_cli_parser(parser, capability, variant):
     }
     parser.description = capability.description
     parser.epilog = 'Takes no flags.'
+    if variant.result_contract is not None:
+        parser.add_argument('--output-format', choices=('json', 'text'), default='json',
+                            help='Output the result as JSON or readable text.')
     for parameter in variant.parameters:
         if any(surface == 'CLI' for surface, _reason in parameter.surface_restrictions):
             continue
@@ -68,6 +71,7 @@ def invoke_callable_cli_command(command, rest):
     parser = argparse.ArgumentParser(prog='spendguard ' + command)
     populate_callable_cli_parser(parser, capability, variant)
     arguments = vars(parser.parse_args(rest))
+    output_format = arguments.pop('output_format', 'json')
     from .callable_cli_argument_validation import normalize_callable_cli_arguments
     normalize_callable_cli_arguments(parser, variant, arguments)
     if variant.cli_result_is_exit_code:
@@ -77,7 +81,9 @@ def invoke_callable_cli_command(command, rest):
         if not isinstance(result, int) or isinstance(result, bool):
             raise TypeError('Registered CLI exit-code result must be an integer')
         return True, result
-    print(json.dumps(result := capture_capability_tool_call(variant, arguments), ensure_ascii=False))
+    result = capture_capability_tool_call(variant, arguments)
+    from .capability_result_projection import print_capability_cli_result
+    print_capability_cli_result(result, output_format)
     from spendguard.generate.execution import embed_collection_cli_exit_code
     payload = result['result'] if isinstance(result, dict) and {'result', 'stdout', 'stderr'} <= result.keys() else result
     return True, embed_collection_cli_exit_code(capability.semantic_id, payload)

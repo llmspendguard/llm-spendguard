@@ -25,6 +25,7 @@ WHEEL_FIXTURE_POLICY = {"probe_timeout_s": 2.0, "install_timeout_s": 3.0}
 EDITABLE_POOL_FIXTURE_WORKERS = 3
 EDITABLE_POOL_FIXTURE_WAIT_SECONDS = 10
 EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
+WHEEL_FIXTURE_SITE_DIRECTORY = "site-packages"
 
 
 def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
@@ -62,7 +63,8 @@ def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     def editable_pool_fixture_probe(python, _policy):
         with events_lock:
             current = python in installed
-        return healthy_probe if current else {**healthy_probe, "sha": WHEEL_FIXTURE_STALE_SHA}
+        probe = healthy_probe if current else {**healthy_probe, "sha": WHEEL_FIXTURE_STALE_SHA}
+        return {**probe, "site_packages": [str(Path(python).parent.parent / WHEEL_FIXTURE_SITE_DIRECTORY)]}
 
     def editable_pool_fixture_hook(venv, *, install_pkg):
         assert install_pkg is False
@@ -295,8 +297,10 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
         install_kind = "editable" if python == dev_python else "wheel"
         installed = any(event[0] == install_kind and event[1] == python for event in installs)
         if python == dev_python:
-            return healthy_editable_probe if installed else stale_editable_probe
-        return healthy_wheel_probe if installed else stale_wheel_probe
+            probe = healthy_editable_probe if installed else stale_editable_probe
+        else:
+            probe = healthy_wheel_probe if installed else stale_wheel_probe
+        return {**probe, "site_packages": [str(Path(python).parent.parent / WHEEL_FIXTURE_SITE_DIRECTORY)]}
 
     def fixture_install_hook(venv, *, install_pkg, prefer_installed=False):
         assert install_pkg is False

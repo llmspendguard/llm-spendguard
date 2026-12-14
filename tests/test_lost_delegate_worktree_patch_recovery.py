@@ -4,6 +4,7 @@ import copy
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -20,6 +21,21 @@ LOST_PATCH_FAILURE_MESSAGE = "simulated owner failure"
 LOST_PATCH_JOB_ID = "recovery-fixture"
 LOST_PATCH_EXECUTION_ID = "recovery-execution"
 LOST_PATCH_ENVELOPE_NAME = "envelope.json"
+LOST_PATCH_RECOVERY_LOCK_SUFFIX = ".recovery.lock"
+LOST_PATCH_LOCK_BLOCKED = "blocked"
+LOST_PATCH_GIT_ADD_ARGUMENTS = ("add", "-A")
+LOST_PATCH_LOCK_PROBE = """import errno, fcntl, sys
+with open(sys.argv[1], 'a') as fd:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            print(sys.argv[2])
+        else:
+            raise
+    else:
+        print('acquired')
+"""
 sys.path.insert(0, os.fspath(LOST_PATCH_SOURCE_ROOT))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
@@ -70,6 +86,20 @@ def lost_patch_fixture_uncaptured(repository, fixture_root, envelope):
     metadata.pop("reclaim_not_before", None)
     delegate_worktrees.write_delegate_worktree_details(envelope, metadata)
     return metadata
+
+
+@contextlib.contextmanager
+def lost_patch_fixture_job_recovery(envelope):
+    row = {"execution_id": LOST_PATCH_EXECUTION_ID, "state": delegate_jobs.DELEGATE_JOB_RUNNING_STATE,
+           "result_payload": None, "terminal_reason": None, "error": None}
+    def lost_patch_fixture_finish(job_id, *, state, **kwargs):
+        assert job_id == LOST_PATCH_JOB_ID
+        row["state"] = state
+    with patch.object(delegate_jobs, "_delegate_job_row", return_value=row), \
+            patch.object(delegate_jobs, "finish_delegate_job", side_effect=lost_patch_fixture_finish), \
+            patch.object(execution_journal, "recover_durable_execution", return_value={"state": "lost"}), \
+            patch.object(execution_journal, "durable_execution_payload_paths", return_value={"envelope": envelope}):
+        yield
 
 
 def check_lost_patch_success_capture():
@@ -130,24 +160,68 @@ def check_lost_patch_existing_capture_noop():
         assert metadata == previous
 
 
+def check_lost_patch_existing_empty_capture_noop():
+    with lost_patch_fixture_workspace() as (repository, fixture_root, envelope):
+        metadata = lost_patch_fixture_uncaptured(repository, fixture_root, envelope)
+        metadata["patch"] = ""
+        metadata["changed_files"] = []
+        previous = copy.deepcopy(metadata)
+        with patch.object(delegate_worktrees, "_delegate_worktree_git", wraps=delegate_worktrees._delegate_worktree_git) as git:
+            assert delegate_worktrees.recover_retained_delegate_worktree_patch(metadata) is metadata
+        assert metadata == previous
+        assert git.call_count == 0
+
+
 def check_lost_patch_job_recovery_surfaces_sidecar():
     with lost_patch_fixture_workspace() as (repository, fixture_root, envelope):
         lost_patch_fixture_uncaptured(repository, fixture_root, envelope)
-        row = {"execution_id": LOST_PATCH_EXECUTION_ID, "state": delegate_jobs.DELEGATE_JOB_RUNNING_STATE,
-               "result_payload": None, "terminal_reason": None, "error": None}
-        def lost_patch_fixture_finish(job_id, *, state, **kwargs):
-            assert job_id == LOST_PATCH_JOB_ID
-            row["state"] = state
-        with patch.object(delegate_jobs, "_delegate_job_row", return_value=row), \
-                patch.object(delegate_jobs, "finish_delegate_job", side_effect=lost_patch_fixture_finish), \
-                patch.object(execution_journal, "recover_durable_execution", return_value={"state": "lost"}), \
-                patch.object(execution_journal, "durable_execution_payload_paths", return_value={"envelope": envelope}):
+        with lost_patch_fixture_job_recovery(envelope):
             assert delegate_jobs.recover_delegate_job_execution(LOST_PATCH_JOB_ID)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
             persisted = delegate_worktrees.read_delegate_worktree_details(envelope)["worktree"]
             assert persisted["patch"] and persisted["reclaim_not_before"]
             result = delegate_jobs.read_delegate_job_result(LOST_PATCH_JOB_ID)
             assert result["worktree"]["patch"] == persisted["patch"]
             assert result["worktree"]["changed_files"] == [LOST_PATCH_SOURCE_NAME]
+
+
+def check_lost_patch_recovery_holds_lock_during_git():
+    with lost_patch_fixture_workspace() as (repository, fixture_root, envelope):
+        lost_patch_fixture_uncaptured(repository, fixture_root, envelope)
+        lock_path = os.fspath(delegate_worktrees.delegate_worktree_metadata_path(envelope)) + getattr(
+            delegate_jobs, "DELEGATE_JOB_WORKTREE_RECOVERY_LOCK_SUFFIX", LOST_PATCH_RECOVERY_LOCK_SUFFIX)
+        original_git = delegate_worktrees._delegate_worktree_git
+        probes = []
+        def lost_patch_fixture_probe_git(cwd, *arguments, **kwargs):
+            if arguments == LOST_PATCH_GIT_ADD_ARGUMENTS and not probes:
+                completed = subprocess.run([sys.executable, "-c", LOST_PATCH_LOCK_PROBE,
+                                            lock_path, LOST_PATCH_LOCK_BLOCKED],
+                                           check=True, capture_output=True, text=True)
+                probes.append(completed.stdout.strip())
+            return original_git(cwd, *arguments, **kwargs)
+        with lost_patch_fixture_job_recovery(envelope), \
+                patch.object(delegate_worktrees, "_delegate_worktree_git", side_effect=lost_patch_fixture_probe_git):
+            delegate_jobs.recover_delegate_job_execution(LOST_PATCH_JOB_ID)
+        assert probes == [LOST_PATCH_LOCK_BLOCKED], probes
+
+
+def check_lost_patch_empty_capture_recorded_once():
+    with lost_patch_fixture_workspace() as (repository, fixture_root, envelope):
+        metadata = lost_patch_fixture_uncaptured(repository, fixture_root, envelope)
+        (Path(metadata["path"]) / LOST_PATCH_SOURCE_NAME).write_text(LOST_PATCH_DIRTY_TEXT)
+        original_git = delegate_worktrees._delegate_worktree_git
+        add_calls = []
+        def lost_patch_fixture_count_add(cwd, *arguments, **kwargs):
+            if arguments == LOST_PATCH_GIT_ADD_ARGUMENTS:
+                add_calls.append(arguments)
+            return original_git(cwd, *arguments, **kwargs)
+        with lost_patch_fixture_job_recovery(envelope), \
+                patch.object(delegate_worktrees, "_delegate_worktree_git", side_effect=lost_patch_fixture_count_add):
+            delegate_jobs.recover_delegate_job_execution(LOST_PATCH_JOB_ID)
+            delegate_jobs.recover_delegate_job_execution(LOST_PATCH_JOB_ID)
+        persisted = delegate_worktrees.read_delegate_worktree_details(envelope)["worktree"]
+        assert len(add_calls) == 1, add_calls
+        assert persisted["patch"] == ""
+        assert persisted["changed_files"] == []
 
 
 def check_lost_patch_git_failure_preserves_metadata():
@@ -170,7 +244,10 @@ def check_lost_patch_git_failure_preserves_metadata():
 if __name__ == "__main__":
     lost_patch_checks = (check_lost_patch_success_capture, check_lost_patch_baseline_before_executor,
                          check_lost_patch_recovery_derives_capture, check_lost_patch_missing_baseline_noop,
-                         check_lost_patch_existing_capture_noop, check_lost_patch_job_recovery_surfaces_sidecar,
+                         check_lost_patch_existing_capture_noop, check_lost_patch_existing_empty_capture_noop,
+                         check_lost_patch_job_recovery_surfaces_sidecar,
+                         check_lost_patch_recovery_holds_lock_during_git,
+                         check_lost_patch_empty_capture_recorded_once,
                          check_lost_patch_git_failure_preserves_metadata)
     for lost_patch_check in lost_patch_checks:
         lost_patch_check()

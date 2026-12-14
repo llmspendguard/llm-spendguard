@@ -53,7 +53,7 @@
       "description": "Radon cyclomatic complexity and maintainability index must not regress past measured per-file baselines.",
       "gate": "spendguard.architectural_fitness:run_architectural_fitness_gate",
       "arguments": {"invariant": "complexity"},
-      "reason": "Every current file is independently measured for the declared Python minor, currently 3.11, in architectural_fitness_baseline.json. New files require reviewed measurements; undeclared minors are unreviewed."
+      "reason": "Every current file is independently measured for each declared Python minor in architectural_complexity_records; review notes live in architectural_complexity_reviews and the shared baseline declares scope. New files require reviewed measurements; undeclared minors are unreviewed."
     },
     {
       "id": "architecture-duplication-ratchet",
@@ -150,14 +150,17 @@
     },
     {
       "id": "env-parity-in-verification",
-      "description": "Current source passes required checks in independent clean environments.",
+      "description": "Current source passes required checks in independent clean environments; assignment facts strengthen the source fingerprint.",
       "gate": "spendguard.capability_readiness_gates:assess_capability_environment_evidence",
+      "reason": "Including independent context assignments strengthens coverage of architectural source inputs.",
       "arguments": {
         "patterns": [
           "src/spendguard/**/*.py",
           "src/spendguard/capability*.json",
           "src/spendguard/interface/capability*.jsonl",
           "src/spendguard/architectural_fitness_baseline.json",
+        "architecture/architectural_complexity_*/**/*.json",
+          "architecture/domain_context_assignments/**/*.json",
           "scripts/test/*.py",
           "tests/**/*.py",
           "pyproject.toml",

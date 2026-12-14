@@ -24,8 +24,10 @@ _LEDGER_DATETIME_TYPE = datetime.datetime
 from ... import config
 from spendguard.store.call_corpus.call_corpus_accessors import (
     CALL_OBSERVATION_NANO_COLUMNS, set_bind_ledger_time_bound_resolver as set_corpus_time_binder_resolver,
+    set_ledger_nullable_call_time_predicate_resolver as set_corpus_nullable_call_time_predicate_resolver,
     set_normalize_ledger_time_bound_resolver as set_corpus_time_normalizer_resolver,
     set_require_ledger_time_bound_resolver as set_corpus_time_requirement_resolver,
+    __getattr__ as corpus_accessor_resolver_factory,
 )
 from .ledger_deadline_polling import LedgerDeadlinePolling
 from .ledger_read_accessors import set_ledger_read_accessors
@@ -39,6 +41,47 @@ from .ledger_read_contracts import (
     set_ledger_read_request_default_resolvers,
 )
 from ...money_scale import NANO_USD_PER_USD
+
+
+def _ledger_read_time_boundary_predicate(*args, **kwargs):
+    from .call_time_boundary import ledger_time_boundary_predicate
+    return ledger_time_boundary_predicate(*args, **kwargs)
+
+
+def _ledger_read_column_time_predicate(*args, **kwargs):
+    from .call_time_boundary import ledger_column_time_predicate
+    return ledger_column_time_predicate(*args, **kwargs)
+
+
+def _ledger_read_table_time_predicate(*args, **kwargs):
+    from .call_time_boundary import ledger_table_time_predicate
+    return ledger_table_time_predicate(*args, **kwargs)
+
+
+def _ledger_read_optional_call_time_predicate(*args, **kwargs):
+    from .call_time_boundary import ledger_optional_call_time_predicate
+    return ledger_optional_call_time_predicate(*args, **kwargs)
+
+
+def _ledger_read_nullable_call_time_predicate(*args, bound_text=None, **kwargs):
+    from .call_time_boundary import ledger_nullable_call_time_predicate, set_call_time_bound_binder
+    set_call_time_bound_binder(lambda bound: bind_ledger_time_bound(bound))
+    fragment, parameters = ledger_nullable_call_time_predicate(*args, **kwargs)
+    return fragment, (bound_text,) if bound_text is not None else parameters
+
+
+ledger_time_boundary_predicate = _ledger_read_time_boundary_predicate
+ledger_column_time_predicate = _ledger_read_column_time_predicate
+ledger_table_time_predicate = _ledger_read_table_time_predicate
+ledger_optional_call_time_predicate = _ledger_read_optional_call_time_predicate
+ledger_nullable_call_time_predicate = _ledger_read_nullable_call_time_predicate
+
+
+def _applied_call_time_bound(bound):
+    """Distinguish an applied SQL NULL from an omitted optional predicate."""
+    from .call_time_disclosure import CALL_TIME_NULL_BOUND
+    return CALL_TIME_NULL_BOUND if bound is None else bound
+
 
 class LedgerTimeBoundError(ValueError):
     """A ledger time bound does not have a supported representation."""
@@ -57,6 +100,8 @@ class _LedgerNormalizedTimeBound(str):
     def __new__(cls, value, operator, token=None):
         if token is not _LEDGER_TIME_BOUND_TOKEN:
             raise TypeError("ledger time bounds must be normalized")
+        from .call_time_boundary import set_call_time_bound_binder
+        set_call_time_bound_binder(lambda bound: bind_ledger_time_bound(bound))
         instance = super().__new__(cls, value)
         instance.operator = operator
         return instance
@@ -282,6 +327,10 @@ WHERE source=? AND intent LIKE ? GROUP BY mo ORDER BY mo DESC"""
 COST_INTEGRITY_CACHE_COLUMNS = ("cache_read_tok", "cache_write_tok")
 COST_INTEGRITY_RATE_COLUMNS = ("rate_in", "rate_out", "cache_read_rate", "cache_write_rate")
 COST_INTEGRITY_SCHEMA_SQL = "SELECT name FROM pragma_table_info(?)"
+COST_INTEGRITY_TIME_BOUNDARY_TOKEN = "__COST_INTEGRITY_TIME_BOUNDARY__"
+RECEIPT_LANE_TIME_BOUNDARY_TOKEN = "__RECEIPT_LANE_TIME_BOUNDARY__"
+RECEIPT_TRUNCATION_TIME_BOUNDARY_TOKEN = "__RECEIPT_TRUNCATION_TIME_BOUNDARY__"
+LEDGER_SQL_BOUNDARY_TOKEN_COUNT = 1
 COST_INTEGRITY_BUCKET_SQL = """SELECT model,date(ts) AS d,kind,COUNT(*) AS n,
 SUM(cost) AS c,{input_projection} AS i,
 CASE WHEN COUNT(out_tok)=COUNT(*) THEN SUM(out_tok) END AS o,
@@ -289,15 +338,15 @@ CASE WHEN COUNT(out_tok)=COUNT(*) THEN SUM(out_tok) END AS o,
 {cache_write_projection} AS cache_write_tok,
 {rate_in_projection} AS rate_in,{rate_out_projection} AS rate_out,
 {cache_read_rate_projection} AS cache_read_rate,{cache_write_rate_projection} AS cache_write_rate FROM calls
-WHERE ts>=? AND kind IN ('realtime','batch')
+WHERE __COST_INTEGRITY_TIME_BOUNDARY__ AND kind IN ('realtime','batch')
 AND cost IS NOT NULL AND suspect IS NULL GROUP BY model,date(ts),kind{cache_completeness_group}"""
 RECEIPT_LANE_ACTIVITY_SQL = """SELECT executor,COUNT(*) AS n,
 CASE WHEN COUNT(in_tok)=COUNT(*) THEN COALESCE(SUM(in_tok),0) END AS in_tok,
 CASE WHEN COUNT(out_tok)=COUNT(*) THEN COALESCE(SUM(out_tok),0) END AS out_tok
-FROM calls WHERE kind='subscription' AND ts>=? GROUP BY executor ORDER BY n DESC"""
+FROM calls WHERE kind='subscription' AND __RECEIPT_LANE_TIME_BOUNDARY__ GROUP BY executor ORDER BY n DESC"""
 RECEIPT_TRUNCATION_GROUPS_SQL = """SELECT model,COUNT(*) AS n,
 COALESCE(SUM({cost_nano}),0)/{nano}.0 AS cost FROM calls WHERE finish IN ('max_tokens','length')
-AND ts>=? GROUP BY model ORDER BY SUM({cost_nano}) DESC""".format(
+AND __RECEIPT_TRUNCATION_TIME_BOUNDARY__ GROUP BY model ORDER BY SUM({cost_nano}) DESC""".format(
     cost_nano=CALL_COST_NANO_COLUMN, nano=NANO_USD_PER_USD)
 _CC_SPEND_OVERVIEW_SQL_TEMPLATE = """SELECT
 COALESCE(SUM(CASE WHEN source='claude-code' THEN {est_value} ELSE 0 END),0) AS est,
@@ -864,15 +913,18 @@ def _read_incomplete_settlement_totals(connection, since=None, project=None, int
         available, CALL_INPUT_COST_FLOOR_NANO_COLUMN, CALL_INPUT_COST_FLOOR_COLUMN)
     if (not all(column in available for column in INCOMPLETE_CALL_REQUIRED_SCHEMA_COLUMNS)
             or input_cost_floor_column is None):
-        return {"n": 0, "input_cost_floor": None}
+        return _attach_ledger_direct_call_time_disclosure({"n": 0, "input_cost_floor": None}, connection,
+                                                  "since", ">=", since, bind_ledger_time_bound,
+                                                  available_columns=available)
     if input_cost_floor_column == CALL_INPUT_COST_FLOOR_NANO_COLUMN:
         incomplete_sql = INCOMPLETE_CALL_NANO_TOTALS_SQL
     else:
         incomplete_sql = INCOMPLETE_CALL_LEGACY_TOTALS_SQL
     incomplete_parameters = []
     if since is not None:
-        incomplete_sql += " AND ts>=?"
-        incomplete_parameters.append(bind_ledger_time_bound(since))
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+        incomplete_sql += " AND " + fragment
+        incomplete_parameters.extend(bound_params)
     if project is not None:
         from spendguard.manage.admission.admission_accessors import resolve_normalize_ledger_project_id as normalize_ledger_project_id
         incomplete_sql += " AND project=?"
@@ -881,7 +933,8 @@ def _read_incomplete_settlement_totals(connection, since=None, project=None, int
         incomplete_sql += " AND intent=?"
         incomplete_parameters.append(intent)
     incomplete_row = connection.execute(incomplete_sql, tuple(incomplete_parameters)).fetchone()
-    return {"n": int(incomplete_row[0]), "input_cost_floor": incomplete_row[1]}
+    return _attach_ledger_direct_call_time_disclosure({"n": int(incomplete_row[0]), "input_cost_floor": incomplete_row[1]},
+                                              connection, "since", ">=", since, bind_ledger_time_bound)
 
 
 def read_incomplete_call_settlements(since=None, project=None, path=None, *,
@@ -960,7 +1013,7 @@ def stream_ledger_sql(request: LedgerSQLReadRequest, path=None):
     yield from _iterate_ledger_sql(request, path, streaming=True)
 
 
-def _iterate_ledger_sql(request, path, *, streaming):
+def _iterate_ledger_sql(request, path, *, streaming, snapshot_callback=None, request_builder=None):
     """Share the SQL reader's validation and evidence protections across read modes."""
     from ...ledger_writer import reserved_ledger_bulk_read_connection
     resolved_path = path or config.db_path()
@@ -1009,6 +1062,8 @@ def _iterate_ledger_sql(request, path, *, streaming):
                     f"CASE WHEN token_usage_complete=0 THEN NULL ELSE {telemetry_identifier} END AS {telemetry_identifier}"
                     if telemetry_column == "out_tok" else telemetry_identifier)
             connection.execute("CREATE TEMP VIEW calls AS SELECT " + ",".join(telemetry_projection) + " FROM main.calls")
+        if request_builder is not None:
+            request = request_builder(connection)
         refused_incomplete_calls = False
 
         def authorize_complete_call_evidence(action, table, column, database, trigger):
@@ -1039,6 +1094,8 @@ def _iterate_ledger_sql(request, path, *, streaming):
             raise
         finally:
             connection.set_authorizer(None)
+        if snapshot_callback is not None:
+            snapshot_callback(connection)
         columns = tuple(item[0] for item in cursor.description)
         yield from _consume_ledger_sql_cursor(cursor, columns, request, streaming)
 
@@ -1117,12 +1174,14 @@ def _consumer_read_rows(connection, sql, parameters):
     return tuple(LedgerReadRow(columns, tuple(row)) for row in cursor)
 
 
-def read_intent_day_token_costs(intent_prefix, since_day, path=None):
+def read_intent_day_token_costs(intent_prefix, since_day=None, path=None):
     """Read daily intent call tokens and cost, retaining unknown measures as NULL."""
     from spendguard.store.money_ledger.ledger import validate_ledger_date_bounds
+    from .call_time_disclosure import CALL_TIME_DAY_GRANULARITY
     validate_ledger_date_bounds(since=since_day)
     since_day = normalize_ledger_time_bound(since_day, "since_day")
     require_ledger_time_bound(since_day, "since_day")
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since_day)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
         measures = {name: _consumer_call_measure_sum(column, available)
@@ -1132,35 +1191,38 @@ def read_intent_day_token_costs(intent_prefix, since_day, path=None):
         priced = "COUNT(cost)=COUNT(*)" if "cost" in available else "NULL"
         status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
             if "cost" in available else "'unknown'"
-        return _consumer_read_rows(connection, f"""
+        return _attach_ledger_direct_call_time_disclosure(_consumer_read_rows(connection, f"""
             SELECT substr(ts,1,10) AS day, intent, COUNT(*) AS n,
                    {measures['in_tok']} AS in_tok, {measures['out_tok']} AS out_tok,
                    {measures['cost']} AS cost, {priced} AS priced, {status} AS cost_status
-            FROM calls WHERE ts>=? AND intent LIKE ?
+            FROM calls WHERE {fragment} AND intent LIKE ?
             GROUP BY substr(ts,1,10), intent ORDER BY day, intent
-        """, (bind_ledger_time_bound(since_day), intent_prefix))
+        """, (*bound_params, intent_prefix)), connection, "since_day", ">=", _applied_call_time_bound(since_day), bind_ledger_time_bound,
+            granularity=CALL_TIME_DAY_GRANULARITY)
 
 
-def read_intent_routing_calls(intent_prefix, since, path=None):
+def read_intent_routing_calls(intent_prefix, since=None, path=None):
     """Read routing evidence for every matching call with NULL for absent columns."""
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
         projections = ", ".join(f'{column if column in available else "NULL"} AS {column}'
                                 for column in INTENT_ROUTING_CALL_COLUMNS)
         cost_status = "CASE WHEN cost IS NULL THEN 'unknown' ELSE 'priced' END" \
             if "cost" in available else "'unknown'"
-        return _consumer_read_rows(connection, f"""
+        return _attach_ledger_direct_call_time_disclosure(_consumer_read_rows(connection, f"""
             SELECT {projections}, {cost_status} AS cost_status
-            FROM calls WHERE ts>=? AND intent LIKE ? ORDER BY ts, rowid
-        """, (bind_ledger_time_bound(since), intent_prefix))
+            FROM calls WHERE {fragment} AND intent LIKE ? ORDER BY ts, rowid
+        """, (*bound_params, intent_prefix)), connection, "since", ">=", _applied_call_time_bound(since), bind_ledger_time_bound)
 
 
-def read_intent_day_model_billed_split(intent_prefix, since, path=None):
+def read_intent_day_model_billed_split(intent_prefix, since=None, path=None):
     """Read billed calls and zero-cost token delivery by intent, day and model."""
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
     with _ledger_read_connection(path) as connection:
         available = _consumer_calls_columns(connection)
         cost = "SUM(cost)" if "cost" in available else "NULL"
@@ -1171,14 +1233,14 @@ def read_intent_day_model_billed_split(intent_prefix, since, path=None):
                                               predicate="cost=0") if "cost" in available else "NULL"
         status = "CASE WHEN COUNT(cost)=COUNT(*) THEN 'priced' ELSE 'unknown' END" \
             if "cost" in available else "'unknown'"
-        return _consumer_read_rows(connection, f"""
+        return _attach_ledger_direct_call_time_disclosure(_consumer_read_rows(connection, f"""
             SELECT intent, substr(ts,1,10) AS day, model, COUNT(*) AS n,
                    {cost} AS cost, {billed} AS billed_count,
                    {free_in} AS free_in_tok, {free_out} AS free_out_tok,
                    {status} AS cost_status
-            FROM calls WHERE intent LIKE ? AND ts>=?
+            FROM calls WHERE intent LIKE ? AND {fragment}
             GROUP BY intent, substr(ts,1,10), model ORDER BY intent, day, model
-        """, (intent_prefix, bind_ledger_time_bound(since)))
+        """, (intent_prefix, *bound_params)), connection, "since", ">=", _applied_call_time_bound(since), bind_ledger_time_bound)
 
 
 def read_intent_staged_run_evidence(intent, cap, path=None):
@@ -1231,15 +1293,19 @@ def read_filtered_ledger_count(table=LEDGER_EVENTS_TABLE, since=None, until=None
     predicates, parameters = [], []
     for operator, value in ((">=", since), ("<=", until)):
         if ledger_time_bound_constrains(value):
-            predicates.append(f"{time_column} {operator} ?")
-            parameters.append(bind_ledger_time_bound(value))
+            fragment, bound_params = ledger_table_time_predicate(table, time_column, value, operator)
+            predicates.append(fragment)
+            parameters.extend(bound_params)
     for column, value in (where or {}).items():
         if column not in columns:
             raise ValueError(f"Unknown ledger count filter {column!r}")
         predicates.append(f"{column} = ?")
         parameters.append(value)
-    return read_ledger_count(LedgerReadRequest(table=table, columns=columns,
-        where_sql=" AND ".join(predicates), parameters=tuple(parameters)), path)
+    request = LedgerReadRequest(table=table, columns=columns,
+        where_sql=" AND ".join(predicates), parameters=tuple(parameters))
+    if table == LEDGER_CALLS_TABLE:
+        return read_ledger_count(request, path, call_time_bounds=(("since", ">=", since), ("until", "<=", until if ledger_time_bound_constrains(until) else None)))
+    return _attach_corpus_call_time_disclosure(read_ledger_count(request, path), None, ())
 
 
 def _ledger_request_sql(request):
@@ -1258,6 +1324,40 @@ def _ledger_request_sql(request):
 def read_ledger_rows(request: LedgerReadRequest, path=None) -> tuple[LedgerReadRow, ...]:
     return read_ledger_sql(LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
                                              request.row_cap, request.time_budget), path)
+
+
+def _bind_call_disclosure_bound(bound):
+    from .call_time_disclosure import CALL_TIME_NULL_BOUND
+    return bound if bound == CALL_TIME_NULL_BOUND else bind_ledger_time_bound(bound)
+
+
+def _read_call_sql_with_disclosure(request, path, bounds, project=tuple, *, bound_texts=None):
+    from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
+    disclosures = []
+    bound_texts = {} if bound_texts is None else bound_texts
+    bounds = tuple((item[0], item[1], bound_texts[item[0]] if item[0] in bound_texts
+                    else _bind_call_disclosure_bound(item[2]), *item[3:])
+                   for item in bounds if item[2] is not None)
+    rows = tuple(_iterate_ledger_sql(request, path, streaming=False,
+        snapshot_callback=lambda connection: disclosures.append(build_call_time_disclosure(connection, bounds))))
+    return attach_call_time_disclosure(project(rows), disclosures[0])
+
+
+def _read_call_rows_with_disclosure(request, path, bounds, project=tuple, *, bound_texts=None):
+    sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                       request.row_cap, request.time_budget)
+    return _read_call_sql_with_disclosure(sql_request, path, bounds, project, bound_texts=bound_texts)
+
+
+def _stream_call_rows_with_disclosure(request, path, bounds):
+    from .call_time_disclosure import CallTimeDisclosedIterator, build_call_time_disclosure
+    bounds = tuple((item[0], item[1], _bind_call_disclosure_bound(item[2]), *item[3:])
+                   for item in bounds if item[2] is not None)
+    sql_request = LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                       request.row_cap, request.time_budget)
+    return CallTimeDisclosedIterator(lambda attach: _iterate_ledger_sql(
+        sql_request, path, streaming=True,
+        snapshot_callback=lambda connection: attach(build_call_time_disclosure(connection, bounds))))
 
 
 def stream_ledger_rows(request: LedgerReadRequest, path=None):
@@ -1285,9 +1385,12 @@ def stream_decision_aggregate_dicts(since=None, *, columns):
         yield dict(zip(columns, row.values))
 
 
-def read_ledger_count(request: LedgerReadRequest | None = None, path=None) -> int:
+def read_ledger_count(request: LedgerReadRequest | None = None, path=None, *, call_time_bounds=None) -> int:
     request = request if request is not None else LedgerReadRequest()
     sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
+    if call_time_bounds is not None:
+        return _read_call_sql_with_disclosure(LedgerSQLReadRequest(sql, request.parameters,
+            time_budget=request.time_budget), path, call_time_bounds, lambda rows: int(rows[0]["total"]))
     result = read_ledger_sql(LedgerSQLReadRequest(sql, request.parameters,
                                                time_budget=request.time_budget), path)
     return int(result[0]["total"])
@@ -1324,19 +1427,25 @@ def read_ledger_event(event_id, path=None):
 def read_recent_calls(since=None, until=None, where=None, limit=None, path=None):
     since = normalize_ledger_time_bound(since, "since")
     until = normalize_ledger_time_bound(until, "until", "<=")
+    since_text = bind_ledger_time_bound(since)
     predicates, parameters = [], []
-    for operator, value in ((">=", since), ("<=", until)):
-        if ledger_time_bound_constrains(value):
-            predicates.append(f"ts {operator} ?")
-            parameters.append(bind_ledger_time_bound(value))
+    if since is not None:
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", since, ">=", bound_text=since_text)
+        predicates.append(fragment)
+        parameters.extend(bound_params)
+    if ledger_time_bound_constrains(until):
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", until, "<=")
+        predicates.append(fragment)
+        parameters.extend(bound_params)
     for column, value in (where or {}).items():
         if column not in RECENT_CALL_READ_COLUMNS:
             raise ValueError(f"Unknown call filter column {column!r}")
         predicates.append(f"{column} = ?")
         parameters.append(value)
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, RECENT_CALL_READ_COLUMNS,
         " AND ".join(predicates), tuple(parameters), ("ts DESC", "id"),
-        row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP), path)
+        row_cap=limit if limit is not None else config.LEDGER_READ_ROW_CAP), path,
+        (("since", ">=", since), ("until", "<=", until if ledger_time_bound_constrains(until) else None)), bound_texts={"since": since_text})
 
 
 def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, path=None):
@@ -1374,17 +1483,22 @@ def read_spend_aggregates(group_by=("provider", "day"), since=None, until=None, 
 
 
 def read_advisor_evidence(as_of=None, intent=None, path=None, *, _stream=False):
+    from .call_time_disclosure import CALL_TIME_DAY_GRANULARITY
     as_of = normalize_ledger_time_bound(as_of, "as_of", "<=")
     predicates = ["(intent IS NULL OR intent NOT LIKE ?)"]
     parameters = [ADVISOR_INTERNAL_INTENT_PATTERN]
     if ledger_time_bound_constrains(as_of):
-        predicates.append("substr(ts,1,10)<=?")
+        predicates.append("substr(ts,1,10) <= ?")
         parameters.append(bind_ledger_time_bound(as_of))
     if intent is not None:
         predicates.append("intent=?")
         parameters.append(intent)
-    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
-        " AND ".join(predicates), tuple(parameters)), path)
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, ADVISOR_EVIDENCE_COLUMNS,
+        " AND ".join(predicates), tuple(parameters))
+    bounds = (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None, CALL_TIME_DAY_GRANULARITY),)
+    if _stream:
+        return _stream_call_rows_with_disclosure(request, path, bounds)
+    return _read_call_rows_with_disclosure(request, path, bounds)
 
 
 def stream_advisor_evidence(as_of=None, intent=None, path=None):
@@ -1394,6 +1508,13 @@ def stream_advisor_evidence(as_of=None, intent=None, path=None):
 def read_invoice_overage_months(path=None):
     return read_ledger_sql(LedgerSQLReadRequest(INVOICE_OVERAGE_MONTH_SQL,
         (INVOICE_OVERAGE_SOURCE, INVOICE_OVERAGE_INTENT_PATTERN)), path)
+
+
+def _substitute_ledger_boundary_token(sql, token, fragment):
+    """Fail closed if the SQL template no longer has exactly one boundary slot."""
+    if sql.count(token) != LEDGER_SQL_BOUNDARY_TOKEN_COUNT:
+        raise ValueError(f"Expected one SQL boundary token: {token}")
+    return sql.replace(token, fragment)
 
 
 def read_cost_integrity_buckets(since_days, path=None):
@@ -1428,20 +1549,29 @@ def read_cost_integrity_buckets(since_days, path=None):
                                           cache_write_rate_projection=rate_projections[3],
                                           cache_completeness_group=completeness_group)
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(since_days))
-    cutoff_bound = bind_ledger_time_bound(normalize_ledger_time_bound(cutoff.isoformat(timespec="seconds"), "cutoff"))
-    return read_ledger_sql(LedgerSQLReadRequest(sql, (cutoff_bound,)), path)
+    bound = normalize_ledger_time_bound(cutoff.isoformat(timespec="seconds"), "cutoff")
+    fragment, bound_params = ledger_time_boundary_predicate("ts", bound)
+    return _read_call_sql_with_disclosure(LedgerSQLReadRequest(
+        _substitute_ledger_boundary_token(sql, COST_INTEGRITY_TIME_BOUNDARY_TOKEN, fragment), bound_params), path,
+        (("since_days", ">=", bound),))
 
 
 def read_receipt_lane_activity(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
-    return read_ledger_sql(LedgerSQLReadRequest(RECEIPT_LANE_ACTIVITY_SQL, (bind_ledger_time_bound(since),)), path)
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    return _read_call_sql_with_disclosure(LedgerSQLReadRequest(_substitute_ledger_boundary_token(
+        RECEIPT_LANE_ACTIVITY_SQL, RECEIPT_LANE_TIME_BOUNDARY_TOKEN, fragment), bound_params), path,
+        (("since", ">=", _applied_call_time_bound(since)),))
 
 
 def read_receipt_truncation_groups(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
-    return read_ledger_sql(LedgerSQLReadRequest(RECEIPT_TRUNCATION_GROUPS_SQL, (bind_ledger_time_bound(since),)), path)
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    return _read_call_sql_with_disclosure(LedgerSQLReadRequest(_substitute_ledger_boundary_token(
+        RECEIPT_TRUNCATION_GROUPS_SQL, RECEIPT_TRUNCATION_TIME_BOUNDARY_TOKEN, fragment), bound_params), path,
+        (("since", ">=", _applied_call_time_bound(since)),))
 
 
 def read_cc_spend_overview(path=None):
@@ -1486,8 +1616,10 @@ def read_call_flow(since_rowid=0, chain=None, path=None):
 def read_call_intent_cost(intent, since, path=None):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_CALL_INTENT_COST_COLUMNS,
-        "intent=? AND ts>=?", (intent, bind_ledger_time_bound(since))), path)[0][0]
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_CALL_INTENT_COST_COLUMNS,
+        "intent=? AND " + fragment, (intent, *bound_params)), path, (("since", ">=", _applied_call_time_bound(since)),),
+        lambda rows: rows[0][0])
 
 
 def read_call_cost_summary(intent=None, path=None):
@@ -1518,30 +1650,37 @@ def read_call_lane_outcomes(executor, since=None, call_class=None, path=None, *,
         parameters = [executor, "subscription"]
     for column, operator, value in (("ts", ">=", since), ("call_class", "=", call_class)):
         if value is not None:
-            predicates.append(f"{column}{operator}?")
-            parameters.append(bind_ledger_time_bound(value) if column == "ts" else value)
+            fragment, bound_params = ledger_column_time_predicate(column, operator, value)
+            predicates.append(fragment)
+            parameters.extend(bound_params)
     columns = (CALL_MODEL_EXPRESSION + " AS model", CALL_OUTCOME_EXPRESSION + " AS outcome", "COUNT(*) AS n", "MAX(ts) AS last_ts")
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, " AND ".join(predicates),
-        tuple(parameters), group_by=(CALL_MODEL_EXPRESSION, CALL_OUTCOME_EXPRESSION)), path)
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, " AND ".join(predicates),
+        tuple(parameters), group_by=(CALL_MODEL_EXPRESSION, CALL_OUTCOME_EXPRESSION)), path, (("since", ">=", since),))
 
 
 def read_call_metered_intents(since, path=None):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
-    where = "cost > 0 AND ts >= ? AND COALESCE(NULLIF(executor,''),'') IN ('','api') AND kind='realtime' AND (intent IS NULL OR intent NOT LIKE ?)"
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_METERED_COLUMNS, where,
-        (bind_ledger_time_bound(since), ADVISOR_INTERNAL_INTENT_PATTERN), (f"SUM({CALL_COST_NANO_COLUMN}) DESC",), ("intent", "model")), path)
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    where = "cost > 0 AND " + fragment + " AND COALESCE(NULLIF(executor,''),'') IN ('','api') AND kind='realtime' AND (intent IS NULL OR intent NOT LIKE ?)"
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE, CALL_METERED_COLUMNS, where,
+        (*bound_params, ADVISOR_INTERNAL_INTENT_PATTERN), (f"SUM({CALL_COST_NANO_COLUMN}) DESC",), ("intent", "model")), path,
+        (("since", ">=", _applied_call_time_bound(since)),))
 
 
 def count_recent_call_tests(intent, since, kinds, model=None, path=None):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
-    where = "intent=? AND ts>=? AND kind IN (" + ",".join("?" for _ in kinds) + ")"
-    parameters = (intent, bind_ledger_time_bound(since), *kinds)
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    where = "intent=? AND " + fragment + " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
+    parameters = (intent, *bound_params, *kinds)
     if model:
         where += " AND model=?"
         parameters += (model,)
-    return read_ledger_count(LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS, where, parameters), path)
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS, where, parameters)
+    sql = "SELECT COUNT(*) AS total FROM (" + _ledger_request_sql(request) + ")"
+    return _read_call_sql_with_disclosure(LedgerSQLReadRequest(sql, request.parameters,
+        time_budget=request.time_budget), path, (("since", ">=", _applied_call_time_bound(since)),), lambda rows: int(rows[0]["total"]))
 
 
 def read_known_call_intents(include_internal=False, path=None, include_empty=False):
@@ -1558,20 +1697,49 @@ def read_lane_subscription_calls(since, valued, path=None, *, _stream=False):
     since = normalize_ledger_time_bound(since, "since")
     require_ledger_time_bound(since, "since")
     if not valued:
-        return ()
-    where = "kind='subscription' AND executor IN (" + ",".join("?" for _ in valued) + ") AND ts >= ?"
-    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_SUBSCRIPTION_READ_COLUMNS,
-        where, (*sorted(valued), bind_ledger_time_bound(since))), path)
+        if _stream:
+            from .call_time_disclosure import empty_call_time_disclosed_stream
+            return empty_call_time_disclosed_stream()
+        from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
+        return attach_call_time_disclosure((), build_call_time_disclosure(None, ()))
+    fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+    where = "kind='subscription' AND executor IN (" + ",".join("?" for _ in valued) + ") AND " + fragment
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, LANE_SUBSCRIPTION_READ_COLUMNS,
+        where, (*sorted(valued), *bound_params))
+    if _stream:
+        return _stream_call_rows_with_disclosure(request, path, (("since", ">=", _applied_call_time_bound(since)),))
+    return _read_call_rows_with_disclosure(request, path, (("since", ">=", _applied_call_time_bound(since)),))
 
 
 def stream_lane_subscription_calls(since, valued, path=None):
     return read_lane_subscription_calls(since=since, valued=valued, path=path, _stream=True)
 
 
+def _read_lane_window_with_disclosure(modifier, where, parameters, columns, group_by, path, project):
+    from ..call_corpus import resolve_call_timestamp_contract
+    from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
+    disclosures = []
+    placeholder = LedgerSQLReadRequest("SELECT 1", ())
+
+    def build_lane_window_request(connection):
+        shape = resolve_call_timestamp_contract().CALL_TIMESTAMP_INSTANT_SHAPE
+        cutoff = connection.execute("SELECT strftime(?, 'now', ?)", (shape, modifier)).fetchone()[0]
+        bound = normalize_ledger_time_bound(cutoff, "since")
+        fragment, bound_params = ledger_time_boundary_predicate("ts", bound)
+        request = LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where + " AND " + fragment,
+                                    (*parameters, *bound_params), group_by=group_by)
+        disclosures.append(build_call_time_disclosure(connection, (("since", ">=", bound),)))
+        return LedgerSQLReadRequest(_ledger_request_sql(request), request.parameters,
+                                    request.row_cap, request.time_budget)
+
+    rows = tuple(_iterate_ledger_sql(placeholder, path, streaming=False, request_builder=build_lane_window_request))
+    return attach_call_time_disclosure(project(rows), disclosures[0])
+
+
 def read_lane_recent_counts(hours, path=None):
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE, READ_LANE_RECENT_COUNTS_COLUMNS,
-        "executor IS NOT NULL AND executor NOT IN ('', 'api') AND ts >= datetime('now', ?)",
-        (f"-{int(hours)} hours",), group_by=("executor",)), path)
+    return _read_lane_window_with_disclosure(f"-{int(hours)} hours",
+        "executor IS NOT NULL AND executor NOT IN ('', 'api')", (), READ_LANE_RECENT_COUNTS_COLUMNS,
+        ("executor",), path, tuple)
 
 
 def read_intent_model_usage(intent, path=None):
@@ -1590,10 +1758,12 @@ def stream_bakeoff_measurements(intent, path=None):
 
 def read_lane_fallback_costs(since=None, path=None):
     since = normalize_ledger_time_bound(since, "since")
-    where = "fell_from IS NOT NULL AND fell_from != ''" + (" AND ts >= ?" if since is not None and since != "" else "")
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
+    fragment, bound_params = ledger_optional_call_time_predicate("ts", since)
+    where = "fell_from IS NOT NULL AND fell_from != ''" + fragment
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE,
         READ_LANE_FALLBACK_COSTS_COLUMNS, where,
-        (bind_ledger_time_bound(since),) if since is not None and since != "" else (), order_by=("cost DESC",), group_by=("fell_from",)), path)
+        bound_params, order_by=("cost DESC",), group_by=("fell_from",)), path,
+        (("since", ">=", since if since != "" else None),))
 
 
 def read_lane_token_metrics(lane, path=None):
@@ -1608,8 +1778,8 @@ def read_lane_cumulative_tokens(path=None):
 
 
 def count_lane_prompts(lane, window_days, path=None):
-    return read_ledger_count(LedgerReadRequest(LEDGER_CALLS_TABLE, COUNT_RECENT_CALL_TESTS_COLUMNS,
-        "executor=? AND ts>=datetime('now',?)", (lane, f"-{float(window_days)} days")), path)
+    return _read_lane_window_with_disclosure(f"-{float(window_days)} days", "executor=?", (lane,),
+        (LEDGER_READ_COUNT_EXPRESSION,), (), path, lambda rows: int(rows[0][0]))
 
 
 def read_prompt_lint_evidence(intent=None, since=None, path=None, *, _stream=False):
@@ -1617,10 +1787,14 @@ def read_prompt_lint_evidence(intent=None, since=None, path=None, *, _stream=Fal
     predicates, parameters = ["intent IS NOT NULL"], []
     for column, operator, value in (("intent", "=", intent), ("ts", ">=", since)):
         if value or (column == "ts" and value is not None and value != ""):
-            predicates.append(f"{column}{operator}?")
-            parameters.append(bind_ledger_time_bound(value) if column == "ts" else value)
-    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, PROMPT_LINT_READ_COLUMNS,
-        " AND ".join(predicates), tuple(parameters)), path)
+            fragment, bound_params = ledger_column_time_predicate(column, operator, value)
+            predicates.append(fragment)
+            parameters.extend(bound_params)
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, PROMPT_LINT_READ_COLUMNS,
+        " AND ".join(predicates), tuple(parameters))
+    if _stream:
+        return _stream_call_rows_with_disclosure(request, path, (("since", ">=", since if since != "" else None),))
+    return _read_call_rows_with_disclosure(request, path, (("since", ">=", since if since != "" else None),))
 
 
 def stream_prompt_lint_evidence(intent=None, since=None, path=None):
@@ -1649,16 +1823,22 @@ def _route_realized_where_clause(intent, since=None, as_of=None):
     predicates = ["intent=?"]
     args = [intent]
     if since is not None:
-        predicates.append("ts>=?")
-        args.append(bind_ledger_time_bound(since))
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", since)
+        predicates.append(fragment)
+        args.extend(bound_params)
     if ledger_time_bound_constrains(as_of):
-        predicates.append("ts<=?")
-        args.append(bind_ledger_time_bound(as_of))
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", as_of, "<=")
+        predicates.append(fragment)
+        args.extend(bound_params)
     return " AND ".join(predicates), args
 
 
-def _fetch_route_realized_rows(sql, args):
-    return tuple(row.values for row in read_ledger_sql(LedgerSQLReadRequest(sql, tuple(args))))
+def _fetch_route_realized_rows(sql, args, bounds=None):
+    request = LedgerSQLReadRequest(sql, tuple(args))
+    if bounds is not None:
+        return _read_call_sql_with_disclosure(request, None, bounds,
+            lambda rows: tuple(row.values for row in rows))
+    return tuple(row.values for row in read_ledger_sql(request))
 
 
 def read_realized_adoptions(intent=None, path=None):
@@ -1672,10 +1852,16 @@ def read_realized_adoptions(intent=None, path=None):
 def read_realized_call_rates(intent, adopted_ts, path=None):
     adopted_ts = normalize_ledger_time_bound(adopted_ts, "adopted_ts", ">=")
     require_ledger_time_bound(adopted_ts, "adopted_ts")
-    adopted = bind_ledger_time_bound(adopted_ts)
-    return read_ledger_rows(LedgerReadRequest(LEDGER_CALLS_TABLE,
-        READ_REALIZED_CALL_RATES_COLUMNS,
-        "intent=? AND cost>0", (adopted, adopted, adopted, adopted, intent)), path)[0]
+    before_bound = normalize_ledger_time_bound(adopted_ts, "adopted_ts", "<")
+    after_bound = normalize_ledger_time_bound(adopted_ts, "adopted_ts", ">=")
+    before, before_params = ledger_nullable_call_time_predicate("ts", before_bound, "<")
+    after, after_params = ledger_nullable_call_time_predicate("ts", after_bound)
+    columns = (f"AVG(CASE WHEN {before} THEN cost END) AS before_rate", f"SUM({before}) AS before_n",
+               f"AVG(CASE WHEN {after} THEN cost END) AS after_rate", f"SUM({after}) AS after_n")
+    return _read_call_rows_with_disclosure(LedgerReadRequest(LEDGER_CALLS_TABLE,
+        columns,
+        "intent=? AND cost>0", (*before_params, *before_params, *after_params, *after_params, intent)), path,
+        (("adopted_ts", "<", _applied_call_time_bound(before_bound)), ("adopted_ts", ">=", _applied_call_time_bound(after_bound))), lambda rows: rows[0])
 
 
 def ledger_read_table_exists(table, path=None):
@@ -1712,11 +1898,20 @@ def read_represented_call_cell(intent, model, day, path=None):
         "intent=? AND model=? AND day=?", (intent, model, bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=")))), path)[0][0]
 
 
+def _routing_history_disclosure_bounds(lower, upper):
+    # These are optional report bounds, even though the helper receives both arguments.
+    optional_lower = lower
+    optional_upper = upper
+    optional_upper = normalize_ledger_time_bound(optional_upper, "as_of", "<=")
+    return (("since", ">=", normalize_ledger_time_bound(optional_lower, "since")),
+            ("as_of", "<=", optional_upper if ledger_time_bound_constrains(optional_upper) else None))
+
+
 def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
     """Aggregate exact stored routing outcomes for one intent and optional ``ts`` window."""
     where, args = _route_realized_where_clause(intent, since, as_of)
     limit = max(0, int(limit))
-    totals_row = _fetch_route_realized_rows(
+    totals_rows = _fetch_route_realized_rows(
         f"""SELECT COUNT(*),
                    COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
                    COALESCE(SUM(CASE WHEN {LEDGER_ROUTING_METERED_SQL} THEN 1 ELSE 0 END),0),
@@ -1726,7 +1921,9 @@ def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
                    COALESCE(SUM(CASE WHEN cost>0 THEN {CALL_COST_NANO_COLUMN} ELSE 0 END),0)/{NANO_USD_PER_USD}.0,
                    COALESCE(SUM(CASE WHEN COALESCE(cost,0)<=0
                                      AND {LEDGER_ROUTING_EXECUTOR_SQL} NOT IN ('unknown','api') THEN 1 ELSE 0 END),0)
-            FROM calls WHERE {where}""", args)[0]
+            FROM calls WHERE {where}""", args,
+        _routing_history_disclosure_bounds(since, as_of))
+    totals_row = totals_rows[0]
     (jobs, billed_cost, billed_jobs, zero_jobs, unknown_jobs, positive_cost_jobs,
      positive_cost, zero_lane_jobs) = totals_row
     totals = {"jobs": int(jobs), "billed_cost": float(billed_cost or 0),
@@ -1816,9 +2013,11 @@ def read_routing_history_report(intent, *, since=None, as_of=None, limit=20):
               "metered_share_cost": (float(billed_cost) / float(positive_cost)) if positive_cost else (0.0 if jobs else None),
               "zero_lane_share_jobs": (int(zero_lane_jobs) / int(jobs)) if jobs else None,
               "unknown_share_jobs": (int(unknown_jobs) / int(jobs)) if jobs else None}
-    return {"intent": intent, "window": {"since": since, "as_of": as_of, "field": "ts"}, "totals": totals,
+    from .call_time_disclosure import attach_call_time_disclosure, get_call_time_disclosure
+    return attach_call_time_disclosure({"intent": intent, "window": {"since": since, "as_of": as_of, "field": "ts"}, "totals": totals,
             "by_executor_lane": by_executor_lane, "by_served_model": by_served_model,
-            "model_drift": model_drift, "fell": fell, "shares": shares, "samples": samples, "caveats": caveats}
+            "model_drift": model_drift, "fell": fell, "shares": shares, "samples": samples, "caveats": caveats},
+            get_call_time_disclosure(totals_rows))
 
 
 
@@ -1830,10 +2029,14 @@ def read_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_ce
     if backtest:
         where += " AND kind IN ('batch','realtime')"
     if ledger_time_bound_constrains(as_of):
-        where += " AND ts<=?"
-        parameters += (bind_ledger_time_bound(as_of),)
+        fragment, bound_params = ledger_nullable_call_time_predicate("ts", as_of, "<=")
+        where += " AND " + fragment
+        parameters += bound_params
     columns = ("DISTINCT intent", "model", "kind") if distinct_cells else CALIBRATION_CALL_COLUMNS
-    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters), path)
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, columns, where, parameters)
+    if _stream:
+        return _stream_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None),))
+    return _read_call_rows_with_disclosure(request, path, (("as_of", "<=", as_of if ledger_time_bound_constrains(as_of) else None),))
 
 
 def stream_calibration_calls(meta_pattern, as_of=None, backtest=False, distinct_cells=False, path=None):
@@ -1847,11 +2050,18 @@ def read_calibration_actuals(chain=None, intent=None, since=None, until=None, pa
         where, parameters = "chain=?", (chain,)
     else:
         require_ledger_time_bounds(since=since, until=until)
-        where, parameters = "intent=? AND ts>=?", (intent, bind_ledger_time_bound(since))
+        lower, lower_params = ledger_nullable_call_time_predicate("ts", since)
+        where, parameters = "intent=? AND " + lower, (intent, *lower_params)
         if ledger_time_bound_constrains(until):
-            where += " AND ts<=?"
-            parameters += (bind_ledger_time_bound(until),)
-    return (stream_ledger_rows if _stream else read_ledger_rows)(LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters), path)
+            upper, upper_params = ledger_nullable_call_time_predicate("ts", until, "<=")
+            where += " AND " + upper
+            parameters += upper_params
+    request = LedgerReadRequest(LEDGER_CALLS_TABLE, CALIBRATION_ACTUAL_COLUMNS, where, parameters)
+    bounds = () if chain is not None else (("since", ">=", _applied_call_time_bound(since)),
+                                            ("until", "<=", until if ledger_time_bound_constrains(until) else None))
+    if _stream:
+        return _stream_call_rows_with_disclosure(request, path, bounds)
+    return _read_call_rows_with_disclosure(request, path, bounds)
 
 
 def stream_calibration_actuals(chain=None, intent=None, since=None, until=None, path=None):
@@ -2049,8 +2259,30 @@ set_ledger_read_request_default_resolvers(
 from . import ledger_read_accessors as _ledger_read_accessors
 
 set_corpus_time_binder_resolver(bind_ledger_time_bound)
+set_corpus_nullable_call_time_predicate_resolver(ledger_nullable_call_time_predicate)
 set_corpus_time_normalizer_resolver(normalize_ledger_time_bound)
 set_corpus_time_requirement_resolver(require_ledger_time_bound)
+def _attach_ledger_direct_call_time_disclosure(*args, **kwargs):
+    from .call_time_disclosure import attach_direct_call_time_disclosure as attach_direct
+    return attach_direct(*args, **kwargs)
+
+
+def _attach_corpus_call_time_disclosure(result, connection, bounds):
+    from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
+    applied = tuple((parameter, operator, _applied_call_time_bound(bound))
+                    for parameter, operator, bound in bounds)
+    return attach_call_time_disclosure(result, build_call_time_disclosure(connection, applied))
+
+
+def _reattach_corpus_call_time_disclosure(result, source):
+    from .call_time_disclosure import attach_call_time_disclosure, get_call_time_disclosure
+    return attach_call_time_disclosure(result, get_call_time_disclosure(source))
+
+
+corpus_accessor_resolver_factory("set_attach_corpus_call_time_disclosure_resolver")(
+    _attach_corpus_call_time_disclosure)
+_ledger_read_accessors.set__attach_corpus_call_time_disclosure_resolver(_attach_corpus_call_time_disclosure)
+_ledger_read_accessors.set__reattach_corpus_call_time_disclosure_resolver(_reattach_corpus_call_time_disclosure)
 _ledger_read_accessors.set_bind_ledger_time_bound_resolver(bind_ledger_time_bound)
 _ledger_read_accessors.set_normalize_ledger_time_bound_resolver(normalize_ledger_time_bound)
 _ledger_read_accessors.set_require_ledger_time_bound_resolver(require_ledger_time_bound)

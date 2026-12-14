@@ -326,7 +326,7 @@ Counts: ABSENT 114; DELIBERATE 114; PRESENT 771
 
 ### C001: Converge and attest installed consumers onto the selected distribution, with dry-run user-site quarantine and hook plans Read-only checks report abandoned user-site staging directories; retention reports restore conflicts awaiting operator review.
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard distribute --check --dry-run --json --roots --version. Summary separates converged, development_checkouts, stragglers, retired dead, unreviewed, and coverage denominator; development checkouts remain in the denominator and are not counted as release-converged; incomplete discovery remains unreviewed. Declared non-probeable transports have a separate declared_non_probeable count, remain in coverage_denominator, and alone do not fail exit_code because the limitation is explicitly declared. External managed interpreters inject the selected wheel from a configured version-addressed runtime root, with RECORD verification. MCP reports managed and transient raw ledger connection counts and the descriptor soft limit; sampled ledger-family descriptor counts must satisfy the SQLite WAL bound and headroom requirement, while absent reports remain UNREVIEWED. Legacy missing-root interpreter retirement uses fleet.retire_legacy_trusted_roots, defaulting at runtime to home and OS temporary roots; unverified filesystems remain visible. Foreign source imports and noncanonical hook fallback sources are reported as stragglers requiring manual review; release does not automatically repair them. Dependency preflight refuses each failing interpreter and holds passing interpreters that share its install target; eligible targets continue, and any refusal or hold gives a nonzero exit.
 
 Takes no parameters.
 
@@ -1761,7 +1761,7 @@ Takes no parameters.
 
 ### C226: Read split real-dollar and subscription-value receipt; report launchd host job health and unknowns; show active unserved lane models and recent lane refusals with fixes; show configured intent-family metered spend, cap and warning state
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt; governing flags: see command inventory `receipt`. Receipt displays blocked lane queue cohorts by intent, count and oldest age, with producer-side gate remediation; unavailable diagnostics are reported. Receipt provenance separately identifies gate-recorded API spend, signed provider reconciliation and their combined figure when reconciliation exists; the API headline remains gate-recorded.
 
 Takes no parameters.
 
@@ -1779,7 +1779,7 @@ Promote typed window inputs; preserve month default, today>week>all, explicit si
 
 ### C228: Render compact receipt statusline; report launchd host job health and unknowns
 
-Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt --line; governing flags: see command inventory `receipt`.
+Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard receipt --line; governing flags: see command inventory `receipt`. When reconciliation exists, the API segment separately identifies its provenance and combined figure while preserving the gate-recorded headline.
 
 Takes no parameters.
 
@@ -5889,6 +5889,8 @@ Source: `src/spendguard/ledger_read.py:844`
 
 Count every matching record without materializing it or applying a row cap.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | table | Any | no | LEDGER_EVENTS_TABLE | Count every matching record without materializing it or applying a row cap. |
@@ -5907,10 +5909,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:963`
 
 Read billed and zero-cost call tokens by intent, day and model.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. |
-| since | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| since | Any | no | None | Read billed and zero-cost call tokens by intent, day and model. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read billed and zero-cost call tokens by intent, day and model. |
 
 Returns: `Any`
@@ -5923,10 +5927,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:929`
 
 Read daily call token and cost aggregates for an intent LIKE pattern.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read daily call token and cost aggregates for an intent LIKE pattern. |
-| since_day | Any | yes | required | Calendar-date string (YYYY-MM-DD) or legacy empty string. |
+| since_day | Any | no | None | Calendar-date string (YYYY-MM-DD) or legacy empty string. |
 | path | Any | no | None | Read daily call token and cost aggregates for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5939,10 +5945,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:949`
 
 Read per-call routing evidence for an intent LIKE pattern.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. |
-| since | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| since | Any | no | None | Read per-call routing evidence for an intent LIKE pattern. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read per-call routing evidence for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5985,6 +5993,8 @@ Returns: `Any`
 Source: `src/spendguard/ledger_read.py:917`
 
 Read recent recorded calls ordered newest first with bounded rows.
+
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -7396,6 +7406,8 @@ Returns: `Any`
 Source: `src/spendguard/route_realized.py:10`
 
 Report realized routing history without creating an absent calls database.
+
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
