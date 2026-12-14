@@ -363,16 +363,17 @@ def codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text):
     """Require a parentless thread start for the root turn."""
     try:
         text.encode("utf-8")
+        root_thread.encode("utf-8")
     except UnicodeEncodeError:
         return False
     return bool(started and all(started) and thread_starts.get(root_thread)) and all(
         parent is None for parent in thread_starts[root_thread])
 
 
-def read_codex_warm_child_completion(stdout):
-    """Recover a complete root turn from newline-delimited warm notifications."""
-    started, completed, root_thread, thread_starts = None, None, (), {}
-    texts, usage, invalid_open_turn = [], (None, None), False
+def parse_codex_warm_completion_lines(stdout):
+    """Parse terminated notifications and mark invalid lines while discarding a torn tail."""
+    notifications = []
+    thread_starts = {}
     lines = (stdout or "").split("\n")
     for index, line in enumerate(lines):
         if not line.strip():
@@ -382,47 +383,103 @@ def read_codex_warm_child_completion(stdout):
         except json.JSONDecodeError:
             if index == len(lines) - 1:
                 break
-            completed = None
-            if started:
-                invalid_open_turn = True
+            notifications.append(None)
             continue
         parsed = parse_codex_warm_child_notification(event)
         if parsed is None:
             continue
-        method, params, turn, identity, conflicting_ids = parsed
-        thread = identity[0]
+        method, params, _, identity, _ = parsed
         if method == DELEGATE_JOB_WARM_THREAD_STARTED_EVENT:
             if not record_codex_warm_thread_start(thread_starts, params.get("thread")):
                 return None
             continue
-        if not isinstance(thread, str):
-            if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT:
-                return None
+        if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT and not isinstance(identity[0], str):
+            return None
+        notifications.append(parsed)
+    return notifications, thread_starts
+
+
+def identify_codex_warm_root_thread(notifications):
+    """Identify the thread of the first turn start in parsed notifications."""
+    for parsed in notifications:
+        if parsed is None:
             continue
-        if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT and root_thread == ():
-            root_thread = thread
-        if thread != root_thread:
-            continue
-        if conflicting_ids:
-            started = completed = None
-            continue
+        method, _, _, identity, _ = parsed
         if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT:
-            started, completed, texts, usage = identity, None, [], (None, None)
-            invalid_open_turn = False
-        elif method == DELEGATE_JOB_WARM_ITEM_COMPLETED_EVENT and identity == started:
-            item = params.get("item") or {}
-            if isinstance(item, dict) and item.get("type") == DELEGATE_JOB_WARM_MESSAGE_TYPE \
-                    and isinstance(item.get("text"), str):
-                texts.append(item["text"])
-        elif method == DELEGATE_JOB_WARM_TURN_COMPLETED_EVENT:
-            completed = identity if identity == started and isinstance(turn, dict) \
-                and turn.get("status") == DELEGATE_JOB_WARM_COMPLETED_STATUS else None
-        elif method == DELEGATE_JOB_WARM_USAGE_EVENT and started:
-            token_usage = params.get("tokenUsage") or {}
-            total = token_usage.get("total") or {} if isinstance(token_usage, dict) else {}
-            if isinstance(total, dict):
-                usage = (total.get("inputTokens"), total.get("outputTokens"))
-    if (invalid_open_turn or completed != started or not (text := "".join(texts).strip())
+            return identity[0]
+    return None
+
+
+def codex_warm_completed_message_text(params):
+    """Return text from a completed agent message, if its shape is valid."""
+    item = params.get("item") or {}
+    if isinstance(item, dict) and item.get("type") == DELEGATE_JOB_WARM_MESSAGE_TYPE \
+            and isinstance(item.get("text"), str):
+        return item["text"]
+    return None
+
+
+def codex_warm_updated_token_usage(params):
+    """Return total token counts from a shaped usage update, if present."""
+    token_usage = params.get("tokenUsage") or {}
+    total = token_usage.get("total") or {} if isinstance(token_usage, dict) else {}
+    if isinstance(total, dict):
+        return total.get("inputTokens"), total.get("outputTokens")
+    return None
+
+
+def apply_codex_warm_root_notification(state, parsed):
+    """Apply one root notification to the current turn's evidence."""
+    method, params, turn, identity, conflicting_ids = parsed
+    if conflicting_ids:
+        state["started"] = state["completed"] = None
+        return
+    if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT:
+        state.update(started=identity, completed=None, texts=[], usage=(None, None), invalid_open_turn=False)
+    elif method == DELEGATE_JOB_WARM_ITEM_COMPLETED_EVENT and identity == state["started"]:
+        message = codex_warm_completed_message_text(params)
+        if message is not None:
+            state["texts"].append(message)
+    elif method == DELEGATE_JOB_WARM_TURN_COMPLETED_EVENT:
+        state["completed"] = identity if identity == state["started"] and isinstance(turn, dict) \
+            and turn.get("status") == DELEGATE_JOB_WARM_COMPLETED_STATUS else None
+    elif method == DELEGATE_JOB_WARM_USAGE_EVENT and state["started"]:
+        updated_usage = codex_warm_updated_token_usage(params)
+        if updated_usage is not None:
+            state["usage"] = updated_usage
+
+
+def collect_codex_warm_root_last_turn(notifications, root_thread):
+    """Collect the last root turn's messages, usage and completion state in stream order."""
+    state = {"started": None, "completed": None, "texts": [],
+             "usage": (None, None), "invalid_open_turn": False}
+    for parsed in notifications:
+        if parsed is None:
+            state["completed"] = None
+            if state["started"]:
+                state["invalid_open_turn"] = True
+            continue
+        _, _, _, identity, _ = parsed
+        if identity[0] != root_thread:
+            continue
+        apply_codex_warm_root_notification(state, parsed)
+    return (state["started"], state["completed"], state["texts"], state["usage"],
+            state["invalid_open_turn"])
+
+
+def read_codex_warm_child_completion(stdout):
+    """Recover a complete root turn from newline-delimited warm notifications."""
+    parsed = parse_codex_warm_completion_lines(stdout)
+    if parsed is None:
+        return None
+    notifications, thread_starts = parsed
+    root_thread = identify_codex_warm_root_thread(notifications)
+    if root_thread is None:
+        return None
+    started, completed, texts, usage, invalid_open_turn = collect_codex_warm_root_last_turn(
+        notifications, root_thread)
+    text = "".join(texts).strip()
+    if (invalid_open_turn or completed != started or not text
             or not codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text)):
         return None
     return {"text": text, "thread": started[0], "in_tok": usage[0], "out_tok": usage[1]}

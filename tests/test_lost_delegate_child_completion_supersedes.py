@@ -113,6 +113,7 @@ def test_incomplete_child_evidence_leaves_loss_standing():
 
 
 WARM_COMPLETION_THREAD = "warm-thread"
+WARM_UNENCODABLE_THREAD_ID = "root\ud800"
 WARM_OTHER_THREAD = "other-thread"
 WARM_COMPLETION_TURN = "warm-turn"
 WARM_LATER_TURN = "later-turn"
@@ -298,6 +299,24 @@ def test_warm_odd_thread_id_and_surrogate_message_stay_lost():
     paths["stdout"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
     delegate_jobs.recover_delegate_job_execution(job_id)
     assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_warm_surrogate_root_thread_id_stays_lost_without_journal_success():
+    events = warm_completion_stream()
+    for event in events:
+        params = event["params"]
+        if "threadId" in params:
+            params["threadId"] = WARM_UNENCODABLE_THREAD_ID
+        thread = params.get("thread")
+        if isinstance(thread, dict):
+            thread["id"] = WARM_UNENCODABLE_THREAD_ID
+    job_id, execution_id = warm_completion_lost_job(events)
+
+    delegate_jobs.recover_delegate_job_execution(job_id)
+
+    assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+    assert execution_journal.recover_durable_execution(execution_id)["state"] == "lost"
+    assert all(event["state"] != "success" for event in child_completion_end_events(execution_id))
 
 
 def test_warm_turn_started_without_string_thread_id_stays_lost():
