@@ -89,6 +89,13 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
   - Proving test: none yet
 ## Known Gaps
 
+Receipt visibility acceptance: every fixed section reports its content or names its unavailable,
+stale, or truncated state and the omitted count (or count unknown); one failed reader does not
+hide other sections and an incomplete receipt exits nonzero. Capped lists state exact omissions.
+Cached leak, residency and batch completeness evidence states its age when stale. Queue drain
+advice applies only to runnable work, with separate diagnostics for failed and gate-blocked rows.
+These requirements add no reads and keep actual dollars separate from estimated plan value.
+
 - **TRUTH-005-KG-01** “Project filtering scopes API/value but flat fees, remote and external costs can remain global; default CLI is a global table plus value tree, not complete proportional per-repo allocation.” — `docs/ARCHITECTURE.md:280`, receipt PARTIAL
 - **TRUTH-005-KG-02** “Exact historical context attribution, complete project-proportional receipt allocation, provider truth for every category and independently verified server behavior are not established by this tree.” — `docs/ARCHITECTURE.md:395`
 - **TRUTH-005-KG-03** `docs/ARCHITECTURE.md:162` — “BUILT — Canonical v6 event ledger, decimal-text money, separate cost axes, UTC event timestamps and configured reporting timezone, repaired indexes, deduplication, adjustments/reversals, period locks and hash-chained audit. Compatibility totals can include multiple axes; bulk retag uses summary audit rather than per-row lock checks.” — TRUTH-005-AS-01–006; amount provenance, unknown evidence and external verification — UNPROVEN

@@ -30,6 +30,7 @@ from ... import config
 
 _PREFIX = "spendguard ▸ "
 _INDENT = " " * len("spendguard ▸ ")            # align continuation lines under the first
+_PROJECTS_PER_TEAM = 6
 
 
 def _gate_blocks_line():
@@ -391,10 +392,7 @@ def _two_axis_table(t: dict) -> list:
     if seg:
         out.append(f"lanes serving spendguard's work (mo): {seg}  ($0 billed — plan-served, not the metered API)")
     from ... import lane_queue
-    qseg = lane_queue.queue_receipt_segment()
-    if qseg:
-        out.append(f"lane queue: {qseg}  (drain onto idle lanes: spendguard lanes --drain)")
-    out += lane_queue.queue_gate_warning_lines()
+    out += lane_queue._queue_receipt_visibility_lines()
     out += lane_queue.queue_overload_warning_lines()
     out += _basis_line()
     out += _unpriced_lines()
@@ -439,8 +437,10 @@ def render_tree(scope_org=None, project=None) -> str:
         for team in sorted(o["teams"], key=lambda x: -o["teams"][x]["month"]):
             tm = o["teams"][team]
             parts.append(f"      {(team or 'other'):<22}{_k(tm['month']):>9}")
-            for proj, pm in sorted(tm["projects"].items(), key=lambda x: -x[1])[:6]:
+            for proj, pm in sorted(tm["projects"].items(), key=lambda x: -x[1])[:_PROJECTS_PER_TEAM]:
                 parts.append(f"         {(proj or '(untagged)'):<24}{_k(pm):>9}")
+            if len(tm["projects"]) > _PROJECTS_PER_TEAM:
+                parts.append(f"         {len(tm['projects']) - _PROJECTS_PER_TEAM} projects omitted")
     return "\n".join(parts)
 
 

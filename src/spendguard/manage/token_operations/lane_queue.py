@@ -440,6 +440,7 @@ def queue_gate_blocked_summary():
             continue
         entry = grouped.setdefault(intent, {"intent": intent, "count": 0, "oldest_ts": oldest})
         entry["count"] += count
+        entry[state] = entry.get(state, 0) + count
         if oldest and (not entry["oldest_ts"] or oldest < entry["oldest_ts"]):
             entry["oldest_ts"] = oldest
     return list(grouped.values())
@@ -1910,16 +1911,17 @@ def queue_receipt_segment() -> str:
         return ""
 
 
-def queue_gate_warning_lines() -> list:
+def queue_gate_warning_lines(groups=None) -> list:
     """Report blocked queue cohorts and the available producer-side gate workflow."""
     import shlex
     import sys
     from datetime import datetime, timezone
 
     try:
-        groups = queue_gate_blocked_summary()
+        if groups is None:
+            groups = queue_gate_blocked_summary()
     except Exception as error:
-        return [f"🔴 lane queue gate diagnostics unavailable: {error}"]
+        return [f"🔴 lane queue gate diagnostics unavailable: {error} (count unknown)"]
     lines = []
     for group in groups:
         oldest = group.get("oldest_ts")
@@ -1943,6 +1945,38 @@ def queue_gate_warning_lines() -> list:
                      f"{shlex.quote(group['intent'])} '<FRESH_GATE_SIGNATURE>'")
     return lines
 
+
+
+def _queue_receipt_visibility_lines(failures=None):
+    """Show queue depth and state-specific advice from the existing diagnostics."""
+    out = []
+    try:
+        depth = queue_depth()
+    except Exception as error:
+        depth = None
+        if failures is not None:
+            failures.append(error)
+    if not depth:
+        out.append("lane queue unavailable (count unknown)")
+        if failures is not None:
+            failures.append("lane queue unavailable")
+    else:
+        bits = [f"{depth[k]} {k}" for k in ("pending", "leased", "failed") if depth.get(k)]
+        if bits:
+            out.append("lane queue: " + " · ".join(bits))
+        if depth.get("failed"):
+            out.append("failed queue rows: inspect with spendguard lanes --queue")
+    try:
+        blocked = queue_gate_blocked_summary()
+        out += queue_gate_warning_lines(blocked)
+        blocked_pending = sum(group.get("pending", 0) for group in blocked)
+        if depth and depth.get("pending", 0) > blocked_pending + depth.get("parked", 0):
+            out.append("drain onto idle lanes: spendguard lanes --drain")
+    except Exception as error:
+        out.append(f"lane queue gate diagnostics unavailable: {error} (count unknown)")
+        if failures is not None:
+            failures.append(error)
+    return out
 
 def queue_overload_warning_lines() -> list:
     """Surface persistent load-gated skips so unattended workers cannot stall unnoticed."""
