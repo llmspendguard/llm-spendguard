@@ -5,9 +5,11 @@ only provider metadata and its audit trail, under one snapshotted transaction.
 """
 from datetime import datetime
 import copy
+import sqlite3
+from contextlib import closing
 from types import MethodType
 
-from ... import pricing
+from ... import pricing, config
 import spendguard.manage.admission.admission_accessors as budget
 from ...ledger_writer import serialize_ledger_function, current_ledger_writer_connection
 
@@ -69,10 +71,28 @@ def collect_reconcile_gap_ownership_changes(connection, ledger, condition, param
     return changes
 
 
-@serialize_ledger_function
 def apply_reconcile_gap_provider_ownership(source_ledger, since):
-    """Apply the caller's snapshotted ledger facade on the owner connection."""
+    """Plan and snapshot before reserving the time-limited ledger writer."""
     result = {"backfilled": 0, "unowned": 0, "gaps": {}}
+    condition = "recon_marker=?"
+    parameters = [budget._RECONCILED]
+    if since is not None:
+        condition += " AND day>=?"
+        parameters.append(since)
+    with closing(config.open_ledger_connection(source_ledger.db_path)) as connection:
+        connection.row_factory = sqlite3.Row
+        planning_ledger = copy.copy(source_ledger)
+        planning_ledger._conn = connection
+        changes = collect_reconcile_gap_ownership_changes(connection, planning_ledger, condition, parameters, result)
+    if not changes:
+        return result
+    budget.resolve_snapshot_once(RECONCILE_GAP_OWNERSHIP_ACTOR)
+    return commit_reconcile_gap_ownership_plan(source_ledger, condition, parameters, result, changes)
+
+
+@serialize_ledger_function
+def commit_reconcile_gap_ownership_plan(source_ledger, condition, parameters, result, changes):
+    """Revalidate and apply a snapshotted ownership plan atomically."""
     with budget.resolve__lock():
         ledger = copy.copy(source_ledger)
         audit_override = source_ledger.__dict__.get("_audit")
@@ -80,17 +100,6 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
             ledger._audit = MethodType(audit_override.__func__, ledger)
         connection = current_ledger_writer_connection(ledger.db_path)
         ledger._conn = connection
-        condition = "recon_marker=?"
-        parameters = [budget._RECONCILED]
-        if since is not None:
-            condition += " AND day>=?"
-            parameters.append(since)
-        # The writer reservation spans both planning and applying the changes.
-        # No eligible rows means neither recovery I/O nor a write transaction.
-        changes = collect_reconcile_gap_ownership_changes(connection, ledger, condition, parameters, result)
-        if not changes:
-            return result
-        budget.resolve_snapshot_once(RECONCILE_GAP_OWNERSHIP_ACTOR)
         connection.execute("BEGIN IMMEDIATE")
         try:
             # The snapshot runs before SQLite acquires its write lock, so a

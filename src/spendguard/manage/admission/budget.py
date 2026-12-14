@@ -790,7 +790,7 @@ def meta_exceeded(pending=0.0):
 
 # RAW-CHARGES-OK: carries its own kind/meta switch per caller; markers already excluded
 @_consumer_aggregate_snapshot
-def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False):
+def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False, deadline_s=None):
     """{day: total$} from the local ledger, optionally filtered by kind / excluding meta / excluding reconciled
     (provider-truth) rows / since a date. exclude_reconciled is essential for the LEAK check AND the trust check:
     reconciled rows MIRROR truth from another source (provider batch / gate log / reconstruction), so counting them
@@ -901,7 +901,7 @@ def billed_by_model(intent=None, as_of=None):
 
 
 @_consumer_aggregate_snapshot
-def ledger_start(kind=None):
+def ledger_start(kind=None, deadline_s=None):
     """Earliest day in the ledger — spend before this wasn't recorded locally (pre-ledger). With `kind`, the
     earliest day for THAT category (its money column populated): axes start recording at different times
     (realtime began long before batch), so a per-axis cutoff keeps the leak check from mislabeling one axis's
