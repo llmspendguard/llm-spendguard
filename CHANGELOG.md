@@ -6,6 +6,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- Recover in-period legacy Anthropic batch coverage only when all available cached token totals match, speed up ownership scans, and isolate ledger deadline tests from live state.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.

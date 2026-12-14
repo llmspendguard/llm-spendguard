@@ -232,3 +232,49 @@ gap_owner_excluded_counts = {"out_of_window": GAP_OWNER_SEED_UNOWNED_COUNT,
 assert ledger_sync.reconcile_realtime(GAP_OWNER_SINCE)["excluded_log_rows"] == gap_owner_excluded_counts
 assert ledger_sync.realtime_check(0, GAP_OWNER_SINCE)["excluded_log_rows"] == gap_owner_excluded_counts
 print("OK reconcile_gap_ownership: forward ownership, two legacy derivations, one named unknown, idempotence, atomic audit fault, corrupt owned rebuild, partial unknown refusal, healthy replacement")
+
+
+def test_gap_ownership_day_index_and_offline_budget():
+    """The executed selection uses the day index and preserves ID order."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from spendguard.analyze.reconciliation import reconcile_gap_ownership as ownership
+    from spendguard.analyze.reconciliation.reconcile_estimate_stage import RECONCILE_BULK_READ_TIME_BUDGET_S
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("CREATE TABLE spend_events (id INTEGER PRIMARY KEY, day TEXT, recon_marker TEXT, provider TEXT, invoice_id TEXT, model TEXT)")
+    connection.execute("CREATE INDEX idx_spendevents_day ON spend_events(day)")
+    fixture_rows = [
+        (3, GAP_OWNER_DAYS[0], budget._RECONCILED, GAP_OWNER_LEGACY, GAP_OWNER_PROVIDER + ":" + GAP_OWNER_INVOICE_PERIOD, ""),
+        (1, GAP_OWNER_DAYS[1], budget._RECONCILED, GAP_OWNER_LEGACY, GAP_OWNER_PROVIDER + ":" + GAP_OWNER_INVOICE_PERIOD, ""),
+        (2, GAP_OWNER_EXCLUDED_DAY, budget._RECONCILED, GAP_OWNER_LEGACY, GAP_OWNER_PROVIDER + ":" + GAP_OWNER_INVOICE_PERIOD, ""),
+    ]
+    connection.executemany("INSERT INTO spend_events VALUES (?,?,?,?,?,?)", fixture_rows)
+    statements = []
+    connection.set_trace_callback(statements.append)
+    result = {"unowned": 0, "gaps": {}}
+    changes = ownership.collect_reconcile_gap_ownership_changes(
+        connection, SimpleNamespace(_is_locked=lambda row: False),
+        "recon_marker=? AND day>=?", [budget._RECONCILED, GAP_OWNER_SINCE], result)
+    connection.set_trace_callback(None)
+    assert [row["id"] for row, _ in changes] == [1, 3]
+    assert len(statements) == 1
+    query_plan = list(connection.execute("EXPLAIN QUERY PLAN " + statements[0]))
+    assert any("idx_spendevents_day" in row[3] and "SEARCH" in row[3] for row in query_plan), query_plan
+
+    observed_budget = []
+
+    @contextmanager
+    def capture_gap_ownership_read_budget(path, time_budget, *, bulk_chunked):
+        observed_budget.append((time_budget, bulk_chunked))
+        yield connection
+
+    with patch.object(ownership, "_ledger_read_connection", capture_gap_ownership_read_budget):
+        ownership.apply_reconcile_gap_provider_ownership(SimpleNamespace(db_path=":memory:"), GAP_OWNER_DAYS[-1])
+    assert observed_budget == [(RECONCILE_BULK_READ_TIME_BUDGET_S, True)]
+    connection.close()
+
+
+if __name__ == "__main__":
+    test_gap_ownership_day_index_and_offline_budget()

@@ -3,15 +3,27 @@ import os
 import sys
 import tempfile
 import time
+from pathlib import Path
 from unittest.mock import patch
 
-if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
-    os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
-    os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="leak-refresh-deadline-")
-    os.environ["HOME"] = os.environ["SPENDGUARD_HOME"]
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+# The child must import spendguard only after this file creates its own home.
+LEAK_DEADLINE_OWNED_HOME = "--leak-deadline-owned-home"
+LEAK_DEADLINE_REEXEC_BOOTSTRAP = (
+    "import runpy, sys; path = sys.argv.pop(1); "
+    "sys.argv[0] = path; runpy.run_path(path, run_name='__main__')"
+)
+if len(sys.argv) < 3 or sys.argv[-2] != LEAK_DEADLINE_OWNED_HOME:
+    owned_home = tempfile.mkdtemp(prefix="leak-refresh-deadline-")
+    os.environ["HOME"] = owned_home
+    os.environ["SPENDGUARD_HOME"] = owned_home
+    os.execv(sys.executable, [sys.executable, "-c", LEAK_DEADLINE_REEXEC_BOOTSTRAP, *sys.argv, LEAK_DEADLINE_OWNED_HOME, owned_home])
+owned_home = Path(sys.argv.pop()).resolve()
+sys.argv.pop()
 
 from spendguard import budget, config
+
+# Fail before any ledger write if startup configuration escaped our home.
+assert Path(config.db_path()).resolve().is_relative_to(owned_home)
 from spendguard.analyze.reconciliation import ledger_sync
 from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
 

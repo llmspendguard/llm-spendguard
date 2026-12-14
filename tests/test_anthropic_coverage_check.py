@@ -242,6 +242,86 @@ class AnthropicCoveragePins(unittest.TestCase):
         self.assertIn("failed", audit["anthropic"]["unaccounted"])
         self.assertIn("good", audit["anthropic"]["verified"])
 
+    def test_legacy_repair_and_audit(self):
+        import copy
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        from spendguard.analyze.reconciliation import ledger_sync, reconcile_anthropic
+        from spendguard.analyze.reconciliation.anthropic_coverage_evidence import capture_anthropic_evidence_from
+
+        day = "2026-12-11"
+        batch = dict(self.batch("legacy", day=day), results_url="results")
+        message = {"model": "legacy-model", "usage": {"input_tokens": 7, "output_tokens": 3}}
+        body = json.dumps({"result": {"message": message}})
+        original = {"created_at": day, "created_at_instant": batch["created_at"], "cost": 4.5,
+                    "by_model": {"legacy-model": {"in": 7, "out": 3, "cost": 4.5}}}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(reconcile_anthropic, "CACHE_PATH", str(Path(directory) / "cache")), \
+             patch.object(reconcile_anthropic, "list_batches", return_value=[batch]), \
+             patch.object(reconcile_anthropic.pricing, "normalize", side_effect=lambda model: model), \
+             patch("spendguard.analyze.reconciliation.anthropic_coverage_evidence.anthropic_result_has_usable_price", return_value=True):
+            for outcome in ("success", "mismatch", "cread_mismatch", "ccreate_mismatch", "failure"):
+                with self.subTest(outcome=outcome):
+                    cache = {"legacy": copy.deepcopy(original)}
+                    if outcome in ("cread_mismatch", "ccreate_mismatch"):
+                        cache["legacy"]["by_model"]["legacy-model"][outcome.removesuffix("_mismatch")] = 1
+                    evidence = {}
+                    response = RuntimeError("download failed") if outcome == "failure" else (body.replace('"output_tokens": 3', '"output_tokens": 9') if outcome == "mismatch" else body)
+                    expected = copy.deepcopy(cache["legacy"])
+                    with patch.object(reconcile_anthropic, "_get_text", side_effect=response if isinstance(response, Exception) else None, return_value=response) as fetch:
+                        before = ledger_sync.audit_completeness(since=day, batches=[], anthropic_batches=[batch], anthropic_cache=cache)
+                        self.assertFalse(before["complete"])
+                        new, _ = capture_anthropic_evidence_from(lambda: reconcile_anthropic.refresh_cache("key", cache, strict_fetch=True, since=day), evidence)
+                        self.assertEqual(new, 0)
+                        after = ledger_sync.audit_completeness(since=day, batches=[], anthropic_batches=[batch], anthropic_cache=cache, anthropic_failures=evidence["failures"])
+                        self.assertEqual(after["complete"], outcome == "success")
+                        for field in expected:
+                            self.assertEqual(cache["legacy"][field], expected[field])
+                        if outcome == "success":
+                            self.assertEqual(cache["legacy"]["coverage_priced_results"], 1)
+                            reconcile_anthropic.refresh_cache("key", cache, since=day)
+                            self.assertEqual(fetch.call_count, 1)
+                        else:
+                            reason = after["anthropic"]["coverage_unverified"]["legacy"]
+                            self.assertIn("download failed" if outcome == "failure" else "cached tokens", reason)
+                            self.assertEqual(cache["legacy"], expected)
+            for period in (None, "2026-12-12"):
+                cache = {"legacy": copy.deepcopy(original)}
+                with patch.object(reconcile_anthropic, "_get_text") as fetch:
+                    reconcile_anthropic.refresh_cache("key", cache, since=period)
+                    fetch.assert_not_called()
+                self.assertEqual(cache["legacy"], original)
+
+    def test_legacy_missing_instant_backfilled_for_each_repair_outcome(self):
+        import copy
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from pathlib import Path
+        from spendguard.analyze.reconciliation import reconcile_anthropic
+        from spendguard.store.call_corpus import resolve_call_timestamp_contract
+
+        day = "2026-12-11"
+        batch = dict(self.batch("legacy", day=day), results_url="results")
+        contract = resolve_call_timestamp_contract()
+        key = contract.CALL_CREATION_INSTANT_CACHE_KEY
+        original = {"created_at": day, "cost": 4.5, "by_model": {"model": {"in": 7, "out": 3}}}
+        body = json.dumps({"result": {"message": {"model": "model", "usage": {"input_tokens": 7, "output_tokens": 3}}}})
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(reconcile_anthropic, "CACHE_PATH", str(Path(directory) / "cache")), \
+             patch.object(reconcile_anthropic, "list_batches", return_value=[batch]), \
+             patch.object(reconcile_anthropic.pricing, "normalize", side_effect=lambda model: model), \
+             patch.object(reconcile_anthropic, "_anthropic_batch_reconciliation_cost", return_value=0), \
+             patch("spendguard.analyze.reconciliation.anthropic_coverage_evidence.anthropic_result_has_usable_price", return_value=True):
+            for outcome in ("success", "mismatch", "failure"):
+                with self.subTest(outcome=outcome):
+                    cache = {"legacy": copy.deepcopy(original)}
+                    response = body.replace('"output_tokens": 3', '"output_tokens": 9') if outcome == "mismatch" else body
+                    with patch.object(reconcile_anthropic, "_get_text", side_effect=RuntimeError("offline") if outcome == "failure" else None, return_value=response):
+                        reconcile_anthropic.refresh_cache("key", cache, strict_fetch=True, since=day)
+                    self.assertEqual(cache["legacy"][key], contract.canonicalize_call_creation_instant(batch["created_at"]))
+
     def test_not_evaluated_rendered(self):
         from spendguard.analyze.reconciliation import ledger_sync
         audit = ledger_sync.audit_completeness(batches=[], provider_errors={"anthropic": "offline"})

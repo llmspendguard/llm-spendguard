@@ -1,0 +1,13 @@
+{
+  "justification": "Owner-approved 2026-12-14: repair legacy Anthropic batch cache records by re-reading provider results and adding counts only when every cached token total matches.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/anthropic_cached_batch_repair.py": {
+      "old": null,
+      "new": {
+        "max_cc": 13,
+        "mi": 70.69976364946868
+      }
+    }
+  }
+}

@@ -58,6 +58,8 @@ def _anthropic_coverage_category(batch, record, failure, present):
         return "coverage_unverified", "batch absent from provider list"
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "coverage_unverified", "no usable succeeded count"
+    if failure is not None and record is not None and priced is None:
+        return "coverage_unverified", str(failure)
     if failure is not None and count > 0:
         return "unaccounted", str(failure)
     return _anthropic_count_coverage(count, priced, unpriced)

@@ -46,7 +46,7 @@ def ck(label, cond, extra=""):
 
 
 os.makedirs(os.path.dirname(ra.CACHE_PATH), exist_ok=True)
-ra.refresh_cache = lambda k, c: 0          # don't fetch; price only what's seeded
+ra.refresh_cache = lambda k, c, **kwargs: 0  # don't fetch; price only what's seeded
 ra._anthropic_key = lambda: "x"
 M = "claude-opus-4-8"
 

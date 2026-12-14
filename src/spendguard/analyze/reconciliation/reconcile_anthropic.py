@@ -17,6 +17,7 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
 from ...capability_cli_parsing import add_registered_cli_argument
 import os, json, argparse, socket
 
+from .anthropic_cached_batch_repair import repair_cached_anthropic_batch
 from ... import pricing
 from ...config import ANTHROPIC_CACHE as CACHE_PATH, api_key as _api_key, KEYS_ENV as _KEYS_ENV
 CACHE_PATH = str(CACHE_PATH)
@@ -139,13 +140,13 @@ def _accumulate_anthropic_result(msg, by_model, cost):
     return cost + c, usable
 
 
-def refresh_cache(k, cache, strict_fetch=False):
+def refresh_cache(k, cache, strict_fetch=False, since=None):
     """Fetch uncached ended batches once and retain their pricing evidence.
 
     Per-model amounts preserve the historical calculation for older consumers.
     Coverage counts separately record usable and unusable results so later audits
     can compare them with the provider's final succeeded count without fetching
-    results again. Cached legacy records remain readable and are not rewritten.
+    results again. In-period legacy records can recover counts from matching results.
     A failed download is retained for the current audit; strict fetch still raises.
 
     Results are JSONL: malformed lines and results without messages are skipped
@@ -158,7 +159,7 @@ def refresh_cache(k, cache, strict_fetch=False):
     # The list is already required by the existing refresh; coverage reuses it.
     # This introduces no additional request to the provider. An in-progress batch
     # is not downloaded because its succeeded count is not final. Existing cache
-    # entries are retained as-is: old model totals cannot recover result counts.
+    # entries retain their existing financial and timestamp fields.
     # The context variable isolates concurrent reconciliations; callers that do not
     # request evidence still refresh the cache using the same provider reads.
     from ...store.call_corpus import resolve_call_timestamp_contract
@@ -174,14 +175,8 @@ def refresh_cache(k, cache, strict_fetch=False):
     for b in batches:
         bid = b["id"]
         if bid in cache:
-            # The list response repairs old records without refetching results.
-            # Keep the historical day, cost, and per-model totals untouched.
-            # Missing creation times remain day-only; an existing instant wins.
-            # Canonicalization matches new cache records and the backfill writer.
-            # The daily cost report continues reading the preserved day field.
-            key = timestamp_contract.CALL_CREATION_INSTANT_CACHE_KEY
-            if not cache[bid].get(key) and b.get("created_at"):
-                cache[bid][key] = timestamp_contract.canonicalize_call_creation_instant(b["created_at"])
+            if repair_cached_anthropic_batch(k, b, cache[bid], since, evidence["failures"],
+                                              timestamp_contract, _get_text, _anthropic_cached_batch_usage):
                 upgraded = True
             continue
         if b.get("processing_status") != "ended" or not b.get("results_url"):
@@ -224,7 +219,7 @@ def cost_by_day(since=None, strict_fetch=False):
             cache = json.load(_fh)
     else:
         cache = {}
-    refresh_cache(k, cache, **({"strict_fetch": True} if strict_fetch else {}))
+    refresh_cache(k, cache, since=since, **({"strict_fetch": True} if strict_fetch else {}))
     by_day, by_model = {}, {}
     for bid, rec in cache.items():
         d = rec["created_at"]

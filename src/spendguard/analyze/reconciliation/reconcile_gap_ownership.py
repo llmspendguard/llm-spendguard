@@ -10,7 +10,7 @@ from types import MethodType
 
 from ... import pricing
 import spendguard.manage.admission.admission_accessors as budget
-from .reconcile_estimate_stage import _ledger_read_connection
+from .reconcile_estimate_stage import _ledger_read_connection, RECONCILE_BULK_READ_TIME_BUDGET_S
 from ...ledger_writer import serialize_ledger_function, current_ledger_writer_connection
 
 RECONCILE_GAP_UNOWNED_VALUES = frozenset((None, "", "?", "unknown", "unattributed", "(reconciled)"))
@@ -58,7 +58,8 @@ def collect_reconcile_gap_ownership_changes(connection, ledger, condition, param
     # Keep full rows for auditing the eventual update; no evidence is truncated.
     # If the set cannot fit in memory, fail before taking a snapshot or mutating.
     changes = []
-    for row in connection.execute("SELECT * FROM spend_events WHERE " + condition + " ORDER BY id", parameters):
+    # Unary plus prevents SQLite scanning the primary key for ordering instead of using the day index.
+    for row in connection.execute("SELECT * FROM spend_events WHERE " + condition + " ORDER BY +id", parameters):
         if row["provider"] not in RECONCILE_GAP_UNOWNED_VALUES:
             continue
         owner = derive_reconcile_gap_row_owner(row)
@@ -79,7 +80,7 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
     if since is not None:
         condition += " AND day>=?"
         parameters.append(since)
-    with _ledger_read_connection(source_ledger.db_path, bulk_chunked=True) as connection:
+    with _ledger_read_connection(source_ledger.db_path, RECONCILE_BULK_READ_TIME_BUDGET_S, bulk_chunked=True) as connection:
         connection.row_factory = sqlite3.Row
         planning_ledger = copy.copy(source_ledger)
         planning_ledger._conn = connection
