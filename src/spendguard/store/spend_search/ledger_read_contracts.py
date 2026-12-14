@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from contextvars import ContextVar
 
+import sqlite3
+
 
 LEDGER_EVENTS_TABLE = "spend_events"
 LEDGER_CALLS_TABLE = "calls"
@@ -12,6 +14,13 @@ LEDGER_READ_SQLITE_PRIMARY_CODE_MASK = 0xFF
 SPEND_EVENT_READ_COLUMNS = tuple("""id dedup_key source content_hash schema_version ts_utc occurred_at recorded_at tz local_datetime day period eligibility_window window_start window_end currency batch_usd realtime_usd est_chat_usd remote_compute_usd subscription_usd external_usd cost_type billed is_meta cost_basis amount_confidence rate_in rate_out cache_read_rate cache_write_rate fx_rate base_usd provider model model_kind finish in_tok out_tok cache_read_tok cache_write_tok reasoning_tok num_calls num_items latency org team projects project_primary member_ref key_fp account_id customer_id cost_center engagement billable invoice_id conv_id seg_id call_id cwd batch_id from_message_ids prior_message_ids post_message_ids script repo host prompt_hash prompt_snip output_snip evidence_uri intent actor chain attr_what attr_why attr_how attr_reason attr_confidence attr_source attr_model attr_ts attr_version recorded_by ingest_version status revision locked locked_at lock_reason reverses_id adjusts_id superseded_by reconciled reconciled_vs reconciled_at reconciliation_id gap_flag period_closed recon_marker quality quality_src quality_conf cache_hit savings_cv tags""".split())
 
 LEDGER_CONSUMER_READ_BUDGET_OVERRIDE = ContextVar("ledger_consumer_read_budget_override", default=None)
+
+def ledger_sqlite_error_is_transient(error):
+    """Identify SQLite lock contention and interrupted operations by primary result code."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return code is not None and (code & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK) in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT)
+
 
 _ledger_read_row_cap_default_resolver = None
 _ledger_read_time_budget_default_resolver = None

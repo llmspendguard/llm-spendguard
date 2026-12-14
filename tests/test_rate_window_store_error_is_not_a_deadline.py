@@ -1,0 +1,172 @@
+"""A shared-store refusal preserves its cause and retries only transient SQLite failures."""
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
+from spendguard import dispatch, xp_rate_window as rate
+from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerRequestAbandoned
+
+RATE_TEST_BUDGET = 1.0
+RATE_TEST_START = 1000.0
+RATE_TEST_CLOCK_TICK = 0.001
+
+RATE_TEST_WINDOW = 1.0
+RATE_TEST_LIMITS = [(RATE_TEST_WINDOW, 1, None)]
+RATE_TEST_BUSY_RETRIES = 2
+RATE_TEST_REASON = "request abandoned by test"
+RATE_TEST_VENDOR = "rate-window-test"
+RATE_TEST_MODEL = "rate-window-model"
+RATE_TEST_RPM = 60
+RATE_TEST_DATABASE = "rate-test.sqlite"
+RATE_TEST_TABLE = "rate_test_table"
+RATE_TEST_MISSING_SQL = "SELECT * FROM absent_rate_test_table"
+RATE_TEST_CREATE_SQL = "CREATE TABLE rate_test_table (value INTEGER)"
+RATE_TEST_WRITE_SQL = "INSERT INTO rate_test_table VALUES (1)"
+
+
+class RateStoreTestClock:
+    def __init__(self):
+        self.value = RATE_TEST_START
+        self.sleeps = []
+
+    def now(self):
+        return self.value
+
+    def sleep(self, duration):
+        self.sleeps.append(duration)
+        self.value += duration + RATE_TEST_CLOCK_TICK
+
+
+def rate_test_primary_mask():
+    from spendguard.store.spend_search.ledger_read_contracts import LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+    return LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+
+
+def capture_rate_sqlite_error(connection, statement):
+    try:
+        connection.execute(statement)
+    except sqlite3.OperationalError as error:
+        return error
+    raise AssertionError("SQLite did not raise an OperationalError")
+
+
+def exercise_rate_store_refusal(error):
+    clock = RateStoreTestClock()
+    with patch.object(rate, "_commit_rate_window_reservation", side_effect=error) as commit:
+        try:
+            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+        except rate.RateDeadline as caught:
+            assert commit.call_count == 1, f"attempts={commit.call_count}; message={caught}"
+            assert not clock.sleeps
+            assert type(error).__name__ in str(caught) and str(error) in str(caught)
+            assert "saturated" not in str(caught) and "deadline" not in str(caught)
+            assert caught.__cause__ is error
+        else:
+            raise AssertionError("store failure admitted")
+
+
+def non_transient_store_error_fails_at_once_with_real_reason():
+    with sqlite3.connect(":memory:") as connection:
+        exercise_rate_store_refusal(capture_rate_sqlite_error(connection, RATE_TEST_MISSING_SQL))
+
+
+def readonly_store_error_fails_at_once_with_real_reason():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / RATE_TEST_DATABASE
+        with sqlite3.connect(path) as connection:
+            connection.execute(RATE_TEST_CREATE_SQL)
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+            exercise_rate_store_refusal(capture_rate_sqlite_error(connection, RATE_TEST_WRITE_SQL))
+
+
+def exercise_rate_busy_error(callback):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / RATE_TEST_DATABASE
+        with sqlite3.connect(path) as holder, sqlite3.connect(path, timeout=0) as contender:
+            holder.execute(RATE_TEST_CREATE_SQL)
+            holder.execute("BEGIN IMMEDIATE")
+            error = capture_rate_sqlite_error(contender, RATE_TEST_WRITE_SQL)
+            assert error.sqlite_errorcode & rate_test_primary_mask() == sqlite3.SQLITE_BUSY
+            callback(error)
+
+
+def busy_store_is_retried_then_admitted():
+    def exercise(error):
+        clock = RateStoreTestClock()
+        original = rate._commit_rate_window_reservation
+        attempts = []
+        def transient_then_commit(*args):
+            attempts.append(True)
+            if len(attempts) <= RATE_TEST_BUSY_RETRIES:
+                raise error
+            return original(*args)
+        with patch.object(rate, "_commit_rate_window_reservation", side_effect=transient_then_commit):
+            rate.reserve(busy_store_is_retried_then_admitted.__name__, RATE_TEST_LIMITS,
+                         deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+        assert len(attempts) == RATE_TEST_BUSY_RETRIES + 1
+    exercise_rate_busy_error(exercise)
+
+
+def busy_store_past_deadline_still_reports_deadline():
+    def exercise(error):
+        clock = RateStoreTestClock()
+        with patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
+            try:
+                rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+            except rate.RateDeadline as caught:
+                assert "saturated" in str(caught) and "deadline" in str(caught)
+                assert clock.sleeps
+            else:
+                raise AssertionError("busy store admitted")
+    exercise_rate_busy_error(exercise)
+
+
+def abandoned_request_is_named_not_called_a_deadline():
+    exercise_rate_store_refusal(LedgerRequestAbandoned(RATE_TEST_REASON))
+
+
+def ledger_deadline_still_reports_deadline_exhausted():
+    with patch.object(rate, "_commit_rate_window_reservation", side_effect=LedgerQueryDeadline(RATE_TEST_BUDGET)):
+        try:
+            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET)
+        except rate.RateDeadline as caught:
+            assert "deadline exhausted" in str(caught)
+        else:
+            raise AssertionError("expired request admitted")
+
+
+def governor_still_refuses_on_non_transient_store_error():
+    with sqlite3.connect(":memory:") as connection:
+        error = capture_rate_sqlite_error(connection, RATE_TEST_MISSING_SQL)
+        governor = dispatch.Governor()
+        with patch.object(dispatch, "_GOV", governor), patch.object(dispatch, "_off", return_value=False), \
+             patch.object(rate, "_xp_rate_off", return_value=False), \
+             patch.object(dispatch, "_catalog_rate", return_value=(RATE_TEST_RPM, 0)), \
+             patch.object(dispatch, "_learned_conn", return_value=0), \
+             patch.object(dispatch._LearnedLimits, "for_vendor", return_value={}), \
+             patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
+            admission = dispatch.admit(RATE_TEST_VENDOR, RATE_TEST_MODEL, RATE_TEST_BUDGET, shed=False)
+        assert not admission.ok
+
+
+if __name__ == "__main__":
+    cases = [non_transient_store_error_fails_at_once_with_real_reason,
+             readonly_store_error_fails_at_once_with_real_reason,
+             busy_store_is_retried_then_admitted, busy_store_past_deadline_still_reports_deadline,
+             abandoned_request_is_named_not_called_a_deadline, ledger_deadline_still_reports_deadline_exhausted,
+             governor_still_refuses_on_non_transient_store_error]
+    failures = 0
+    for case in cases:
+        try:
+            case()
+            print(f"PASS {case.__name__}", flush=True)
+        except Exception as error:
+            failures += 1
+            print(f"FAIL {case.__name__}: {type(error).__name__}: {error}", flush=True)
+    sys.exit(bool(failures))
