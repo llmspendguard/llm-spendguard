@@ -1143,12 +1143,13 @@ LANE_QUEUE_SHARE = 0.5
 
 class _Admission:
     """The outcome of admit(): `.ok` (proceed) · `.shed` (run the call metered_only — a saturated $0 lane shed to
-    its metered twin) · `.held` (a governor slot is held; release() frees it) · `.error` (the deadline reason when
+    its metered twin) · `.held` (a governor slot is held; release() frees it) · `.error` (the refusal reason when
     not .ok). .release() is idempotent and a no-op when nothing is held (governor OFF / unavailable)."""
-    __slots__ = ("ok", "shed", "held", "error", "_vendor", "_model", "_skip_lane", "_released")
+    __slots__ = ("ok", "shed", "held", "error", "refusal_kind", "_vendor", "_model", "_skip_lane", "_released")
 
-    def __init__(self, ok, shed, held, vendor, model, skip_lane, error=None):
+    def __init__(self, ok, shed, held, vendor, model, skip_lane, error=None, refusal_kind=None):
         self.ok, self.shed, self.held, self.error = ok, shed, held, error
+        self.refusal_kind = None if ok else (refusal_kind or _execution_accessors.DEADLINE_EXCEEDED)
         self._vendor, self._model, self._skip_lane, self._released = vendor, model, skip_lane, False
 
     def release(self):
@@ -1194,14 +1195,17 @@ def admit(vendor, model, deadline_s, no_metered_fallback=False, est_tokens=0, sh
                     acquire(vendor, model, left, skip_lane=True, est_tokens=est_tokens)   # gate on the metered vendor cap, not the saturated lane
                     return _Admission(True, True, True, vendor, model, skip_lane=True)
                 except DispatchTimeout as dt2:
-                    return _Admission(False, False, False, vendor, model, False, error=str(dt2))
-            return _Admission(False, False, False, vendor, model, False, error=str(dt))
+                    return _Admission(False, False, False, vendor, model, False, error=str(dt2),
+                                      refusal_kind=_execution_accessors.DEADLINE_EXCEEDED)
+            return _Admission(False, False, False, vendor, model, False, error=str(dt),
+                              refusal_kind=_execution_accessors.DEADLINE_EXCEEDED)
     except Exception as _ge:
         # An unavailable governor cannot prove admission. Reuse the normal refusal result and retain the
         # complete infrastructure reason; a warning followed by ok=True would silently remove governance.
         return _Admission(False, False, False, vendor, model, False,
                           error=f"dispatch.admit: governor unavailable for {vendor}/{model} "
-                                f"({type(_ge).__name__}: {_ge})")
+                                f"({type(_ge).__name__}: {_ge})",
+                          refusal_kind=_execution_accessors.GOVERNOR_UNAVAILABLE)
 
 
 def is_saturated(vendor=None, model=None):
