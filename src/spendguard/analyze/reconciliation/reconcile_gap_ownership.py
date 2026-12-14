@@ -6,11 +6,11 @@ only provider metadata and its audit trail, under one snapshotted transaction.
 from datetime import datetime
 import copy
 import sqlite3
-from contextlib import closing
 from types import MethodType
 
-from ... import pricing, config
+from ... import pricing
 import spendguard.manage.admission.admission_accessors as budget
+from .reconcile_estimate_stage import _ledger_read_connection
 from ...ledger_writer import serialize_ledger_function, current_ledger_writer_connection
 
 RECONCILE_GAP_UNOWNED_VALUES = frozenset((None, "", "?", "unknown", "unattributed", "(reconciled)"))
@@ -79,7 +79,7 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
     if since is not None:
         condition += " AND day>=?"
         parameters.append(since)
-    with closing(config.open_ledger_connection(source_ledger.db_path)) as connection:
+    with _ledger_read_connection(source_ledger.db_path, bulk_chunked=True) as connection:
         connection.row_factory = sqlite3.Row
         planning_ledger = copy.copy(source_ledger)
         planning_ledger._conn = connection
