@@ -6,6 +6,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- Admit the first capped submit on a never-initialised calls ledger instead of reporting a false timeout, and report non-deadline ledger errors accurately.
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
