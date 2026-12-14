@@ -1,6 +1,7 @@
 """Acquisition preserves ledger refusals while translating actual deadlines."""
 from pathlib import Path
 import pickle
+import sqlite3
 import sys
 import tempfile
 import traceback
@@ -17,6 +18,10 @@ from spendguard.store.spend_search.ledger_read_contracts import (
 )
 from _script_checks import seed_test_spend_event
 
+ACQUISITION_JUNK_CONTENT = b"not a sqlite database"
+ACQUISITION_MISSING_SQL = "SELECT * FROM spend_events"
+ACQUISITION_JUNK_TEXT = "file is not a database"
+ACQUISITION_MISSING_TEXT = "no such table: spend_events"
 ACQUISITION_TEST_DATABASE = "acquisition.sqlite"
 ACQUISITION_TEST_BUDGET = 120
 ACQUISITION_QUERY_BUDGET = 7
@@ -48,9 +53,9 @@ def assert_acquisition_refusal_preserved(injected):
                     raise AssertionError("acquisition unexpectedly succeeded")
             except Exception as error:
                 assert type(error) is type(injected), (type(error), error)
-                assert str(error) == str(injected)
-                assert not isinstance(error, (maintenance.ReconcileMaintenanceDeadline, LedgerReadTimeout))
-                assert "wall-clock budget" not in str(error)
+                assert str(error) == str(injected), f"observed {type(error).__name__}: {error}"
+                assert not isinstance(error, (maintenance.ReconcileMaintenanceDeadline, LedgerReadTimeout)), f"observed {type(error).__name__}: {error}"
+                assert "wall-clock budget" not in str(error), f"observed {type(error).__name__}: {error}"
 
 
 def acquisition_schema_error_keeps_class_and_text():
@@ -75,8 +80,8 @@ def acquisition_timeout_still_reports_maintenance_deadline():
                 with maintenance.owned_reconcile_maintenance_connection(path, time_budget=ACQUISITION_TEST_BUDGET):
                     raise AssertionError("acquisition unexpectedly succeeded")
             except maintenance.ReconcileMaintenanceDeadline as error:
-                assert error.budget == ACQUISITION_TEST_BUDGET
-                assert error.__cause__ is injected
+                assert error.budget == ACQUISITION_TEST_BUDGET, f"observed {type(error).__name__}: {error}"
+                assert error.__cause__ is injected, f"observed {type(error).__name__}: {error}"
             else:
                 raise AssertionError("deadline was not raised")
 
@@ -102,10 +107,32 @@ def true_down_aborts_without_correcting_on_acquisition_schema_error():
             ledger_sync.true_down(ACQUISITION_DAY, billed_rows=billed)
     except Exception as error:
         assert type(error) is LedgerReadSchemaError, (type(error), error)
-        assert str(error) == ACQUISITION_SCHEMA_TEXT
+        assert str(error) == ACQUISITION_SCHEMA_TEXT, f"observed {type(error).__name__}: {error}"
     else:
         raise AssertionError("true_down unexpectedly succeeded")
-    assert pickle.dumps(capture_acquisition_ledger_rows()) == before_bytes
+    assert pickle.dumps(capture_acquisition_ledger_rows()) == before_bytes, 'assertion failed: pickle.dumps(capture_acquisition_ledger_rows()) == before_bytes'
+
+
+def real_damaged_ledger_is_never_called_a_maintenance_deadline():
+    for junk in (True, False):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ACQUISITION_TEST_DATABASE
+            if junk:
+                path.write_bytes(ACQUISITION_JUNK_CONTENT)
+            else:
+                with sqlite3.connect(path):
+                    pass
+            try:
+                with maintenance.owned_reconcile_maintenance_connection(path, time_budget=ACQUISITION_TEST_BUDGET) as owner:
+                    owner.execute(ACQUISITION_MISSING_SQL).fetchall()
+            except Exception as error:
+                print(f"damaged ledger: {type(error).__name__}: {error}", flush=True)
+                expected = ACQUISITION_JUNK_TEXT if junk else ACQUISITION_MISSING_TEXT
+                assert isinstance(error, sqlite3.DatabaseError), f"{type(error).__name__}: {error}"
+                assert not isinstance(error, maintenance.ReconcileMaintenanceDeadline), f"{type(error).__name__}: {error}"
+                assert expected in str(error), f"{type(error).__name__}: {error}"
+            else:
+                raise AssertionError("damaged ledger unexpectedly succeeded")
 
 
 if __name__ == "__main__":
@@ -114,7 +141,8 @@ if __name__ == "__main__":
                  acquisition_abandoned_error_keeps_class_and_text,
                  acquisition_incomplete_error_keeps_class_and_text,
                  acquisition_timeout_still_reports_maintenance_deadline,
-                 true_down_aborts_without_correcting_on_acquisition_schema_error):
+                 true_down_aborts_without_correcting_on_acquisition_schema_error,
+                 real_damaged_ledger_is_never_called_a_maintenance_deadline):
         try:
             case()
             print(f"[OK] {case.__name__}: passed", flush=True)

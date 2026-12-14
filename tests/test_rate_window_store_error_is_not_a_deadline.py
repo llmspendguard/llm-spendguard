@@ -63,10 +63,10 @@ def exercise_rate_store_refusal(error):
             rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
         except rate.RateDeadline as caught:
             assert commit.call_count == 1, f"attempts={commit.call_count}; message={caught}"
-            assert not clock.sleeps
-            assert type(error).__name__ in str(caught) and str(error) in str(caught)
-            assert "saturated" not in str(caught) and "deadline" not in str(caught)
-            assert caught.__cause__ is error
+            assert not clock.sleeps, f"observed {type(caught).__name__}: {caught}"
+            assert type(error).__name__ in str(caught) and str(error) in str(caught), f"observed {type(caught).__name__}: {caught}"
+            assert "saturated" not in str(caught) and "deadline" not in str(caught), f"observed {type(caught).__name__}: {caught}"
+            assert caught.__cause__ is error, f"observed {type(caught).__name__}: {caught}"
         else:
             raise AssertionError("store failure admitted")
 
@@ -92,7 +92,7 @@ def exercise_rate_busy_error(callback):
             holder.execute(RATE_TEST_CREATE_SQL)
             holder.execute("BEGIN IMMEDIATE")
             error = capture_rate_sqlite_error(contender, RATE_TEST_WRITE_SQL)
-            assert error.sqlite_errorcode & rate_test_primary_mask() == sqlite3.SQLITE_BUSY
+            assert error.sqlite_errorcode & rate_test_primary_mask() == sqlite3.SQLITE_BUSY, 'assertion failed: error.sqlite_errorcode & rate_test_primary_mask() == sqlite3.SQLITE_BUSY'
             callback(error)
 
 
@@ -109,7 +109,7 @@ def busy_store_is_retried_then_admitted():
         with patch.object(rate, "_commit_rate_window_reservation", side_effect=transient_then_commit):
             rate.reserve(busy_store_is_retried_then_admitted.__name__, RATE_TEST_LIMITS,
                          deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
-        assert len(attempts) == RATE_TEST_BUSY_RETRIES + 1
+        assert len(attempts) == RATE_TEST_BUSY_RETRIES + 1, 'assertion failed: len(attempts) == RATE_TEST_BUSY_RETRIES + 1'
     exercise_rate_busy_error(exercise)
 
 
@@ -120,8 +120,8 @@ def busy_store_past_deadline_still_reports_deadline():
             try:
                 rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
             except rate.RateDeadline as caught:
-                assert "saturated" in str(caught) and "deadline" in str(caught)
-                assert clock.sleeps
+                assert "saturated" in str(caught) and "deadline" in str(caught), f"observed {type(caught).__name__}: {caught}"
+                assert clock.sleeps, f"observed {type(caught).__name__}: {caught}"
             else:
                 raise AssertionError("busy store admitted")
     exercise_rate_busy_error(exercise)
@@ -136,7 +136,7 @@ def ledger_deadline_still_reports_deadline_exhausted():
         try:
             rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET)
         except rate.RateDeadline as caught:
-            assert "deadline exhausted" in str(caught)
+            assert "deadline exhausted" in str(caught), f"observed {type(caught).__name__}: {caught}"
         else:
             raise AssertionError("expired request admitted")
 
@@ -152,7 +152,7 @@ def governor_still_refuses_on_non_transient_store_error():
              patch.object(dispatch._LearnedLimits, "for_vendor", return_value={}), \
              patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
             admission = dispatch.admit(RATE_TEST_VENDOR, RATE_TEST_MODEL, RATE_TEST_BUDGET, shed=False)
-        assert not admission.ok
+        assert not admission.ok, 'assertion failed: not admission.ok'
 
 
 if __name__ == "__main__":

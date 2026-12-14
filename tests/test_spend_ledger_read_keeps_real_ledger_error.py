@@ -47,8 +47,8 @@ def assert_error_proof_schema_error(operation):
     except Exception as error:
         assert type(error) is ledger_read.LedgerReadSchemaError, f"got {type(error).__name__}: {error}"
         assert ERROR_PROOF_MISSING_TEXT in str(error), str(error)
-        assert not isinstance(error, ledger_read.LedgerReadTimeout)
-        assert ERROR_PROOF_TIMEOUT_TEXT not in str(error)
+        assert not isinstance(error, ledger_read.LedgerReadTimeout), f"observed {type(error).__name__}: {error}"
+        assert ERROR_PROOF_TIMEOUT_TEXT not in str(error), f"observed {type(error).__name__}: {error}"
     else:
         raise AssertionError("query unexpectedly succeeded")
 
@@ -82,7 +82,7 @@ def genuine_query_timeout_still_reports_query_deadline():
             try:
                 ledger.spent_dec(deadline_s=ERROR_PROOF_BUDGET_S)
             except ledger_read.LedgerQueryDeadline as error:
-                assert isinstance(error.__cause__, ledger_read.LedgerReadTimeout)
+                assert isinstance(error.__cause__, ledger_read.LedgerReadTimeout), f"observed {type(error).__name__}: {error}"
             else:
                 raise AssertionError("query unexpectedly completed")
 

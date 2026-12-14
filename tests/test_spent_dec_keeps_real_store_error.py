@@ -97,7 +97,7 @@ def genuine_expiry_still_reports_query_deadline():
                 try:
                     inspect.unwrap(SpendLedger.spent_dec)(ledger, deadline_s=STORE_ERROR_SCAN_DEADLINE_S)
                 except ledger_read.LedgerQueryDeadline:
-                    assert ledger._conn.execute("SELECT 1").fetchone()[0] == 1
+                    assert ledger._conn.execute("SELECT 1").fetchone()[0] == 1, "assertion failed: ledger._conn.execute('SELECT 1').fetchone()[0] == 1"
                 else:
                     raise AssertionError("slow query unexpectedly completed")
         finally:

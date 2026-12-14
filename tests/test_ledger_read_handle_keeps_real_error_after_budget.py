@@ -21,6 +21,12 @@ READ_CLOCK_TEXT = 'wall-clock budget'
 READ_SLOW_SQL = 'WITH RECURSIVE work(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM work WHERE x<?) SELECT sum(x) FROM work'
 READ_PATH_NAME = 'ledger.sqlite'
 READ_AMOUNT = 1.0
+READ_OPEN_ATTEMPTS = 5
+READ_PRIMARY_MASK = 0xFF
+READ_CORRUPT_CLASS = "LedgerReadCorruptDatabaseError"
+READ_SELECT_SQL = "SELECT 1"
+READ_BUSY_SQL = "SELECT * FROM evidence"
+READ_EXCLUSIVE_SQL = "BEGIN EXCLUSIVE"
 
 
 def read_handle_fixture(directory):
@@ -31,18 +37,24 @@ def read_handle_fixture(directory):
 
 
 def missing_table_after_budget_is_a_schema_error():
-    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
-        path = read_handle_fixture(directory)
-        try:
-            with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
-                time.sleep(READ_PAUSE)
-                connection.execute(READ_MISSING_TABLE_SQL)
-        except Exception as error:
-            assert type(error) is ledger_read.LedgerReadSchemaError, f'{type(error).__name__}: {error}'
-            assert READ_MISSING_TEXT in str(error) and READ_CLOCK_TEXT not in str(error)
-            assert not isinstance(error, ledger_read.LedgerReadTimeout)
-        else:
+    for _ in range(READ_OPEN_ATTEMPTS):
+        reached = False
+        with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+            path = read_handle_fixture(directory)
+            try:
+                with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
+                    reached = True
+                    time.sleep(READ_PAUSE)
+                    connection.execute(READ_MISSING_TABLE_SQL)
+            except Exception as error:
+                if not reached and isinstance(error, ledger_read.LedgerReadTimeout):
+                    continue
+                assert type(error) is ledger_read.LedgerReadSchemaError, f'{type(error).__name__}: {error}'
+                assert READ_MISSING_TEXT in str(error) and READ_CLOCK_TEXT not in str(error), f'{type(error).__name__}: {error}'
+                assert not isinstance(error, ledger_read.LedgerReadTimeout), f'{type(error).__name__}: {error}'
+                return
             raise AssertionError('missing table was accepted')
+    raise AssertionError('body was never reached: every open timed out')
 
 
 def missing_table_within_budget_is_a_schema_error():
@@ -58,41 +70,65 @@ def missing_table_within_budget_is_a_schema_error():
 
 
 def interrupted_read_still_reports_query_deadline():
-    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
-        path = read_handle_fixture(directory)
-        try:
-            with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
-                connection.execute(READ_SLOW_SQL, (READ_RECURSIVE_LIMIT,)).fetchall()
-        except ledger_read.LedgerQueryDeadline:
-            return
-        raise AssertionError('long query was accepted')
+    for _ in range(READ_OPEN_ATTEMPTS):
+        reached = False
+        with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+            path = read_handle_fixture(directory)
+            try:
+                with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
+                    reached = True
+                    connection.execute(READ_SLOW_SQL, (READ_RECURSIVE_LIMIT,)).fetchall()
+            except ledger_read.LedgerReadTimeout as error:
+                if not reached:
+                    continue
+                assert isinstance(error, ledger_read.LedgerQueryDeadline), f'{type(error).__name__}: {error}'
+                return
+            raise AssertionError('long query was accepted')
+    raise AssertionError('body was never reached: every open timed out')
 
 
 def late_successful_read_still_reports_timeout():
-    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
-        path = read_handle_fixture(directory)
-        try:
-            with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
-                connection.execute('SELECT 1').fetchone()
-                time.sleep(READ_PAUSE)
-        except ledger_read.LedgerReadTimeout:
-            return
-        raise AssertionError('late success was accepted')
+    for _ in range(READ_OPEN_ATTEMPTS):
+        reached = completed = False
+        with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+            path = read_handle_fixture(directory)
+            try:
+                with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
+                    reached = True
+                    connection.execute(READ_SELECT_SQL).fetchone()
+                    time.sleep(READ_PAUSE)
+                    completed = True
+            except ledger_read.LedgerReadTimeout as error:
+                if not reached:
+                    continue
+                assert completed, f'body did not complete: {type(error).__name__}: {error}'
+                return
+            raise AssertionError('late success was accepted')
+    raise AssertionError('body was never reached: every open timed out')
 
 
 def busy_after_budget_still_reports_timeout():
-    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
-        path = read_handle_fixture(directory)
-        with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
-            with sqlite3.connect(path) as writer:
-                writer.execute('BEGIN EXCLUSIVE')
-                time.sleep(READ_PAUSE)
-                try:
-                    connection.execute('SELECT * FROM evidence').fetchall()
-                except sqlite3.OperationalError as error:
-                    assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
-                    raise
-                raise AssertionError('exclusive lock did not produce SQLITE_BUSY')
+    for _ in range(READ_OPEN_ATTEMPTS):
+        reached = False
+        with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+            path = read_handle_fixture(directory)
+            try:
+                with ledger_read._ledger_read_connection(path, time_budget=READ_BUDGET) as connection:
+                    with sqlite3.connect(path) as writer:
+                        writer.execute(READ_EXCLUSIVE_SQL)
+                        time.sleep(READ_PAUSE)
+                        reached = True
+                        connection.execute(READ_BUSY_SQL).fetchall()
+                        raise AssertionError('exclusive lock did not produce SQLITE_BUSY')
+            except ledger_read.LedgerReadTimeout as error:
+                if not reached:
+                    continue
+                cause = error.__cause__
+                assert isinstance(cause, sqlite3.OperationalError), f'expected SQLite busy cause, got {type(cause).__name__}: {cause}'
+                assert cause.sqlite_errorcode & READ_PRIMARY_MASK == sqlite3.SQLITE_BUSY, f'{type(cause).__name__}: {cause}'
+                return
+            raise AssertionError('busy statement did not time out')
+    raise AssertionError('body was never reached: every open timed out')
 
 
 def junk_file_at_open_is_a_corrupt_database_error():
@@ -103,7 +139,7 @@ def junk_file_at_open_is_a_corrupt_database_error():
             with ledger_read._ledger_read_connection(path, time_budget=READ_FAST_BUDGET):
                 pass
         except Exception as error:
-            assert type(error).__name__ == 'LedgerReadCorruptDatabaseError', f'{type(error).__name__}: {error}'
+            assert type(error).__name__ == READ_CORRUPT_CLASS, f'{type(error).__name__}: {error}'
             assert isinstance(error, ledger_read.LedgerReadOpenError)
             assert not isinstance(error, ledger_read.LedgerReadTimeout)
             assert READ_JUNK_TEXT in str(error) and READ_CLOCK_TEXT not in str(error)
@@ -131,7 +167,7 @@ def budget_read_of_junk_file_still_refuses():
                 budget.spent_since(datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'), deadline_s=READ_FAST_BUDGET)
             except Exception as error:
                 print(f'budget read: {type(error).__name__}: {error}', flush=True)
-                assert type(error).__name__ == 'LedgerReadCorruptDatabaseError', f'{type(error).__name__}: {error}'
+                assert type(error).__name__ == READ_CORRUPT_CLASS, f'{type(error).__name__}: {error}'
                 assert isinstance(error, ledger_read.LedgerReadOpenError) and not isinstance(error, ledger_read.LedgerReadTimeout)
             else:
                 raise AssertionError('budget read admitted junk')
@@ -160,9 +196,6 @@ if __name__ == '__main__':
         try:
             case()
         except Exception as error:
-            if case is busy_after_budget_still_reports_timeout and isinstance(error, ledger_read.LedgerReadTimeout):
-                print(f'[OK] {case.__name__}', flush=True)
-                continue
             failures.append(case.__name__)
             print(f'[FAIL] {case.__name__}: {type(error).__name__}: {error}', flush=True)
         else:

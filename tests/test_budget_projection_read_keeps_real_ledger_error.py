@@ -51,8 +51,8 @@ def assert_projection_schema_failure(read):
     except Exception as failure:
         assert type(failure) is ledger_read.LedgerReadSchemaError, f"unexpected {type(failure).__name__}: {failure}"
         assert SQLITE_COLUMN_ERROR in str(failure), str(failure)
-        assert not isinstance(failure, ledger_read.LedgerReadTimeout)
-        assert DEADLINE_TEXT not in str(failure)
+        assert not isinstance(failure, ledger_read.LedgerReadTimeout), f"observed {type(failure).__name__}: {failure}"
+        assert DEADLINE_TEXT not in str(failure), f"observed {type(failure).__name__}: {failure}"
     else:
         raise AssertionError("damaged schema returned a value")
 
@@ -100,7 +100,7 @@ def intent_cap_refusal_chain_has_no_false_deadline():
             submit.submit_chat_tasks([PROMPT], MODEL, intent=INTENT, preflight=False, avg_out_tokens=OUTPUT_TOKENS)
         except gate.SpendGateRefused as failure:
             assert str(failure) == INTENT_REFUSAL_TEXT, str(failure)
-            assert not provider_calls
+            assert not provider_calls, f"observed {type(failure).__name__}: {failure}"
             pending, seen = [failure], set()
             while pending:
                 current = pending.pop()
