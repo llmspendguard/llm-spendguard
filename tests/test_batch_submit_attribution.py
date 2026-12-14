@@ -19,10 +19,11 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-attr-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from spendguard import submit, http_capture, calls   # noqa: E402
+from spendguard import submit, http_capture, calls, gate   # noqa: E402
 from functools import partial
 from _script_checks import record_script_check
 
+DECLARED_PER_REQUEST = 4
 
 class Checks:
     def __init__(self):
@@ -45,6 +46,8 @@ def _fake_openai_capturing(seen):
     class _Files:
         def create(self, file=None, purpose=None):
             seen["files_intent"] = (calls.current() or {}).get("intent")
+            seen["files_expected_out"] = (calls.current() or {}).get("batch_expected_out")
+            gate._gate_openai_files({"file": file, "purpose": purpose})
             return types.SimpleNamespace(id="file-fake")
 
     class _Batches:
@@ -81,9 +84,26 @@ def main():
     prev_openai = sys.modules.get("openai")
     sys.modules["openai"] = _fake_openai_capturing(seen)
     jp = _write_batch_jsonl()
+    pre_est = submit.estimate_submission_jsonl_cost(jp, "gpt-5-nano", avg_out_tokens=DECLARED_PER_REQUEST,
+                                                   intent="attr-proof-intent")
+    real_decide = gate._decide_and_account
+    gate_estimates = []
+
+    def capture_batch_gate_estimate(est):
+        gate_estimates.append(est)
+        return real_decide(est)
+
+    gate._decide_and_account = capture_batch_gate_estimate
     try:
-        bid = submit.guarded_submit(jp, "gpt-5-nano", 5.0, submit=True, intent="attr-proof-intent")
+        bid = submit.guarded_submit(jp, "gpt-5-nano", 5.0, submit=True, intent="attr-proof-intent",
+                                    avg_out_tokens=DECLARED_PER_REQUEST)
+        declared_gate_estimate = gate_estimates[-1]
+        declared_seen = seen.copy()
+        submit.guarded_submit(jp, "gpt-5-nano", 5.0, submit=True, intent="attr-cold-intent")
+        cold_gate_estimate = gate_estimates[-1]
+        seen = declared_seen
     finally:
+        gate._decide_and_account = real_decide
         if prev_openai is not None:
             sys.modules["openai"] = prev_openai
         else:
@@ -95,6 +115,16 @@ def main():
     c.ck("submit returned the fake batch id", bid == "batch-fake", str(bid))
     c.ck("intent set on context during files.create", seen.get("files_intent") == "attr-proof-intent",
          str(seen))
+    c.ck("declared per-request output reaches files.create", seen.get("files_expected_out") == DECLARED_PER_REQUEST,
+         str(seen))
+    c.ck("both estimates use declared output per request", bool(gate_estimates) and
+         pre_est["out_basis"] == declared_gate_estimate["out_basis"] == "declared" and
+         pre_est["out_tok"] == declared_gate_estimate["out_tok"] == DECLARED_PER_REQUEST * pre_est["requests"],
+         str((pre_est, gate_estimates)))
+    c.ck("both estimates agree on cost", bool(gate_estimates) and pre_est["cost"] == declared_gate_estimate["cost"],
+         str((pre_est, gate_estimates)))
+    c.ck("cold undeclared output uses the request ceiling", cold_gate_estimate["out_basis"] == "ceiling",
+         str(cold_gate_estimate))
     c.ck("intent set on context during batches.create", seen.get("batch_intent") == "attr-proof-intent",
          str(seen))
     c.ck("context RESTORED after submit (no intent leak)", (calls.current() or {}).get("intent") is None,

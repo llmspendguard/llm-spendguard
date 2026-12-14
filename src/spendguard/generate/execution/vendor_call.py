@@ -132,6 +132,7 @@ def _retry_after_s(v):
         import email.utils as _eut
         dt = _eut.parsedate_to_datetime(s)
         if dt is not None:
+            # HTTP-date is an absolute wall-clock instant, so compare it to wall time.
             return max(0.0, dt.timestamp() - time.time())
     except Exception:
         pass
@@ -317,7 +318,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             _ctx.__enter__()
         except Exception:
             _ctx = None
-    started = time.time()
+    started = time.monotonic()
     # DISPATCH ADMISSION via the shared brain dispatch.admit — the ONE owner of the shed-to-metered + deadline-split
     # policy (also used by adapters.call(governed=True), so the two entries can never drift). Bounds in-flight calls
     # per vendor/lane so a fan QUEUES instead of thrashing; a saturated $0 lane SHEDS to its metered twin (the same
@@ -333,7 +334,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             except Exception:
                 pass
         return Result(DEADLINE_EXCEEDED, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
-                      latency=time.time() - started, error=_adm.error)
+                      latency=time.monotonic() - started, error=_adm.error)
     _shed_metered = _adm.shed                          # a saturated $0 lane shed to metered → run this attempt metered_only
     sha = _sha(prompt)
     last = None
@@ -346,10 +347,10 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
     try:
         _refuse_shed_vendor_fallback(_shed_metered, vendor, model)
         for attempt in range(1, max(1, int(attempts)) + 1):
-            remaining = deadline_s - (time.time() - started)
+            remaining = deadline_s - (time.monotonic() - started)
             if remaining <= 0:
                 _res = Result(DEADLINE_EXCEEDED, vendor, model, prompt_sha=sha, purpose=purpose,
-                              latency=time.time() - started, attempts=attempt - 1,
+                              latency=time.monotonic() - started, attempts=attempt - 1,
                               error=f"total deadline {deadline_s}s exhausted after {attempt - 1} attempt(s)")
                 _emit_exhausted(_res, attempt - 1, deadline_s)   # LOUD: the deadline stopped the retry loop (Ash #6) —
                 _call_corpus_accessors.resolve_calls_clear_retry_context()                        # not a silent status return; also cleared before exit
@@ -365,7 +366,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
             last = Result(kind, vendor, model, text=r.get("text"), stop_reason=stop,
                           in_tok=r.get("in_tok"), out_tok=r.get("out_tok"),
                           cost=(billed if billed else r.get("cost")),
-                          latency=time.time() - started, error=r.get("error"), prompt_sha=sha, purpose=purpose,
+                          latency=time.monotonic() - started, error=r.get("error"), prompt_sha=sha, purpose=purpose,
                           http_status=r.get("status_code"), provider_error=r.get("provider_error"),
                           attempts=attempt)
             # Retry only the TRANSIENT classes (a broken connection, or a 429/529 overload). A truncation, empty
@@ -381,7 +382,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                 wait = ra + random.uniform(0.0, backoff_s)           # honor the vendor's floor + a little de-sync
             else:
                 wait = random.uniform(0.0, backoff_s * (2 ** (attempt - 1)))
-            wait = min(wait, max(0.0, deadline_s - (time.time() - started)) - 0.05)
+            wait = min(wait, max(0.0, deadline_s - (time.monotonic() - started)) - 0.05)
             if wait > 0:
                 time.sleep(wait)
     finally:
@@ -541,6 +542,7 @@ class JobLock:
         # it through update_json would be wrong in both directions: os.replace would clobber a lock another
         # process just took, and `~` backups of a pid file are noise. (Its check-then-write is racy under a
         # true concurrent start; that is a separate fix, not one to make silently while tidying writers.)
+        # Persist a wall-clock instant so the lock start is meaningful outside this process.
         self.path.write_text(json.dumps({"pid": os.getpid(), "started": time.time(), "run": run_id()}))
         return self
 
@@ -1221,7 +1223,7 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
 
     pool = cf.ThreadPoolExecutor(max_workers=max(1, len(vendors)))
     futs = {pool.submit(contextvars.copy_context().run, _one, v, m): (v, m) for v, m in vendors}
-    t0 = time.time()
+    t0 = time.monotonic()
     try:
         for fut in cf.as_completed(futs, timeout=deadline_s):
             try:
@@ -1257,7 +1259,7 @@ def first_ok(vendors, prompt, *, deadline_s, need=1, purpose="", system=None, sc
     return {"results": results, "ok": got, "failed": [r for r in results if not r.ok],
             "n": len(vendors), "n_ok": len(got), "need": int(need),
             "complete": len(got) >= max(1, int(need)),
-            "waited_for": round(time.time() - t0, 1), "run_id": run_id()}
+            "waited_for": round(time.monotonic() - t0, 1), "run_id": run_id()}
 
 
 def consensus(fan, require=None):
