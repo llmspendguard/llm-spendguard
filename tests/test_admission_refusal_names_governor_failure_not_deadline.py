@@ -4,6 +4,10 @@ import sys
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
 from spendguard import adapters, dispatch, vendor_call, xp_rate_window as rate
 from spendguard.generate.execution import execution_accessors
 
