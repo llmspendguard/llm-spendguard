@@ -5,6 +5,7 @@ import hashlib
 from importlib.resources import files
 from pathlib import Path
 import json
+import os
 import sys
 
 
@@ -38,7 +39,7 @@ def capability_source_digest_and_rows(sources):
 
 from .capability_sqlite_values import CAPABILITY_SOURCE_SUFFIXES
 
-def capability_catalog_source_key(sources=None, interpreter_identity=None):
+def capability_catalog_source_key(sources=None, interpreter_identity=None, package_root=None):
     """Identify the source snapshot and interpreter that determine catalog contents.
 
     Runtime AST and typing behavior can differ across Python implementations and
@@ -47,19 +48,29 @@ def capability_catalog_source_key(sources=None, interpreter_identity=None):
     interpreter. Separators retain file boundaries in the digest input.
     """
     digest = hashlib.sha256(json.dumps(interpreter_identity or (sys.implementation.name, *sys.version_info[:2])).encode())
-    package_root = Path(__file__).resolve().parents[1]
-    for source in sorted(package_root.rglob("*")):
-        if source.is_file() and source.suffix in CAPABILITY_SOURCE_SUFFIXES:
-            digest.update(str(source.relative_to(package_root)).encode())
-            digest.update(b"\0")
-            digest.update(source.read_bytes())
-            digest.update(b"\0")
+    package_root = Path(package_root) if package_root is not None else Path(__file__).resolve().parents[1]
+    for source in sorted(capability_catalog_input_paths(package_root)):
+        digest.update(str(source.relative_to(package_root)).encode())
+        digest.update(b"\0")
+        digest.update(source.read_bytes())
+        digest.update(b"\0")
     for name, content in sources if sources is not None else capability_compiler_sources():
         digest.update(name.encode())
         digest.update(b"\0")
         digest.update(content)
         digest.update(b"\0")
     return digest.hexdigest()
+
+def capability_compiler_walk_error(error):
+    """Fail closed when a compiler input directory cannot be read."""
+    raise error
+
+
+def capability_catalog_input_paths(package_root):
+    """Walk compiler inputs in the package tree."""
+    for directory, _subdirectories, names in os.walk(package_root, onerror=capability_compiler_walk_error):
+        yield from (Path(directory) / name for name in names if Path(name).suffix in CAPABILITY_SOURCE_SUFFIXES)
+
 
 def capability_read_resource_constants(module_path, names):
     """Read literal resource names without executing their declaring module."""

@@ -102,7 +102,7 @@ def observe_retired_catalog_call(synced, evidence, priced, substitute_priced, sp
                 pf = preflight_models([f'{PROVIDER}:{REQUESTED}'])[0]
                 history_cost = pricing.realtime_cost(REQUESTED, 1, 1, provider=PROVIDER)
                 history_id = calls.insert(PROVIDER, REQUESTED, 'realtime', history_cost, in_tok=1, out_tok=1,
-                                          ts='2026-01-01', intent='catalog-pin')
+                                          ts='2026-01-01T00:00:00+00:00', intent='catalog-pin')
                 history = calls._calls_db().execute('SELECT rate_in FROM calls WHERE id = ?', (history_id,)).fetchone()[0]
                 estimate = pricing.estimate(REQUESTED, n=1, avg_in=TOKEN_COUNT, avg_out=TOKEN_COUNT)
                 db = calls._calls_db()

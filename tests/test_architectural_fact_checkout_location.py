@@ -115,6 +115,22 @@ def test_architectural_empty_old_directory_is_rejected():
             raise AssertionError("old in-package directory was accepted")
 
 
+def test_architectural_assignment_loader_rejects_old_directory():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+        package.mkdir(parents=True)
+        (package / fitness.ARCHITECTURAL_CONTEXT_REGISTRY_RESOURCE).write_text(json.dumps({"contexts": []}))
+        old = package / fitness.ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY
+        old.mkdir()
+        try:
+            fitness.load_architectural_context_registry(root)
+        except ValueError as error:
+            assert str(old) in str(error) and str(root / FACT_ROOT) in str(error)
+        else:
+            raise AssertionError("old in-package assignment directory was accepted")
+
+
 def test_architectural_real_compiler_inputs_change_source_key():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -136,11 +152,16 @@ def test_architectural_real_compiler_inputs_change_source_key():
             record.parent.mkdir(parents=True)
             record.write_text(json.dumps(FIXTURE_METRICS))
             assert extraction.capability_catalog_source_key(sources=copied_sources()) == changed
+            assignment = root / FACT_ROOT / fitness.ARCHITECTURAL_CONTEXT_ASSIGNMENT_DIRECTORY / (FIXTURE_SOURCE + fitness.ARCHITECTURAL_JSON_SUFFIX)
+            assignment.parent.mkdir(parents=True)
+            assignment.write_text("{}")
+            assert extraction.capability_catalog_source_key(sources=copied_sources()) == changed
 
 
 if __name__ == "__main__":
     test_architectural_writer_stages_next_to_destination()
     test_architectural_empty_old_directory_is_rejected()
+    test_architectural_assignment_loader_rejects_old_directory()
     test_architectural_real_compiler_inputs_change_source_key()
     test_architectural_facts_are_checkout_only()
     test_architectural_fact_loader_requires_checkout_location()

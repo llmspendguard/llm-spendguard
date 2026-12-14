@@ -123,7 +123,7 @@
       "reason": "record_io_sample keeps the historical cap_chars argument for API compatibility; evidence is never truncated."
     },
     {
-      "line": 953,
+      "line": 954,
       "message": "unused variable 'current_prompt'",
       "name": "current_prompt",
       "path": "src/spendguard/store/call_corpus/calls.py",

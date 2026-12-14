@@ -5889,6 +5889,8 @@ Source: `src/spendguard/ledger_read.py:844`
 
 Count every matching record without materializing it or applying a row cap.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | table | Any | no | LEDGER_EVENTS_TABLE | Count every matching record without materializing it or applying a row cap. |
@@ -5907,10 +5909,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:963`
 
 Read billed and zero-cost call tokens by intent, day and model.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. |
-| since | Any | yes | required | Read billed and zero-cost call tokens by intent, day and model. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| since | Any | no | None | Read billed and zero-cost call tokens by intent, day and model. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read billed and zero-cost call tokens by intent, day and model. |
 
 Returns: `Any`
@@ -5923,10 +5927,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:929`
 
 Read daily call token and cost aggregates for an intent LIKE pattern.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read daily call token and cost aggregates for an intent LIKE pattern. |
-| since_day | Any | yes | required | Calendar-date string (YYYY-MM-DD) or legacy empty string. |
+| since_day | Any | no | None | Calendar-date string (YYYY-MM-DD) or legacy empty string. |
 | path | Any | no | None | Read daily call token and cost aggregates for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5939,10 +5945,12 @@ Source: `src/spendguard/store/spend_search/ledger_read.py:949`
 
 Read per-call routing evidence for an intent LIKE pattern.
 
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
+
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | intent_prefix | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. |
-| since | Any | yes | required | Read per-call routing evidence for an intent LIKE pattern. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
+| since | Any | no | None | Read per-call routing evidence for an intent LIKE pattern. ISO date/datetime strings and the empty string pass unchanged and compare as text against stored YYYY-MM-DDTHH:MM:SS+00:00 timestamps, so other offsets, Z suffixes and fractional seconds order as text rather than instants; finite epoch seconds and timezone-aware datetimes are converted by the API. Empty strings retain each reader's existing behavior. Backfilled day-resolution rows compare as the start of the text day: an intra-day since excludes them and an intra-day until includes them. |
 | path | Any | no | None | Read per-call routing evidence for an intent LIKE pattern. |
 
 Returns: `Any`
@@ -5985,6 +5993,8 @@ Returns: `Any`
 Source: `src/spendguard/ledger_read.py:917`
 
 Read recent recorded calls ordered newest first with bounded rows.
+
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -7396,6 +7406,8 @@ Returns: `Any`
 Source: `src/spendguard/route_realized.py:10`
 
 Report realized routing history without creating an absent calls database.
+
+Result carries call_time_disclosure (calls-day-start-utc); read it with spendguard.get_call_time_disclosure(result).to_dict().
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |

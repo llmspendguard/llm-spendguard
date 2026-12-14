@@ -12,6 +12,9 @@ FITNESS_REPOSITORY = Path(__file__).resolve().parents[1]
 FITNESS_MANIFEST = FITNESS_REPOSITORY / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / "capability_readiness_manifest.json"
 FITNESS_FACT_PATTERN = (fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / "architectural_complexity_*/**/*.json").as_posix()
 FITNESS_REVIEW_KEY = "reviewed_fingerprint_fixture"
+FITNESS_ASSIGNMENT_PATTERN = "architecture/domain_context_assignments/**/*.json"
+FITNESS_ASSIGNMENT_CONTEXT = "fixture_context"
+FITNESS_ASSIGNMENT_SOURCE = (fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT / "fixture_module.py").as_posix()
 
 
 def test_fitness_record_storage_round_trip():
@@ -96,8 +99,66 @@ def test_fitness_fingerprint_covers_records_and_new_reviews():
         assert changed != capability_verification_fingerprint(root, [FITNESS_FACT_PATTERN])
 
 
+def test_context_assignment_storage_round_trip():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+        package.mkdir(parents=True)
+        source = FITNESS_ASSIGNMENT_SOURCE
+        (root / source).write_text("")
+        expected = {"contexts": [{"id": FITNESS_ASSIGNMENT_CONTEXT, "backing_modules": ["fixture_module"]}],
+                    "unassigned_modules": [], fitness.ARCHITECTURAL_BOUNDARY_SHIM_KEY: []}
+        stored = {"contexts": [{"id": FITNESS_ASSIGNMENT_CONTEXT}], "unassigned_modules": []}
+        (package / fitness.ARCHITECTURAL_CONTEXT_REGISTRY_RESOURCE).write_text(json.dumps(stored))
+        fact = fitness.architectural_context_assignment_path(package, source)
+        fact.parent.mkdir(parents=True)
+        fact.write_text(json.dumps({fitness.ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: FITNESS_ASSIGNMENT_CONTEXT}))
+        assert fitness.load_architectural_context_registry(root) == expected
+        manifest = json.loads(FITNESS_MANIFEST.read_text())
+        assert any(FITNESS_ASSIGNMENT_PATTERN in item.get("arguments", {}).get("patterns", []) for item in manifest["items"])
+        before = capability_verification_fingerprint(root, [FITNESS_ASSIGNMENT_PATTERN])
+        fact.write_text(json.dumps({fitness.ARCHITECTURAL_CONTEXT_ASSIGNMENT_KEY: "changed"}))
+        assert before != capability_verification_fingerprint(root, [FITNESS_ASSIGNMENT_PATTERN])
+
+
+def test_architectural_data_does_not_change_capability_source_key():
+    from spendguard.interface import capability_ast_source_extraction as extraction
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        package = root / fitness.ARCHITECTURAL_PACKAGE_RELATIVE_ROOT
+        package.mkdir(parents=True)
+        before = extraction.capability_catalog_source_key(sources=[], package_root=package)
+        fact = fitness.architectural_context_assignment_path(package, FITNESS_ASSIGNMENT_SOURCE)
+        fact.parent.mkdir(parents=True)
+        fact.write_text("{}")
+        added = extraction.capability_catalog_source_key(sources=[], package_root=package)
+        fact.write_text('{"context_id": "changed"}')
+        changed = extraction.capability_catalog_source_key(sources=[], package_root=package)
+        fact.unlink()
+        removed = extraction.capability_catalog_source_key(sources=[], package_root=package)
+        assert before == added == changed
+        record = root / fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / fitness.ARCHITECTURAL_COMPLEXITY_RECORD_DIRECTORY / "fixture.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{}")
+        assert extraction.capability_catalog_source_key(sources=[], package_root=package) == before
+        source = package / "fixture.py"
+        source.write_text("VALUE = 1\n")
+        assert extraction.capability_catalog_source_key(sources=[], package_root=package) != before
+        source.unlink()
+        for resource in (extraction.CAPABILITY_DOMAIN_REGISTRY_RESOURCE, "fixture_shim.py", "fixture.sql", "fixture.jsonl"):
+            input_path = package / resource
+            input_path.write_text("before")
+            first = extraction.capability_catalog_source_key(sources=[], package_root=package)
+            input_path.write_text("after")
+            assert extraction.capability_catalog_source_key(sources=[], package_root=package) != first
+            input_path.unlink()
+        assert removed == before
+
+
 if __name__ == "__main__":
     test_fitness_migration_rejects_invalid_records()
     test_fitness_fingerprint_covers_records_and_new_reviews()
     test_fitness_record_storage_round_trip()
+    test_context_assignment_storage_round_trip()
+    test_architectural_data_does_not_change_capability_source_key()
     print("fitness record storage round trip: PASS")
