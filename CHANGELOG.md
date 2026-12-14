@@ -7,11 +7,20 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Fixed
 
 - A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
-  seconds". Five places converted any ledger error into a deadline: budget reads (`budget_projection_reader`),
-  `SpendLedger` reads (`get`, `history`, `spent_dec`, `verify_audit_chain`), `spent_dec`'s reopen on entry,
-  the shared rate window (`xp_rate_window.reserve`), and acquiring the reconcile maintenance writer. Each now
-  converts only a timeout; a schema, open or store error keeps its own class and text. The rate window also
-  stops retrying a store error that is not a lock until its deadline. Every affected caller still refuses.
+  seconds" or as a rate deadline. Every affected caller still refuses.
+  - Budget reads (`budget_projection_reader`), `SpendLedger` reads (`get`, `history`, `spent_dec`,
+    `verify_audit_chain`), `spent_dec`'s reopen on entry (an internal path) and acquiring the reconcile
+    maintenance writer converted any ledger error into a deadline. Each now converts only a timeout; a schema
+    or open error keeps its own class and text.
+  - The bounded read handle reported any SQLite error that arrived after the read budget as a timeout, and a
+    corrupt or not-a-database file at open as a query deadline. A schema error now stays a
+    `LedgerReadSchemaError` whenever it arrives, and a corrupt file raises the new
+    `LedgerReadCorruptDatabaseError` (a `LedgerReadOpenError`) with SQLite's own text. Plan-quota measurement
+    treats a corrupt ledger as before: cached maxima, or it refuses.
+  - The shared rate window (`xp_rate_window.reserve`) raised `RateDeadline` for a store failure and retried it
+    until the deadline. It now raises the new `RateWindowStoreFailure` at once, with the real error's class
+    and text, and retries only a busy, locked or interrupted store. A bulk-fan row that hits such a failure is
+    recorded as a dispatch failure and retried, not parked as saturated.
 
 - Enforce rolling intent-family caps across all matching metered calls.
 
