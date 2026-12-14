@@ -234,7 +234,7 @@ def finish_delegate_job(job_id, *, state, result_payload=None, terminal_reason=N
         from .execution_journal import durable_execution_payload_paths
         stdout = durable_execution_payload_paths(row["execution_id"])["stdout"]
         if stdout.exists():
-            codex_thread_id = parse_execution_codex_thread(stdout.read_text(encoding="utf-8"))
+            codex_thread_id = parse_execution_codex_thread(stdout.read_text(encoding="utf-8", errors="surrogateescape"))
     if row["execution_id"]:
         from .execution_journal import terminalize_durable_execution
         from .execution_journal import recover_durable_execution
@@ -338,6 +338,7 @@ def read_codex_child_turn_completion(stdout):
 
 
 def parse_codex_warm_child_notification(event):
+    """Parse the fixed shape of one warm child notification."""
     if not isinstance(event, dict) or not isinstance(event.get("params"), dict):
         return None
     params = event["params"]
@@ -347,24 +348,44 @@ def parse_codex_warm_child_notification(event):
     return event.get("method"), params, turn, (params.get("threadId"), params.get("turnId") or nested_id), conflicting_ids
 
 
-def codex_warm_root_turn_is_proven(thread_starts, root_thread, started):
+def record_codex_warm_thread_start(thread_starts, thread_record):
+    """Record a warm thread start only when its identity has the expected shape."""
+    if not isinstance(thread_record, dict):
+        return True
+    thread_id = thread_record.get("id")
+    if not isinstance(thread_id, str):
+        return False
+    thread_starts.setdefault(thread_id, []).append(thread_record.get("parentThreadId", ()))
+    return True
+
+
+def codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text):
+    """Require a parentless thread start for the root turn."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     return bool(started and all(started) and thread_starts.get(root_thread)) and all(
         parent is None for parent in thread_starts[root_thread])
 
 
 def read_codex_warm_child_completion(stdout):
+    """Recover a complete root turn from newline-delimited warm notifications."""
     started, completed, root_thread, thread_starts = None, None, (), {}
     texts, usage = [], (None, None)
-    lines = (stdout or "").splitlines(keepends=True)
+    invalid_open_turn = False
+    lines = (stdout or "").split("\n")
     for index, line in enumerate(lines):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            if index == len(lines) - 1 and not line.endswith("\n"):
+            if index == len(lines) - 1:
                 break
             completed = None
+            if started:
+                invalid_open_turn = True
             continue
         parsed = parse_codex_warm_child_notification(event)
         if parsed is None:
@@ -372,9 +393,11 @@ def read_codex_warm_child_completion(stdout):
         method, params, turn, identity, conflicting_ids = parsed
         thread = identity[0]
         if method == DELEGATE_JOB_WARM_THREAD_STARTED_EVENT:
-            if isinstance(thread_record := params.get("thread"), dict):
-                thread_starts.setdefault(thread_record.get("id"), []).append(thread_record.get("parentThreadId", ()))
+            if not record_codex_warm_thread_start(thread_starts, params.get("thread")):
+                return None
             continue
+        if not isinstance(thread, str):
+            return None
         if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT and root_thread == ():
             root_thread = thread
         if thread != root_thread:
@@ -384,6 +407,7 @@ def read_codex_warm_child_completion(stdout):
             continue
         if method == DELEGATE_JOB_WARM_TURN_STARTED_EVENT:
             started, completed, texts, usage = identity, None, [], (None, None)
+            invalid_open_turn = False
         elif method == DELEGATE_JOB_WARM_ITEM_COMPLETED_EVENT and identity == started:
             item = params.get("item") or {}
             if isinstance(item, dict) and item.get("type") == DELEGATE_JOB_WARM_MESSAGE_TYPE \
@@ -398,8 +422,8 @@ def read_codex_warm_child_completion(stdout):
             if isinstance(total, dict):
                 usage = (total.get("inputTokens"), total.get("outputTokens"))
     text = "".join(texts).strip()
-    if (completed != started or not text
-            or not codex_warm_root_turn_is_proven(thread_starts, root_thread, started)):
+    if (invalid_open_turn or completed != started or not text
+            or not codex_warm_root_turn_is_proven(thread_starts, root_thread, started, text)):
         return None
     return {"text": text, "thread": started[0], "in_tok": usage[0], "out_tok": usage[1]}
 

@@ -243,6 +243,63 @@ def test_warm_completed_turn_survives_torn_tail_but_not_terminated_bad_line():
     assert delegate_jobs._delegate_job_row(bad_job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
 
 
+def test_warm_final_message_preserves_unicode_line_separators():
+    for separator in ("\u2028", "\u2029", "\u0085"):
+        commentary = WARM_COMPLETION_MESSAGE
+        final_message = f"final{separator}answer"
+        events = warm_completion_stream()
+        events[2]["params"]["item"]["text"] = commentary
+        events.insert(3, warm_completion_event(
+            WARM_ITEM_COMPLETED_EVENT,
+            item={"type": WARM_MESSAGE_TYPE, "phase": WARM_FINAL_ANSWER_PHASE,
+                  "text": final_message}))
+        job_id, _ = warm_completion_lost_job(events)
+        paths = execution_journal.durable_execution_payload_paths(
+            delegate_jobs._delegate_job_row(job_id)["execution_id"])
+        paths["stdout"].write_text(
+            "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events), encoding="utf-8")
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        result = delegate_jobs.read_delegate_job_result(job_id)
+        assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, (separator, result)
+        assert result["text"] == commentary + final_message, (separator, result)
+
+
+def test_warm_bad_terminated_line_before_completion_stays_lost():
+    events = warm_completion_stream()
+    job_id, execution_id = warm_completion_lost_job(events[:3], suffix="{invalid\n")
+    paths = execution_journal.durable_execution_payload_paths(execution_id)
+    with paths["stdout"].open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(events[-1]) + "\n")
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_warm_odd_thread_id_and_surrogate_message_stay_lost():
+    for thread_id in ([], {}):
+        events = warm_completion_stream()
+        events[0] = warm_thread_started_event(thread_id)
+        job_id, _ = warm_completion_lost_job(events)
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+    events = warm_completion_stream()
+    events[2]["params"]["item"]["text"] = "bad\ud83d"
+    job_id, execution_id = warm_completion_lost_job(events)
+    paths = execution_journal.durable_execution_payload_paths(execution_id)
+    paths["stdout"].write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_unfinished_warm_stdout_torn_mid_character_stays_lost():
+    job_id, execution_id = warm_completion_lost_job(warm_completion_stream(include_completion=False))
+    paths = execution_journal.durable_execution_payload_paths(execution_id)
+    with paths["stdout"].open("ab") as stream:
+        stream.write(b'{"x":"\xe2')
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
 def test_warm_completed_turn_survives_missing_shared_stderr_archive(tmp_path):
     job_id, execution_id = warm_completion_lost_job(warm_completion_stream())
     missing = tmp_path / "pruned-stderr.txt"
