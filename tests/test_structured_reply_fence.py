@@ -9,6 +9,10 @@ tolerates a bare fenced reply, and does NOT resurrect the dead 'json' key; (2) j
 screen verdict (good is not None), on the screen tier, instead of returning a silent good=None.
 
 Hermetic: adapters.call stubbed to return the exact fenced-reply shape the lane produces; no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-structured-reply-fence-")
 import os
 import sys
 import json

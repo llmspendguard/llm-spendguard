@@ -1,4 +1,8 @@
 """Subprocess guards for background registration at interpreter shutdown."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-consumer-registration-exit-")
 import os
 import atexit
 import sqlite3

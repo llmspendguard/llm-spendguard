@@ -1,4 +1,8 @@
 """Observe retired-catalog call behavior with offline SDK transport and isolated ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-retired-catalog-call-observation-table-")
 import itertools
 from concurrent.futures import ThreadPoolExecutor
 import contextlib

@@ -20,6 +20,10 @@ WHY ONE FILE. These live in reconcile.py, budget.py, advise.py, brief.py, close.
 nothing about their locations connects them. What connects them is the rule, so the rule is what the guard
 is organised around — otherwise the next instance gets fixed in isolation and the class survives.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-absence-is-not-an-answer-")
 import io
 import os
 import sys

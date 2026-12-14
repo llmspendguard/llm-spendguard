@@ -6,6 +6,10 @@ not be read (key/network)" even though spendguard's whole realtime premise is re
 surface: a reconstruction cache → reconcile reads ESTIMATED (reconstructed); a STALE cache says so accurately; a CORRUPT
 cache is a FAILURE (never masked as absence); and a completeness verdict with an estimated realtime source is NOT
 'INCOMPLETE — UNKNOWN'. Offline + hermetic: writes a fake reconstruction cache under SPENDGUARD_HOME, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-reconstruction-surface-")
 import importlib.util
 import json
 import os

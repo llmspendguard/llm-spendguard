@@ -1,4 +1,8 @@
 """Force reader/schema-dispatch versus writer/subsystem-lock inversion offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-writer-subsystem-lock-order-")
 import contextlib
 import os
 from pathlib import Path

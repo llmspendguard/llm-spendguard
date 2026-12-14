@@ -10,6 +10,10 @@ test_snapshot_throttle.py); retention/pruning applies whenever a new snapshot la
 
 Offline + hermetic: a tiny fake ledger in a temp HOME; no network. Cleans up its temp HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-snapshot-retention-")
 import os
 import sys
 import atexit

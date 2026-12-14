@@ -19,6 +19,10 @@ Offline: a fake Anthropic client, test_runner's dead proxy over any real call, a
 strips real provider keys, and the metered path short-circuits at the no-key check BEFORE the faked transport
 is reached, so the script must supply its own — the green-locally/red-on-keyless-CI trap).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-anthropic-streaming-transport-")
 import os
 from pathlib import Path
 

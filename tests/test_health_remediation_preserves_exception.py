@@ -1,4 +1,8 @@
 """Offline guards for exception diagnostics without changing health outcomes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-health-remediation-preserves-exception-")
 import copy
 import contextlib
 import logging

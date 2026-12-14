@@ -1,4 +1,8 @@
 """Offline guards for plan-axis admission, redirect provenance, and caller propagation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-plan-admission-and-redirect-provenance-")
 import os
 import pathlib
 import sqlite3

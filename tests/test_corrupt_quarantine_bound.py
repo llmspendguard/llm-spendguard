@@ -4,6 +4,10 @@ aside on a parse failure and never cleaned. After a quarantine, only the most re
 (safety.corrupt_keep, default 3; env SPENDGUARD_CORRUPT_KEEP; 0 = keep all). Guards: a parse failure quarantines +
 rebuilds (nothing destroyed — the data is in a .corrupt copy); the copies are bounded to N; the bound is PER base
 file (one cache's churn never prunes another's); env override wins; the rebuilt file parses. Offline, isolated HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-corrupt-quarantine-bound-")
 import os
 import sys
 import json

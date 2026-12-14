@@ -1,4 +1,8 @@
 """Library, CLI and MCP parity for sanctioned ledger consumers; offline and isolated."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-consumer-surface-transports-")
 import contextlib
 import io
 import json

@@ -1,4 +1,8 @@
 """Reconciliation timing records attempted phases, including failed attempts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-reconciliation-phase-timing-")
 import ast
 import inspect
 from unittest.mock import patch

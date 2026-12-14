@@ -1,5 +1,9 @@
 """Offline arithmetic and rollback proof for the additive spend_events nano shadow."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
 import logging
 import sqlite3
 from decimal import Decimal
@@ -7,9 +11,8 @@ from unittest.mock import patch
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import ledger as nano_ledger_module
 from spendguard import budget as nano_budget_module

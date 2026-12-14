@@ -1,4 +1,8 @@
 """Guard that ``model_catalog.json`` names exactly one store: the packaged data SSOT."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-ssot-single-source-")
 import ast
 import os
 from pathlib import Path

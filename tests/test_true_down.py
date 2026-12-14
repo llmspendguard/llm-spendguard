@@ -5,6 +5,10 @@ mutated, corrections carry the REAL model + the conv_id sentinel so by_dims nets
 provider whose billed fetch failed is never trued down (unknown must not read as $0 billed). NO network: billed
 rows are passed in / monkeypatched; provider fetchers are stubbed in the integration case.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-true-down-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

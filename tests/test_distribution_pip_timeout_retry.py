@@ -1,4 +1,8 @@
 """A timed-out consumer pip install is retried and remains a named failure."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-pip-timeout-retry-")
 import subprocess
 from unittest import mock
 

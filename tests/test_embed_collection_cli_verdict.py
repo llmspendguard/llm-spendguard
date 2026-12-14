@@ -1,4 +1,8 @@
 """Exercise the real CLI entrypoint with an offline vendor transport."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-collection-cli-verdict-")
 import json
 import os
 import runpy

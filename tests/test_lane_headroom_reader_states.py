@@ -1,4 +1,8 @@
 """Structural quota state guards; offline reader faults must remain named unknowns."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-headroom-reader-states-")
 from contextlib import redirect_stdout
 from io import StringIO
 from types import SimpleNamespace

@@ -8,6 +8,10 @@ from lane rows. The fix SUMS all three; falls back to a provider-aware content c
 an all-zero usage block (measured: it sometimes does), marking the row tok_estimated.
 
 Nothing spends: the claude binary is stubbed and subprocess.run is monkeypatched to return a crafted CLI JSON."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-subscription-lane-token-capture-")
 import json
 import os
 from unittest.mock import patch

@@ -4,6 +4,10 @@ The two provider readers (_openai_rows / _anthropic_rows) are the ONLY network p
 with canned rows, so nothing touches OpenAI/Anthropic. Asserts rows land in `calls`, run-nodes land
 in the graph, ingestion is idempotent, intents tag rows, and load_intent_map parses both formats.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-backfill-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

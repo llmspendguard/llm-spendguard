@@ -1,4 +1,8 @@
 """Offline proof that whole-job method planning mirrors per-call schema capability routing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-whole-job-schema-capability-")
 import os
 import sys
 import tempfile

@@ -10,6 +10,10 @@ path wants: lanes first, batch the remainder. Pins (with an always-missing mocke
     "queued");
   · an invalid on_miss raises at the door.
 Offline: arms / adapters.call / dispatch are monkeypatched — no lanes, no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-on-miss-")
 import os, sys, tempfile
 from functools import partial
 from _script_checks import raise_test_exception

@@ -1,4 +1,8 @@
 """Exercise per-child registry attribution without touching the live registry."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-real-registry-guard-")
 import os
 from pathlib import Path
 import subprocess

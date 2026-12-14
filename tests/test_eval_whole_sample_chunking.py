@@ -1,4 +1,8 @@
 """Offline checks for complete sample evaluation and per-item aggregation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-eval-whole-sample-chunking-")
 import json
 import os
 

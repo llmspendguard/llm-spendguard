@@ -10,6 +10,10 @@ bypass require() exists to catch is a gated SDK that IS importable yet was not p
 This pins the distinction so gate.require() and __init__._auto_install's strict probe cannot drift apart
 again. A regex/keyword could not make this call — it is the structural fact "is a gated SDK importable here".
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-require-no-provider-")
 import os
 import sys
 import tempfile

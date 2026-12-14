@@ -14,6 +14,10 @@ and never double-counts. This pins the exact bugs found while building it:
 
 Hermetic: isolated SPENDGUARD_HOME + a fabricated transcript dir, pricing monkeypatched deterministic. Zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-ledger-ingest-")
 import os, sys, tempfile, json
 from decimal import Decimal
 

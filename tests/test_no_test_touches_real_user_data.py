@@ -21,6 +21,10 @@ WHAT THIS ENFORCES. Every test script either:
 The list is deliberately explicit. A new test that touches real state has to be argued for in this file
 rather than discovered later by the damage.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-no-test-touches-real-user-data-")
 import ast
 import pathlib
 import sys

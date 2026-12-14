@@ -8,6 +8,10 @@ if __name__ == "__main__" and not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="sg-provenance-receipt-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reconciled-provider-receipt-", enabled=__name__ == "__main__")
+
 from spendguard import budget, receipt  # noqa: E402
 from spendguard.analyze.spend_reporting import receipt_render  # noqa: E402
 

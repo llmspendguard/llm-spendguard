@@ -11,6 +11,10 @@ faithful behavioral setup for them needs live image + DB fixtures out of scope h
 
 Isolation: SPENDGUARD_HOME → mkdtemp before importing spendguard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-red-tier-caller-intent-fixes-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-redtier-")

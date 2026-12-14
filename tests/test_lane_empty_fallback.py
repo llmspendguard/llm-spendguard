@@ -3,6 +3,10 @@ An EMPTY, WHITESPACE-only, or OFF-SHAPE reply must FAIL OVER to the metered API 
 handed back as a blank/garbage chunk. (This is the gap Ash hit: "the chunks that worked were the ones on the API.")
 Offline: a fake lane whose reply we control + a stubbed API failover; no real subprocess, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-empty-fallback-")
 import os
 import sys
 import tempfile
