@@ -282,7 +282,7 @@ def is_distribution_mcp_consumer(consumer):
             or "mcp" in consumer.get("cmdline", "").split())
 
 
-def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=None):
+def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=None, restart_refusal=None):
     """Enumerate the required HTTP owner and all registered MCP processes; force then prove."""
     policy = distribution_daemon_settings(settings)
     inventory = fleet.running_consumers(prune=False)
@@ -302,30 +302,10 @@ def attest_distribution_daemons(target, *, check=False, dry_run=False, settings=
     if not http_consumers:
         consumers.append({"surface": policy["mcp_endpoint"], "endpoint": policy["mcp_endpoint"]})
     rows = []
-    verification = None
-    if not check and not dry_run:
-        verification = restart_and_verify_live_mcp(intended_sha=target["sha"], settings=policy)
-    for consumer in consumers:
-        # stdio is a client-owned channel, not an independently addressable server.
-        # Its declared transport must remain visible without claiming a live proof.
-        if (not consumer.get("endpoint") and
-                consumer.get("supervision_ref") == MCP_STDIO_LAUNCHD_LABEL):
-            rows.append(describe_distribution_stdio_consumer(consumer, target))
-            continue
-        action, restart_evidence, restart_ok = request_distribution_consumer_restart(
-            consumer, verification, check, dry_run)
-        row = prove_distribution_mcp_daemon(consumer, target, policy)
-        row["action_taken"] = action
-        if restart_evidence is not None:
-            row["evidence"]["restart"] = restart_evidence
-        if not restart_ok:
-            row["healthy"] = False
-            row["straggler_reason"] = "; ".join(filter(None, (
-                row["straggler_reason"],
-                (f"live MCP loaded {verification['loaded_sha']} instead of intended {verification['intended_sha']}: "
-                 f"{verification['reason']}" if verification is not None and consumer.get("endpoint") else
-                 "required daemon restart could not be requested"))))
-        rows.append(row)
+    from .distribution import append_distribution_daemon_consumer_proofs, distribution_http_restart_decision
+    http_refusal, verification = distribution_http_restart_decision(
+        http_consumers, restart_refusal, check, dry_run, target, policy, restart_and_verify_live_mcp)
+    append_distribution_daemon_consumer_proofs(consumers, target, policy, check, dry_run, verification, restart_refusal, http_consumers, http_refusal, rows, prove_distribution_mcp_daemon, MCP_STDIO_LAUNCHD_LABEL, describe_distribution_stdio_consumer, request_distribution_consumer_restart)
     return rows
 
 
