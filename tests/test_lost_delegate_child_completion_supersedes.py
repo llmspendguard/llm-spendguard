@@ -112,6 +112,139 @@ def test_incomplete_child_evidence_leaves_loss_standing():
         assert record["terminal_authority"] == execution_journal.EXECUTION_INFERENTIAL_AUTHORITY, (case, record)
 
 
+WARM_COMPLETION_THREAD = "warm-thread"
+WARM_OTHER_THREAD = "other-thread"
+WARM_COMPLETION_TURN = "warm-turn"
+WARM_LATER_TURN = "later-turn"
+WARM_OTHER_TURN = "other-turn"
+WARM_COMPLETION_MESSAGE = "synthetic final reply"
+WARM_OTHER_MESSAGE = "another synthetic final reply"
+WARM_COMPLETION_INPUT_TOKENS = 17
+WARM_COMPLETION_OUTPUT_TOKENS = 8
+WARM_TURN_STARTED_EVENT = "turn/started"
+WARM_TURN_COMPLETED_EVENT = "turn/completed"
+WARM_ITEM_COMPLETED_EVENT = "item/completed"
+WARM_USAGE_EVENT = "thread/tokenUsage/updated"
+WARM_COMPLETED_STATUS = "completed"
+WARM_INTERRUPTED_STATUS = "interrupted"
+WARM_MESSAGE_TYPE = "agentMessage"
+WARM_FINAL_ANSWER_PHASE = "final_answer"
+
+
+def warm_completion_event(method, turn_id=WARM_COMPLETION_TURN,
+                          thread_id=WARM_COMPLETION_THREAD, **params):
+    return {"method": method, "params": {"threadId": thread_id,
+                                          "turnId": turn_id, **params}}
+
+
+def warm_completion_stream(status=WARM_COMPLETED_STATUS,
+                           include_message=True, include_completion=True):
+    events = [warm_completion_event(WARM_TURN_STARTED_EVENT,
+                                    turn={"id": WARM_COMPLETION_TURN})]
+    if include_message:
+        events.append(warm_completion_event(WARM_ITEM_COMPLETED_EVENT,
+                                            item={"type": WARM_MESSAGE_TYPE,
+                                                  "phase": WARM_FINAL_ANSWER_PHASE,
+                                                  "text": WARM_COMPLETION_MESSAGE}))
+    if include_completion:
+        events.append(warm_completion_event(WARM_TURN_COMPLETED_EVENT,
+                                            turn={"id": WARM_COMPLETION_TURN, "status": status}))
+    return events
+
+
+def warm_completion_lost_job(events, suffix=""):
+    job_id, execution_id = child_completion_lost_job(CHILD_COMPLETION_PROVIDER, events, "")
+    paths = execution_journal.durable_execution_payload_paths(execution_id)
+    if suffix:
+        with paths["stdout"].open("a", encoding="utf-8") as stream:
+            stream.write(suffix)
+    return job_id, execution_id
+
+
+def test_completed_warm_child_promotes_with_its_message_and_usage():
+    usage_event = warm_completion_event(
+        WARM_USAGE_EVENT, tokenUsage={"total": {"inputTokens": WARM_COMPLETION_INPUT_TOKENS,
+                                                "outputTokens": WARM_COMPLETION_OUTPUT_TOKENS}})
+    for message, usage, expected_tokens in (
+            (WARM_COMPLETION_MESSAGE, [usage_event],
+             (WARM_COMPLETION_INPUT_TOKENS, WARM_COMPLETION_OUTPUT_TOKENS)),
+            (WARM_OTHER_MESSAGE, [], (None, None))):
+        events = warm_completion_stream()
+        events[1]["params"]["item"]["text"] = message
+        job_id, execution_id = warm_completion_lost_job(events + usage)
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        result = delegate_jobs.read_delegate_job_result(job_id)
+        assert result["state"] == delegate_jobs.DELEGATE_JOB_DONE_STATE, result
+        assert result["text"] == message, result
+        assert result["execution"]["thread"] == WARM_COMPLETION_THREAD, result
+        assert (result["execution"]["in_tok"], result["execution"]["out_tok"]) == expected_tokens, result
+        before = dict(delegate_jobs._delegate_job_row(job_id))
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        assert dict(delegate_jobs._delegate_job_row(job_id)) == before
+        assert delegate_jobs.read_delegate_job_result(job_id) == result
+
+
+def test_incomplete_warm_child_evidence_stays_lost():
+    started_later = warm_completion_event(WARM_TURN_STARTED_EVENT,
+                                          turn_id=WARM_LATER_TURN, turn={"id": WARM_LATER_TURN})
+    mismatched_completion = warm_completion_stream()[:-1] + [warm_completion_event(
+        WARM_TURN_COMPLETED_EVENT, turn_id=WARM_OTHER_TURN,
+        turn={"id": WARM_OTHER_TURN, "status": WARM_COMPLETED_STATUS})]
+    mismatched_thread = warm_completion_stream()[:-1] + [warm_completion_event(
+        WARM_TURN_COMPLETED_EVENT, thread_id=WARM_OTHER_THREAD,
+        turn={"id": WARM_COMPLETION_TURN, "status": WARM_COMPLETED_STATUS})]
+    cases = {
+        "interrupted": warm_completion_stream(status=WARM_INTERRUPTED_STATUS),
+        "no completion": warm_completion_stream(include_completion=False),
+        "later turn incomplete": warm_completion_stream() + [started_later],
+        "conflicting later turn ids": warm_completion_stream() + [warm_completion_event(
+            WARM_TURN_STARTED_EVENT, turn_id=WARM_OTHER_TURN, turn={"id": WARM_LATER_TURN})],
+        "mismatched turn": mismatched_completion,
+        "mismatched thread": mismatched_thread,
+        "no message": warm_completion_stream(include_message=False),
+    }
+    for case, events in cases.items():
+        job_id, execution_id = warm_completion_lost_job(events)
+        delegate_jobs.recover_delegate_job_execution(job_id)
+        assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE, case
+        assert execution_journal.recover_durable_execution(execution_id)["state"] == "lost", case
+
+
+def test_warm_completed_turn_survives_torn_tail_but_not_terminated_bad_line():
+    job_id, _ = warm_completion_lost_job(warm_completion_stream(), suffix="{invalid")
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+    bad_job_id, _ = warm_completion_lost_job(warm_completion_stream(), suffix="{invalid\n")
+    delegate_jobs.recover_delegate_job_execution(bad_job_id)
+    assert delegate_jobs._delegate_job_row(bad_job_id)["state"] == delegate_jobs.DELEGATE_JOB_LOST_STATE
+
+
+def test_warm_completed_turn_survives_missing_shared_stderr_archive(tmp_path):
+    job_id, execution_id = warm_completion_lost_job(warm_completion_stream())
+    missing = tmp_path / "pruned-stderr.txt"
+    execution_journal.reference_durable_execution_stderr(execution_id, missing)
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+    recovered = execution_journal.recover_durable_execution(execution_id)
+    assert recovered["shared_daemon_stderr_errors"] == [
+        {"path": str(missing.resolve()), "exception": "FileNotFoundError"}]
+
+
+def test_warm_promotion_resumes_after_journal_write():
+    job_id, execution_id = warm_completion_lost_job(warm_completion_stream())
+    with patch.object(delegate_jobs, "finish_delegate_job", side_effect=RuntimeError("interrupted projection")):
+        try:
+            delegate_jobs.recover_delegate_job_execution(job_id)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("projection interruption was not surfaced")
+    assert execution_journal.recover_durable_execution(execution_id)["state"] == "success"
+    assert delegate_jobs._delegate_job_row(job_id)["state"] == delegate_jobs.DELEGATE_JOB_RUNNING_STATE
+    delegate_jobs.recover_delegate_job_execution(job_id)
+    assert delegate_jobs.read_delegate_job_result(job_id)["text"] == WARM_COMPLETION_MESSAGE
+
+
 if __name__ == "__main__":
     from _pytest_fixture_bridge import run_pytest_style
     sys.exit(run_pytest_style(globals()))

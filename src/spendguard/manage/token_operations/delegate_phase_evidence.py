@@ -4,10 +4,23 @@ import json
 DELEGATE_PHASE_SIDECAR_SUFFIX = ".phases.json"
 
 
+def read_delegate_process_phase_sidecar(sidecar):
+    """Keep a malformed sidecar visible without hiding the remaining transport evidence."""
+    # The sidecar is optional; preserve its failure separately from stdout timings.
+    try:
+        phases = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        return {"phase_sidecar_error": {"path": str(sidecar), "exception": type(error).__name__}}
+    return phases if isinstance(phases, dict) else {
+        "phase_sidecar_error": {"path": str(sidecar), "exception": "TypeError"}}
+
+
 def write_delegate_process_phase_evidence(stdout_path, evidence):
     """Persist process-level timings beside this execution’s transport evidence."""
+    from .warm_stdio_daemon import config
     path = stdout_path.with_name(stdout_path.name + DELEGATE_PHASE_SIDECAR_SUFFIX)
-    path.write_text(json.dumps(evidence), encoding="utf-8")
+    config.update_json(path, lambda _previous: evidence,
+                       reason="delegate process phase evidence", replace_existing=True)
 
 
 
@@ -16,7 +29,8 @@ def summarize_delegate_phase_evidence(stdout_path, thread_id):
     if not stdout_path.exists():
         return None
     sidecar = stdout_path.with_name(stdout_path.name + DELEGATE_PHASE_SIDECAR_SUFFIX)
-    process_phases = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {}
+    # Transport events remain readable even when the sidecar was torn during a write.
+    process_phases = read_delegate_process_phase_sidecar(sidecar) if sidecar.exists() else {}
     hooks = []
     starts = {}
     command_ms = 0
@@ -24,7 +38,7 @@ def summarize_delegate_phase_evidence(stdout_path, thread_id):
     thread_start = turn_start = turn_end = first_token = None
     mcp_times = []
     malformed = 0
-    with stdout_path.open(encoding="utf-8") as stream:
+    with stdout_path.open(encoding="utf-8", errors="surrogateescape") as stream:
         for line in stream:
             try:
                 event = json.loads(line)

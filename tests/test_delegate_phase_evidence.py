@@ -1,5 +1,6 @@
 """Timing evidence is scoped to the recorded thread and retains each hook."""
 import json
+from unittest.mock import patch
 
 from spendguard.manage.token_operations.delegate_phase_evidence import summarize_delegate_phase_evidence
 
@@ -42,17 +43,59 @@ def test_delegate_process_phase_sidecar_is_visible_without_thread(tmp_path):
     assert summary["unobservable_reasons"]["handshake_ms"]
 
 
+def test_partial_phase_sidecar_is_named_without_losing_stdout(tmp_path):
+    from spendguard.manage.token_operations.delegate_phase_evidence import DELEGATE_PHASE_SIDECAR_SUFFIX
+    path = tmp_path / "transport.jsonl"
+    path.write_text(json.dumps({"method": "turn/started", "emittedAtMs": 1,
+                                "params": {"threadId": "thread"}}) + "\n", encoding="utf-8")
+    path.with_name(path.name + DELEGATE_PHASE_SIDECAR_SUFFIX).write_text("{", encoding="utf-8")
+    summary = summarize_delegate_phase_evidence(path, "thread")
+    assert summary["phase_sidecar_error"]["exception"] == "JSONDecodeError", summary
+    assert summary["malformed_event_lines"] == 0, summary
+
+
+def test_phase_stdout_mid_character_is_reported_as_malformed_line(tmp_path):
+    path = tmp_path / "transport.jsonl"
+    path.write_bytes(b'{"method":"turn/started","params":{"threadId":"thread"}}\n' + b'\xe2')
+    summary = summarize_delegate_phase_evidence(path, "thread")
+    assert summary["malformed_event_lines"] == 1, summary
+
+
+def test_phase_sidecar_writer_preserves_previous_file_on_replace_failure(tmp_path):
+    from spendguard.manage.token_operations.delegate_phase_evidence import (
+        DELEGATE_PHASE_SIDECAR_SUFFIX, write_delegate_process_phase_evidence)
+    path = tmp_path / "transport.jsonl"
+    write_delegate_process_phase_evidence(path, {"spawn_ms": 1})
+    sidecar = path.with_name(path.name + DELEGATE_PHASE_SIDECAR_SUFFIX)
+    before = sidecar.read_bytes()
+    with patch("spendguard.store.configuration.config_store.os.replace", side_effect=OSError("interrupted")):
+        try:
+            write_delegate_process_phase_evidence(path, {"spawn_ms": 2})
+        except OSError:
+            pass
+        else:
+            raise AssertionError("replacement interruption was not surfaced")
+    assert sidecar.read_bytes() == before
+
+
 def run_delegate_phase_evidence_cases():
     import tempfile
     from pathlib import Path
-    from pytest import MonkeyPatch
-
-    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+    with tempfile.TemporaryDirectory() as directory:
         test_delegate_phase_evidence_preserves_hook_and_thread_scope(Path(directory))
     print("PASS: test_delegate_phase_evidence_preserves_hook_and_thread_scope")
-    with tempfile.TemporaryDirectory() as directory, MonkeyPatch.context() as monkeypatch:
+    with tempfile.TemporaryDirectory() as directory:
         test_delegate_process_phase_sidecar_is_visible_without_thread(Path(directory))
     print("PASS: test_delegate_process_phase_sidecar_is_visible_without_thread")
+    with tempfile.TemporaryDirectory() as directory:
+        test_partial_phase_sidecar_is_named_without_losing_stdout(Path(directory))
+    print("PASS: test_partial_phase_sidecar_is_named_without_losing_stdout")
+    with tempfile.TemporaryDirectory() as directory:
+        test_phase_stdout_mid_character_is_reported_as_malformed_line(Path(directory))
+    print("PASS: test_phase_stdout_mid_character_is_reported_as_malformed_line")
+    with tempfile.TemporaryDirectory() as directory:
+        test_phase_sidecar_writer_preserves_previous_file_on_replace_failure(Path(directory))
+    print("PASS: test_phase_sidecar_writer_preserves_previous_file_on_replace_failure")
 
 
 if __name__ == "__main__":

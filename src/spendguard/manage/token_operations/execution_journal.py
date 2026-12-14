@@ -566,7 +566,12 @@ def recover_durable_execution(execution_id, *, root=None):
                 record["result"] = envelope["text"]
                 record["result_source"] = "envelope.text"
     for archive in record.get("shared_daemon_stderr_paths", []):
-        record["stderr"] += Path(archive).read_text(encoding="utf-8", errors="surrogateescape")
+        # Shared stderr may be pruned independently; keep the missing path attributable.
+        try:
+            record["stderr"] += Path(archive).read_text(encoding="utf-8", errors="surrogateescape")
+        except OSError as error:
+            record.setdefault("shared_daemon_stderr_errors", []).append(
+                {"path": str(archive), "exception": type(error).__name__})
     if record.get("shared_daemon_stderr_paths"):
         record["stderr_attribution"] = "shared_daemon"
     return record
