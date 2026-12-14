@@ -1203,10 +1203,7 @@ class SpendLedger:
                 connection.close()
                 self._conn = None
                 self._total_memo = None
-                try:
-                    self._restore_spend_aggregate_connection()
-                except Exception as recovery_error:
-                    raise LedgerQueryDeadline(deadline_s) from recovery_error
+                self._restore_spend_aggregate_connection()
 
     def _freshness_token(self):
         """A cheap O(1) token that changes whenever spend_events could have changed — so a value memoized against

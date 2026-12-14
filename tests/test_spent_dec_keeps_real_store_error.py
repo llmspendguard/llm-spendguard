@@ -105,6 +105,46 @@ def genuine_expiry_still_reports_query_deadline():
                 ledger._conn.close()
 
 
+def assert_expired_reconnect_store_error(ledger, expected_class, expected_text):
+    def slow_reconnect_error_aggregate(current, *args, **kwargs):
+        current._conn.execute(STORE_ERROR_SLOW_SQL, (STORE_ERROR_RECURSIVE_STEPS,)).fetchall()
+
+    try:
+        with patch.object(SpendLedger, "_cat_dec", slow_reconnect_error_aggregate):
+            inspect.unwrap(SpendLedger.spent_dec)(ledger, deadline_s=STORE_ERROR_SCAN_DEADLINE_S)
+    except Exception as error:
+        observed = f"{type(error).__name__}: {error}"
+        assert type(error) is expected_class, observed
+        assert not isinstance(error, (ledger_read.LedgerQueryDeadline, ledger_read.LedgerReadTimeout)), observed
+        assert expected_text in str(error), observed
+        assert STORE_ERROR_TIMEOUT_TEXT not in str(error), observed
+        context = error.__context__
+        while context is not None and not isinstance(context, ledger_read.LedgerQueryDeadline):
+            context = context.__context__
+        assert context is not None, observed
+        return observed
+    finally:
+        if ledger._conn is not None:
+            ledger._conn.close()
+    raise AssertionError("slow query unexpectedly completed")
+
+
+def failed_reconnect_after_expiry_reports_the_real_open_error():
+    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+        ledger = make_store_error_ledger(directory)
+        ledger.db_path = pathlib.Path(directory) / STORE_ERROR_DIRECTORY_NAME
+        ledger.db_path.mkdir()
+        return assert_expired_reconnect_store_error(ledger, sqlite3.OperationalError, STORE_ERROR_OPEN_TEXT)
+
+
+def failed_reconnect_to_a_junk_file_after_expiry_reports_the_real_error():
+    with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
+        ledger = make_store_error_ledger(directory)
+        ledger.db_path = pathlib.Path(directory) / STORE_ERROR_JUNK_NAME
+        ledger.db_path.write_bytes(STORE_ERROR_JUNK_CONTENT)
+        return assert_expired_reconnect_store_error(ledger, sqlite3.DatabaseError, STORE_ERROR_JUNK_TEXT)
+
+
 def decorated_read_of_unopenable_ledger_still_refuses():
     with tempfile.TemporaryDirectory(dir=config.HOME) as directory:
         ledger = make_store_error_ledger(directory)
@@ -125,6 +165,8 @@ if __name__ == "__main__":
                  not_a_database_on_entry_reports_the_real_error,
                  missing_table_with_passed_clock_is_not_a_deadline,
                  genuine_expiry_still_reports_query_deadline,
+                 failed_reconnect_after_expiry_reports_the_real_open_error,
+                 failed_reconnect_to_a_junk_file_after_expiry_reports_the_real_error,
                  decorated_read_of_unopenable_ledger_still_refuses):
         try:
             detail = case()
