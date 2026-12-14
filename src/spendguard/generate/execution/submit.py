@@ -80,7 +80,7 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
 
     OUTPUT is estimated by the measured/declared/ceiling basis (expected_output.batch_output_estimate, keyed by
     `intent`), NOT the send ceiling — the ceiling over-stated ~100x and made the cap unusable. A caller's measured
-    `avg_out_tokens` still overrides (the 'measured avg' basis); absent it, the per-model basis is named honestly."""
+    `avg_out_tokens` declares expected output per request, like Anthropic's `expected_out_tokens`."""
     from ... import content_tokens, expected_output
     n = 0
     in_tok = 0
@@ -94,7 +94,7 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
     # model — the normal shape when you fan one job across tiers — was therefore costed entirely at whichever
     # rate the caller passed, in either direction. Accumulate per model and sum the per-model costs.
     by_model = {}
-    measured = avg_out_tokens is not None and avg_out_tokens > 0   # 0/negative isn't a real sample → use the max_tokens ceiling, don't zero out output cost
+    declared = avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None
     used_heuristic = False
     try:
         import tiktoken  # noqa
@@ -131,32 +131,29 @@ def estimate_submission_jsonl_cost(jsonl_path, model, batch=True, avg_out_tokens
             slot["in"] += t
             img += d["images"] + d["pdf_pages"]
             media = media or bool(d["images"] or d["pdf_pages"])
-        # The ESTIMATE basis — measured(intent) → measured(model) → declared → ceiling, per model, named honestly in
-        # out_basis — NOT the send ceiling (which over-stated ~100x and made the cap unusable). A caller's measured
-        # avg_out_tokens still OVERRIDES below ('measured avg'); the ceiling now lives only as the last-resort basis.
+        # Use the same per-request measured/declared/ceiling ladder as the upload gate.
         _o, out_basis = expected_output.batch_output_estimate(
-            row_model, intent=intent, declared_out=None,
+            row_model, intent=intent, declared_out=declared,
             ceiling=(body.get("max_tokens") or body.get("max_completion_tokens")))
         out_est += _o
         slot["out"] += _o
-    out_tok = int(avg_out_tokens * n) if measured else out_est
+    out_tok = out_est
     cost_fn = batch_cost if batch else realtime_cost
-    # Price each model's own tokens at its own rate, then sum. A measured average output is spread over the
-    # requests that produced it, pro-rata per model, rather than being priced at one arbitrary model's rate.
+    # Price each model's own tokens at its own rate, then sum.
     cost = 0.0
     for mdl, slot in by_model.items():
-        m_out = int(avg_out_tokens * slot["n"]) if measured else slot["out"]
+        m_out = slot["out"]
         cost += cost_fn(mdl, slot["in"], m_out)
     models_seen = sorted(by_model)
     return dict(requests=n, in_tok=in_tok, out_tok=out_tok, cost=cost, media=media, media_units=img,
-                out_basis=("measured avg" if measured else out_basis),
+                out_basis=out_basis,
                 token_basis=("char/4 heuristic — install tiktoken for accuracy" if used_heuristic else "tiktoken"),
                 model=(normalize(models_seen[0]) if len(models_seen) == 1 else normalize(model)),
                 # NAME THE MIXTURE. A single `model` field on a multi-model file reads as "this is what you
                 # are buying" and hid the fact that the total spans rates; the per-model split is the receipt.
                 models=[{"model": normalize(k), "requests": v["n"],
                          "in_tok": v["in"], "cost": cost_fn(k, v["in"],
-                                                            int(avg_out_tokens * v["n"]) if measured else v["out"])}
+                                                            v["out"])}
                         for k, v in sorted(by_model.items())],
                 mode=("batch" if batch else "realtime"))
 
@@ -456,7 +453,8 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # caller's exact context so the intent set here never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
-    _call_corpus_accessors.resolve_calls_set_context(intent=intent, defer_batch_booking=True)
+    _call_corpus_accessors.resolve_calls_set_context(intent=intent, batch_expected_out=(
+        avg_out_tokens if avg_out_tokens is not None and avg_out_tokens > 0 else None), defer_batch_booking=True)
     try:
         from openai import OpenAI
         client = OpenAI(api_key=_api_key("OPENAI_API_KEY"))

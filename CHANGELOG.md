@@ -92,6 +92,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- OpenAI batch admission now uses the caller's declared per-request output, as the Anthropic batch path does.
 - Distribute per runtime: one runtime that cannot take a required dependency no longer stops distribution to every other runtime, and each refused runtime reports only its own missing requirements. A passing interpreter that shares an install target with a refused or unproved one is held back and names it; a registry entry whose interpreter no longer exists holds nothing. A failure in every runtime still touches nothing, and any refused or held runtime keeps the exit code non-zero. (#510)
 - Distribute installs once per install target when one environment is registered under several interpreter names, instead of running concurrent installs into the same directory; consumers of a runtime that was not installed are not restarted. (#510)
 - The release workflow's archive check runs with the source path and after setuptools is installed; the first 0.16.63 release run failed there before uploading anything. (#509)
