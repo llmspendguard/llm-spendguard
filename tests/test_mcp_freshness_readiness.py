@@ -1,4 +1,8 @@
 """Offline coverage for live MCP readiness evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-freshness-readiness-")
 from spendguard.analyze.assurance.mcp_freshness_readiness import assess_live_mcp_freshness_readiness
 from spendguard import platform
 from unittest.mock import patch

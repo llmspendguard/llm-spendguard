@@ -1,4 +1,8 @@
 """The catalog preserves every registry field and its reader restores test isolation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-catalog-reader-equivalence-")
 import json
 from collections import Counter
 import os

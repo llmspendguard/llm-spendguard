@@ -8,6 +8,10 @@ record_true_down / ingest_remote) in an isolated home, then asserts:
 
 Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-budget-dualwrite-reaches-spend-events-")
 import os, sys, tempfile
 from decimal import Decimal
 

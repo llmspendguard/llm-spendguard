@@ -1,4 +1,8 @@
 """Offline checks for the configured Codex pool's binding capacity limit."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-codex-pool-limit-reason-')
 import os
 from contextlib import redirect_stderr
 from io import StringIO

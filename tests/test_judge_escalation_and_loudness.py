@@ -9,6 +9,10 @@
   `warning`, never a clean-looking result with good_rate=null everywhere.
 
 Hermetic: the judge tiers / candidate calls / recorders are stubbed; no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-judge-escalation-and-loudness-")
 import os
 import sys
 import tempfile

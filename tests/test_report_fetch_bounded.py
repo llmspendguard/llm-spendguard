@@ -12,6 +12,10 @@ every run and, on a stuck `has_more`/non-advancing cursor, looped forever at ~94
   • THE WATCHDOG FIRES — report._install_watchdog(t) arms the timer, raises when it fires, and restores it on cancel.
 Offline: urllib.request.urlopen + config.ssl_context are stubbed — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-report-fetch-bounded-")
 import datetime
 import json
 import os

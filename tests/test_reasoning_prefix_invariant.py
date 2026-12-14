@@ -5,6 +5,10 @@ floored → it truncated. Measured: moonshot:kimi-k3 burned ~$7.10 in cut-off ca
 
 Pinned with gpt-5.5 (a FAMILY-RULE reasoning model — recognised in any home, no stored fact needed, unlike kimi-k3
 whose reasoning is a measured fact that lives only in the real store). Hermetic: isolated home, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-prefix-invariant-")
 import os
 import sys
 import tempfile

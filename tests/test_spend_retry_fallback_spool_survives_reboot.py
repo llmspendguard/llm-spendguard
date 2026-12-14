@@ -1,4 +1,8 @@
 """Retry evidence survives reboot when a durable fallback is writable."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-spend-retry-fallback-spool-survives-reboot-')
 import builtins
 import contextlib
 import hashlib
@@ -13,9 +17,7 @@ from unittest.mock import patch
 import platformdirs
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
-
-align_test_startup_home(prefix=__name__)
+from _pytest_fixture_bridge import run_pytest_style
 
 from spendguard import budget, config, ledger, ledger_deadletter
 from spendguard.manage.admission import budget_ledger_access

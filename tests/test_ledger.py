@@ -1,4 +1,8 @@
 """Offline test for the local ledger helpers (by_day / ledger_start / exceeded) — isolated home."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

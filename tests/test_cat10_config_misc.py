@@ -8,6 +8,10 @@
 
 Offline, isolated home; empty ledger.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cat10-config-misc-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """A sync's destructive steps share a fresh, restorable pre-run snapshot."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-sync-recovery-run-")
 import os
 import sqlite3
 import tempfile

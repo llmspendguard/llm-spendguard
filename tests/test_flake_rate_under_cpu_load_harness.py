@@ -1,5 +1,9 @@
 """The CPU load harness measures isolated script runs without treating flakes as a gate."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-flake-rate-under-cpu-load-harness-")
+
 import errno
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util

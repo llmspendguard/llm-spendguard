@@ -13,6 +13,10 @@ row-builder (lane machinery + adapters.call stubbed; no network, no spend):
     only a genuine SPEND REFUSAL still halts (asserted in test_bulk_delegate_never_crashes.py).
 Vision-specific reason codes (no_image/image_too_big/…) are asserted in test_bulk_vision_fan.py.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-error-reason-")
 import os
 import sys
 import tempfile

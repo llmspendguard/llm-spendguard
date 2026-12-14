@@ -20,6 +20,10 @@ if len(sys.argv) < 3 or sys.argv[-2] != GAP_DEADLINE_OWNED_HOME:
 owned_home = Path(sys.argv.pop()).resolve()
 sys.argv.pop()
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gap-snapshot-writer-deadline-")
+
 from spendguard import budget, config
 
 # Fail before any ledger write if startup configuration escaped our home.

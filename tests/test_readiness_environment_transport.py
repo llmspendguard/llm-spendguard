@@ -1,4 +1,8 @@
 """Readiness artifact transport preserves complete logs and rejects altered evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-readiness-environment-transport-")
 import hashlib
 import json
 from pathlib import Path

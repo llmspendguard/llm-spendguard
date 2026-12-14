@@ -1,4 +1,8 @@
 """Consumer read contracts over isolated SQLite ledger snapshots."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-consumer-ledger-read-accessors-", enabled=__name__ == "__main__")
 import sqlite3
 
 import pytest

@@ -1,4 +1,8 @@
 """Actual CLI command help must expose registry controls or an explicit no-flags contract."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-cli-help-guard-")
 import argparse
 from dataclasses import asdict
 import json

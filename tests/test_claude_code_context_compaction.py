@@ -9,6 +9,10 @@ every turn (cache_read dominates), so a session sustaining a large context is ex
      recurring $/turn × (1 − 1/k), and are shown only when k is measured.
 
 Hermetic: isolated SPENDGUARD_HOME, seeded claude-code rows with known token splits, pricing monkeypatched. Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-context-compaction-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

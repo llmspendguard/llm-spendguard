@@ -1,4 +1,8 @@
 """CLI and MCP overage surfaces call one shared status implementation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-overage-cli-shared-")
 import os
 import sys
 import tempfile

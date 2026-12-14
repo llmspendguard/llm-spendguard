@@ -1,4 +1,8 @@
 """A delayed first worker retains its realtime callback budget."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-coalescer-scheduling-latency-starvation-")
 from concurrent.futures import Future
 from types import SimpleNamespace
 

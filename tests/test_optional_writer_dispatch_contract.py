@@ -1,4 +1,8 @@
 """Optional ledger bookkeeping catches writer startup and admission failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-optional-writer-dispatch-contract-")
 import sqlite3
 import tempfile
 from pathlib import Path

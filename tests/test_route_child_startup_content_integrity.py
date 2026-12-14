@@ -1,4 +1,8 @@
 """The route child safety control must detect changes to startup-created files."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-child-startup-content-integrity-")
 import json
 from pathlib import Path
 from types import SimpleNamespace

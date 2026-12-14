@@ -1,5 +1,9 @@
 """Generated CLI contracts preserve parser behavior and expose every command."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-cli-generation-")
+
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
 import io

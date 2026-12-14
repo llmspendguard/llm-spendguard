@@ -1,13 +1,16 @@
 """Lease owners observed with a different psutil version remain protected."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home("sg-lease-version-")
 import datetime
 import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home("sg-lease-version-")
 
 import psutil
 

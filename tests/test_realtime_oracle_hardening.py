@@ -7,6 +7,10 @@ feature (all CONFIRMED real against the code):
       KeyError-aborting the WHOLE oracle (one bad row must not drop every good one).
 Pure/offline — network + provider SDKs stubbed; no LLM call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-oracle-hardening-")
 import os
 import sys
 import tempfile

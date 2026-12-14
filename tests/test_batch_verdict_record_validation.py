@@ -1,4 +1,8 @@
 """Stored verdicts must be structurally sound and unknown batches remain visible."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-batch-verdict-record-validation-')
 import copy
 
 from spendguard.analyze.reconciliation.batch_verdict_storage import (

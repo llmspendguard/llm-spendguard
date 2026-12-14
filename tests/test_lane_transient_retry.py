@@ -7,6 +7,10 @@ Pins: (1) a proven-good lane's transient blip retries and recovers on the lane; 
 history also confirms the miss before paid recovery; (3) a deliberate stop propagates, never retried.
 
 Hermetic: adapters._lane_for stubbed to fake lanes; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-transient-retry-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Offline CLI integration: gate, cross-work refusal, and checkpoint resume."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-bulk-gate-cli-")
 import contextlib
 import io
 import json

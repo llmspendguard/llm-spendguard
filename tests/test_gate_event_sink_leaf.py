@@ -1,4 +1,8 @@
 """Verify the dependency-free gate event sink preserves work-integrity event behavior."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-event-sink-leaf-")
 import ast
 import os
 import sys

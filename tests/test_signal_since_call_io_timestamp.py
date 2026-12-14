@@ -1,4 +1,8 @@
 """Signal aggregation must bind the same instant as the call corpus stores."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-signal-since-call-io-timestamp-")
 from contextlib import contextmanager
 import datetime
 import sqlite3

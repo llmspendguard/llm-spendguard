@@ -19,6 +19,10 @@ THE SLO, asserted over RUNS independent COLD starts x varied ceiling/burst/promp
      under CI `-n auto` oversubscription, so its scheduling headroom scales with burst size.
 A cold-probe 429 count > 0 is EXPECTED (that is how the window learns the limit) and is fine PROVIDED it is absorbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-connection-storm-reliability-")
 import os
 import sys
 import tempfile

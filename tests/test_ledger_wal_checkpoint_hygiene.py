@@ -1,4 +1,8 @@
 """Offline real-lock regression checks for bounded WAL hygiene."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import pathlib
 import sqlite3
 import sys
@@ -6,12 +10,11 @@ import threading
 import time
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 from _runner_budget_calibration import measure_isolated_runner_budget_scale
 
 _, runner_budget_scale = measure_isolated_runner_budget_scale()
 
-align_test_startup_home(prefix=__name__)
 
 import spendguard
 spendguard.require()

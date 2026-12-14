@@ -8,6 +8,10 @@ provider key is keys.env's own declaration, never guessed from the name — so a
 line, AND any undeclared name (a provider-looking DEEPSEEK_API_KEY keys.env never set, or an app secret like
 CSRF_TOKEN), never flags. Offline + hermetic: a temp keys.env + temp repo dirs under SPENDGUARD_HOME. Last-4 only —
 the full secret must never appear in any output."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dotenv-key-audit-")
 import atexit
 import contextlib
 import io

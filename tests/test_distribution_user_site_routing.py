@@ -1,4 +1,8 @@
 """Base-python fleet routing must quarantine and arm without pip under PEP 668."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-user-site-routing-")
 from pathlib import Path
 import tempfile
 from unittest import mock

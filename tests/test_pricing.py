@@ -1,4 +1,8 @@
 """Offline test for the canonical pricing math — the founding-bug class. NO network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pricing-")
 import os, json, datetime
 from spendguard import pricing as P
 

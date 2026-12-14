@@ -1,4 +1,8 @@
 """Automatic installers refuse a foreign home before touching consumers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-automatic-installation-context-guard-")
 import os
 from pathlib import Path
 import sys

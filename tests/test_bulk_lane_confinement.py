@@ -5,6 +5,10 @@ Grounding: _bulk_arms already accepts lanes=; bulk_delegate now forwards it (def
 guard is that a confined fan touches ONLY the named lanes, and a lane NOT named never receives a task. Offline:
 lane_catalog.arms honors its filter arg, adapters.call records which model it saw, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-lane-confinement-")
 import os
 import sys
 import tempfile

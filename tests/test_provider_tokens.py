@@ -10,6 +10,10 @@ glm forecasts were biased. Pins:
     (stored + Σignored == choices), and every row is accounted for (used + Σskipped == n_rows);
   · a DELIBERATE stop (SpendGateRefused) is recognized as one and would propagate; a plain error is not.
 Offline: the factor CHOICE is monkeypatched — no API calls, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-provider-tokens-")
 import os, sys, tempfile, json
 
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed; the factor

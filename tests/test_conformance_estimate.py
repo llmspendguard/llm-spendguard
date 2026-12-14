@@ -3,6 +3,10 @@ within_budget flag is True ONLY when the estimate is COMPLETE (no unpriced model
 cost $0, and the shipped manifest fits the $50 ceiling. This is the check that keeps the gate from ever reading green on
 an incomplete or over-budget projection (the exact bug the coding doctrine caught during the build). Offline: pure
 arithmetic on pricing.py; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-conformance-estimate-")
 import os
 import sys
 import tempfile

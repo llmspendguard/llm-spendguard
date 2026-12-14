@@ -1,5 +1,9 @@
 """Admission seam homes retain their public surface and the leaf remains dependency-free."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-admission-home-reexports-every-moved-symbol-")
+
 import ast
 import importlib
 from pathlib import Path

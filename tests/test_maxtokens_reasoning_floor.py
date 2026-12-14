@@ -12,6 +12,10 @@ reasons_by_default, keyed off the model actually running (not the stored rows, w
 non-reasoning model — e.g. a judge just repinned gemini→gpt-5.5). A visible-answer p99 can then never starve a
 reasoning reply, and _autotune can never shrink a reasoning budget below what reasoning needs.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-maxtokens-reasoning-floor-")
 import os, sys, tempfile
 
 # ISOLATED HOME, re-exec'd before spendguard is imported — seeding synthetic classes into the real gate_calls

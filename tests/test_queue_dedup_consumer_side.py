@@ -6,6 +6,10 @@ venvs), 11 of them duplicating a done result — enqueue-time dedup alone could 
   • SETTLE-FROM-DONE — a pending row whose fingerprint already has a completed result is settled from it ($0), never
     re-executed; a genuinely-new row is only fingerprinted and stays pending.
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-dedup-consumer-side-")
 import os
 import sys
 import tempfile
