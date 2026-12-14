@@ -6,6 +6,13 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
+  seconds". Five places converted any ledger error into a deadline: budget reads (`budget_projection_reader`),
+  `SpendLedger` reads (`get`, `history`, `spent_dec`, `verify_audit_chain`), `spent_dec`'s reopen on entry,
+  the shared rate window (`xp_rate_window.reserve`), and acquiring the reconcile maintenance writer. Each now
+  converts only a timeout; a schema, open or store error keeps its own class and text. The rate window also
+  stops retrying a store error that is not a lock until its deadline. Every affected caller still refuses.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
