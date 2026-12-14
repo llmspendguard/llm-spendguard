@@ -880,7 +880,7 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     # ── call context log (cost + quality corpus) ──
     dict(section="calls", key="enabled", store="config.json:calls.enabled", env="SPENDGUARD_CALLS", default=False,
          kind="bool", secret=False,
-         desc="Record per-call context (caller, intent, cost, quality) to the SQLite calls table. Off by default."),
+         desc="Enable opt-in corpus features and storage of prompt/output-derived content. Metered calls carrying an intent have cost-and-intent rows written for intent caps; SPENDGUARD_NO_LEDGER=1 disables all rows."),
     dict(section="calls", key="store_prompts", store="config.json:calls.store_prompts", env=None, default=False,
          kind="bool", secret=False,
          desc="Also store prompt/output SNIPPETS — enables implicit 'used' detection + optimize. Privacy-sensitive."),

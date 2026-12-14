@@ -216,12 +216,12 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                 _effort = MEASUREMENT_EFFORT_DEFAULT
         except Exception:
             pass
+    _content = dict(prompt=_prompt_text(kw), output=output) if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() else {}
     if _meta_intent():                            # meta call → meta ledger only (not workload realtime)
         _admission_accessors.resolve_budget_record_meta(prov, model, cost)
-        if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():
-            _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
-                          prompt=_prompt_text(kw), output=output, finish=finish, effort=_effort, executor="api",
-                          cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok)
+        _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
+                      **_content, finish=finish, effort=_effort, executor="api",
+                      cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok)
         return
     _rt_record(prov, model, cost, in_tok=in_tok, out_tok=out_tok, cached=cached, basis=basis, per_item_max=per_item_max)
     try:                                              # max_tokens TRUNCATION detection (a fact) + per-sig telemetry
@@ -235,9 +235,8 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                                    visible_tokens=max(0, out_tok - reasoning_tokens) if reasoning_tokens is not None else None)
     except Exception:
         pass
-    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():
-        _call_corpus_accessors.resolve_calls_record_call(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
-                      prompt=_prompt_text(kw), output=output, finish=finish, effort=_effort,
+    _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
+                      **_content, finish=finish, effort=_effort,
                       cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
                       # EXPLICIT 'api' (not NULL): this is the metered realtime path. A lane call records via the
                       # adapters subscription path with executor=<lane>, so stamping 'api' here makes EVERY row

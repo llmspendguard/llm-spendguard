@@ -238,11 +238,12 @@ def prove_realtime_fresh_intent_admitted():
 
 def book_unrecorded_batch_charge():
     from spendguard import calls, config
-    from spendguard.manage.admission import gate
+    from spendguard.manage.admission import budget
     with mock.patch.dict(os.environ, {"SPENDGUARD_CALLS": "0"}), \
             mock.patch.object(config, "budget_backend", return_value="sqlite"):
         assert not calls.call_recording_consent_enabled()
-        gate.record_accepted_batch_estimate({"cost": CAP_MULTIPLIER_ABOVE, "model": MODEL, "provider": PROVIDER})
+        # Reproduce a ledger written before metered batch rows were always recorded.
+        budget.record_charge(PROVIDER, MODEL, "batch", CAP_MULTIPLIER_ABOVE)
     with sqlite3.connect(config.db_path()) as connection:
         assert connection.execute("SELECT 1 FROM spend_events LIMIT 1").fetchone()
         assert not connection.execute("SELECT 1 FROM sqlite_master WHERE name='calls'").fetchone()

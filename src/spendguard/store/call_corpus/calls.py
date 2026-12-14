@@ -1,8 +1,8 @@
-"""Rich per-call context log (opt-in) — turns spend records into a cost+QUALITY corpus.
+"""Per-call cost and intent ledger with an opt-in cost+QUALITY corpus.
 
-OFF by default (it can store prompts/outputs — privacy). Enable with config calls.enabled=true
-(or SPENDGUARD_CALLS=1). Per call it records: chain, intent, caller, model, cost, tokens, latency,
-prompt hash (+ optional snippet), output snippet, finish reason, and a DEFERRED quality label:
+Metered calls carrying an intent have cost-and-intent rows recorded for intent caps unless SPENDGUARD_NO_LEDGER=1.
+Corpus features and prompt/output-derived content require calls.enabled=true (or SPENDGUARD_CALLS=1). Per call it records:
+chain, intent, caller, model, cost, tokens, latency, prompt hash (+ optional snippet), output snippet, finish reason, and a DEFERRED quality label:
   - feedback(call_id, ok)        -> explicit / judge verdict (authoritative)
   - reuse alone                 -> unjudged (NULL); only feedback or a judge can assess quality
 That powers cost-per-GOOD-result per intent (`spendguard calls`) and, later, an `optimize` loop.
@@ -110,7 +110,7 @@ _truthy = config.is_explicit_true
 
 
 def call_recording_consent_enabled():
-    # PRIVACY-CRITICAL: this can store prompts/outputs, so it FAILS CLOSED. Recording is ON only for an EXPLICIT
+    # PRIVACY-CRITICAL: corpus features and prompt/output-derived content require consent. Consent is ON only for an EXPLICIT
     # affirmative env value; ANY other value — "False", "off", "disable", a typo, blank — leaves it OFF. The old
     # check was a false-word BLOCKLIST (`not in ("0","false","")`), so `SPENDGUARD_CALLS=False` was not matched and
     # silently ENABLED recording, the opposite of intent. An affirmative allowlist is the only safe direction for a
@@ -1120,7 +1120,7 @@ def cmd_summary(argv=None):
     add_registered_cli_argument(ap, 'calls/calls.cmd_summary/ap/--intent')
     a = ap.parse_args(argv)
     if not call_recording_consent_enabled():
-        print("call logging is OFF — enable with `spendguard init` (calls.enabled) or SPENDGUARD_CALLS=1.")
+        print("call corpus features are OFF — enable with `spendguard init` (calls.enabled) or SPENDGUARD_CALLS=1; metered calls carrying an intent still have cost-and-intent rows recorded unless SPENDGUARD_NO_LEDGER=1.")
         return 0
     rows = cost_summary(a.intent)
     if not rows:

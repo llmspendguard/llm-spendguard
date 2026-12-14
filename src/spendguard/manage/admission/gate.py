@@ -810,13 +810,22 @@ def _decide_and_account(est):
     record_accepted_batch_estimate(est)
 
 
+def record_metered_success_for_intent_caps(*args, intent=None, **kwargs):
+    """Record a metered success when recording is enabled or the call carries an intent.
+
+    Otherwise leave unlabelled calls unchanged and return None.
+    """
+    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(map(str.strip, filter(None, (intent, _call_corpus_accessors.resolve_calls_current().get("intent"))))):
+        return _call_corpus_accessors.resolve_calls_record_call(*args, intent=intent, **kwargs)
+    return None
+
+
 def record_accepted_batch_estimate(est):
     """Book a provisional batch estimate only after the provider accepted the submission."""
     _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
                    quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
-    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():                                                          # job-level call-context row
-        _call_corpus_accessors.resolve_calls_record_call(est.get("provider"), est.get("model"), "batch", est["cost"],
-                      in_tok=est.get("in_tok", 0), out_tok=est.get("out_tok", 0), executor="api")
+    _admission_accessors.resolve_record_metered_success_for_intent_caps(est.get("provider"), est.get("model"), "batch", est["cost"],
+                  in_tok=est.get("in_tok", 0), out_tok=est.get("out_tok", 0), executor="api")
 
 
 def _gate_openai_files(kw, args=()):
@@ -3336,3 +3345,5 @@ _refusal_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
 _refusal_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
 
 _refusal_accessors.set_lane_unavailable_reason_resolver(lambda: LANE_UNAVAILABLE)
+
+_admission_accessors.set_record_metered_success_for_intent_caps_resolver(record_metered_success_for_intent_caps)

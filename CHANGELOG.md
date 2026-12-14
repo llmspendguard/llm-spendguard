@@ -6,6 +6,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- Record cost and intent for metered calls carrying an intent for cap enforcement even when the call corpus opt-in is off.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
