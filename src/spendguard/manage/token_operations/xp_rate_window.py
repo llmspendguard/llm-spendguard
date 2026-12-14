@@ -12,7 +12,7 @@ MULTI-WINDOW (panel I17): a reservation must satisfy EVERY (window_s, max_count,
 1s sub-cap bounds the instantaneous stampede (the thing that 429'd 931× in the replay) AND a 60s cap bounds sustained
 rpm/tpm. The shared store is the ledger db (same cross-process BEGIN IMMEDIATE lane_queue.lease relies on).
 
-REFUSE ON INFRA AND RATE: an unavailable shared store cannot prove admission and raises RateDeadline with the
+REFUSE ON INFRA AND RATE: an unavailable shared store cannot prove admission and raises RateWindowStoreFailure with the
 infrastructure reason. Transient SQLite errors retry within the deadline; exhausted capacity also refuses at the deadline.
 """
 import math
@@ -27,7 +27,11 @@ _MIN_WAIT_S = 0.02        # floor on a recomputed wait so an over-limit boundary
 
 
 class RateDeadline(Exception):
-    """The shared rate window could not admit this call: deadline exhausted or shared-store infrastructure failed."""
+    """The shared rate window could not admit this call because its deadline was exhausted."""
+
+
+class RateWindowStoreFailure(Exception):
+    """The shared rate store failed for a reason that is not a deadline; the caller must refuse."""
 
 
 def _xp_rate_off():
@@ -112,14 +116,14 @@ def raise_rate_window_ledger_failure(key, error):
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadTimeout
     if isinstance(error, LedgerReadTimeout):
         raise RateDeadline(f"'{key}' shared rate reservation deadline exhausted") from error
-    raise RateDeadline(f"xp_rate_window.reserve: '{key}' shared rate store failed "
-                       f"({type(error).__name__}: {error})") from error
+    raise RateWindowStoreFailure(f"xp_rate_window.reserve: '{key}' shared rate store failed "
+                                 f"({type(error).__name__}: {error})") from error
 
 
 def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=time.sleep):
     """Reserve one admission for `key` under the multi-window `limits`, waiting (bounded by deadline_s) until the
     shared window has room. Returns seconds waited. Raises RateDeadline if the aggregate rate stays saturated past the
-    deadline. A shared-store infrastructure failure raises RateDeadline with the complete reason. `clock`/`sleep` are injectable for tests."""
+    deadline. A shared-store infrastructure failure raises RateWindowStoreFailure with the complete reason. `clock`/`sleep` are injectable for tests."""
     if _xp_rate_off() or not limits:
         return 0.0
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, ledger_sqlite_error_is_transient
@@ -153,8 +157,8 @@ def reserve(key, limits, est_tokens=0, deadline_s=30.0, clock=time.time, sleep=t
             if isinstance(error, sqlite3.OperationalError) and ledger_sqlite_error_is_transient(error):
                 sleep(min(_MIN_WAIT_S, max(0.0, remaining_rate_window_budget())))
                 continue
-            raise RateDeadline(f"xp_rate_window.reserve: '{key}' shared rate store failed "
-                               f"({type(error).__name__}: {error})") from error
+            raise RateWindowStoreFailure(f"xp_rate_window.reserve: '{key}' shared rate store failed "
+                                         f"({type(error).__name__}: {error})") from error
         if ok:
             return clock() - t0
         sleep(min(wait + 0.001, max(0.0, remaining_rate_window_budget())))

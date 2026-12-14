@@ -14,6 +14,8 @@ row-builder (lane machinery + adapters.call stubbed; no network, no spend):
 Vision-specific reason codes (no_image/image_too_big/…) are asserted in test_bulk_vision_fan.py.
 """
 import os
+import sqlite3
+from unittest.mock import patch
 import sys
 import tempfile
 
@@ -26,6 +28,12 @@ from _script_checks import record_script_check
 from spendguard import (adapters, lane_balance, lane_catalog, lane_bandit, lane_economics,
                         dispatch as _dispatch)
 from spendguard.dispatch import DispatchTimeout
+
+LANE_STORE_FAILURE_SQL = "SELECT * FROM absent_lane_store_table"
+LANE_STORE_FAILURE_LIMITS = [(1.0, 1, None)]
+LANE_STORE_FAILURE_TASK = "lane-store-failure"
+LANE_STORE_FAILURE_INTENT = "lane-store-failure:probe"
+LANE_STORE_FAILURE_EXPECTED_REASON = "dispatch"
 
 fails = []
 
@@ -95,6 +103,38 @@ def _acquire_boom(*a, **k):
 
 r = row_for(_SERVED, acquire=_acquire_boom)
 record_script_check(fails, "non-deliberate governor error → row.reason == 'dispatch'", r.get("reason") == "dispatch" and r.get("text") is None)
+
+# A real SQLite store failure must refuse before the stub transport is invoked.
+def lane_store_failure_refuses_without_transport():
+    from spendguard import xp_rate_window as rate
+    with sqlite3.connect(":memory:") as connection:
+        try:
+            connection.execute(LANE_STORE_FAILURE_SQL)
+        except sqlite3.Error as error:
+            store_error = error
+    calls = []
+    def acquire_with_store_failure(*args, **kwargs):
+        try:
+            return rate.reserve(LANE_STORE_FAILURE_TASK, LANE_STORE_FAILURE_LIMITS)
+        except rate.RateDeadline as error:
+            raise DispatchTimeout(str(error)) from error
+    def count_lane_transport(*args, **kwargs):
+        calls.append(True)
+        return dict(_SERVED)
+    _dispatch.acquire = acquire_with_store_failure
+    adapters.call = count_lane_transport
+    with patch.object(rate, "_xp_rate_off", return_value=False), \
+         patch.object(rate, "_commit_rate_window_reservation", side_effect=store_error):
+        row = lane_balance.bulk_delegate([LANE_STORE_FAILURE_TASK], LANE_STORE_FAILURE_INTENT, force=True)[0]
+    observed = f"observed {type(row).__name__}: {row}; transport calls={calls}"
+    assert row.get("reason") == LANE_STORE_FAILURE_EXPECTED_REASON and row.get("text") is None and not calls, observed
+
+
+try:
+    lane_store_failure_refuses_without_transport()
+    record_script_check(fails, "rate store failure → dispatch refusal without transport", True)
+except Exception as error:
+    record_script_check(fails, f"rate store failure → dispatch refusal without transport: {type(error).__name__}: {error}", False)
 
 # ── arity_miss: a shape-perfect but INCOMPLETE envelope (dropped ids) → a MISS with reason 'arity_miss' ──
 r = row_for({**_SERVED, "text": '{"results":[]}'}, expect_ids=lambda t: ["id1", "id2"])

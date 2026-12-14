@@ -19,6 +19,8 @@ RATE_TEST_CLOCK_TICK = 0.001
 RATE_TEST_WINDOW = 1.0
 RATE_TEST_LIMITS = [(RATE_TEST_WINDOW, 1, None)]
 RATE_TEST_BUSY_RETRIES = 2
+RATE_TEST_STORE_FAILURE_CLASS = "RateWindowStoreFailure"
+RATE_TEST_STORE_FAILURE_TEXT = "shared rate store failed"
 RATE_TEST_REASON = "request abandoned by test"
 RATE_TEST_VENDOR = "rate-window-test"
 RATE_TEST_MODEL = "rate-window-model"
@@ -61,7 +63,9 @@ def exercise_rate_store_refusal(error):
     with patch.object(rate, "_commit_rate_window_reservation", side_effect=error) as commit:
         try:
             rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
-        except rate.RateDeadline as caught:
+        except Exception as caught:
+            assert type(caught).__name__ == RATE_TEST_STORE_FAILURE_CLASS and not isinstance(caught, rate.RateDeadline), f"observed {type(caught).__name__}: {caught}"
+            assert RATE_TEST_STORE_FAILURE_TEXT in str(caught), f"observed {type(caught).__name__}: {caught}"
             assert commit.call_count == 1, f"attempts={commit.call_count}; message={caught}"
             assert not clock.sleeps, f"observed {type(caught).__name__}: {caught}"
             assert type(error).__name__ in str(caught) and str(error) in str(caught), f"observed {type(caught).__name__}: {caught}"
@@ -152,7 +156,33 @@ def governor_still_refuses_on_non_transient_store_error():
              patch.object(dispatch._LearnedLimits, "for_vendor", return_value={}), \
              patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
             admission = dispatch.admit(RATE_TEST_VENDOR, RATE_TEST_MODEL, RATE_TEST_BUDGET, shed=False)
-        assert not admission.ok, 'assertion failed: not admission.ok'
+        observed = f"observed {type(admission).__name__}: {admission.error}"
+        assert not admission.ok and not admission.held, observed
+        assert RATE_TEST_STORE_FAILURE_CLASS in admission.error and RATE_TEST_STORE_FAILURE_TEXT in admission.error, observed
+        assert type(error).__name__ in admission.error and str(error) in admission.error, observed
+        assert all(bucket.in_flight == 0 for bucket in governor._buckets.values()), observed
+
+
+def acquire_or_none_propagates_store_failure_without_holding_slot():
+    with sqlite3.connect(":memory:") as connection:
+        error = capture_rate_sqlite_error(connection, RATE_TEST_MISSING_SQL)
+        governor = dispatch.Governor()
+        with patch.object(dispatch, "_GOV", governor), patch.object(dispatch, "_off", return_value=False), \
+             patch.object(rate, "_xp_rate_off", return_value=False), \
+             patch.object(dispatch, "_catalog_rate", return_value=(RATE_TEST_RPM, 0)), \
+             patch.object(dispatch, "_learned_conn", return_value=0), \
+             patch.object(dispatch._LearnedLimits, "for_vendor", return_value={}), \
+             patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
+            try:
+                slot = dispatch.acquire_or_none(RATE_TEST_VENDOR, RATE_TEST_MODEL, RATE_TEST_BUDGET)
+            except Exception as caught:
+                observed = f"observed {type(caught).__name__}: {caught}"
+                assert type(caught).__name__ == RATE_TEST_STORE_FAILURE_CLASS and not isinstance(caught, rate.RateDeadline), observed
+                assert RATE_TEST_STORE_FAILURE_TEXT in str(caught) and str(error) in str(caught), observed
+                assert caught.__cause__ is error, observed
+                assert all(bucket.in_flight == 0 for bucket in governor._buckets.values()), observed
+            else:
+                raise AssertionError(f"observed {type(slot).__name__}: {slot}")
 
 
 if __name__ == "__main__":
@@ -160,7 +190,8 @@ if __name__ == "__main__":
              readonly_store_error_fails_at_once_with_real_reason,
              busy_store_is_retried_then_admitted, busy_store_past_deadline_still_reports_deadline,
              abandoned_request_is_named_not_called_a_deadline, ledger_deadline_still_reports_deadline_exhausted,
-             governor_still_refuses_on_non_transient_store_error]
+             governor_still_refuses_on_non_transient_store_error,
+             acquire_or_none_propagates_store_failure_without_holding_slot]
     failures = 0
     for case in cases:
         try:
