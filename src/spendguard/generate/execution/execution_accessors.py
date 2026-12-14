@@ -718,10 +718,8 @@ def resolve_safe_input_chars(*args, **kwargs):
     return _invoke_execution_resolver(_safe_input_chars_resolver, "execution_accessors.safe_input_chars resolver not wired", args, kwargs)
 
 
-def _preflight_gate_options(create):
+def _preflight_gate_options(create, config):
     """Keep the probe cap unchanged while retaining ordinary gate admission."""
-    from spendguard import config
-
     mode = os.environ.get("SPENDGUARD_AUTOTUNE")
     if mode is None:
         try:

@@ -24,6 +24,9 @@ import traceback
 
 from ...pricing import batch_cost, realtime_cost, normalize
 from ... import bulk_resilience, config
+from .execution_accessors import (
+    _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
+)
 
 from ...config import HOME as _HOME, api_key as _api_key
 AUDIT_DIR = str(_HOME)
@@ -311,9 +314,6 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
     suggestion identical to the requested model would not help the caller.
     Otherwise return a failure so the batch door refuses rather than guessing.
     """
-    from .execution_accessors import (
-        _preflight_capped_body, _preflight_gate_options, _preflight_unknown_model_hint,
-    )
     try:
         req = first_request or {}
         body = dict(req.get("body") or req.get("params") or {})   # OpenAI jsonl line = 'body'; Anthropic request = 'params'
@@ -330,13 +330,13 @@ def _preflight_first_request(provider, first_request, endpoint, *, deadline_at=N
             else:
                 probe = _preflight_capped_body(body, ("max_completion_tokens", "max_tokens"), PREFLIGHT_OUTPUT_TOKEN_CAP)
                 create = client.chat.completions.create
-                create(**probe, **_preflight_gate_options(create), **_batch_admission_options(deadline_at, "preflight"))
+                create(**probe, **_preflight_gate_options(create, config), **_batch_admission_options(deadline_at, "preflight"))
         elif provider == "anthropic":
             import anthropic
             client = anthropic.Anthropic(api_key=_api_key("ANTHROPIC_API_KEY"))
             create = client.messages.create
             probe = _preflight_capped_body(body, ("max_tokens",), PREFLIGHT_OUTPUT_TOKEN_CAP)
-            with create(**probe, stream=True, **_preflight_gate_options(create)) as stream:
+            with create(**probe, stream=True, **_preflight_gate_options(create, config)) as stream:
                 next(iter(stream))
         else:
             return {"ok": True}                              # unknown door — do not block (never reached for the two doors)
