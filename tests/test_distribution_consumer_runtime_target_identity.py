@@ -11,8 +11,10 @@ from unittest.mock import patch
 
 from spendguard import distribution, fleet
 
+# The promoted checkout is the one the running interpreter's venv actually lives in. A worktree whose venv is a
+# symlink to another checkout's venv runs from that other checkout, so the test file's own tree is not it.
 RUNTIME_IDENTITY_TARGET = {"version": "runtime-identity-fixture", "sha": "runtime-identity-sha",
-                           "checkout": str(Path(__file__).resolve().parents[1])}
+                           "checkout": str(Path(sys.prefix).resolve().parent)}
 RUNTIME_IDENTITY_CHILD = '''import json, os, sys
 from unittest.mock import patch
 from spendguard import fleet, _version
