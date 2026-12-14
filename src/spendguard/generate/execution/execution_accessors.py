@@ -716,3 +716,46 @@ def set_safe_input_chars_resolver(resolver):
 
 def resolve_safe_input_chars(*args, **kwargs):
     return _invoke_execution_resolver(_safe_input_chars_resolver, "execution_accessors.safe_input_chars resolver not wired", args, kwargs)
+
+
+def _preflight_gate_options(create, config):
+    """Keep the probe cap unchanged while retaining ordinary gate admission."""
+    mode = os.environ.get("SPENDGUARD_AUTOTUNE")
+    if mode is None:
+        try:
+            mode = str(config._cfg_get("gate", "autotune", "suggest"))
+        except Exception:
+            mode = "suggest"
+    if getattr(create, "_spend_gated", False) and not config.disabled() and mode.strip().lower() in ("suggest", "apply"):
+        return {"autotune": False}
+    return {}
+
+
+def _preflight_capped_body(body, keys, preflight_output_token_cap, default_key):
+    """Copy the request and bound its output for liveness."""
+    probe = dict(body)
+    for key in keys:
+        if key in probe:
+            probe[key] = min(int(probe[key] or preflight_output_token_cap), preflight_output_token_cap)
+    if not any(key in probe for key in keys):
+        probe[default_key] = preflight_output_token_cap
+    return probe
+
+
+def _provider_reported_unknown_model(error, requested_model):
+    """Recognize the providers' structured unknown-model response."""
+    payload = getattr(error, "body", None)
+    detail = payload.get("error", payload) if isinstance(payload, dict) else {}
+    if not isinstance(detail, dict):
+        return False
+    return (detail.get("code") == "model_not_found" or
+            (detail.get("type") == "not_found_error" and detail.get("message") == f"model: {requested_model}"))
+
+
+def _preflight_unknown_model_hint(error, provider, requested_model):
+    """Suggest an alternate only when the provider identifies an unknown model."""
+    if (getattr(error, "response", None) is None or getattr(error, "status_code", None) != 404
+            or not _provider_reported_unknown_model(error, requested_model)):
+        return ""
+    same, _ = resolve_closest_served(provider, requested_model)
+    return f"  (did you mean {same!r} — the currently-served same model?)" if same and same != requested_model else ""

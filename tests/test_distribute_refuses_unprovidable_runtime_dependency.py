@@ -22,6 +22,11 @@ DISTRIBUTION_PIN_GIT_NAME = 'fixture'
 DISTRIBUTION_PIN_GIT_EMAIL = 'fixture@example.invalid'
 DISTRIBUTION_PIN_TIMEOUT = 120
 DISTRIBUTION_PIN_PACKAGE = 'llm-spendguard'
+DISTRIBUTION_PROOF_BASE_DIRECTORY = 'base'
+DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX = 'state-'
+DISTRIBUTION_PROOF_PYTHON_PATH = Path('bin') / 'python'
+DISTRIBUTION_PROOF_PACKAGE_GLOB = 'lib/python*/site-packages/spendguard/__init__.py'
+DISTRIBUTION_PROOF_BUILD_REQUIREMENT = 'setuptools>=64'
 
 
 def distribution_pin_project(path, name, version, package, dependency=None):
@@ -41,6 +46,35 @@ def distribution_pin_project(path, name, version, package, dependency=None):
         f'package_dir={{"": "src"}}, install_requires={requirements!r})\n')
     (path / 'pyproject.toml').write_text(
         '[build-system]\nrequires = ["setuptools>=64"]\nbuild-backend = "setuptools.build_meta"\n')
+
+
+# Templates are private to this process; consumers always receive independent copies.
+DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY = None
+DISTRIBUTION_PROOF_TEMPLATE_STATES = {}
+
+
+def distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available, *, include_old=True):
+    global DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY
+    if DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY is None:
+        DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY = tempfile.TemporaryDirectory()
+    root = Path(DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY.name)
+    base = root / DISTRIBUTION_PROOF_BASE_DIRECTORY
+    if not base.exists():
+        apply_fixture_command(sys.executable, '-m', 'venv', base, env=environment)
+        build_wheels = Path(offline_python_build.__file__).with_name(
+            offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
+        apply_fixture_command(base / DISTRIBUTION_PROOF_PYTHON_PATH, '-m', 'pip', 'install', '--no-index',
+                              '--find-links', build_wheels, DISTRIBUTION_PROOF_BUILD_REQUIREMENT, env=environment)
+    key = (include_old, tuple(sorted(available)))
+    if key not in DISTRIBUTION_PROOF_TEMPLATE_STATES:
+        template = root / f'{DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX}{len(DISTRIBUTION_PROOF_TEMPLATE_STATES)}'
+        shutil.copytree(base, template, symlinks=True)
+        projects = ([old] if include_old else []) + [dependency_projects[index] for index in key[1]]
+        for project in projects:
+            apply_fixture_command(template / DISTRIBUTION_PROOF_PYTHON_PATH, '-m', 'pip', 'install', '--no-index', '--no-deps',
+                                  '--no-build-isolation', project, env=environment)
+        DISTRIBUTION_PROOF_TEMPLATE_STATES[key] = template
+    shutil.copytree(DISTRIBUTION_PROOF_TEMPLATE_STATES[key], consumer, symlinks=True)
 
 
 def distribution_pin_run(dependency_available):
@@ -64,14 +98,8 @@ def distribution_pin_run(dependency_available):
                               f'user.email={DISTRIBUTION_PIN_GIT_EMAIL}', 'commit', '-qm', 'fixture', env=environment)
         sha = apply_fixture_command('git', '-C', release, 'rev-parse', 'HEAD', env=environment).stdout.strip()
         consumer = root / 'consumer'
-        apply_fixture_command(sys.executable, '-m', 'venv', consumer, env=environment)
+        distribution_proof_copy_interpreter(consumer, environment, old, [], set())
         python = consumer / 'bin' / 'python'
-        build_wheels = Path(offline_python_build.__file__).with_name(
-            offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
-        apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--find-links', build_wheels,
-                              'setuptools>=64', env=environment)
-        apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
-                              '--no-build-isolation', old, env=environment)
         wheelhouse = root / 'wheels'
         wheelhouse.mkdir()
         for project in ([release, dependency] if dependency_available else [release]):
@@ -139,6 +167,29 @@ def distribution_pin_run(dependency_available):
             assert distribution_pin_has_pip_error_field(result), result
 
 
+def test_distribution_proof_template_copy_isolation():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        old = root / 'old'
+        distribution_pin_project(old, DISTRIBUTION_PIN_PACKAGE, DISTRIBUTION_PIN_OLD_VERSION, 'spendguard')
+        environment = dict(os.environ, PYTHONNOUSERSITE='1', GATE_DISABLE='1', PIP_NO_INDEX='1')
+        environment.pop('PYTHONPATH', None)
+        first, second = root / 'first', root / 'second'
+        distribution_proof_copy_interpreter(first, environment, old, [], set())
+        with patch(__name__ + '.apply_fixture_command', wraps=apply_fixture_command) as commands:
+            distribution_proof_copy_interpreter(second, environment, old, [], set())
+            assert not commands.called, 'reusing a state must not build or install again'
+        for consumer in (first, second):
+            result = apply_fixture_command(consumer / DISTRIBUTION_PROOF_PYTHON_PATH, '-c',
+                'import spendguard, sys; print(spendguard.__version__); print(sys.prefix)', env=environment)
+            assert result.stdout.splitlines() == [DISTRIBUTION_PIN_OLD_VERSION, str(consumer)]
+        first_package = next(first.glob(DISTRIBUTION_PROOF_PACKAGE_GLOB))
+        second_package = next(second.glob(DISTRIBUTION_PROOF_PACKAGE_GLOB))
+        original = second_package.read_bytes()
+        first_package.write_text('mutated')
+        assert second_package.read_bytes() == original
+
+
 def test_distribution_refuses_missing_runtime_dependency_before_mutation():
     distribution_pin_run(False)
 
@@ -194,15 +245,15 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             if shared_framework_site:
                 shutil.copytree(sys.base_prefix, consumer, symlinks=True)
                 python = consumer / 'bin' / Path(sys._base_executable).name
+                apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                      '--find-links', build_wheels, 'setuptools>=64', env=environment)
+                for project in [old] + [dependency_projects[i] for i in available]:
+                    apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                          '--no-deps', '--no-build-isolation', project, env=environment)
             else:
-                apply_fixture_command(sys.executable, '-m', 'venv', consumer, env=environment)
+                distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available,
+                                                     include_old=not shared_venv_site)
                 python = consumer / 'bin' / 'python'
-            pip_system_override = ['--break-system-packages'] if shared_framework_site else []
-            apply_fixture_command(python, '-m', 'pip', 'install', *pip_system_override, '--no-index',
-                                  '--find-links', build_wheels, 'setuptools>=64', env=environment)
-            for project in ([] if shared_venv_site else [old]) + [dependency_projects[i] for i in available]:
-                apply_fixture_command(python, '-m', 'pip', 'install', *pip_system_override, '--no-index', '--no-deps',
-                                      '--no-build-isolation', project, env=environment)
             if shared_venv_site:
                 apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
                                       '--no-build-isolation', '-e', release, env=environment)
@@ -401,6 +452,7 @@ def test_distribution_all_preflights_pass_pin():
 
 
 if __name__ == '__main__':
+    test_distribution_proof_template_copy_isolation()
     test_distribution_missing_interpreter_holds_no_target()
     test_distribution_refused_consumer_is_not_restarted()
     test_distribution_unproved_alias_holds_shared_target()
