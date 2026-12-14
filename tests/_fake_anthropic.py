@@ -8,6 +8,7 @@ request_counts / created_at; a result's .type ∈ succeeded/errored/canceled/exp
 .content blocks + .usage; an errored result → .error.
 """
 import datetime
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 
@@ -73,6 +74,11 @@ class FakeBatches:
         return self.create_result or batch_obj("msgbatch_fake", "in_progress", len(list(requests or [])))
 
 
+@contextmanager
+def fake_anthropic_preflight_stream():
+    yield iter((SimpleNamespace(type="message_start"),))
+
+
 class FakeAnthropic:
     """A fake anthropic.Anthropic whose .messages.batches is the given FakeBatches. Construct with the FakeBatches the
     test configured; accepts (and ignores) api_key/kwargs so it drops in for `anthropic.Anthropic(api_key=…)`."""
@@ -80,5 +86,6 @@ class FakeAnthropic:
     def __init__(self, fake_batches=None, *a, **kw):
         self.messages = SimpleNamespace(
             batches=fake_batches if fake_batches is not None else FakeBatches(),
-            create=lambda **kwargs: SimpleNamespace(content=[]),
+            create=lambda **kwargs: fake_anthropic_preflight_stream() if kwargs.get("stream")
+            else SimpleNamespace(content=[]),
         )

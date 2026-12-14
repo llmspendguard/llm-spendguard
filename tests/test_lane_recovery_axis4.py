@@ -105,22 +105,42 @@ SDK_REVIEWED = {
     ("adapters.py", "_bounded_create", "_raw_create"): 1,
     ("adapters.py", "_worker", "_raw_create"): 1,
 }
-sdk_found = {}
-for path, source in sources:
-    tree = ast.parse(source)
-    parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        callee = ast.unparse(node.func)
-        if callee != "_raw_create" and not any(s in callee for s in (
-                ".chat.completions.create", ".messages.create", ".responses.create", ".messages.stream")):
-            continue
-        scope = node
-        while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            scope = parents[scope]
-        key = (path.name, getattr(scope, "name", "module"), callee)
-        sdk_found[key] = sdk_found.get(key, 0) + 1
+def inventory_direct_sdk_sinks(sources):
+    sdk_found = {}
+    for path, source in sources:
+        tree = ast.parse(source)
+        parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = ast.unparse(node.func)
+            scope = node
+            while scope in parents and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope = parents[scope]
+            if isinstance(node.func, ast.Name) and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                assignments = [assignment for assignment in ast.walk(scope)
+                               if isinstance(assignment, ast.Assign) and assignment.lineno < node.lineno
+                               and any(isinstance(target, ast.Name) and target.id == node.func.id
+                                       for target in assignment.targets)]
+                if assignments and callee != "_raw_create":
+                    callee = ast.unparse(max(assignments, key=lambda assignment: assignment.lineno).value)
+            if callee != "_raw_create" and not any(s in callee for s in (
+                    ".chat.completions.create", ".messages.create", ".responses.create", ".messages.stream")):
+                continue
+            key = (path.name, getattr(scope, "name", "module"), callee)
+            sdk_found[key] = sdk_found.get(key, 0) + 1
+    return sdk_found
+
+def test_written_and_aliased_sdk_sinks():
+    synthetic = [(pathlib.Path("synthetic.py"), "def probe(client):\n    _raw_create = factory()\n    _raw_create()\n    create = client.messages.create\n    create()\n")]
+    found = inventory_direct_sdk_sinks(synthetic)
+    assert ("synthetic.py", "probe", "_raw_create") in found, found
+    assert ("synthetic.py", "probe", "client.messages.create") in found, found
+
+
+if __name__ == "__main__":
+    test_written_and_aliased_sdk_sinks()
+sdk_found = inventory_direct_sdk_sinks(sources)
 assert sdk_found == SDK_REVIEWED, {"UNREVIEWED": set(sdk_found) - set(SDK_REVIEWED), "actual": sdk_found}
 print(f"Axis-4 SDK sink coverage: {sum(sdk_found.values())}/{sum(SDK_REVIEWED.values())}; UNREVIEWED=0 INSUFFICIENT=0")
 print("GREEN Axis-4: reviewed paid transitions; unknown edges fail closed")

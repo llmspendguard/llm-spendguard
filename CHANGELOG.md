@@ -6,7 +6,6 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
-- Admit the first capped submit on a never-initialised calls ledger instead of reporting a false timeout, and report non-deadline ledger errors accurately.
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
@@ -88,6 +87,18 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
+
+## [0.16.65] — 2026-12-14
+
+### Fixed
+
+- The batch pre-flight probe always carries its 16-token output cap, including for a prebuilt request that names no output cap; before, such a probe was an unbounded generation. The submitted batch is unchanged.
+- A batch submit that declares no per-request output no longer inherits the declaration of an earlier submit on the same thread; before, its create-time check could use that unrelated figure. Applies to the OpenAI and Anthropic batch paths.
+
+- The batch pre-flight probe keeps its tiny output cap through the gate in every mode. With `SPENDGUARD_AUTOTUNE=apply` the gate raised the probe's 16-token cap to 32,000 or more: the Anthropic SDK then refused the call ("Streaming is required for operations that may take longer than 10 minutes"), so every Anthropic batch was refused before submission, and the OpenAI probe was sent as a real generation. The Anthropic probe is also made on the streaming transport. The batch body is unchanged and callers change nothing.
+- The pre-flight "did you mean" hint is offered only when the provider says the model is unknown, and never repeats the id that was requested.
+- OpenAI batch admission uses the caller's declared per-request output (`avg_out_tokens`) at the create-time check, as the Anthropic batch path does with `expected_out_tokens`; both checks report the basis `declared`, and `submit_chat_tasks` returns its pre-submit estimate.
+- The first capped submit on a ledger that has never recorded any spend is admitted instead of being refused with a false "wall-clock budget" timeout, on the OpenAI batch, Anthropic batch and realtime paths. A ledger that holds spend but no call records, or whose schema is damaged, is still refused and the refusal names the real cause. (#515)
 
 ## [0.16.64] — 2026-12-13
 
