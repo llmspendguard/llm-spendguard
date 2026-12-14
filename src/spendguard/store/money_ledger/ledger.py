@@ -459,7 +459,7 @@ def own_spend_ledger_read_scope(method):
     @bind_ledger_query_deadline
     @functools.wraps(method)
     def invoke_scoped_spend_ledger_read(self, *args, **kwargs):
-        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadError, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete
+        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadTimeout, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete
         from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
         from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
         deadline_s = (kwargs.get("deadline_s", deadline_parameter.default)
@@ -491,7 +491,7 @@ def own_spend_ledger_read_scope(method):
                 return method(facade, *args, **kwargs)
         except (LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete):
             raise
-        except LedgerReadError as query_timeout:
+        except LedgerReadTimeout as query_timeout:
             raise LedgerQueryDeadline(time_budget) from query_timeout
     return invoke_scoped_spend_ledger_read
 
