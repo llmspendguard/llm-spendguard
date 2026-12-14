@@ -393,14 +393,12 @@ def register_enforcing_interpreter(*, diagnostic_stream=None):
     """Persist THIS enforcing interpreter as a managed deployment; cheap, network-free, and fail-observable."""
     global _registration_failure
     try:
-        import importlib.metadata
         from .. import _version, pricing
         python_executable = str(pathlib.Path(sys.executable).absolute())
         now = _fleet_iso()
-        try:
-            metadata_version = importlib.metadata.version("llm-spendguard")
-        except importlib.metadata.PackageNotFoundError:
-            metadata_version = None
+        # Multiple records: preserve the first version in Python's site lookup order.
+        records = _platform_accessors.installed_interpreter_distribution_records()
+        metadata_version = records[0][1] if records else None
         with closing(_fleet_db()) as connection:
             with connection:
                 connection.execute(
