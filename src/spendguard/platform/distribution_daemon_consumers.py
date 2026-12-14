@@ -38,5 +38,3 @@ def request_distribution_consumer_restart(consumer, verification, check, dry_run
             restart_ok = False
             action = "restart-request-failed"
     return action, restart_evidence, restart_ok
-
-

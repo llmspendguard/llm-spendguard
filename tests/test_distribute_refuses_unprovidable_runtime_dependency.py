@@ -152,7 +152,8 @@ DISTRIBUTION_FLEET_SECOND_DEPENDENCY = 'spendguard-pin-second-dependency'
 DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
 
 
-def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False):
+def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
+                                      alias_venv=False, unproved_alias=False, consumer_restarts=False):
     """Exercise real pip resolution and installation in independently provisioned venvs."""
     with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -210,6 +211,11 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                                                env=environment).stdout.strip()
                 (Path(stdlib) / distribution.distribution_user_site.EXTERNALLY_MANAGED_MARKER).write_text('')
             consumers.append((consumer, python))
+        if alias_venv:
+            consumer, python = consumers[0]
+            alias = next(path for path in (consumer / 'bin').glob('python*')
+                         if path != python and path.is_file())
+            consumers.append((consumer, alias))
         if shared_venv_site:
             sites = [Path(apply_fixture_command(python, '-c', 'import site; print(site.getsitepackages()[0])',
                                                 env=environment).stdout.strip()) for _, python in consumers]
@@ -239,6 +245,14 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         policy = {'probe_timeout_s': DISTRIBUTION_PIN_TIMEOUT, 'install_timeout_s': DISTRIBUTION_PIN_TIMEOUT}
         audit = {'consumers': [], 'pruned_at_depth': []}
         original_probe = distribution.probe_distribution_interpreter
+        original_inspect = distribution.inspect_distribution_install
+        original_refresh = distribution.setup.refresh_consumer_wheel_package
+        def distribution_fleet_unproved_inspection(python_path, probe_policy):
+            install = original_inspect(python_path, probe_policy)
+            if unproved_alias and str(python_path) == str(consumers[-1][1]):
+                install['install_kind'] = 'editable'
+                install['editable_provenance_error'] = 'fixture inspection unavailable'
+            return install
         def distribution_fleet_fixture_probe(python_path, probe_policy):
             probe = original_probe(python_path, probe_policy)
             probe['gate_enforcing'] = True
@@ -256,14 +270,24 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
              patch.object(distribution, 'prepare_distribution_checkout', return_value=release),
              patch.object(distribution, 'ensure_distribution_wheel', return_value=wheel),
              patch.object(distribution, 'distribution_wheel_cache_path', return_value=wheelhouse),
-             patch.object(distribution, 'attest_distribution_api_consumers', return_value=[]),
              patch.object(distribution, 'attest_distribution_daemons', return_value=[]),
              patch.object(distribution, 'attest_distribution_host', return_value=distribution.distribution_surface_row('host', 'host', True, True)),
              patch.object(distribution, 'probe_distribution_interpreter', side_effect=distribution_fleet_fixture_probe),
+             patch.object(distribution, 'inspect_distribution_install', side_effect=distribution_fleet_unproved_inspection),
              patch.object(distribution.setup, 'install_hook', return_value=0)]
+        registered = [{'pid': index + 1, 'python_executable': str(python), 'classification': 'API',
+                       'liveness': fleet._FLEET_PID_VERIFIED_LIVE}
+                      for index, (_, python) in enumerate(consumers)]
+        if consumer_restarts:
+            patches.extend([patch.object(fleet, 'running_consumers', return_value=registered),
+                            patch.object(fleet, '_classify_fleet_pid_identity', return_value=fleet._FLEET_PID_VERIFIED_LIVE)])
+        else:
+            patches.append(patch.object(distribution, 'attest_distribution_api_consumers', return_value=[]))
         with contextlib.ExitStack() as stack:
             for fixture_patch in patches:
                 stack.enter_context(fixture_patch)
+            refresh = stack.enter_context(patch.object(distribution.setup, 'refresh_consumer_wheel_package', wraps=original_refresh))
+            restarts = stack.enter_context(patch.object(fleet, 'restart_stale', return_value={fleet.FLEET_RESTART_REQUESTED_KEY: True}))
             distribution.release.promote_release(sha, allow_dirty=True)
             with patch.object(sys, 'executable', str(consumers[0][1])), patch.object(sys, 'prefix', str(consumers[0][0])):
                 assert fleet.register_enforcing_interpreter(), fleet._registration_failure
@@ -276,7 +300,45 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if shared_framework_site:
             after.append({str(path.relative_to(shared_site)): path.read_bytes()
                           for path in shared_site.rglob('*') if path.is_file()})
-        return result, rows, [str(python) for _, python in consumers], versions, snapshots, after
+        outcome = result, rows, [str(python) for _, python in consumers], versions, snapshots, after
+        if alias_venv:
+            return (*outcome, refresh.call_count)
+        return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
+
+
+def test_distribution_unproved_alias_holds_shared_target():
+    result, rows, pythons, versions, before, after, calls = distribution_fleet_real_venv_case(
+        [{0, 1}], alias_venv=True, unproved_alias=True)
+    assert calls == 0 and before == after, result
+    assert versions == [DISTRIBUTION_PIN_OLD_VERSION] * len(pythons)
+    assert rows[pythons[0]]['action_taken'] == 'preflight-held', rows
+    assert pythons[1] in rows[pythons[0]]['straggler_reason']
+
+
+def test_distribution_missing_interpreter_holds_no_target():
+    with tempfile.TemporaryDirectory() as temporary:
+        missing = str(Path(temporary) / 'missing' / 'bin' / 'python')
+        item = {'python': missing, 'kind': 'venv', 'venv': str(Path(missing).parent.parent)}
+        planned = [(missing, item, {}, None, 'interpreter unavailable')]
+        with patch.object(distribution, 'probe_distribution_interpreter', side_effect=FileNotFoundError(missing)):
+            assert distribution.distribution_unproved_target_identities(planned, {}, {}, {}) == []
+
+
+def test_distribution_alias_installs_shared_target_once():
+    result, rows, pythons, versions, _, _, calls = distribution_fleet_real_venv_case(
+        [{0, 1}], alias_venv=True)
+    assert calls == 1, (calls, result)
+    assert versions == [DISTRIBUTION_PIN_NEW_VERSION] * len(pythons)
+    assert all(rows[python]['on_version'] for python in pythons), rows
+
+
+def test_distribution_refused_consumer_is_not_restarted():
+    result, rows, pythons, _, _, _, restarts = distribution_fleet_real_venv_case(
+        [{0, 1}, {0}], consumer_restarts=True)
+    requested = [call.kwargs['consumer_id'] for call in restarts]
+    assert requested == ['1'], (requested, result)
+    assert rows['api:2']['straggler_reason'] == rows[pythons[1]]['straggler_reason']
+    assert 'auto-arm pass skipped' in rows['consumer-arming']['straggler_reason']
 
 
 def test_distribution_mixed_runtime_preflight_proof():
@@ -339,6 +401,10 @@ def test_distribution_all_preflights_pass_pin():
 
 
 if __name__ == '__main__':
+    test_distribution_missing_interpreter_holds_no_target()
+    test_distribution_refused_consumer_is_not_restarted()
+    test_distribution_unproved_alias_holds_shared_target()
+    test_distribution_alias_installs_shared_target_once()
     test_distribution_installs_available_runtime_dependency()
     test_distribution_refuses_missing_runtime_dependency_before_mutation()
     test_distribution_mixed_runtime_preflight_proof()
