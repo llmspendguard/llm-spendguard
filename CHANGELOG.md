@@ -20,7 +20,9 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
   - The shared rate window (`xp_rate_window.reserve`) raised `RateDeadline` for a store failure and retried it
     until the deadline. It now raises the new `RateWindowStoreFailure` at once, with the real error's class
     and text, and retries only a busy, locked or interrupted store. A bulk-fan row that hits such a failure is
-    recorded as a dispatch failure and retried, not parked as saturated.
+    recorded as a dispatch failure and retried, not parked as saturated. The row's `error` now carries the
+    governor error's class and full text (`dispatch: <class>: <text>`); it was cut to 60 characters, which
+    dropped the SQLite class and message.
   - A refusal because the governor itself failed reaches the caller named as that. `vendor_call.call` returns
     the new result kind `governor_unavailable` (it returned `deadline_exceeded`), and `adapters.call`'s error
     reads `dispatch governor_unavailable (...)`. A genuine saturation or timeout keeps `deadline_exceeded`.
