@@ -201,6 +201,10 @@ def closed_reclaim_registered_pending_check():
         worktree = root / "worktree"
         git("worktree", "add", "--detach", str(worktree))
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(root, CLOSED_UNIT_CLOCK, home_reclaim.HomeReclaimRefusal)
+        from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+        policy = home_reclaim._resolved_reclaim_policy(root)
+        journal.capture_evidence = capture_reclaim_eligibility(worktree, 'delegate_worktrees', {'ephemeral': {}}, CLOSED_UNIT_CLOCK)
+        journal.capture_gate_context = (root, policy, CLOSED_UNIT_CLOCK, home_reclaim.HomeReclaimRefusal)
         with patch("spendguard.platform.home_reclaim_processing.reclaim_unlink_pending_tree", return_value=(0, OSError("interrupted"))), \
              patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value={root}):
             try:

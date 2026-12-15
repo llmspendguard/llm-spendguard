@@ -1,5 +1,5 @@
 """Regression proofs for journaled reclaim transitions."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import tempfile
@@ -30,6 +30,12 @@ def journal_state_fixture(home):
     original.mkdir(parents=True)
     (original / 'leaf').write_text('old')
     journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+    policy = home_reclaim._resolved_reclaim_policy(home)
+    old = (journal.now - timedelta(days=policy['ephemeral']['delegate_executions']['max_age_days']) - timedelta.resolution).timestamp()
+    for item in (original / 'leaf', original):
+        os.utime(item, (old, old))
+    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+    journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', policy, journal.now, home)
     pending = journal.pending_path(original)
     journal.record_reclaim_intent(original, pending, 'delegate_executions')
     original.rename(pending)
@@ -47,9 +53,9 @@ def journal_state_rewrite_proof():
         os.utime(leaf, ns=(timestamp, timestamp))
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
-        assert leaf.stat().st_ctime_ns > journal.entries[0]['rename_time_ns']
-        assert leaf.read_text() == 'changed', report
-        assert any(str(leaf) in item['reason'] for item in report['refusals']), report
+        assert (original / 'leaf').stat().st_ctime_ns > journal.entries[0]['rename_time_ns']
+        assert (original / 'leaf').read_text() == 'changed', report
+        assert any('changed after the eligibility check' in item['reason'] for item in report['refusals']), report
         assert report['categories']['delegate_executions']['deleted'] == 0, report
 
 
@@ -60,7 +66,12 @@ def journal_state_partial_proof():
         original.mkdir(parents=True)
         (original / 'leaf').write_text('first')
         (original / 'second').write_text('second')
+        (original / 'state.json').write_text('{"state": "success"}')
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+        from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+        policy = home_reclaim._resolved_reclaim_policy(home)
+        journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', {'ephemeral': {}}, journal.now)
+        journal.capture_gate_context = (home, policy, journal.now, home_reclaim.HomeReclaimRefusal)
         real_unlink = os.unlink
         def interrupt_after_first_unlink(*args, **kwargs):
             real_unlink(*args, **kwargs)
@@ -70,7 +81,7 @@ def journal_state_partial_proof():
             _, error, _ = delete_reclaim_candidate('delegate_executions', original, journal, home_reclaim.RECLAIM_LSOF_EXECUTABLE_DEFAULT)
         assert error is not None
         pending = Path(journal.entries[0]['pending'])
-        assert len(list(pending.iterdir())) == 1
+        assert len(list(pending.iterdir())) == 2
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         assert not pending.exists(), report

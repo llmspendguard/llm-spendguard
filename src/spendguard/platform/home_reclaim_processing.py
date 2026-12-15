@@ -49,6 +49,11 @@ def delete_reclaim_candidate(category, path, journal, executable):
     credited, error = reclaim_unlink_pending_tree(pending, journal)
     if error:
         return credited, error, False
+    return reclaim_finish_deleted_candidate(path, pending, journal, entry, registration, credited)
+
+
+def reclaim_finish_deleted_candidate(path, pending, journal, entry, registration, credited):
+    """Finish registration and journal cleanup after unlinking a candidate."""
     pruned = False
     if registration is not None:
         journal.set_reclaim_state(pending, RECLAIM_REGISTRATION_PENDING)
@@ -101,12 +106,12 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
     candidates.sort(key=lambda item: classify_reclaim_delegate_location(reclaim_home, item[1]) != DELEGATE_WORKTREE_CATEGORY)
     for category, path, size in candidates:
         try:
+            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+            capture = capture_reclaim_eligibility(path, category, policy, now, reclaim_home)
             _check_reclaim_candidate(path, category, reclaim_home, policy, now)
             reason = reclaim_worktree_retention_reason(path, reclaim_home, set())
             if reason:
                 raise HomeReclaimRefusal(reason)
-            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
-            capture = capture_reclaim_eligibility(path, category, policy, now, reclaim_home)
             policy['_reclaim_journal'].capture_evidence = capture
             policy['_reclaim_journal'].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
             credited, error, pruned = delete_reclaim_candidate(

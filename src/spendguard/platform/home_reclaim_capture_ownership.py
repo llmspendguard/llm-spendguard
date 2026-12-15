@@ -78,14 +78,13 @@ def verify_reclaim_captured_registration(pending, original, registration):
 
 def verify_reclaim_captured_owners(home, pending, original, evidence, registration, now):
     """Re-read owner state by captured keys, never by either candidate path."""
-    from datetime import datetime
     from pathlib import Path
     from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
     from spendguard.platform.home_reclaim_references import (
-        ReclaimReferenceRefusal, ReclaimReferenceUnknown, _reclaim_owner_locations,
+        ReclaimReferenceUnknown, _reclaim_owner_locations,
     )
     database, journal = _reclaim_owner_locations(home)
-    if not database.is_file():
+    if evidence.owner_database_present and not database.is_file():
         raise ReclaimReferenceUnknown('delegate job store unavailable')
     if not evidence.owner_ids:
         raise ReclaimReferenceUnknown('captured owner identifiers missing')
@@ -102,14 +101,21 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
         if Path(metadata['path']).expanduser() != original:
             raise ReclaimReferenceUnknown('worktree owner record changed')
         verify_detached_execution_ownership(home, Path(owner_id), execution, _reclaim_owner_locations)
-        deadline = metadata.get('reclaim_not_before')
-        if metadata.get('retained') and not deadline:
-            raise ReclaimReferenceUnknown('retained worktree has no deadline')
-        if deadline:
-            parsed = datetime.fromisoformat(deadline)
-            if parsed.tzinfo is None:
-                raise ReclaimReferenceUnknown('worktree deadline lacks timezone')
-            if now < parsed:
-                raise ReclaimReferenceRefusal('worktree retention deadline not reached')
-        if metadata.get('retained') and metadata.get('patch') is None:
-            raise ReclaimReferenceRefusal('worktree patch has not been captured')
+        verify_reclaim_captured_retention(metadata, now)
+
+
+def verify_reclaim_captured_retention(metadata, now):
+    """Check the captured owner's retention deadline and patch state."""
+    from datetime import datetime
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
+    deadline = metadata.get('reclaim_not_before')
+    if metadata.get('retained') and not deadline:
+        raise ReclaimReferenceUnknown('retained worktree has no deadline')
+    if deadline:
+        parsed = datetime.fromisoformat(deadline)
+        if parsed.tzinfo is None:
+            raise ReclaimReferenceUnknown('worktree deadline lacks timezone')
+        if now < parsed:
+            raise ReclaimReferenceRefusal('worktree retention deadline not reached')
+    if metadata.get('retained') and metadata.get('patch') is None:
+        raise ReclaimReferenceRefusal('worktree patch has not been captured')

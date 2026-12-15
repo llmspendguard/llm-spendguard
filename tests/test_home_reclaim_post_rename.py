@@ -45,7 +45,7 @@ def proof_reclaim_post_rename(mode):
         if mode == 'unavailable':
             assert summary['could_not_evaluate'] == 1, report
         else:
-            assert any('in use' in row['reason'] for row in report['refusals']), report
+            assert any('open file within candidate' in row['reason'] for row in report['refusals']), report
             held[0].close()
             with patch.object(ownership, 'capture_reclaim_open_paths', return_value={home}):
                 later = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)

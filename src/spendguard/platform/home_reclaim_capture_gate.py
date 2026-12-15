@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import stat
+import time
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 
@@ -17,10 +18,12 @@ class ReclaimCaptureEvidence:
     size: int | None
     mtime_ns: int | None
     category: str
-    threshold: float
+    threshold: float | None
     location: str | None
     owner_ids: tuple
     snapshot_name: str | None
+    captured_ns: int
+    owner_database_present: bool | None
 
 
 def capture_reclaim_eligibility(path, category, policy, now, home=None):
@@ -28,29 +31,36 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
     from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
         return None
+    captured_ns = time.time_ns()
     info = path.lstat()
-    age_days = policy['ephemeral'].get(category, {}).get('max_age_days', 0)
-    threshold = now.timestamp() - float(age_days) * RECLAIM_SECONDS_PER_DAY
+    age_policy = policy['ephemeral'].get(category)
+    threshold = (now.timestamp() - float(age_policy['max_age_days']) * RECLAIM_SECONDS_PER_DAY
+                 if age_policy is not None else None)
     single = stat.S_ISREG(info.st_mode)
     location, owner_ids = None, ()
+    owner_database_present = None
     if home is not None:
         from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location
         from spendguard.platform.home_reclaim_capture_ownership import capture_reclaim_owner_ids
         location = classify_reclaim_delegate_location(home, path)
         try:
             owner_ids = capture_reclaim_owner_ids(home, path, location)
+            if location:
+                from spendguard.platform.home_reclaim_references import _reclaim_owner_locations
+                owner_database_present = _reclaim_owner_locations(home)[0].exists()
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise ReclaimReferenceUnknown(f'could not evaluate: owner identifiers: {error}') from error
     return ReclaimCaptureEvidence(info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None),
                                   info.st_size if single else None, info.st_mtime_ns if single else None,
                                   category, threshold, location, owner_ids,
-                                  path.name if category == "state_snapshots" else None)
+                                  path.name if category == "state_snapshots" else None, captured_ns,
+                                  owner_database_present)
 
 
 def reclaim_capture_tree_changed(pending, evidence):
     """Read all descendants without following links; root ctime is changed by rename."""
     info = pending.lstat()
-    if info.st_mtime > evidence.threshold:
+    if evidence.threshold is not None and info.st_mtime >= evidence.threshold:
         return True
     if evidence.size is not None and (info.st_size != evidence.size or info.st_mtime_ns != evidence.mtime_ns):
         return True
@@ -61,7 +71,8 @@ def reclaim_capture_tree_changed(pending, evidence):
     for root, directories, files in os.walk(pending, followlinks=False, onerror=raise_capture_walk_error):
         for name in (*directories, *files):
             child = (Path(root) / name).lstat()
-            if child.st_mtime > evidence.threshold or child.st_ctime > evidence.threshold:
+            if ((evidence.threshold is not None and child.st_mtime >= evidence.threshold)
+                    or child.st_ctime_ns > evidence.captured_ns):
                 return True
     return False
 

@@ -40,18 +40,25 @@ def reclaim_registered_worktrees_regression_checks():
             shutil.rmtree(second)
             normal = root / "normal"
             git("worktree", "add", "--detach", str(normal))
+            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+            policy = home_reclaim._resolved_reclaim_policy(root)
+            normal_journal = ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError)
+            normal_journal.capture_evidence = capture_reclaim_eligibility(normal, 'delegate_worktrees', {'ephemeral': {}}, normal_journal.now)
+            normal_journal.capture_gate_context = (root, policy, normal_journal.now, home_reclaim.HomeReclaimRefusal)
             with patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):
                 _, normal_error, normal_removed = delete_reclaim_candidate(
-                    "delegate_worktrees", normal, ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError), "lsof")
+                    "delegate_worktrees", normal, normal_journal, "lsof")
             normal_listing = git("worktree", "list", "--porcelain", "-z")
             assert normal_error is None and normal_removed and os.fsencode(str(normal)) not in normal_listing
             assert os.fsencode(str(second)) in normal_listing and not git("status", "--porcelain")
             journal = ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError)
+            journal.capture_evidence = capture_reclaim_eligibility(first, 'delegate_worktrees', {'ephemeral': {}}, journal.now)
+            journal.capture_gate_context = (root, policy, journal.now, home_reclaim.HomeReclaimRefusal)
             unlink_tree = home_reclaim_processing.reclaim_unlink_pending_tree
             original_admin = Path((first / '.git').read_text().strip().removeprefix('gitdir: '))
 
-            def recreate_reclaim_worktree(pending):
-                result = unlink_tree(pending)
+            def recreate_reclaim_worktree(pending, reclaim_journal):
+                result = unlink_tree(pending, reclaim_journal)
                 replacement = root / "replacement"
                 git("worktree", "add", "--detach", str(replacement))
                 replacement_admin = Path((replacement / '.git').read_text().strip().removeprefix('gitdir: '))
@@ -80,6 +87,7 @@ def reclaim_registered_worktrees_regression_checks():
 
 
 def reclaim_registration_failure_accounting_check():
+    from types import SimpleNamespace
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         candidate = root / "candidate"
@@ -90,7 +98,7 @@ def reclaim_registration_failure_accounting_check():
         with patch("spendguard.platform.home_reclaim_processing.reclaim_worktree_retention_reason", return_value=None), \
              patch("spendguard.platform.home_reclaim_processing.delete_reclaim_candidate", return_value=(1, error, False)):
             freed, _ = reclaim_apply_selected_candidates(
-                root, {"_reclaim_journal": None, "lsof_executable": "lsof"}, datetime.now(timezone.utc),
+                root, {"_reclaim_journal": SimpleNamespace(), "ephemeral": {}, "lsof_executable": "lsof"}, datetime.now(timezone.utc),
                 {"delegate_worktrees": [(candidate, 1)]}, categories, [], failures,
                 home_reclaim.HomeReclaimRefusal, lambda *args: None)
         assert freed == 1 and categories["delegate_worktrees"]["deleted"] == 1 and failures
@@ -191,6 +199,10 @@ def reclaim_interrupted_registration_recovery_proof():
             git('worktree', 'add', '--detach', str(original))
             admin = Path((original / '.git').read_text().strip().removeprefix('gitdir: '))
             journal = ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError)
+            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+            policy = home_reclaim._resolved_reclaim_policy(root)
+            journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_worktrees', {'ephemeral': {}}, journal.now)
+            journal.capture_gate_context = (root, policy, journal.now, home_reclaim.HomeReclaimRefusal)
             with patch.object(home_reclaim_allocation_ownership, 'capture_reclaim_open_paths', return_value=set()), \
                  patch.object(journal, 'remove_registration', side_effect=SystemExit('interrupted')):
                 try:

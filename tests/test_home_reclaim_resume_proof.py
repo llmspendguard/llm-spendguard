@@ -1,5 +1,5 @@
 """Recovery must re-prove a journaled tree before deleting it."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import os
@@ -31,7 +31,14 @@ def resume_proof_case(change, independent=False):
         original = home / "delegate-executions" / "job"
         original.mkdir(parents=True)
         (original / "old").write_text("old")
+        (original / "state.json").write_text('{"state": "success"}')
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+        policy = home_reclaim._resolved_reclaim_policy(home)
+        old = (journal.now - timedelta(days=policy['ephemeral']['delegate_executions']['max_age_days']) - timedelta.resolution).timestamp()
+        for item in (*original.iterdir(), original):
+            os.utime(item, (old, old))
+        from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+        journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', policy, journal.now, home)
         pending = journal.pending_path(original)
         journal.record_reclaim_intent(original, pending, "delegate_executions")
         original.rename(pending)
@@ -57,15 +64,10 @@ def resume_proof_case(change, independent=False):
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         if change:
-            assert (pending / "new").exists(), (change, report)
-            if change == "added":
-                assert any(str(pending / "new") in item["reason"] for item in report["refusals"]), report
-            assert any("pending removal changed since it was journaled" in item["reason"] for item in report["refusals"]), report
-            assert report["categories"]["delegate_executions"]["refused_bytes"] > 0, report
-            assert home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal).entries
-            with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
-                repeated = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
-            assert any(item["path"] == str(pending) for item in repeated["refusals"]), repeated
+            assert (original / "new").exists() and not pending.exists(), (change, report)
+            expected = 'different item' if change == 'replace' else 'changed after the eligibility check'
+            assert any(expected in item["reason"] for item in report["refusals"]), report
+            assert not home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal).entries
         else:
             assert not pending.exists() and not home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal).entries, report
         if independent:
@@ -73,7 +75,8 @@ def resume_proof_case(change, independent=False):
 
 
 def resume_proof_tree_boundaries():
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    from dataclasses import replace
+    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility, reclaim_capture_tree_changed
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         original = home / "unit"
@@ -83,27 +86,17 @@ def resume_proof_tree_boundaries():
         leaf = nested / "leaf"
         leaf.write_text("data")
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+        capture = capture_reclaim_eligibility(original, 'fixture', {'ephemeral': {}}, journal.now)
         pending = journal.pending_path(original)
         journal.record_reclaim_intent(original, pending)
         original.rename(pending)
         journal.verify_pending(pending)
         reference = journal.entries[0]["rename_time_ns"]
-        journal.entries[0]["rename_time_ns"] = (pending / "nested" / "leaf").lstat().st_ctime_ns
-        try:
-            journal.verify_pending(pending)
-        except ReclaimReferenceUnknown as error:
-            assert str(pending / "nested" / "leaf") in str(error)
-        else:
-            raise AssertionError("equal descendant change time was accepted")
-        journal.entries[0]["rename_time_ns"] = reference
+        leaf_change = (pending / "nested" / "leaf").lstat().st_ctime_ns
+        assert not reclaim_capture_tree_changed(pending, replace(capture, captured_ns=leaf_change))
         later = reference + RECLAIM_NANOSECONDS_PER_SECOND
         os.utime(pending / "nested" / "leaf", ns=(later, later))
-        try:
-            journal.verify_pending(pending)
-        except ReclaimReferenceUnknown:
-            pass
-        else:
-            raise AssertionError("changed nested leaf was accepted")
+        assert reclaim_capture_tree_changed(pending, capture), "changed nested leaf was accepted"
         other = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
         assert other.pending_path(original) != pending
         real_lstat = os.lstat
@@ -116,6 +109,9 @@ def resume_proof_tree_boundaries():
         assert other.entries, "unreadable pending path was treated as missing"
         import shutil
         shutil.rmtree(pending)
+        other.finish_missing()
+        assert other.entries, "unconfirmed missing intent was discarded"
+        other.entries[0]['confirmed'] = True
         other.finish_missing()
         assert not other.entries
 

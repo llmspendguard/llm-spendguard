@@ -1,11 +1,34 @@
 """Prove the detached object is rechecked before any deletion."""
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership as ownership
 from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal
+from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility, reclaim_capture_tree_changed
+
+CAPTURE_FIXTURE_RETENTION_DAYS = 30
+CAPTURE_FIXTURE_AGE_DAYS = 3 * CAPTURE_FIXTURE_RETENTION_DAYS
+
+
+def proof_reclaim_capture_separates_age_and_change():
+    with TemporaryDirectory() as directory:
+        candidate = Path(directory) / 'candidate'
+        candidate.mkdir()
+        leaf = candidate / 'leaf'
+        leaf.write_text('old')
+        now = datetime.now(timezone.utc)
+        old = (now - timedelta(days=CAPTURE_FIXTURE_AGE_DAYS)).timestamp()
+        os.utime(leaf, (old, old))
+        os.utime(candidate, (old, old))
+        policy = {'ephemeral': {'fixture': {'max_age_days': CAPTURE_FIXTURE_RETENTION_DAYS}}}
+        capture = capture_reclaim_eligibility(candidate, 'fixture', policy, now)
+        assert not reclaim_capture_tree_changed(candidate, capture)
+        leaf.write_text('new')
+        os.utime(leaf, (old, old))
+        assert reclaim_capture_tree_changed(candidate, capture)
 
 
 def proof_reclaim_capture_races(mode):
@@ -45,6 +68,7 @@ def proof_reclaim_capture_races(mode):
 
 
 if __name__ == '__main__':
+    proof_reclaim_capture_separates_age_and_change()
     for scenario in ('identity', 'added', 'file', 'ordinary'):
         proof_reclaim_capture_races(scenario)
     print('OK s1-1 s1-2 s1-3 s1-5')

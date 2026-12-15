@@ -1,6 +1,6 @@
 """Persist and enforce authorization for detached reclaim entries."""
 
-from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 
 
 def reclaim_confirm_detached(pending, original, journal, context):
@@ -9,6 +9,13 @@ def reclaim_confirm_detached(pending, original, journal, context):
     from spendguard.platform.home_reclaim_restore import restore_refused_reclaim_capture
 
     entry = next(item for item in journal.entries if item['pending'] == str(pending))
+    if entry.get('capture') is None:
+        info = pending.lstat()
+        if (info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None)) != (
+                entry['device'], entry['inode'], entry.get('birthtime')):
+            raise ReclaimReferenceRefusal('pending removal changed since it was journaled')
+        restore_refused_reclaim_capture(
+            pending, journal, ReclaimReferenceRefusal('journaled before capture records existed; restored'))
     if entry.get('confirmed') is True:
         return
     try:
@@ -38,7 +45,7 @@ def recover_unconfirmed_reclaim_entries(journal, context, apply, privacy_error):
     )
     protected, refusals, failures = set(), [], []
     for entry in list(journal.entries):
-        if entry.get('confirmed') is True or entry.get('state') in (RECLAIM_RESTORE_BLOCKED, RECLAIM_REGISTRATION_PENDING):
+        if (entry.get('confirmed') is True and entry.get('capture') is not None) or entry.get('state') in (RECLAIM_RESTORE_BLOCKED, RECLAIM_REGISTRATION_PENDING):
             continue
         pending, original = Path(entry['pending']), Path(entry['original'])
         if not apply or not pending.exists():

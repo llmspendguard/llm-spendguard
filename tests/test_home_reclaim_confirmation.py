@@ -70,6 +70,23 @@ def proof_reclaim_unconfirmed_walk_refused():
         assert (pending / 'leaf').read_text() == 'keep'
 
 
+def proof_reclaim_legacy_entry_restored():
+    from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
+    with TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        candidate = home / 'candidate'
+        candidate.mkdir()
+        (candidate / 'leaf').write_text('keep')
+        journal = ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+        pending = journal.pending_path(candidate)
+        journal.record_reclaim_intent(candidate, pending)
+        candidate.rename(pending)
+        _, refusals, failures = recover_unconfirmed_reclaim_entries(journal, None, True, None)
+        assert (candidate / 'leaf').read_text() == 'keep' and not pending.exists()
+        assert not failures and any('journaled before capture records existed; restored' in item['reason'] for item in refusals)
+        assert not journal.entries
+
+
 def proof_reclaim_restored_refusal_is_printed():
     from spendguard.platform import home_reclaim_capture_gate as gate
     from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
@@ -96,6 +113,7 @@ def proof_reclaim_restored_refusal_is_printed():
 
 
 if __name__ == '__main__':
+    proof_reclaim_legacy_entry_restored()
     proof_reclaim_confirmation_crash()
     proof_reclaim_confirmation_crash(change=True)
     proof_reclaim_unconfirmed_walk_refused()
