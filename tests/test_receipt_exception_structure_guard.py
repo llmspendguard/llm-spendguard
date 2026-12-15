@@ -42,6 +42,16 @@ JUSTIFIED_HANDLERS = {
         'Delegates to the bounded unavailable renderer for the selected output format.',
     ('receipt_emit.py', '_cached_tally_line', 'Exception', 1):
         'Retries a failed cache read by calculating a fresh tally.',
+    ('receipt_emit.py', '_out', 'Exception', 1):
+        'A stream write failure cannot change the already-rendered receipt text.',
+    ('receipt_emit.py', '_write_statusline_cache', 'Exception', 1):
+        'A cache write failure occurs after rendering and cannot change the receipt text.',
+    **{('receipt_emit.py', function, 'Exception', occurrence):
+       'advisory compaction suggestion; failure omits only the suggestion and changes no figure, count or section'
+       for function, occurrences in (('_compaction_hint', (1, 2, 3, 4)),
+                                     ('_nudge_should_fire', (1, 2)),
+                                     ('_compaction_nudge', (1, 2, 3, 4)))
+       for occurrence in occurrences},
 }
 
 

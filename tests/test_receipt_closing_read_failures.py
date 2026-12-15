@@ -76,6 +76,17 @@ def test_statusline_refresh_failure_is_visible():
     assert 'receipt incomplete' in line.lower()
 
 
+def test_routed_cache_nested_missing_file_is_unavailable():
+    import errno
+    import tempfile
+    from pathlib import Path
+    missing = FileNotFoundError(errno.ENOENT, 'missing dependency', str(Path(tempfile.gettempdir()) / 'dependency'))
+    with patch.object(receipt_tally, '_windows', side_effect=missing), \
+         patch.object(receipt_tally.pathlib.Path, 'read_text', return_value='{}'):
+        result = receipt_tally._routed_lane_value()
+    assert isinstance(result, ReceiptSectionUnavailable)
+
+
 if __name__ == '__main__':
     test_api_exclusion_on_total_and_line()
     test_intent_refresh_failure_is_reported()
@@ -83,4 +94,5 @@ if __name__ == '__main__':
     test_flow_read_failures_emit_notice()
     test_statusline_refresh_failure_is_visible()
     test_flow_project_resolution_failure_never_uses_global_tally()
+    test_routed_cache_nested_missing_file_is_unavailable()
     print('PASS: receipt closing read failures')

@@ -306,7 +306,9 @@ def _routed_lane_value():
             unpriced = sum(n for day, n in (rec.get("unpriced_by_day") or {}).items() if day >= month)
             out[lane] = None if unpriced else sum(
                 usd for day, usd in (rec.get("by_day") or {}).items() if day >= month)
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if error.filename != str(_receipt_aggregate_cache_path()):
+            return ReceiptSectionUnavailable(error)
         return out
     except Exception as error:
         return ReceiptSectionUnavailable(error)

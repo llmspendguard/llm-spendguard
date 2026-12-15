@@ -199,7 +199,9 @@ def test_receipt_invalid_subscription_configuration_refuses_fallback():
 
 
 def test_receipt_routed_lane_missing_cache_is_empty_but_corrupt_is_unavailable():
-    with patch.object(Path, 'read_text', side_effect=FileNotFoundError('cache absent')):
+    import errno
+    missing_cache = FileNotFoundError(errno.ENOENT, 'cache absent', str(tally._receipt_aggregate_cache_path()))
+    with patch.object(Path, 'read_text', side_effect=missing_cache):
         result = tally._routed_lane_value()
     assert result == {}
     with patch.object(Path, 'read_text', side_effect=ValueError('cache corrupt')):
