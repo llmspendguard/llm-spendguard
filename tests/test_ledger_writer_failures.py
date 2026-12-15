@@ -1,4 +1,8 @@
 """Writer failures resolve callers; bulk reservations preserve commit boundaries."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-writer-failures-")
 import concurrent.futures
 import os
 import tempfile

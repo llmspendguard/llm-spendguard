@@ -8,6 +8,10 @@ Pins:
   · a queued_batch row whose handle model is an OpenAI id → collect_chat_tasks (NOT collect_message_batch);
   · each twin is called with the batch's OWN model (from the handle), not the function's default.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-collect-batched-dispatch-")
 import os
 import sys
 import tempfile

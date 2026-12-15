@@ -8,6 +8,10 @@ provider (real API for deepseek/moonshot, declared-minus-spend here). Pins:
       overstating available is the unsafe direction).
 Offline: _spend_since / config stubbed; no ledger, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-balances-declared-")
 import os
 import sys
 import tempfile

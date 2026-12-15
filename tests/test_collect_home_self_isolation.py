@@ -1,4 +1,8 @@
 """Compare test-created home files against the gated interpreter startup baseline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-collect-home-self-isolation-")
 import ast
 import hashlib
 import json

@@ -11,6 +11,10 @@ Pins the ensure-success contract:
   · a genuinely unknown kwarg fails LOUDLY with guidance (names the accepted params) — never silently swallowed.
 Offline: _call_guarded + best_value.select_model_effort are stubbed — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-call-normalises-caller-kwargs-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

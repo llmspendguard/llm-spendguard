@@ -14,6 +14,10 @@ overflow wait. This pins three properties that must never regress:
 
 Offline, isolated home, zero network — the governor is pure threading/timing.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-governor-bounds-concurrency-")
 import os
 import sys
 import tempfile

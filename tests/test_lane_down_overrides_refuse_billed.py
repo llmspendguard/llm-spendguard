@@ -4,6 +4,10 @@ The default still ensures success through free alternatives then metered; this r
 Offline, isolated home: a fake lane executor returns an error (down) or empty (task miss); the metered API fails fast
 with no key, so we assert WHICH path was taken (refused-$0 short-circuit vs ladder-attempted), never a live success.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-down-overrides-refuse-billed-")
 import os
 import sys
 import tempfile

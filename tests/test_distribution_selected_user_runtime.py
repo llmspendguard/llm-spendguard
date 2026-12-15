@@ -1,4 +1,8 @@
 """Selected-wheel base interpreter hooks run the distributed version at real startup."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-selected-user-runtime-")
 import base64
 import csv
 import contextlib

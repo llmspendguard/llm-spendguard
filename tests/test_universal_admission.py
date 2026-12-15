@@ -10,6 +10,10 @@ it, a serial caller (or a consumer's own thread pool) blows a provider's tokens/
   (4) an UNLABELLED call (no intent/sig) is not managed-admitted;
   (5) dispatch.manage_all OFF → a serial call is not admitted (the kill switch works).
 Hermetic: dispatch.admit + _call_guarded + the resolver stubbed; routing off; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-universal-admission-")
 import os
 import sys
 import tempfile

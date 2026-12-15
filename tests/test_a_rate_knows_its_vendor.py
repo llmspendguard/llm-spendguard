@@ -23,6 +23,10 @@ every dollar in the ledger is computed from. Three places used to lose the vendo
 
 None of these fail loudly. Every one produces a plausible number with a wrong vendor behind it.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-a-rate-knows-its-vendor-")
 import sys
 
 from spendguard import model_catalog

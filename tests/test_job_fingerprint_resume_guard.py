@@ -8,6 +8,10 @@ refusals are SpendGateRefused subclasses, so they propagate through the gate's d
 
 Offline, isolated SPENDGUARD_HOME, zero spend (hashing + file I/O).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-job-fingerprint-resume-guard-")
 import os
 import sys
 import json

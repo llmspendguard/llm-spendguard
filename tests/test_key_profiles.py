@@ -6,6 +6,10 @@ a repo's `key_profile` (or $SPENDGUARD_KEY_PROFILE) selects them. Precedence: re
 stamps sha256[:8]:last4 of the env-resolved provider key on every charge (local-only); by_key rolls up
 $ per (provider, key); reconcile/true-down marker rows carry no key. Offline, zero network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-key-profiles-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
@@ -15,18 +19,23 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 # Seed keys.env into the ACTIVE isolated home BEFORE spendguard imports (load_key_files runs at config
 # import). Outside the re-exec block on purpose: the pytest runner pre-sets SPENDGUARD_TEST_ISOLATED
 # with its own home, so the block above is skipped there and seeding must happen either way.
+LMM_ANTHROPIC_FIXTURE_KEY = "sk-lmm-ant-2222"
+# Published known answer for the LMM Anthropic fixture key.
+EXPECTED_LMM_ANTHROPIC_KEY_FINGERPRINT = "ce9b7c05:2222"
+SECOND_ANTHROPIC_FIXTURE_KEY = "sk-second-key-9999"
+# Published known answer for the second Anthropic fixture key.
+EXPECTED_SECOND_ANTHROPIC_KEY_FINGERPRINT = "f7dbb051:9999"
 _home = os.environ["SPENDGUARD_HOME"]
 os.makedirs(_home, exist_ok=True)
 open(os.path.join(_home, "keys.env"), "w").write(
     "OPENAI_API_KEY=sk-base-oai-0001\n"
     "OPENAI_API_KEY__lmm=sk-lmm-oai-1111\n"
-    "ANTHROPIC_API_KEY__lmm=sk-lmm-ant-2222\n"
+    f"ANTHROPIC_API_KEY__lmm={LMM_ANTHROPIC_FIXTURE_KEY}\n"
     "GEMINI_API_KEY=g-base-3333\n"
 )
 for _v in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
     os.environ.pop(_v, None)      # a leaked real/runner env key must not shadow the seeded file
 
-import hashlib
 import subprocess
 from _script_checks import record_script_check
 from spendguard import config, budget
@@ -55,18 +64,18 @@ record_script_check(fails, "suffixed entry does not leak without its profile", "
 print("-- profile active: profile entries override file base; base stands where no profile entry exists --")
 reset_keys(profile="lmm")
 record_script_check(fails, "profile overrides the unsuffixed file entry", os.environ.get("OPENAI_API_KEY") == "sk-lmm-oai-1111")
-record_script_check(fails, "profile supplies vars the base lacks", os.environ.get("ANTHROPIC_API_KEY") == "sk-lmm-ant-2222")
+record_script_check(fails, "profile supplies vars the base lacks", os.environ.get("ANTHROPIC_API_KEY") == LMM_ANTHROPIC_FIXTURE_KEY)
 record_script_check(fails, "vars with no profile entry keep the base value", os.environ.get("GEMINI_API_KEY") == "g-base-3333")
 
 print("-- a REAL environment variable always wins, even over the profile --")
 reset_keys(profile="lmm", real_env={"OPENAI_API_KEY": "sk-real-from-ci"})
 record_script_check(fails, "real env beats the profile entry", os.environ.get("OPENAI_API_KEY") == "sk-real-from-ci")
-record_script_check(fails, "profile still fills the vars real env didn't set", os.environ.get("ANTHROPIC_API_KEY") == "sk-lmm-ant-2222")
+record_script_check(fails, "profile still fills the vars real env didn't set", os.environ.get("ANTHROPIC_API_KEY") == LMM_ANTHROPIC_FIXTURE_KEY)
 
 print("-- key fingerprint: sha256[:8]:last4 of the serving key; '' when unknown --")
 reset_keys(profile="lmm")
 key = os.environ["ANTHROPIC_API_KEY"]
-want = hashlib.sha256(key.encode()).hexdigest()[:8] + ":" + key[-4:]
+want = EXPECTED_LMM_ANTHROPIC_KEY_FINGERPRINT
 record_script_check(fails, "fingerprint shape + value", config.key_fingerprint("anthropic") == want)
 record_script_check(fails, "unknown provider → ''", config.key_fingerprint("vast.ai") == "")
 os.environ.pop("ANTHROPIC_API_KEY")
@@ -76,12 +85,12 @@ os.environ["ANTHROPIC_API_KEY"] = key
 print("-- charges stamp the key; by_key rolls up per (provider, key); marker rows carry none --")
 budget.record_charge("anthropic", "claude-haiku-4-5", "batch", 12.5, project="lmm")
 budget.record_charge("anthropic", "claude-haiku-4-5", "realtime", 2.5, project="lmm")
-os.environ["ANTHROPIC_API_KEY"] = "sk-second-key-9999"      # a second key serves the next call
+os.environ["ANTHROPIC_API_KEY"] = SECOND_ANTHROPIC_FIXTURE_KEY      # a second key serves the next call
 budget.record_charge("anthropic", "claude-opus-4-8", "batch", 5.0, project="healiom")
 budget.record_reconciled("2026-06-03", "anthropic", 7.0, project="lmm")           # mirror row: no key
 budget.record_true_down("2026-06-03", "anthropic", "claude-haiku-4-5", 1.0, "lmm")  # correction row: no key
 bk = budget.by_key()
-fp2 = hashlib.sha256(b"sk-second-key-9999").hexdigest()[:8] + ":9999"
+fp2 = EXPECTED_SECOND_ANTHROPIC_KEY_FINGERPRINT
 record_script_check(fails, "first key carries batch+realtime ($15)", abs(bk[("anthropic", want)]["cost"] - 15.0) < 1e-6
    and bk[("anthropic", want)]["calls"] == 2)
 record_script_check(fails, "second key attributed separately ($5)", abs(bk[("anthropic", fp2)]["cost"] - 5.0) < 1e-6)

@@ -8,6 +8,10 @@ spendguard once at startup and runs that code until it restarts; a later pip/dep
     can't bring back);
   • release.exit_if_stale() self-exits when a respawn would land on green.
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-update-propagation-")
 import contextlib
 import os
 import sqlite3

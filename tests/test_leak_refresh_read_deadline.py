@@ -11,6 +11,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["HOME"] = os.environ["SPENDGUARD_HOME"]
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-leak-refresh-read-deadline-")
+
 from spendguard import budget, config
 from spendguard.analyze.reconciliation import ledger_sync
 from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline

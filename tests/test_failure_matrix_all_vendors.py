@@ -9,6 +9,10 @@ so "it works on vendor X" can never again quietly mean "we only tried the happy 
   schema-violation surfaced · and PARTIAL COVERAGE (fan_out is not all-or-none: the vendors that answered are
   usable even when others failed, and `complete`/consensus tell the truth about it).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-failure-matrix-all-vendors-")
 import os, sys, tempfile
 
 FAILURE_MATRIX_XP_RATE_OFF = "1"

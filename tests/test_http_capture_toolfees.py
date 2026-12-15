@@ -5,6 +5,10 @@
   • web-search tool invocations (Responses output items / Anthropic server_tool_use) are billed per
     CALL, not per token — counted and recorded as their own fee row (unpriced → $0 + warn).
 Offline (httpx MockTransport, stubbed results), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-http-capture-toolfees-")
 import os
 import sys
 import tempfile

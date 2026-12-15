@@ -11,6 +11,10 @@ refused; it is not consulted. The way to never truncate: pass nothing — spendg
 The INPUT axis is different: an input over the model's context WINDOW cannot be sent at all, so it is REFUSED here
 (BadBound), before anything is paid for — never silently clipped. Output ignored, input refused; the two axes stay independent.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bounds-are-refused-not-trusted-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

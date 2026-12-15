@@ -13,6 +13,10 @@ inherits it), so the fail-open handlers name the CONCEPT, not a list. A NEW refu
 CONSTRUCTION. The rogue-subclass case below is the real guard: it never mentions GateBlocked, yet must propagate.
 
 Offline, isolated home, zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deliberate-refusal-is-never-failopen-")
 import os, sys, tempfile, asyncio
 from functools import partial
 from _script_checks import (

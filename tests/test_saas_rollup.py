@@ -1,5 +1,9 @@
 """The SaaS roll-up payload must match the server's /v1/ledger contract, stamp the contributor (member_ref) +
 project, and only push rows for the project(s) this connection owns. Pure/offline — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-rollup-")
 from spendguard import saas, budget
 
 

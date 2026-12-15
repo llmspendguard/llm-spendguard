@@ -1,4 +1,8 @@
 """Savings aggregates must consume every group even when groups exceed the read cap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-savings-group-stream-complete-")
 import os
 import tempfile
 from unittest.mock import patch

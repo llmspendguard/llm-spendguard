@@ -8,6 +8,10 @@ can miss unconventional column names and comparisons assembled from fragments.
 The push guard checks the named wrapper and its direct assignment, not arbitrary
 interprocedural data flow or aliasing.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-time-binding-structure-")
 import ast
 import re
 from collections import Counter

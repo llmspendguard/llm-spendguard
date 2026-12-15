@@ -1,4 +1,8 @@
 """Prove stale and concurrent cache creation and reject tracked compiled catalogues."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-catalog-cache-coordination-")
 import os
 from pathlib import Path
 import subprocess

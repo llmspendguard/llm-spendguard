@@ -1,4 +1,8 @@
 """Offline test for brief's pure helpers — slug + scale-from-task. NO db/network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-brief-")
 from spendguard import brief
 
 

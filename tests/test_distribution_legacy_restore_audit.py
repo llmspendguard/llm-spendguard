@@ -1,4 +1,8 @@
 """Pre-v9c pending restore audits must be recovered or reported as unreviewed."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-legacy-restore-audit-")
 import json
 import shutil
 import sys

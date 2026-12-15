@@ -7,6 +7,10 @@
   (3) a small explicit max_tokens on a STRUCTURED call is FLOORED and WARNED once (teach consumers to stop passing
       max_tokens — the #1 cause of silent reasoning-model JSON truncation).
 Hermetic: _call_guarded + the resolver stubbed; routing off; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-only-and-maxtok-guards-")
 import os
 import sys
 import tempfile

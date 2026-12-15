@@ -10,6 +10,10 @@ once and reads it at a discount forever after. Pins:
     breaks the call, and a deadline still HALTS (no retry);
   · OPENAI: cached_tokens (prompt_tokens_details) is captured; prompt_tokens already INCLUDES it (no double add).
 Offline: the SDK clients are stubbed — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-prompt-caching-")
 import os, sys, tempfile, types
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

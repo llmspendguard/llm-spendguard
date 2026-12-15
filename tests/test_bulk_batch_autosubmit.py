@@ -11,6 +11,10 @@ lane, submit_chat_tasks stubbed — no lanes, no network, no spend):
     happens by omission);
   · a DELIBERATE spend-stop from submit_chat_tasks PROPAGATES out of bulk_delegate.
 Offline: arms / adapters.call / dispatch monkeypatched (mirrors test_bulk_delegate_on_miss)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-batch-autosubmit-")
 import os
 import sys
 import tempfile

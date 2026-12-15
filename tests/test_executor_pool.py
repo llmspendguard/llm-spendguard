@@ -4,6 +4,10 @@ lane, NEVER cross-provider (the recorded model must be the model that answered).
 that lane (advisor.pool_cooldown_s) so bursts go straight to the API; single-lane settings only ever
 touch their own provider. Offline: both lane modules stubbed, no CLI, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-executor-pool-")
 import os, sys, tempfile
 from unittest.mock import patch
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-offline")          # offline: key RESOLUTION must succeed (lanes + the

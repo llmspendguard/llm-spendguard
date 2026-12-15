@@ -12,6 +12,10 @@ Pins the policy (pure arithmetic, $0, no network):
 
 Offline, deterministic: pricing.batch_cost / realtime_cost are stubbed to fixed per-token rates so the arithmetic is
 exact. plan_horizon is pure (no DB/LLM); horizon_report's live resolution is covered by the route_economics suite."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-horizon-")
 import datetime
 import os
 import sys

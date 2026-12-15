@@ -1,4 +1,8 @@
 """Parse the fixed YAML execution contract; unused scalar text is never evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ci-environment-cache-")
 from copy import deepcopy
 from pathlib import Path
 

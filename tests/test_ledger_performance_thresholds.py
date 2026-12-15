@@ -1,4 +1,8 @@
 """Always-on p50/p95/p99 structure and index-plan checks for ledger hot paths."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-performance-thresholds-")
 import os
 import sqlite3
 import tempfile

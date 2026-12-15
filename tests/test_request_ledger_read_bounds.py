@@ -1,4 +1,8 @@
 """Structural guard for the enumerated served ledger connection and scope graph."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-request-ledger-read-bounds-")
 import ast
 import copy
 import pathlib

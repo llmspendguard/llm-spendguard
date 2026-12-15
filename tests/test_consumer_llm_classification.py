@@ -1,4 +1,8 @@
 """Offline checks for lane-only evidence classification and its persistent cache."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-consumer-llm-classification-")
 import json
 import tempfile
 from pathlib import Path

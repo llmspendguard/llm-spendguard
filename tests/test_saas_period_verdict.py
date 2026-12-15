@@ -1,4 +1,8 @@
 """Pin SaaS period routing and the explanation for all-time standing gaps."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-saas-period-verdict-')
 import contextlib
 import io
 from unittest.mock import patch

@@ -244,7 +244,7 @@ def owned_reconcile_maintenance_connection(path=None, time_budget=None):
         try:
             with ledger_request_scope(deadline_s=deadline - time.monotonic()):
                 connection = reservation_stack.enter_context(exclusive_ledger_writer_connection(path))
-        except LedgerReadError as error:
+        except LedgerReadTimeout as error:
             raise ReconcileMaintenanceDeadline(budget) from error
         owner = ReconcileMaintenanceConnection(connection, deadline, budget)
         try:

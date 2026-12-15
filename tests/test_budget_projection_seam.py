@@ -1,12 +1,15 @@
 """Every cap/flow window survives an unrelated pending WAL writer."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import math
 import sqlite3
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import budget, calls, config, gate, ledger_read, ledger_writer
 from spendguard.money_scale import NANO_USD_PER_USD

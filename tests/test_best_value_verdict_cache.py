@@ -8,6 +8,10 @@ not one per call. Pins:
     is never frozen into the cache);
   · a TRANSIENT advisor failure is NOT cached (the next call retries), and a DELIBERATE stop PROPAGATES.
 Offline: advisor / calls / models are monkeypatched — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-best-value-verdict-cache-")
 import os, sys, tempfile
 from functools import partial
 from _script_checks import raise_test_exception

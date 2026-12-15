@@ -6,6 +6,10 @@ doctor / reliability.note_lane_*) is a different surface and is NOT gated by thi
 
 This guards the "the user should not care about lane or not lane" contract. Offline, $0 — no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-alerts-default-off-")
 import contextlib
 import io
 import os

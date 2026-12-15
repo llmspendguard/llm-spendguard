@@ -3,6 +3,10 @@
 Hermetic: the real HTTP handler runs over a socket pair; the recommendation is estimate-only and refused by a
 zero budget before any LLM call. No port, network request, daemon, or paid model is used.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-daemon-gate-startup-")
 import functools
 import http.client
 import json

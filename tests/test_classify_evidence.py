@@ -12,6 +12,10 @@ decided relevance BY REGEX and silently dropped evidence. These tests lock in:
 
 Offline, isolated home, zero real spend (the LLM call is mocked).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-classify-evidence-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

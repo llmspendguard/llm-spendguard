@@ -30,7 +30,7 @@ import threading
 import time
 
 from .execution_accessors import (  # noqa: F401  (public home re-exports include constants unused internally)
-    DEADLINE_EXCEEDED, EMPTY, FAILURES, GATE_REFUSED, KINDS, OK, OVERLOADED,
+    DEADLINE_EXCEEDED, EMPTY, FAILURES, GATE_REFUSED, GOVERNOR_UNAVAILABLE, KINDS, OK, OVERLOADED,
     PAYLOAD_REJECTED, PREFLIGHT_UNMET, REFUSED, RETRYABLE, SCHEMA_VIOLATION,
     TRANSPORT_ERROR, TRUNCATED, UNFUNDED, NotOk, Result, run_id,
 )
@@ -333,7 +333,7 @@ def call(vendor, model, prompt, *, deadline_s, purpose="", system=None, max_toke
                 _ctx.__exit__(None, None, None)
             except Exception:
                 pass
-        return Result(DEADLINE_EXCEEDED, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
+        return Result(_adm.refusal_kind, vendor, model, prompt_sha=_sha(prompt), purpose=purpose,
                       latency=time.monotonic() - started, error=_adm.error)
     _shed_metered = _adm.shed                          # a saturated $0 lane shed to metered → run this attempt metered_only
     sha = _sha(prompt)

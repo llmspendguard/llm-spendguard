@@ -6,6 +6,10 @@ EXPIRED batch fails its rows OVER to the realtime retry ladder (the drain planne
 'failing' job (a fail that crashed mid-move) RESUMES to 'failed' with no double-processing. Nothing is ever stuck or
 lost; poll() never submits a new batch (no exactly-once hazard).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-tracker-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

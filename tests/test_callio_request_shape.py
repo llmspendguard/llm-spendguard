@@ -9,6 +9,10 @@ their contract the models wrote prose. The tell: the two intents whose originals
 
 `fetch_openai` also took msgs[-1] alone, which keeps the question and discards the instructions.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-callio-request-shape-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

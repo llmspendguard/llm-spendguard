@@ -1,4 +1,8 @@
 """Deploy repairs editable drift, isolates its gate, refuses promotion on failed repair, and ends with a loud verdict."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deploy-bulletproof-")
 import contextlib
 import io
 import os

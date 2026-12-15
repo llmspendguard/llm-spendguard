@@ -12,6 +12,10 @@ queue write is POOLED (~46us/call); explicitly OFF it is completely dormant — 
       double-record and no loop (the substitution/fallback recursion boundary).
 Hermetic: adapters._call_guarded stubbed; the REAL durable queue in an isolated home; no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-route-through-queue-")
 import os
 import sys
 import tempfile

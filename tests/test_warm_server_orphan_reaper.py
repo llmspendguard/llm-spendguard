@@ -9,6 +9,10 @@ STRUCTURAL — a spendguard-stamped owner marker (pid, create_time) — and live
 asserts BOTH that the right process is reaped AND that the wrong ones are left alone; the safety direction is the
 point. All fake state is built fresh per test (no shared module-level accumulator), so runs never bleed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-warm-server-orphan-reaper-")
 import os
 import sys
 import tempfile

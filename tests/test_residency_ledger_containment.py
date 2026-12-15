@@ -3,6 +3,10 @@
 Offline script guard: a full-scan reference independently prices every seed row.
 The renderer must remain numeric beyond the old cap and explicitly name lost evidence.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-residency-ledger-containment-")
 import math
 import os
 from pathlib import Path

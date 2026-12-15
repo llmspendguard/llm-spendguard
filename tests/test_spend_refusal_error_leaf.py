@@ -13,6 +13,10 @@ hold for the move to be behavior-neutral:
     leaf's SpendGateRefused, so every `except SpendGateRefused` site and the deliberate-stop machinery are unchanged.
   * ROOT TYPE — SpendGateRefused is a RuntimeError subclass (its propagation contract).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-spend-refusal-error-leaf-")
 import ast
 import os
 import sys

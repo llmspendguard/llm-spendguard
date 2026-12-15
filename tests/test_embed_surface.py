@@ -12,6 +12,10 @@ produced the reasoning_effort batch bug. Guards:
   • embed_compare() A/Bs two models and reports pairwise neighbourhood-structure agreement.
 Offline: the embeddings client is stubbed; embed_batch runs submit=False (no network).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-surface-")
 import os
 import sys
 import tempfile

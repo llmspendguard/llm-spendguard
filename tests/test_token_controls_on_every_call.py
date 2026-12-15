@@ -17,6 +17,10 @@ really just truncated. Opt-in safety is absent exactly when it matters. So both 
 `adapters.call` — the one function every LLM call in this package and every probe already goes through —
 and this file fails if either of them can be bypassed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-token-controls-on-every-call-")
 import os
 import sys
 import tempfile
