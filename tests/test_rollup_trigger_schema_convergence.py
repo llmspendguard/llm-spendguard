@@ -1,4 +1,8 @@
 """A persisted pre-pure-SQL trigger is replaced before the first production write."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-rollup-trigger-schema-convergence-")
 import sqlite3
 
 from spendguard import config, ledger

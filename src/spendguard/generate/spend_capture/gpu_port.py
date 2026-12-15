@@ -99,6 +99,7 @@ def implausible_row(inst, now=None):
     if end is not None and float(end) < float(start):
         return True, (f"ends before it starts (start={start}, end={end}) — a negative duration cannot be "
                       f"billed; check the adapter's timestamp units")
+    # This is compared with provider start and end instants for billing days.
     _now = now or time.time()
     if float(start) > _now + 60:
         return True, (f"starts in the FUTURE (start={start}, now={_now:.0f}) — usage cannot be billed before it "
@@ -116,6 +117,7 @@ def gpu_cost_by_day(instances, since=None, now=None):
     day of start_ts (they are already per-interval — splitting a billed $ would fabricate). Rate rows split
     dph_usd × hours across UTC days via `day_slices` — the SAME math vast.ai uses. Unpriced/untimed rows
     contribute NOTHING (unknown ≠ $0); they stay visible in the adapter's instances()."""
+    # This is compared with provider start and end instants for billing days.
     now = now or time.time()
     since = _since_ts(since)
     out = {}
@@ -177,6 +179,7 @@ def rows_by_day(provider, since=None, now=None):
     for vast ({project, gpu, day, cost, hours, instances}), so provider rows flow through reconcile/rollups
     identically. Attribution: instance label → project via `resources.<provider>.label_map`. Unpriced/untimed
     rows are EXCLUDED from $ (unknown ≠ $0) but stay visible via the adapter's instances()."""
+    # This is compared with provider start and end instants for billing days.
     now = now or time.time()
     since_ts = _since_ts(since)
     lmap = label_map(provider.name)

@@ -1,4 +1,8 @@
 """Offline real-git contracts for retained lost-owner patch recovery."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lost-delegate-worktree-patch-recovery-")
 import contextlib
 import copy
 import io

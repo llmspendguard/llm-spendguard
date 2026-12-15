@@ -2,6 +2,10 @@
 build_rollup_rows / build_guarded_rows / _project_filter / _conn_project_base take plain data + config and emit the
 exact contract rows, with NO network/DB — so the filter, the kind/channel mapping, the $→micros, the contributor
 stamping, and the scrubbing (only contract fields ever leave) are all unit-testable offline. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-saas-payload-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

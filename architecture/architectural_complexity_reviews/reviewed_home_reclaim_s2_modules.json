@@ -1,0 +1,27 @@
+{
+  "justification": "Record initial measurements for exclusive restore, mount snapshot, and extracted registration modules.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_exclusive_rename.py": {
+      "old": null,
+      "new": {
+        "max_cc": 5,
+        "mi": 57.00675900880092
+      }
+    },
+    "src/spendguard/platform/home_reclaim_mount_snapshot.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 56.24390867900986
+      }
+    },
+    "src/spendguard/platform/home_reclaim_registration.py": {
+      "old": null,
+      "new": {
+        "max_cc": 7,
+        "mi": 41.28445120117791
+      }
+    }
+  }
+}

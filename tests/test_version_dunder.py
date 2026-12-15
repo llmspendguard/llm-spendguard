@@ -9,6 +9,10 @@ This guard fails if any of that regresses: if __version__ stops tracking the _ve
 (measurement._sg_version) drifts from it, if pyproject reintroduces a static literal or stops deriving from the
 SSOT, or if the pre-fix stale literal comes back.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-version-dunder-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

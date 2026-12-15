@@ -1,5 +1,9 @@
 """The public package root must remain outside every import-cycle component."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-root-package-has-no-cyclic-inbound-")
+
 from pathlib import Path
 
 import pytest

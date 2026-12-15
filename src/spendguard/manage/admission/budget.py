@@ -303,6 +303,7 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
             try:
                 _recent = max((f.stat().st_mtime for f in d.glob("spend-*.db")), default=0.0)
                 _min_h = float(config._cfg_get("safety", "snapshot_min_interval_hours", 24))
+                # This measures age from a snapshot file's modification time.
                 if _recent and (_time.time() - _recent) < max(0.0, _min_h) * 3600.0:
                     _newest = max(d.glob("spend-*.db"), key=lambda f: f.stat().st_mtime)
                     return str(_newest)                  # a recent snapshot already protects this mutation — reuse it
@@ -790,7 +791,7 @@ def meta_exceeded(pending=0.0):
 
 # RAW-CHARGES-OK: carries its own kind/meta switch per caller; markers already excluded
 @_consumer_aggregate_snapshot
-def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False):
+def by_day(kind=None, exclude_meta=False, since=None, exclude_reconciled=False, deadline_s=None):
     """{day: total$} from the local ledger, optionally filtered by kind / excluding meta / excluding reconciled
     (provider-truth) rows / since a date. exclude_reconciled is essential for the LEAK check AND the trust check:
     reconciled rows MIRROR truth from another source (provider batch / gate log / reconstruction), so counting them
@@ -901,7 +902,7 @@ def billed_by_model(intent=None, as_of=None):
 
 
 @_consumer_aggregate_snapshot
-def ledger_start(kind=None):
+def ledger_start(kind=None, deadline_s=None):
     """Earliest day in the ledger — spend before this wasn't recorded locally (pre-ledger). With `kind`, the
     earliest day for THAT category (its money column populated): axes start recording at different times
     (realtime began long before batch), so a per-axis cutoff keeps the leak check from mislabeling one axis's

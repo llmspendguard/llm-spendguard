@@ -98,7 +98,12 @@ DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
 from pathlib import Path
 preloaded = 'spendguard' in sys.modules
-import spendguard
+sites = site.getsitepackages()
+try:
+ import spendguard
+except Exception as exc:
+ print(json.dumps(dict(confirmed=False, site_packages=sites, error=f'{type(exc).__name__}: {exc}')))
+ sys.exit(0)
 from importlib.metadata import distribution, version
 from spendguard import release
 enforcing = False
@@ -121,7 +126,7 @@ except Exception as exc:
  installed_record = None
  error = f"metadata unavailable: {exc}" if error is None else f"{error}; metadata unavailable: {exc}"
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
- import_path=str(Path(spendguard.__file__).resolve()), site_packages=site.getsitepackages(),
+ import_path=str(Path(spendguard.__file__).resolve()), site_packages=sites,
  metadata_version=metadata_version,sha=identity.get('sha'),
  loaded_from_distribution=loaded_from_distribution, installed_record=installed_record,
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
@@ -1639,23 +1644,62 @@ def distribution_unproved_target_identities(planned, user_site_plans, candidate_
             except Exception:
                 site = None
         candidate_sites[python] = site
+        if site is None:
+            error = f"{error}; install target could not be determined"
         unproved.append((python, site, error))
     return unproved
 
 
-def distribution_consumer_restart_refusal(consumer, interpreter_rows):
-    """Only permit a restart when this registered interpreter converged in this run."""
+def annotate_distribution_undetermined_target_rows(rows, unproved):
+    reasons = {python: reason for python, site, reason in unproved if site is None}
+    for row in rows:
+        if row["surface"] in reasons:
+            row["straggler_reason"] = reasons[row["surface"]]
+
+
+def distribution_consumer_target_rows(python, interpreter_rows, target_sites):
+    """Map a consumer path to the install target, without resolving its executable."""
+    path = str(Path(python).absolute())
+    matches = [path] if path in interpreter_rows else [
+        name for name in interpreter_rows if Path(name).parent.resolve() == Path(path).parent.resolve()]
+    targets = {target_sites.get(name) for name in matches}
+    if not matches or len(targets) != 1 or None in targets:
+        return matches, None
+    target = targets.pop()
+    return [name for name in interpreter_rows if target_sites.get(name) == target], target
+
+
+def distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sites, target, host_row):
+    """Permit a restart only after proof of the consumer's own install target."""
     python = consumer.get("python_executable")
-    row = interpreter_rows.get(str(Path(python).absolute())) if python else None
-    if not row:
-        return "consumer runtime was not proved by distribution"
-    if row.get("straggler_reason"):
-        return row["straggler_reason"]
-    if row.get("action_taken") not in ("wheel-installed", DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION,
-                                        "editable-reinstalled", "user-hook-no-pip",
-                                        DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION):
-        return "consumer runtime target was not installed or already converged"
-    return None
+    if not python:
+        return "consumer runtime target unknown: interpreter unavailable"
+    matches, site = distribution_consumer_target_rows(python, interpreter_rows, target_sites)
+    if len({target_sites.get(name) for name in matches}) > 1:
+        return "consumer runtime target unknown: interpreter rows disagree"
+    for name in matches:
+        row = interpreter_rows[name]
+        if row.get("action_taken") in ("preflight-refused", "preflight-held"):
+            return row.get("straggler_reason") or f"consumer runtime target {row['action_taken']}"
+    checkout = target.get("checkout")
+    if ((not matches or any(interpreter_rows[name].get("action_taken") == "development_checkout" for name in matches))
+            and checkout and Path(sys.prefix).resolve().is_relative_to(Path(checkout).resolve())
+            and Path(python).parent.resolve() == Path(sys.executable).parent.resolve()
+            and host_row.get("on_version") and host_row.get("healthy")
+            and not host_row.get("straggler_reason")):
+        return None
+    if any(interpreter_rows[name].get("action_taken") == "development_checkout" for name in matches):
+        return "consumer runtime development checkout is not attested at target sha"
+    if site is not None:
+        for name in matches:
+            row = interpreter_rows[name]
+            if not row.get("straggler_reason") and row.get("action_taken") in (
+                    "wheel-installed", DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION,
+                    "editable-reinstalled", "user-hook-no-pip", DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION):
+                return None
+        row = interpreter_rows[matches[0]]
+        return f"consumer runtime target {row.get('action_taken')}: {row.get('straggler_reason') or 'not installed or already converged'}"
+    return "consumer runtime target unknown"
 
 
 def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked, wheel_candidates, editable_candidates):
@@ -1871,6 +1915,10 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
 
         planned = plan_distribution_interpreter_sources(interpreters, policy, target)
 
+        try:
+            host_row = attest_distribution_host(target, policy)
+        except Exception as exc:
+            host_row = distribution_surface_row("host", "host", reason=str(exc))
         user_site_plans = {}
         user_site_errors = {}
         for python, item, _install, _dev_status, _classification_error in planned:
@@ -1896,6 +1944,10 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             selected_wheel, check, dry_run, target, policy, wheel_candidates,
             editable_candidates, checkout, user_site_plans, host_pip_prefix, candidate_sites)
         unproved = distribution_unproved_target_identities(planned, user_site_plans, candidate_sites, policy)
+        unproved = [entry for entry in unproved if not (
+            entry[2] == "development checkout excluded from installation" and
+            distribution_consumer_restart_refusal({"python_executable": entry[0]}, {}, {}, target, host_row) is None)]
+        unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
         refused = bool(preflight["failures"])
         blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
@@ -1909,9 +1961,13 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                              user_site_plans, install_results, wheel_error, checkout_error,
                                              policy, target, rows)
+        annotate_distribution_undetermined_target_rows(rows, unproved_classifications)
         annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
                                              wheel_candidates, editable_candidates)
         interpreter_rows = {row["surface"]: row for row in rows if row["surface"] in interpreters}
+        target_sites = {python: (candidate_sites.get(python) if item.get("venv")
+                                 else user_site_plans.get(python, {}).get("site"))
+                        for python, item, _install, _status, _error in planned}
         # Retain audit arming rather than growing a parallel workspace policy.
         if not check and not dry_run and not refused and not blocked and not unproved:
             try:
@@ -1927,15 +1983,12 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                ("mcp-daemon", attest_distribution_daemons)):
             try:
                 restart_refusal = (None if check or dry_run else
-                                   lambda consumer: distribution_consumer_restart_refusal(consumer, interpreter_rows))
+                                   lambda consumer: distribution_consumer_restart_refusal(consumer, interpreter_rows, target_sites, target, host_row))
                 rows.extend(proof(target, check=check, dry_run=dry_run, settings=policy,
                                   restart_refusal=restart_refusal))
             except Exception as exc:
                 rows.append(distribution_surface_row(getattr(exc, "surface", surface), "enumeration", reason=str(exc)))
-        try:
-            rows.append(attest_distribution_host(target, policy))
-        except Exception as exc:
-            rows.append(distribution_surface_row("host", "host", reason=str(exc)))
+        rows.append(host_row)
     except Exception as exc:
         rows.append(distribution_surface_row("distribution", "attestation", reason=f"proof unavailable: {type(exc).__name__}: {exc}"))
     try:

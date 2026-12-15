@@ -9,6 +9,10 @@ Guards two Tier-1 changes together, because they're one feature — making the l
      so the FOCUS reconciliation anchor is populated by reconciliation and an unreconciled estimate stays NULL.
 
 Offline, isolated home, zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-focus-export-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

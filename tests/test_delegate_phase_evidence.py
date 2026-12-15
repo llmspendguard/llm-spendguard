@@ -1,4 +1,8 @@
 """Timing evidence is scoped to the recorded thread and retains each hook."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-phase-evidence-")
 import json
 
 from spendguard.manage.token_operations.delegate_phase_evidence import summarize_delegate_phase_evidence

@@ -1,4 +1,8 @@
 """Offline, individual removal mutants for the remaining capstone proof seams."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-remaining-guard-removal-")
 import contextlib
 import json
 from types import SimpleNamespace

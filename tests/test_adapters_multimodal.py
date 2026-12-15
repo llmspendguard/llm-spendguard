@@ -5,6 +5,10 @@ parts are built (OpenAI image_url / Anthropic image block); image INPUT tokens a
 (not the text tokenizer); a vision call SKIPS the lanes (text-only CLIs) and rides the API (executor='api'); and
 the multimodal content actually reaches the SDK. Offline: the anthropic SDK is stubbed to capture the request.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-adapters-multimodal-")
 import os
 import sys
 import types

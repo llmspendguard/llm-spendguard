@@ -67,13 +67,14 @@ EMPTY = "empty"
 REFUSED = "refused"
 TRANSPORT_ERROR = "transport_error"
 DEADLINE_EXCEEDED = "deadline_exceeded"
+GOVERNOR_UNAVAILABLE = "governor_unavailable"
 SCHEMA_VIOLATION = "schema_violation"
 UNFUNDED = "unfunded"
 GATE_REFUSED = "gate_refused"
 OVERLOADED = "overloaded"
 PAYLOAD_REJECTED = "payload_rejected"
 PREFLIGHT_UNMET = "preflight_unmet"
-KINDS = (OK, TRUNCATED, EMPTY, REFUSED, TRANSPORT_ERROR, DEADLINE_EXCEEDED, SCHEMA_VIOLATION, UNFUNDED, OVERLOADED, PAYLOAD_REJECTED, PREFLIGHT_UNMET, GATE_REFUSED)
+KINDS = (OK, TRUNCATED, EMPTY, REFUSED, TRANSPORT_ERROR, DEADLINE_EXCEEDED, GOVERNOR_UNAVAILABLE, SCHEMA_VIOLATION, UNFUNDED, OVERLOADED, PAYLOAD_REJECTED, PREFLIGHT_UNMET, GATE_REFUSED)
 FAILURES = tuple(kind for kind in KINDS if kind != OK)
 RETRYABLE = (TRANSPORT_ERROR, OVERLOADED, DEADLINE_EXCEEDED)
 
@@ -103,6 +104,7 @@ class Result:
         self.error, self.prompt_sha, self.purpose, self.payload = error, prompt_sha, purpose, payload
         self.http_status, self.provider_error, self.attempts = http_status, provider_error, int(attempts or 1)
         self.text_head = (text_head if text_head is not None else (text or ""))[:200]
+        # This result timestamp is recorded for later readers.
         self.run_id, self.ts = run_id(), time.time()
 
     @property
@@ -143,6 +145,7 @@ def run_id():
     if _execution_result_run_id is None:
         with _execution_result_run_id_lock:
             if _execution_result_run_id is None:
+                # This is the wall-clock label in the run ID.
                 _execution_result_run_id = "run-%d-%s" % (int(time.time()), os.urandom(3).hex())
     return _execution_result_run_id
 
@@ -716,3 +719,46 @@ def set_safe_input_chars_resolver(resolver):
 
 def resolve_safe_input_chars(*args, **kwargs):
     return _invoke_execution_resolver(_safe_input_chars_resolver, "execution_accessors.safe_input_chars resolver not wired", args, kwargs)
+
+
+def _preflight_gate_options(create, config):
+    """Keep the probe cap unchanged while retaining ordinary gate admission."""
+    mode = os.environ.get("SPENDGUARD_AUTOTUNE")
+    if mode is None:
+        try:
+            mode = str(config._cfg_get("gate", "autotune", "suggest"))
+        except Exception:
+            mode = "suggest"
+    if getattr(create, "_spend_gated", False) and not config.disabled() and mode.strip().lower() in ("suggest", "apply"):
+        return {"autotune": False}
+    return {}
+
+
+def _preflight_capped_body(body, keys, preflight_output_token_cap, default_key):
+    """Copy the request and bound its output for liveness."""
+    probe = dict(body)
+    for key in keys:
+        if key in probe:
+            probe[key] = min(int(probe[key] or preflight_output_token_cap), preflight_output_token_cap)
+    if not any(key in probe for key in keys):
+        probe[default_key] = preflight_output_token_cap
+    return probe
+
+
+def _provider_reported_unknown_model(error, requested_model):
+    """Recognize the providers' structured unknown-model response."""
+    payload = getattr(error, "body", None)
+    detail = payload.get("error", payload) if isinstance(payload, dict) else {}
+    if not isinstance(detail, dict):
+        return False
+    return (detail.get("code") == "model_not_found" or
+            (detail.get("type") == "not_found_error" and detail.get("message") == f"model: {requested_model}"))
+
+
+def _preflight_unknown_model_hint(error, provider, requested_model):
+    """Suggest an alternate only when the provider identifies an unknown model."""
+    if (getattr(error, "response", None) is None or getattr(error, "status_code", None) != 404
+            or not _provider_reported_unknown_model(error, requested_model)):
+        return ""
+    same, _ = resolve_closest_served(provider, requested_model)
+    return f"  (did you mean {same!r} — the currently-served same model?)" if same and same != requested_model else ""

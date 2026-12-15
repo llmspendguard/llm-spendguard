@@ -1,4 +1,8 @@
 """Exercise static direct-case reachability without executing fixture scripts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-defined-case-reachability-guard-")
 from pathlib import Path
 import sys
 import tempfile

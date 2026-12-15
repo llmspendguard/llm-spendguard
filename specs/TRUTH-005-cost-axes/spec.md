@@ -8,6 +8,8 @@
 
 Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence are unknown, with the gap named.
 
+Owner decision, 2026-12-14: a receipt section shows its content or a visible unavailable line with a scrubbed, bounded reason; affected totals identify exclusions. A source never created is an ordinary empty answer. Machine-readable modes remain valid, deliberate refusals propagate, and a complete receipt preserves the merge-base output byte for byte, including keys, order, dollar figures and exit status. A receipt never truncates silently: display-capped lists name their omitted count, and queue advice counts each pending row once (Owner decision, 2026-12-14). No render-time reads, writes or subprocesses are added. Nonzero exit status for incomplete receipts, the residency contributor cap, and render-cost proof at the snapshot stage are deferred.
+
 ## Functional Requirements
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.
@@ -17,9 +19,18 @@ Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence 
 - **TRUTH-005-FR-04** Preserve client-computed `spend_micros` on the server without repricing and scope rollups to the connection's projects/org (INTENT.md § Boundary with the server).
 - **TRUTH-005-FR-05** **PROPOSED allocation policy:** for a project and reporting period, allocate observed shared subscription, remote and external costs using that project's measured plan usage divided by total measured plan usage for the same period. Label assumed fees as assumed; refuse a numerical allocation when the basis is missing or stale. This denominator and its application to all shared components are design choices, not an owner decision.
 
+
+- **TRUTH-005-FR-06** Each receipt section reports content or an unavailable, stale or truncated outcome with the reason and omitted count, or count unknown; failure of one reader does not hide other sections. Read and render failures name the unavailable section and a scrubbed bounded reason, inform the incomplete notice, and name exclusions from affected totals. A source that has never existed is an ordinary empty read; a corrupt or failed read is unavailable. Deliberate refusals propagate.
+- **TRUTH-005-FR-07** Receipts exit zero, including incomplete receipts; the body identifies incompleteness. A nonzero status is deferred until callers are proven to retain the output.
+- **TRUTH-005-FR-08** Every capped receipt list reports its exact omitted count.
+- **TRUTH-005-FR-09** Queue advice identifies runnable, failed and gate-blocked rows accurately, including overlapping states.
+- **TRUTH-005-FR-10** Cached leak, residency and batch completeness evidence reports its age when stale; visibility changes add no render-time reads, writes or subprocesses.
+- **TRUTH-005-FR-11** A receipt section supplies its real content or a visible unavailable line with a scrubbed, single-line, bounded reason. Totals name unavailable exclusions; machine-readable output remains valid; deliberate refusals propagate.
+- **TRUTH-005-FR-12** A complete receipt preserves merge-base bytes and exit status in text, line, JSON and stop-hook modes. The exceptions are the omitted count on a capped list and the corrected queue count (Owner decision, 2026-12-14).
+
 ## Acceptance Scenarios
 
-Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
+Fixtures use independently supplied numbers; individual scenarios state their proving tests and coverage.
 
 - **TRUTH-005-AS-09** Given gate-recorded API spend and a positive provider reconciliation, when the receipt tally is read, the gate-recorded component equals the unchanged API amount for each window and the signed components sum to a separately labelled combined figure and the receipt names the addition without mixing estimated subscription value into billed dollars. Proving test: `tests/test_reconciled_provider_receipt.py::positive_provider_reconciliation`.
 - **TRUTH-005-AS-10** Given a negative provider reconciliation, when the receipt is rendered, over-attribution is shown separately as a subtraction and the components equal the separate combined figure while the API amount remains gate-recorded. Proving test: `tests/test_reconciled_provider_receipt.py::negative_provider_reconciliation`.
@@ -87,6 +98,49 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
   - Oracle: expected independent server read 1250000 for A/X and no B upload.
   - Entry point: `spendguard saas crosscheck`
   - Proving test: none yet
+- **TRUTH-005-AS-13**
+  - Given: the ungated-intent reader exceeds its budget while other readers succeed.
+  - When: Run `spendguard receipt`.
+  - Then: the section is unavailable with count unknown, all other sections remain, and the receipt identifies itself as incomplete (exit status remains zero). 
+  - Oracle: complete section set, explicit failure and an incomplete notice.
+  - Entry point: `spendguard receipt`
+  - Proving test: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`; PARTIAL (render failure, not reader timeout)
+- **TRUTH-005-AS-14**
+  - Given: each receipt reader raises in turn.
+  - When: Run `spendguard receipt` for each failure.
+  - Then: every run preserves the successful run's section set, identifies the failed section, and identifies itself as incomplete (exit status remains zero).
+  - Oracle: section set and incomplete notice match the stated contract.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`, `tests/test_receipt_section_failures_stage1.py::test_receipt_lane_reader_errors_are_visible`; PARTIAL (the listed tests cover render and lane-reader failures).
+- **TRUTH-005-AS-15**
+  - Given: a team has more projects than the display limit.
+  - When: Render the receipt tree.
+  - Then: the exact omitted project count is printed.
+  - Oracle: displayed omission count equals projects beyond the limit.
+  - Entry point: `receipt_render.render_tree`
+  - Proving test: `tests/test_receipt_visibility_stage1.py::test_receipt_project_omission_count`; PROVED at renderer seam
+- **TRUTH-005-AS-16**
+  - Given: failed, gate-blocked, runnable, parked, leased and overlapping queue rows.
+  - When: Render queue receipt diagnostics.
+  - Then: queue rows are counted once and the queue line retains the reference layout.
+  - Oracle: the row count and complete queue line match the fixture.
+  - Entry point: `lane_queue._queue_receipt_visibility_lines`
+  - Proving tests: `tests/test_receipt_visibility_stage1.py::test_receipt_queue_advice_by_state` and `tests/test_receipt_visibility_stage1.py::test_receipt_parked_ungated_rows_counted_once`, `tests/test_receipt_visibility_stage1.py::test_receipt_queue_line_matches_frozen_reference_layout` and `tests/test_receipt_section_failures_stage1.py::test_queue_warning_signature_matches_reference`.
+- **TRUTH-005-AS-17**
+  - Given: an exception in a receipt reader or renderer and independent sections that succeed.
+  - When: Run `spendguard receipt`, including its machine-readable modes.
+  - Then: the failed section is named with a scrubbed, bounded reason; other sections remain, exclusions are named and machine-readable output remains valid. Deliberate refusals propagate.
+  - Oracle: visible unavailable section, named exclusions and valid output without suppressing independent sections or refusals.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_scope_discovery_failures_stage6.py`, `tests/test_receipt_closing_read_failures.py`, `tests/test_receipt_basis_error_sanitization.py`, `tests/test_receipt_exception_structure_guard.py`; includes the structural guard and stop-refresh diagnostic.
+- **TRUTH-005-AS-18**
+  - Given: a complete receipt with every source available or never created.
+  - When: Render text, line, JSON and stop-hook output.
+  - Then: bytes, keys, order, dollar figures and exit status match the frozen merge-base reference.
+  - Oracle: exact output and exit-status equality.
+  - Entry point: `spendguard receipt`
+  - Proving tests: `tests/test_receipt_provenance_regressions.py`, `tests/test_receipt_section_failures_stage1.py`; PARTIAL (not all modes have reference equality tests; Owner decision, 2026-12-14).
+
 ## Known Gaps
 
 - **TRUTH-005-KG-01** “Project filtering scopes API/value but flat fees, remote and external costs can remain global; default CLI is a global table plus value tree, not complete proportional per-repo allocation.” — `docs/ARCHITECTURE.md:280`, receipt PARTIAL
@@ -111,7 +165,11 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
 
 ## Open Questions
 
-None recorded.
+- **TRUTH-005-OQ-01** Deferred: ungated-intent reader timeout (TRUTH-005-AS-13).
+- **TRUTH-005-OQ-02** Deferred: exhaustive per-reader containment (TRUTH-005-AS-14).
+- **TRUTH-005-OQ-03** Deferred: cached residency contributor cap.
+- **TRUTH-005-OQ-04** Deferred to snapshot stage: proof render cost did not rise.
+- **TRUTH-005-OQ-05** Deferred: nonzero exit for incomplete receipts until all callers prove they display it. Exit remains zero; body reports incompleteness.
 
 ## Traceability
 

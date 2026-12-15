@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 
-def registered_cli_option_token(token_id: str) -> str:
+def registered_cli_option_token(token_id: str, attribute: str = "spelling") -> str:
     """Return the registered spelling used by a legacy argv compatibility branch."""
     from .capability_registry import CLI_MANUAL_OPTION_PROJECTIONS
 
-    return CLI_MANUAL_OPTION_PROJECTIONS[token_id]['spelling']
+    return CLI_MANUAL_OPTION_PROJECTIONS[token_id][attribute]
 
 
 def add_registered_cli_argument(parser: Any, declaration_id: str, **dynamic_attributes: Any) -> Any:
@@ -31,4 +31,3 @@ def add_registered_cli_argument(parser: Any, declaration_id: str, **dynamic_attr
         )
     attributes.update(dynamic_attributes)
     return parser.add_argument(*projection.names, **attributes)
-

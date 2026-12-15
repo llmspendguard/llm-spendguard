@@ -1,4 +1,8 @@
 """Trace exercised event writers; named omissions remain UNREVIEWED."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-writer-capture-seams-")
 import re
 import os
 import importlib.util
@@ -107,8 +111,10 @@ def seam_exercise_ownership_rewrite():
             traced = []
             connection.set_trace_callback(traced.append)
             with patch.object(ownership, "current_ledger_writer_connection", return_value=connection), \
-                    patch.object(ownership.budget, "resolve_snapshot_once"):
-                result = ownership.apply_reconcile_gap_provider_ownership.__wrapped__(writer, None)
+                    patch.object(ownership.budget, "resolve_snapshot_once"), \
+                    patch.object(ownership, "commit_reconcile_gap_ownership_plan",
+                                 ownership.commit_reconcile_gap_ownership_plan.__wrapped__):
+                result = ownership.apply_reconcile_gap_provider_ownership(writer, None)
             connection.set_trace_callback(None)
             assert result["backfilled"] == 1, result
             assert any(statement.upper().startswith("UPDATE SPEND_EVENTS SET PROVIDER=")

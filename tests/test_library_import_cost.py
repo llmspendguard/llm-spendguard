@@ -4,6 +4,10 @@ The contract is set membership, not elapsed time. Subprocess wall-clock timing o
 shared CI runners conflates cold-start .pyc compilation and disk I/O with eager
 imports, causing false failures. The process deadline remains solely a hang guard.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-library-import-cost-")
 import json
 import os
 import subprocess

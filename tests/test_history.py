@@ -3,6 +3,10 @@
 Covers the pure extraction logic: batch-id extraction across artifact shapes, stem cleaning, and
 directory→intent derivation. (Full-repo scan + apply are exercised manually / in integration.)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-history-")
 from spendguard.history import _ids_and_meta, _clean_stem, _intent_for
 
 

@@ -963,8 +963,11 @@ def _link_used(chain, current_prompt):
 
 
 from spendguard.manage.admission.admission_accessors import resolve_budget_projection_snapshot as budget_projection_snapshot
+from spendguard.store.spend_search.ledger_read_accessors import resolve_intent_budget_read_error_boundary
 
 
+# The outer boundary keeps SQLite errors distinct from snapshot deadlines.
+@resolve_intent_budget_read_error_boundary
 @budget_projection_snapshot
 def intent_spend(intent, window_s=86400, family=False):
     """The ACTUAL metered $ recorded for `intent` in the last `window_s` seconds — what guardrail D's per-intent
@@ -980,16 +983,14 @@ def intent_spend(intent, window_s=86400, family=False):
            - datetime.timedelta(seconds=max(1, int(window_s)))).isoformat(timespec="seconds")
     try:
         from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
-        from spendguard.store.call_corpus.call_corpus_accessors import check_family_intent_settlements, query_intent_spend_total
-        from spendguard.store.spend_search.ledger_read_accessors import resolve__prefer_nano_else_legacy_column as _prefer_nano_else_legacy_column, resolve__read_incomplete_settlement_totals as _read_incomplete_settlement_totals
+        from spendguard.store.spend_search.ledger_read_accessors import resolve__prefer_nano_else_legacy_column as _prefer_nano_else_legacy_column
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_read_consumer_intent_spend
         import spendguard.manage.admission.admission_accessors as budget
         connection = budget.resolve__ledger()._conn
         available_columns = {column[1] for column in connection.execute("PRAGMA table_info(calls)")}
-        check_family_intent_settlements(
-            connection, cut, intent, family, _read_incomplete_settlement_totals, LedgerSettlementIncomplete)
-        total = query_intent_spend_total(
+        total = resolve_read_consumer_intent_spend(
             connection, available_columns, cut, intent, family, _prefer_nano_else_legacy_column,
-            CALL_OBSERVATION_NANO_COLUMNS, NANO_USD_PER_USD)
+            CALL_OBSERVATION_NANO_COLUMNS, NANO_USD_PER_USD, CALL_NANO_SCHEMA_MIGRATION)
         from spendguard.store.spend_search.ledger_read_accessors import resolve__reattach_corpus_call_time_disclosure
         return resolve__reattach_corpus_call_time_disclosure(float(total), total)
     except LedgerSettlementIncomplete:

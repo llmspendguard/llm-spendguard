@@ -11,6 +11,10 @@ Layers: (1) the DECISION (check_runaway) on REAL seeded measurements — warm-cl
 the REGRESSION that the model-wide fallback is GONE; (2) the WIRING — a real adapters.call whose completion runs away is
 recorded via _call_guarded; (3) OBSERVABILITY PARITY via the admission snapshot.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-runaway-breaker-")
 import os
 import sys
 import tempfile

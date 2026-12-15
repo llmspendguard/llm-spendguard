@@ -1,4 +1,8 @@
 """Offline scheduling, complete timing evidence, and deliberate promotion checks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-chunked-suite-parallel-")
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import importlib.util

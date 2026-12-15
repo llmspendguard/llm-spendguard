@@ -4,6 +4,10 @@ reasoning. It must NEVER override an explicit reasoning, a pinned (no_substituti
 UNLABELLED call, and it is OFF by default. The correctness risk of a default like this is a silent model swap on a
 call that needed its own model — so the policy is a pure function, unit-tested here without a live call. Env wins
 over config. Hermetic: isolated home; env/config toggled in-test; no network, no ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-best-value-default-")
 import os
 import sys
 import tempfile

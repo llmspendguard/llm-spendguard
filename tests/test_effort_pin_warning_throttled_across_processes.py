@@ -10,6 +10,10 @@ Here "a fresh process" is simulated by clearing the in-process count dict betwee
 exactly as a new interpreter would) while the persisted throttle file in the shared SPENDGUARD_HOME survives — which
 is precisely the hook topology. Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-effort-pin-warning-throttled-across-processes-")
 import os
 import sys
 import io

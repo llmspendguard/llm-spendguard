@@ -1,4 +1,8 @@
 """Durable lane-queue failure classification: transient deadlines retry; deterministic model refusals do not."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-queue-failure-classifier-")
 import os
 import sys
 import tempfile

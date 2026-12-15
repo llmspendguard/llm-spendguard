@@ -11,6 +11,10 @@ Pins:
   · a batch not ENDED (or with no results_url) → not_ready [batch_id], its results never pulled;
   · in_tok is the TOTAL read-side input = fresh + cache_read (the input half fetch_anthropic omits), summed + per-row to the corpus.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-message-batch-collect-")
 import json
 import os
 import sys

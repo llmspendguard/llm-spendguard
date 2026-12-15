@@ -6,6 +6,10 @@ route_utility.lane_score. These lock the two properties that make the feature co
   2. ranking water-fills on ABSOLUTE tokens where the cap is measured (a big-cap plan at X% outranks a small-cap
      plan at the same X%), and falls back EXACTLY to the old percentage order when no cap is known yet.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-economics-")
 from spendguard import lane_economics as le
 from spendguard import route_utility as ru
 

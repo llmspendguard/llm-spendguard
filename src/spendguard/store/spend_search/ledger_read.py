@@ -36,10 +36,10 @@ from .ledger_read_contracts import (
     LEDGER_CALLS_TABLE, LEDGER_EVENTS_TABLE, LEDGER_INSIGHTS_TABLE,
     LEDGER_READ_DECIMAL_ARITY, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK,
     SPEND_EVENT_READ_COLUMNS, LedgerQueryDeadline, LedgerReadError,
-    LedgerReadOpenError, LedgerReadRequest, LedgerReadSchemaError,
+    LedgerReadOpenError, LedgerReadCorruptDatabaseError, LedgerReadRequest, LedgerReadSchemaError,
     LedgerReadTableAbsent, LedgerReadTimeout, LedgerReadTooLarge,
     LedgerRequestAbandoned, LedgerSQLReadRequest, LedgerSettlementIncomplete,
-    set_ledger_read_request_default_resolvers,
+    set_ledger_read_request_default_resolvers, ledger_sqlite_error_is_transient,
 )
 from ...money_scale import NANO_USD_PER_USD
 
@@ -323,7 +323,29 @@ LEDGER_READ_DISABLE_PROGRESS_VM_INSTRUCTIONS = 0
 LEDGER_READ_COUNT_EXPRESSION = "COUNT(*)"
 LEDGER_EVIDENCE_SNAPSHOT_SAVEPOINT = "ledger_evidence_snapshot"
 _CONSUMER_EMPTY_SPEND_COMPATIBILITY = ContextVar("consumer_empty_spend_compatibility", default=False)
+_INTENT_BUDGET_ERROR_SCOPE = ContextVar("intent_budget_error_scope", default=False)
+
+
+def intent_budget_read_error_boundary(read_projection):
+    """Keep non-deadline failures intact across the legacy budget snapshot seam."""
+    from functools import wraps
+
+    @wraps(read_projection)
+    def read_intent_budget_with_error_scope(*args, **kwargs):
+        token = _INTENT_BUDGET_ERROR_SCOPE.set(True)
+        try:
+            return read_projection(*args, **kwargs)
+        except LedgerQueryDeadline as failure:
+            cause = failure.__cause__
+            if isinstance(cause, LedgerReadError) and not isinstance(cause, LedgerReadTimeout):
+                raise cause from failure
+            raise
+        finally:
+            _INTENT_BUDGET_ERROR_SCOPE.reset(token)
+    return read_intent_budget_with_error_scope
 CONSUMER_EMPTY_LEDGER_MEMORY_PATH = ":memory:"
+CONSUMER_PRIOR_SPEND_TABLES = (LEDGER_EVENTS_TABLE, "charges", "gate_ledger", "gate_calls", "gate_latency",
+                               "batch_jobs", "offload_pending", "billed_violation_events")
 
 
 @contextmanager
@@ -344,6 +366,102 @@ def _provide_consumer_empty_spend_view(connection):
     empty_spend_columns = (*SPEND_EVENT_READ_COLUMNS, *SPEND_EVENT_NANO_COLUMNS.values())
     empty_spend_projection = ",".join(f'NULL AS "{column}"' for column in empty_spend_columns)
     connection.execute(f"CREATE TEMP VIEW {LEDGER_EVENTS_TABLE} AS SELECT {empty_spend_projection} WHERE 0")
+
+
+def consumer_calls_schema_is_uninitialised(connection, call_migration):
+    """Recognize an absent calls schema only within the empty-ledger compatibility scope."""
+    if not _CONSUMER_EMPTY_SPEND_COMPATIBILITY.get():
+        return False
+    try:
+        marker = connection.execute(
+            "SELECT version FROM ledger_schema_migrations WHERE migration=?",
+            (call_migration,)).fetchone()
+    except sqlite3.OperationalError as failure:
+        if str(failure) != "no such table: ledger_schema_migrations":
+            raise
+        return True
+    return marker is None
+
+
+def require_no_unattributed_consumer_spend(connection):
+    """Refuse evidence of prior activity when calls cannot provide attribution."""
+    for table in CONSUMER_PRIOR_SPEND_TABLES:
+        present = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        if present and connection.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
+            evidence = ("prior spend exists" if table == LEDGER_EVENTS_TABLE
+                        else "prior spend cannot be ruled out because activity exists")
+            raise LedgerReadSchemaError(
+                f"{evidence} in {table} but per-intent spend cannot be determined "
+                "because calls were never recorded")
+
+
+def read_consumer_intent_spend(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale,
+                               call_migration, *, recheck=True):
+    """Read calls spend, recognizing only a proven uninitialized calls schema as empty."""
+    from spendguard.store.call_corpus.call_corpus_accessors import check_family_intent_settlements, query_intent_spend_total
+    from spendguard.store.spend_search.ledger_read_accessors import resolve__read_incomplete_settlement_totals
+    try:
+        check_family_intent_settlements(
+            connection, cut, intent, family, resolve__read_incomplete_settlement_totals, LedgerSettlementIncomplete)
+    except sqlite3.OperationalError as failure:
+        if columns or str(failure) != "no such table: calls" or not consumer_calls_schema_is_uninitialised(connection, call_migration):
+            raise
+        require_no_unattributed_consumer_spend(connection)
+        if recheck and Path(config.db_path()).exists():
+            with _ledger_read_connection() as fresh_connection:
+                fresh_path = fresh_connection.execute("PRAGMA database_list").fetchone()[2]
+                if not fresh_path:
+                    raise LedgerReadOpenError("Real ledger disappeared during intent spend recheck")
+                fresh_columns = {column[1] for column in fresh_connection.execute("PRAGMA table_info(calls)")}
+                return read_consumer_intent_spend(
+                    fresh_connection, fresh_columns, cut, intent, family, prefer_column, nano_columns, nano_scale,
+                    call_migration, recheck=False)
+        from dataclasses import replace
+        from .call_time_disclosure import attach_call_time_disclosure, build_call_time_disclosure
+        disclosure = build_call_time_disclosure(None, (("cut", ">=", cut),))
+        disclosure = replace(disclosure, bounds=tuple(replace(bound, day_resolution_rows=0)
+                                                       for bound in disclosure.bounds))
+        return attach_call_time_disclosure(0.0, disclosure)
+    return query_intent_spend_total(connection, columns, cut, intent, family, prefer_column, nano_columns, nano_scale)
+
+
+def expired_sqlite_read_exception(error, time_budget):
+    """Preserve the existing interrupt-specific deadline exception when a read expires."""
+    if getattr(error, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_INTERRUPT:
+        return LedgerQueryDeadline(time_budget)
+    return LedgerReadTimeout(time_budget)
+
+
+def ledger_open_failure_exception(error, time_budget, started):
+    """Classify consumer failures by their actual deadline; retain legacy behavior elsewhere."""
+    code = getattr(error, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+    expired = time.monotonic() - started >= time_budget
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return LedgerReadCorruptDatabaseError(
+            f"Ledger read cannot open existing database: {type(error).__name__}: {error}")
+    if _INTENT_BUDGET_ERROR_SCOPE.get():
+        if expired:
+            return expired_sqlite_read_exception(error, time_budget)
+        return LedgerReadOpenError(f"Ledger read cannot open existing database: {type(error).__name__}: {error}")
+    if code == sqlite3.SQLITE_INTERRUPT:
+        return LedgerQueryDeadline(time_budget)
+    if code == sqlite3.SQLITE_BUSY or expired:
+        return LedgerReadTimeout(time_budget)
+    return LedgerReadOpenError(f"Ledger read cannot open existing database: {error}")
+
+
+def ledger_query_expiry_exception(error, expired, time_budget, started):
+    """Keep legacy classifications outside the intent-budget read scope."""
+    code = getattr(error, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+    if not _INTENT_BUDGET_ERROR_SCOPE.get():
+        if code == sqlite3.SQLITE_INTERRUPT:
+            return LedgerQueryDeadline(time_budget)
+        if code == sqlite3.SQLITE_BUSY:
+            return LedgerReadTimeout(time_budget)
+    if expired or (ledger_sqlite_error_is_transient(error) and time.monotonic() - started >= time_budget):
+        return expired_sqlite_read_exception(error, time_budget)
+    return None
 
 
 def _consumer_ledger_read_target(ledger_path):
@@ -861,17 +979,7 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
     except TimeoutError as exc:
         raise LedgerReadTimeout(time_budget) from exc
     except (sqlite3.Error, OSError) as exc:
-        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
-                in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_INTERRUPT)):
-            raise LedgerQueryDeadline(time_budget) from exc
-        # SQLite's busy timeout uses integer milliseconds and can exhaust just
-        # before the monotonic deadline. Its BUSY result is already a bounded
-        # lock-wait refusal; a second clock sample must not change its type.
-        # SQLITE_LOCKED is a different condition and keeps the ordinary error.
-        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
-                or time.monotonic() - started >= time_budget):
-            raise LedgerReadTimeout(time_budget) from exc
-        raise LedgerReadOpenError(f"Ledger read cannot open existing database: {exc}") from exc
+        raise ledger_open_failure_exception(exc, time_budget, started) from exc
     expired = False
 
     def require_ledger_bulk_chunk_live():
@@ -923,14 +1031,12 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
     except sqlite3.Error as exc:
         if request_scope is not None:
             request_scope.require_ledger_request_live()
-        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_INTERRUPT):
-            raise LedgerQueryDeadline(time_budget) from exc
-        if (getattr(exc, "sqlite_errorcode", 0) & LEDGER_READ_SQLITE_PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
-                or expired or time.monotonic() - started >= time_budget):
-            raise LedgerReadTimeout(time_budget) from exc
+        deadline_failure = ledger_query_expiry_exception(exc, expired, time_budget, started)
+        if deadline_failure is not None:
+            raise deadline_failure from exc
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_ERROR:
-            raise LedgerReadSchemaError(f"Ledger read schema unavailable: {exc}") from exc
-        raise LedgerReadError(f"Ledger read could not obtain a complete answer: {exc}") from exc
+            raise LedgerReadSchemaError(f"Ledger read schema unavailable: {type(exc).__name__}: {exc}") from exc
+        raise LedgerReadError(f"Ledger read could not obtain a complete answer: {type(exc).__name__}: {exc}") from exc
     finally:
         if request_scope is not None:
             request_scope.release_request_read_connection(connection)
@@ -2353,6 +2459,8 @@ _ledger_read_accessors.set__prefer_nano_else_legacy_column_resolver(lambda *a, *
 _ledger_read_accessors.set__read_incomplete_settlement_totals_resolver(lambda *a, **k: _read_incomplete_settlement_totals(*a, **k))
 _ledger_read_accessors.set_bind_ledger_query_deadline_resolver(lambda *a, **k: bind_ledger_query_deadline(*a, **k))
 _ledger_read_accessors.set_consumer_empty_spend_compatibility_resolver(lambda *a, **k: consumer_empty_spend_compatibility(*a, **k))
+_ledger_read_accessors.set_intent_budget_read_error_boundary_resolver(intent_budget_read_error_boundary)
+_ledger_read_accessors.set_read_consumer_intent_spend_resolver(read_consumer_intent_spend)
 _ledger_read_accessors.set_count_lane_prompts_resolver(lambda *a, **k: count_lane_prompts(*a, **k))
 _ledger_read_accessors.set_count_recent_call_tests_resolver(lambda *a, **k: count_recent_call_tests(*a, **k))
 _ledger_read_accessors.set_current_ledger_request_scope_resolver(lambda *a, **k: current_ledger_request_scope(*a, **k))

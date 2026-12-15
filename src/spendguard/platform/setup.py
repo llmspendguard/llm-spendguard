@@ -544,6 +544,7 @@ def _backup_rule_file(path):
         return None
     bdir = config.HOME / "rule_backups"
     bdir.mkdir(parents=True, exist_ok=True)
+    # This is the timestamp in a backup file name.
     b = bdir / f"{path.name}.{int(_t.time())}.bak"
     shutil.copy2(path, b)
     return b

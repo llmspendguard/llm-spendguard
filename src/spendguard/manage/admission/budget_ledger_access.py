@@ -79,7 +79,7 @@ def _budget_snapshot_generation_observer():
 def budget_projection_reader(*, deadline_s=None, rollup_eligible=True):
     """Use committed WAL snapshots independently of pending writer work."""
     from ...ledger import SpendLedger
-    from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerReadError, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete, LedgerQueryDeadline, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+    from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete, LedgerQueryDeadline, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
     from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
     from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility, resolve_effective_ledger_admission_deadline as effective_ledger_admission_deadline
     time_budget = resolve_default_ledger_read_time_budget_s() if deadline_s is None else deadline_s
@@ -126,7 +126,7 @@ def budget_projection_reader(*, deadline_s=None, rollup_eligible=True):
                 cached._total_memo = snapshot_reader._total_memo
     except (LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete):
         raise
-    except (LedgerReadError, TimeoutError) as failure:
+    except (LedgerReadTimeout, TimeoutError) as failure:
         raise LedgerQueryDeadline(time_budget) from failure
 
 
@@ -268,7 +268,7 @@ def _consumer_aggregate_snapshot(aggregate):
                 or getattr(_LEDGER_TL, "read_ledger", None) is not None):
             return aggregate(*args, **kwargs)
         from ...ledger import SpendLedger
-        from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerQueryDeadline
+        from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerQueryDeadline, LEDGER_CONSUMER_READ_BUDGET_OVERRIDE
         from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
         from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility
         aggregate_budget = (kwargs.get("deadline_s", deadline_parameter.default)
@@ -286,9 +286,11 @@ def _consumer_aggregate_snapshot(aggregate):
                 aggregate_reader._total_memo = None
                 aggregate_reader._defer = False
                 _LEDGER_TL.read_ledger = aggregate_reader
+                budget_token = LEDGER_CONSUMER_READ_BUDGET_OVERRIDE.set(aggregate_budget)
                 try:
                     return aggregate(*args, **kwargs)
                 finally:
+                    LEDGER_CONSUMER_READ_BUDGET_OVERRIDE.reset(budget_token)
                     _LEDGER_TL.read_ledger = None
         except LedgerReadTimeout as aggregate_timeout:
             raise LedgerQueryDeadline(aggregate_budget) from aggregate_timeout

@@ -1,0 +1,90 @@
+{
+  "justification": "Home reclaim crash-safe removal (SAFE-006): first recorded measurement of modules added by this change; none exists on main. Recorded after the reclaim test files passed and the red list contained only these new modules.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_capture_gate.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 45.2163310107431
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 32.51855453960996
+      }
+    },
+    "src/spendguard/platform/home_reclaim_capture_ownership.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 60.60865587778632
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 31.638862370473802
+      }
+    },
+    "src/spendguard/platform/home_reclaim_confirmation.py": {
+      "old": null,
+      "new": {
+        "max_cc": 10,
+        "mi": 43.05042476913392
+      }
+    },
+    "src/spendguard/platform/home_reclaim_exclusive_rename.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 57.00675900880092
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 56.52082253565572
+      }
+    },
+    "src/spendguard/platform/home_reclaim_handle_walk.py": {
+      "old": {
+        "max_cc": 10,
+        "mi": 42.8495647300837
+      },
+      "new": {
+        "max_cc": 10,
+        "mi": 41.67994114959707
+      }
+    },
+    "src/spendguard/platform/home_reclaim_journal_missing.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 60.21488765540579
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 58.54667175594419
+      }
+    },
+    "src/spendguard/platform/home_reclaim_records.py": {
+      "old": null,
+      "new": {
+        "max_cc": 11,
+        "mi": 55.08314310489535
+      }
+    },
+    "src/spendguard/platform/home_reclaim_registration_recovery.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 100.0
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 100.0
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 65.92024003493204
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 56.94406283469956
+      }
+    }
+  }
+}

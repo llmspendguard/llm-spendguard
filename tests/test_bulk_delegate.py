@@ -4,6 +4,10 @@ CHECKPOINTED so a crash resumes. Guards: _bulk_arms keeps each lane's BEST use-n
 task never wedges the batch; and a checkpoint makes a re-run SKIP finished tasks (resume, no re-pay). Offline:
 adapters.call + dispatch stubbed, no LLM, no subprocess.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Pins for push-gate shadow dependency selection."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-shadow-dependency-selection-pins-')
 from pathlib import Path
 import os
 import subprocess

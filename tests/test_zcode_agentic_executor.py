@@ -1,5 +1,9 @@
 """Offline contract for ZCode agentic selection, authentication, and key isolation."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-zcode-agentic-executor-")
+
 import os
 from pathlib import Path
 import secrets

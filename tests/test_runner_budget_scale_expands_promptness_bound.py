@@ -1,11 +1,14 @@
 """A simulated slow runner needs the same scale used by promptness guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sys
 from unittest.mock import patch
 
 import _runner_budget_calibration as calibration
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 # Import the actual migrated bound without doing a physical CPU calibration.
 with patch.object(calibration, "measure_isolated_runner_budget_scale", return_value=(

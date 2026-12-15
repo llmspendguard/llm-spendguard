@@ -11,6 +11,10 @@ Pins (offline; agy binary + subprocess stubbed, no CLI, no network):
   (c) usage() CACHES — a burst of failures costs ONE $0 CLI round-trip;
   (d) _error_result attaches retry_after_s from /usage on a window-less error, and an INLINE window still wins.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-agy-usage-quota-oracle-")
 import os
 from unittest.mock import patch
 from types import SimpleNamespace

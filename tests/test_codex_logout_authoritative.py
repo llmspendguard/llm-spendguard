@@ -1,4 +1,8 @@
 """The Codex logout banner follows a fresh authoritative auth verdict: True is silent; False still alerts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-logout-authoritative-")
 import os
 import pathlib
 import subprocess

@@ -11,6 +11,10 @@ index-stamped provider that returns data OUT OF ORDER still aligns by its index 
 the real stake: a mismapping would hand back the wrong vector for a text — a silent-wrong, the worst kind. Offline: the
 OpenAI-compat client is faked, so no key and no spend; the gate patches the real SDK class, which the fake is not.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-index-none-providers-")
 import os
 import sys
 import tempfile

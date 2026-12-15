@@ -1,4 +1,8 @@
 """Pins for per-process dependency recording and descendant completeness."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-dependency-recording-contract-')
 import json
 import os
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'

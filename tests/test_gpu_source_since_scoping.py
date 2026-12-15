@@ -5,6 +5,10 @@ since to the epoch since_ts and pass it, so truth and captured cover the SAME re
 
 Offline + deterministic ($0): the vast readers are faked. Isolation: SPENDGUARD_HOME → mkdtemp before import.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gpu-source-since-scoping-")
 import os, sys, tempfile, datetime
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-gpu-since-")

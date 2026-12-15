@@ -23,6 +23,10 @@ WHAT THIS FILE PINS
   4. a budget prefers observations of a COMPARABLE payload, and says which population it used
   5. ...but only when it has enough of them; a thin band is noise wearing a narrower label
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-a-vendor-that-could-not-answer-")
 import os
 import sys
 import tempfile

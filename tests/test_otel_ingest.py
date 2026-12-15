@@ -3,6 +3,10 @@ GenAI instrumentation, from a runtime spendguard does NOT gate, without re-instr
 walk + value-union parse; BOTH attribute generations (current gen_ai.provider.name/input_tokens AND the older
 gen_ai.system/prompt_tokens); cost = the span's own if present else priced from tokens else UNPRICED (never a
 silent $0); idempotency on span id (re-ingest never double-counts); non-GenAI spans skipped. Offline, isolated, $0."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-otel-ingest-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

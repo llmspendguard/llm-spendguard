@@ -1,4 +1,8 @@
 """Every symbol moved to execution_accessors remains public on its owning home."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-execution-home-reexports-every-moved-symbol-")
 import ast
 import importlib
 import pathlib

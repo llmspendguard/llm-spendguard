@@ -1,4 +1,8 @@
 """Offline contract for the Agent/Task PreToolUse gate and settings merger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-agent-spawn-gate-")
 import json
 import io
 import os

@@ -4,6 +4,10 @@ re-fetch ONLY when the cache is older than pricing.refresh_days (so an hourly ag
 once a day), strictly fail-open (a failed fetch keeps the existing cache + curated prices), 0 disables.
 NO network: sync.sync is monkeypatched; the cache file is seeded with controlled _fetched timestamps.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-price-refresh-")
 import os, sys, json, tempfile, datetime
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

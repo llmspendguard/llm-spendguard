@@ -70,6 +70,7 @@ def record_samples(headroom_rows):
     any error is swallowed so a bookkeeping failure never breaks the headroom read that called us."""
     try:
         cum = _cum_tokens_by_executor()
+        # This sample timestamp is persisted.
         now = time.time()
         st = config.load_state(_SAMPLES_STATE, {}) or {}
         series = dict(st.get("keys") or {})
@@ -277,6 +278,7 @@ def pace_by_lane(headroom_rows=None, now=None):
     router reads. Positive = behind pace (prefer routing here to use the paid capacity before it expires); negative =
     ahead (shed). None where the window is not measured yet. General: it paces claude/zai/gemini alike, so a plan the
     user is burning too fast (e.g. a nearly-exhausted weekly) self-identifies as ahead-of-pace with no special-casing."""
+    # This is compared with the provider's absolute reset.
     now = now if now is not None else time.time()
     out = {}
     for e in economics(headroom_rows=headroom_rows):
@@ -514,6 +516,7 @@ def format_economics(headroom_rows=None):
         lines.append(f"     binding: {b['bucket']}  —  {b['remaining_pct']}% left, "
                      f"{_fmt_tok(b['remaining_abs'])} of ~{_fmt_tok(b['cap'])} tok left{when}  "
                      f"(from {b['n_pairs']} consumption pair(s))")
+        # This is compared with the provider's absolute reset.
         pace = _bucket_pace(b, time.time())
         if pace is not None:
             # Band by the SIGN only — the mathematical zero-crossing (elapsed_frac vs used_frac), not a hand-picked

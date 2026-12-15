@@ -1,5 +1,9 @@
 """Pin independently regenerated architectural records and shared ceilings."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fitness-independent-record-composition-")
+
 import json
 from pathlib import Path
 import shutil

@@ -15,6 +15,10 @@ caller-authored malformed-contract case.
 Offline + isolated: adapters._call_once (the dispatch seam _call_guarded recurses into via call(_no_guard=True)) is
 replaced by a recorder. A malformed-schema call must NEVER reach it; a well-formed one must.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-malformed-contract-refused-before-spend-")
 import os
 import sys
 import tempfile

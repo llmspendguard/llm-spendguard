@@ -1,4 +1,8 @@
 """A missing lane must not conceal a separate documentation failure."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-document-readiness-failure-precedence-")
 from pathlib import Path
 from unittest.mock import patch
 

@@ -1,4 +1,8 @@
 """Offline gate coverage and affirmative exact-model route regression."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-exact-route-offline-gate-report-")
 from unittest.mock import patch
 
 

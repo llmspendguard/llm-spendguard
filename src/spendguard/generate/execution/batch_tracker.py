@@ -87,6 +87,7 @@ def register_batch(batch_id, provider, model, intent, n_rows, *, expires_at=None
     (LOGGED with the id, never a silent loss; a stop/lock propagates)."""
     if not batch_id:
         return None
+    # This batch-row timestamp is persisted.
     now = time.time()
     exp = float(expires_at) if expires_at is not None else now + _DEFAULT_WINDOW_S
     try:
@@ -203,6 +204,7 @@ def _pending_note(offload_key, provider, model, intent, n_rows):
     created_ts. A stop/lock propagates; any other write error RAISES — without a durable pending record the submit
     cannot be made exactly-once, so the caller MUST refuse rather than blind-submit (fail closed, never a double-pay)."""
     from ... import provider_tokens as _pt
+    # This batch-row timestamp is persisted.
     now = time.time()
     try:
         with _lock:
@@ -227,6 +229,7 @@ def _pending_confirm(offload_key, batch_id):
     from ... import provider_tokens as _pt
     try:
         with _lock:
+            # This batch-row timestamp is persisted.
             _jobs_db().execute("UPDATE offload_pending SET batch_id=?, updated_ts=? WHERE offload_key=?",
                                (batch_id, time.time(), offload_key))
             _jobs_db().commit()
@@ -318,6 +321,7 @@ def _recover_orphan_message_batch(row_ids, created_floor, client=None):
     # FRESH — an empty window (nothing in flight) proves the create never reached the provider, and a record older than
     # the completion window means our batch (if any) would have ENDED and been adopted above, so a still-in-flight batch
     # cannot be ours. This keys the hold to OUR record, never to an unrelated in-progress batch alone (bounded + rare).
+    # This is compared with persisted or provider batch timestamps.
     recent = created_floor is not None and (time.time() - created_floor) <= _ANTHROPIC_BATCH_WINDOW_S
     if saw_unconfirmable and recent:
         raise _OffloadInflightUnconfirmed(
@@ -497,6 +501,7 @@ def _open_jobs(limit):
 def _set_status(batch_id, status, last_error=None):
     try:
         with _lock:
+            # This batch-row timestamp is persisted.
             _jobs_db().execute("UPDATE batch_jobs SET status=?, last_error=?, updated_ts=? WHERE batch_id=?",
                                (status, last_error, time.time(), batch_id))
             _jobs_db().commit()
@@ -554,6 +559,7 @@ def poll(limit=200, now=None):
     from ... import lane_queue
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     import spendguard.manage.admission.admission_accessors as gate
+    # This is compared with persisted or provider batch timestamps.
     now = now or time.time()
     out = {"settled_rows": 0, "jobs_open": 0, "jobs_settled": 0, "jobs_failed": 0, "jobs_resumed": 0, "errors": []}
     try:
@@ -630,6 +636,9 @@ def assert_batch_terminal_manifest(batch_id):
     outcomes = [rid for rid, value in recorded.items()
                 if value["state"] in ("done", "failed", "pending")
                 and (value["result"].get("text") or value["result"].get("error"))]
+    # A collected result has left the queue, but its compact outcome still
+    # proves that the corresponding manifest entry reached a terminal state.
+    outcomes.extend(lane_queue.collected_queue_outcome_ids(expected, recorded))
     WorkIntegrityProof("batch-terminal-manifest").assert_work_partition(expected, [outcomes])
 
 
@@ -640,8 +649,7 @@ def status():
         with config.ledger_op('batch_jobs', _ensure_batch_jobs_schema) as ledger_read_handle:
             rows = ledger_read_handle.execute("SELECT status, COUNT(*) FROM batch_jobs GROUP BY status").fetchall()
         out = {"open": 0, "failing": 0, "settled": 0, "failed": 0}
-        for st, n in rows:
-            out[st] = int(n)
+        out.update((st, int(n)) for st, n in rows)
         out["total"] = sum(v for k, v in out.items() if k != "total")
         return out
     except Exception as e:

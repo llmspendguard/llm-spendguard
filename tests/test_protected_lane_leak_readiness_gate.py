@@ -1,4 +1,8 @@
 """Exercise readiness against real temporary tripwire ledgers, never operator state."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-protected-lane-leak-readiness-gate-")
 from pathlib import Path
 import tempfile
 from unittest.mock import patch

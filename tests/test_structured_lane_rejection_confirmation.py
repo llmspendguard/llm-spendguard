@@ -1,4 +1,8 @@
 """Structured lane rejection confirmation and recovery, using an isolated ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-structured-lane-rejection-confirmation-")
 import os
 import tempfile
 

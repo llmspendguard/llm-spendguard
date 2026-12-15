@@ -1,4 +1,8 @@
 """Regression guards for sampled ledger descriptor bounds and raw maintenance."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-descriptor-ownership-")
 import os
 import tempfile
 from pathlib import Path

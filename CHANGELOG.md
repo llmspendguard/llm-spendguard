@@ -6,6 +6,35 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
+  seconds" or as a rate deadline. Every affected caller still refuses.
+  - Budget reads (`budget_projection_reader`), `SpendLedger` reads (`get`, `history`, `spent_dec`,
+    `verify_audit_chain`), `spent_dec`'s reopen on entry (an internal path) and acquiring the reconcile
+    maintenance writer converted any ledger error into a deadline. Each now converts only a timeout; a schema
+    or open error keeps its own class and text.
+  - The bounded read handle reported any SQLite error that arrived after the read budget as a timeout, and a
+    corrupt or not-a-database file at open as a query deadline. A schema error now stays a
+    `LedgerReadSchemaError` whenever it arrives, and a corrupt file raises the new
+    `LedgerReadCorruptDatabaseError` (a `LedgerReadOpenError`) with SQLite's own text. Plan-quota measurement
+    treats a corrupt ledger as before: cached maxima, or it refuses.
+  - The shared rate window (`xp_rate_window.reserve`) raised `RateDeadline` for a store failure and retried it
+    until the deadline. It now raises the new `RateWindowStoreFailure` at once, with the real error's class
+    and text, and retries only a busy, locked or interrupted store. A bulk-fan row that hits such a failure is
+    recorded as a dispatch failure and retried, not parked as saturated. The row's `error` now carries the
+    governor error's class and full text (`dispatch: <class>: <text>`); it was cut to 60 characters, which
+    dropped the SQLite class and message.
+  - A refusal because the governor itself failed reaches the caller named as that. `vendor_call.call` returns
+    the new result kind `governor_unavailable` (it returned `deadline_exceeded`), and `adapters.call`'s error
+    reads `dispatch governor_unavailable (...)`. A genuine saturation or timeout keeps `deadline_exceeded`.
+    The new kind is a failure kind and is not in `RETRYABLE`: the rate window already retries a busy, locked
+    or interrupted store itself, so a retry would only repeat the refusal.
+  - `dispatch.admit` with `shed=True` names a rate-store failure during its metered retry the same way; it
+    returned that refusal worded as a deadline.
+  - `SpendLedger.spent_dec`'s cleanup wrapped a failed reconnect as a query deadline; it now keeps its own
+    class and text (an internal path).
+  - If you call `dispatch.acquire` directly: a rate-store failure now raises `RateWindowStoreFailure`. It
+    used to arrive as `DispatchTimeout`, which is one of `gate.deliberate_stop_types()`; the new class is not.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
@@ -88,12 +117,35 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.66] — 2026-12-15
+
+### Fixed
+
+- `spendguard reclaim --apply` frees aged home artifacts again. Each removal is captured by renaming the item to a per-run pending name, then verified after the rename (identity, age, unchanged since the eligibility check by the filesystem's own clock, owner and finished-job state, snapshot rank, mount, open files) before anything is deleted; anything that fails a check is restored without replacing what is there. An interrupted run is resumed from its journal, entries without a capture record are restored, and every item not removed is printed with its reason. The exit status is non-zero when an item could not be evaluated or a restore failed.
+- Elapsed time and deadlines are measured on the monotonic clock across the package, so a wall-clock step can no longer end a deadline early, empty the realtime burst window, or distort a recorded latency. Values shared between processes stay on the wall clock.
+- A ledger error that is not a deadline (a missing table, a schema error, an abandoned request, a corrupt file) is reported as itself instead of as "exceeded wall-clock budget" or a rate deadline.
+- Scheduled jobs: `spendguard saas sync --if-due` exits 0 when the sync is simply not due yet, and the reconcile ownership step takes its full-ledger safety copy before the writer's time budget starts, so the hourly jobs no longer report false failures in `spendguard doctor`.
+- A detached delegate worker recorded before journal ownership was tracked is matched to its running execution journal, so the orphan reaper no longer stops it; if the store cannot be read, nothing is stopped.
+
+## [0.16.65] — 2026-12-14
+
+### Fixed
+
+- The batch pre-flight probe always carries its 16-token output cap, including for a prebuilt request that names no output cap; before, such a probe was an unbounded generation. The submitted batch is unchanged.
+- A batch submit that declares no per-request output no longer inherits the declaration of an earlier submit on the same thread; before, its create-time check could use that unrelated figure. Applies to the OpenAI and Anthropic batch paths.
+
+- The batch pre-flight probe keeps its tiny output cap through the gate in every mode. With `SPENDGUARD_AUTOTUNE=apply` the gate raised the probe's 16-token cap to 32,000 or more: the Anthropic SDK then refused the call ("Streaming is required for operations that may take longer than 10 minutes"), so every Anthropic batch was refused before submission, and the OpenAI probe was sent as a real generation. The Anthropic probe is also made on the streaming transport. The batch body is unchanged and callers change nothing.
+- The pre-flight "did you mean" hint is offered only when the provider says the model is unknown, and never repeats the id that was requested.
+- OpenAI batch admission uses the caller's declared per-request output (`avg_out_tokens`) at the create-time check, as the Anthropic batch path does with `expected_out_tokens`; both checks report the basis `declared`, and `submit_chat_tasks` returns its pre-submit estimate.
+- The first capped submit on a ledger that has never recorded any spend is admitted instead of being refused with a false "wall-clock budget" timeout, on the OpenAI batch, Anthropic batch and realtime paths. A ledger that holds spend but no call records, or whose schema is damaged, is still refused and the refusal names the real cause. (#515)
+
 ## [0.16.64] — 2026-12-13
 
 ### Fixed
 
 - Distribute per runtime: one runtime that cannot take a required dependency no longer stops distribution to every other runtime, and each refused runtime reports only its own missing requirements. A passing interpreter that shares an install target with a refused or unproved one is held back and names it; a registry entry whose interpreter no longer exists holds nothing. A failure in every runtime still touches nothing, and any refused or held runtime keeps the exit code non-zero. (#510)
 - Distribute installs once per install target when one environment is registered under several interpreter names, instead of running concurrent installs into the same directory; consumers of a runtime that was not installed are not restarted. (#510)
+- Distribute reports a running service as converged when it runs from the promoted checkout at the target version and commit. A consumer's runtime is identified by its install target (exact interpreter path, then the environment's directory, then the attested promoted checkout), so a host that runs its daemon from the promoted checkout can report success again and distribute restarts that daemon itself. Consumers of a refused or held target are still not restarted, and the reason names why.
 - The release workflow's archive check runs with the source path and after setuptools is installed; the first 0.16.63 release run failed there before uploading anything. (#509)
 
 ## [0.16.63] — 2026-12-13

@@ -1,4 +1,8 @@
 """The guarded rollup reads grouped sufficient statistics, including beyond the row cap."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-savings-grouped-rollup-")
 import math
 from unittest.mock import patch
 

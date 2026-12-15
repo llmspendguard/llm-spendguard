@@ -1,4 +1,8 @@
 """Distribution must resolve all runtime dependencies before changing consumers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribute-refuses-unprovidable-runtime-dependency-")
 import contextlib
 import json
 import os
@@ -22,6 +26,11 @@ DISTRIBUTION_PIN_GIT_NAME = 'fixture'
 DISTRIBUTION_PIN_GIT_EMAIL = 'fixture@example.invalid'
 DISTRIBUTION_PIN_TIMEOUT = 120
 DISTRIBUTION_PIN_PACKAGE = 'llm-spendguard'
+DISTRIBUTION_PROOF_BASE_DIRECTORY = 'base'
+DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX = 'state-'
+DISTRIBUTION_PROOF_PYTHON_PATH = Path('bin') / 'python'
+DISTRIBUTION_PROOF_PACKAGE_GLOB = 'lib/python*/site-packages/spendguard/__init__.py'
+DISTRIBUTION_PROOF_BUILD_REQUIREMENT = 'setuptools>=64'
 
 
 def distribution_pin_project(path, name, version, package, dependency=None):
@@ -41,6 +50,35 @@ def distribution_pin_project(path, name, version, package, dependency=None):
         f'package_dir={{"": "src"}}, install_requires={requirements!r})\n')
     (path / 'pyproject.toml').write_text(
         '[build-system]\nrequires = ["setuptools>=64"]\nbuild-backend = "setuptools.build_meta"\n')
+
+
+# Templates are private to this process; consumers always receive independent copies.
+DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY = None
+DISTRIBUTION_PROOF_TEMPLATE_STATES = {}
+
+
+def distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available, *, include_old=True):
+    global DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY
+    if DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY is None:
+        DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY = tempfile.TemporaryDirectory()
+    root = Path(DISTRIBUTION_PROOF_TEMPLATE_DIRECTORY.name)
+    base = root / DISTRIBUTION_PROOF_BASE_DIRECTORY
+    if not base.exists():
+        apply_fixture_command(sys.executable, '-m', 'venv', base, env=environment)
+        build_wheels = Path(offline_python_build.__file__).with_name(
+            offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
+        apply_fixture_command(base / DISTRIBUTION_PROOF_PYTHON_PATH, '-m', 'pip', 'install', '--no-index',
+                              '--find-links', build_wheels, DISTRIBUTION_PROOF_BUILD_REQUIREMENT, env=environment)
+    key = (include_old, tuple(sorted(available)))
+    if key not in DISTRIBUTION_PROOF_TEMPLATE_STATES:
+        template = root / f'{DISTRIBUTION_PROOF_STATE_DIRECTORY_PREFIX}{len(DISTRIBUTION_PROOF_TEMPLATE_STATES)}'
+        shutil.copytree(base, template, symlinks=True)
+        projects = ([old] if include_old else []) + [dependency_projects[index] for index in key[1]]
+        for project in projects:
+            apply_fixture_command(template / DISTRIBUTION_PROOF_PYTHON_PATH, '-m', 'pip', 'install', '--no-index', '--no-deps',
+                                  '--no-build-isolation', project, env=environment)
+        DISTRIBUTION_PROOF_TEMPLATE_STATES[key] = template
+    shutil.copytree(DISTRIBUTION_PROOF_TEMPLATE_STATES[key], consumer, symlinks=True)
 
 
 def distribution_pin_run(dependency_available):
@@ -64,14 +102,8 @@ def distribution_pin_run(dependency_available):
                               f'user.email={DISTRIBUTION_PIN_GIT_EMAIL}', 'commit', '-qm', 'fixture', env=environment)
         sha = apply_fixture_command('git', '-C', release, 'rev-parse', 'HEAD', env=environment).stdout.strip()
         consumer = root / 'consumer'
-        apply_fixture_command(sys.executable, '-m', 'venv', consumer, env=environment)
+        distribution_proof_copy_interpreter(consumer, environment, old, [], set())
         python = consumer / 'bin' / 'python'
-        build_wheels = Path(offline_python_build.__file__).with_name(
-            offline_python_build.PYTHON_BUILD_WHEELHOUSE_DIRECTORY)
-        apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--find-links', build_wheels,
-                              'setuptools>=64', env=environment)
-        apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
-                              '--no-build-isolation', old, env=environment)
         wheelhouse = root / 'wheels'
         wheelhouse.mkdir()
         for project in ([release, dependency] if dependency_available else [release]):
@@ -139,6 +171,29 @@ def distribution_pin_run(dependency_available):
             assert distribution_pin_has_pip_error_field(result), result
 
 
+def test_distribution_proof_template_copy_isolation():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        old = root / 'old'
+        distribution_pin_project(old, DISTRIBUTION_PIN_PACKAGE, DISTRIBUTION_PIN_OLD_VERSION, 'spendguard')
+        environment = dict(os.environ, PYTHONNOUSERSITE='1', GATE_DISABLE='1', PIP_NO_INDEX='1')
+        environment.pop('PYTHONPATH', None)
+        first, second = root / 'first', root / 'second'
+        distribution_proof_copy_interpreter(first, environment, old, [], set())
+        with patch(__name__ + '.apply_fixture_command', wraps=apply_fixture_command) as commands:
+            distribution_proof_copy_interpreter(second, environment, old, [], set())
+            assert not commands.called, 'reusing a state must not build or install again'
+        for consumer in (first, second):
+            result = apply_fixture_command(consumer / DISTRIBUTION_PROOF_PYTHON_PATH, '-c',
+                'import spendguard, sys; print(spendguard.__version__); print(sys.prefix)', env=environment)
+            assert result.stdout.splitlines() == [DISTRIBUTION_PIN_OLD_VERSION, str(consumer)]
+        first_package = next(first.glob(DISTRIBUTION_PROOF_PACKAGE_GLOB))
+        second_package = next(second.glob(DISTRIBUTION_PROOF_PACKAGE_GLOB))
+        original = second_package.read_bytes()
+        first_package.write_text('mutated')
+        assert second_package.read_bytes() == original
+
+
 def test_distribution_refuses_missing_runtime_dependency_before_mutation():
     distribution_pin_run(False)
 
@@ -153,7 +208,8 @@ DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
 
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
-                                      alias_venv=False, unproved_alias=False, consumer_restarts=False):
+                                      alias_venv=False, unproved_alias=False, consumer_restarts=False,
+                                      broken_import=False, broken_shared_site=False, cannot_start=False):
     """Exercise real pip resolution and installation in independently provisioned venvs."""
     with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -194,15 +250,15 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             if shared_framework_site:
                 shutil.copytree(sys.base_prefix, consumer, symlinks=True)
                 python = consumer / 'bin' / Path(sys._base_executable).name
+                apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                      '--find-links', build_wheels, 'setuptools>=64', env=environment)
+                for project in [old] + [dependency_projects[i] for i in available]:
+                    apply_fixture_command(python, '-m', 'pip', 'install', '--break-system-packages', '--no-index',
+                                          '--no-deps', '--no-build-isolation', project, env=environment)
             else:
-                apply_fixture_command(sys.executable, '-m', 'venv', consumer, env=environment)
+                distribution_proof_copy_interpreter(consumer, environment, old, dependency_projects, available,
+                                                     include_old=not shared_venv_site)
                 python = consumer / 'bin' / 'python'
-            pip_system_override = ['--break-system-packages'] if shared_framework_site else []
-            apply_fixture_command(python, '-m', 'pip', 'install', *pip_system_override, '--no-index',
-                                  '--find-links', build_wheels, 'setuptools>=64', env=environment)
-            for project in ([] if shared_venv_site else [old]) + [dependency_projects[i] for i in available]:
-                apply_fixture_command(python, '-m', 'pip', 'install', *pip_system_override, '--no-index', '--no-deps',
-                                      '--no-build-isolation', project, env=environment)
             if shared_venv_site:
                 apply_fixture_command(python, '-m', 'pip', 'install', '--no-index', '--no-deps',
                                       '--no-build-isolation', '-e', release, env=environment)
@@ -234,6 +290,26 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         apply_fixture_command(consumers[0][1], '-m', 'pip', 'wheel', '--no-index', '--no-deps',
                               '--no-build-isolation', '--wheel-dir', wheelhouse, release, env=environment)
         wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        if broken_import:
+            broken, broken_python = consumers[-1]
+            broken_site = Path(apply_fixture_command(broken_python, '-c', 'import site; print(site.getsitepackages()[0])',
+                                                     env=environment).stdout.strip())
+            if broken_shared_site:
+                healthy, healthy_python = consumers[0]
+                healthy_site = Path(apply_fixture_command(healthy_python, '-c', 'import site; print(site.getsitepackages()[0])',
+                                                          env=environment).stdout.strip())
+                shutil.rmtree(broken_site)
+                broken_site.symlink_to(healthy_site, target_is_directory=True)
+                broken_site = healthy_site
+                (healthy_site / 'fixture_conditional_source.pth').write_text(
+                    f'import sys; sys.path.append({str(release / "src")!r}) if sys.prefix == {str(healthy)!r} else None\n')
+            shutil.rmtree(broken_site / 'spendguard')
+            (broken_site / 'spendguard_gate_hook.pth').write_text('import spendguard\n')
+        if cannot_start:
+            broken_python = consumers[-1][1]
+            broken_python.unlink()
+            broken_python.write_text('not an executable interpreter')
+            broken_python.chmod(0o755)
         snapshots = [{str(path.relative_to(consumer)): path.read_bytes() for path in consumer.rglob('*') if path.is_file()}
                      for consumer, _ in consumers]
         if shared_framework_site:
@@ -293,8 +369,10 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 assert fleet.register_enforcing_interpreter(), fleet._registration_failure
                 result = distribution.distribute_fleet(settings={}, roots=[])
         rows = {row['surface']: row for row in result['surfaces']}
-        versions = [apply_fixture_command(python, '-c', 'import spendguard; print(spendguard.__version__)',
-                                          env=environment).stdout.strip() for _, python in consumers]
+        versions = [None if (broken_import or cannot_start) and index == len(consumers) - 1 else
+                    apply_fixture_command(python, '-c', 'import spendguard; print(spendguard.__version__)',
+                                          env=environment).stdout.strip()
+                    for index, (_, python) in enumerate(consumers)]
         after = [{str(path.relative_to(consumer)): path.read_bytes() for path in consumer.rglob('*') if path.is_file()}
                  for consumer, _ in consumers]
         if shared_framework_site:
@@ -304,6 +382,34 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if alias_venv:
             return (*outcome, refresh.call_count)
         return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
+
+
+def test_distribution_missing_import_only_holds_shared_site():
+    result, rows, pythons, versions, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], broken_import=True)
+    assert 'import_source_unproven' in rows[pythons[1]]['straggler_reason'], result
+    assert 'spendguard' in rows[pythons[1]]['straggler_reason'], result
+    assert rows[pythons[0]]['action_taken'] != 'preflight-held', result
+    assert versions[0] == DISTRIBUTION_PIN_NEW_VERSION, result
+
+
+def test_distribution_missing_import_holds_its_shared_site():
+    result, rows, pythons, _, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], broken_import=True, broken_shared_site=True)
+    assert 'import_source_unproven' in rows[pythons[1]]['straggler_reason'], result
+    assert rows[pythons[1]]['probe']['site_packages'], result
+    assert rows[pythons[0]]['action_taken'] == 'preflight-held', result
+    assert pythons[1] in rows[pythons[0]]['straggler_reason'], result
+    assert 'target could not be determined' not in rows[pythons[0]]['straggler_reason'], result
+
+
+def test_distribution_unstartable_interpreter_names_undetermined_target():
+    result, rows, pythons, _, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], cannot_start=True)
+    assert rows[pythons[0]]['action_taken'] == 'preflight-held', result
+    assert 'target could not be determined' in rows[pythons[0]]['straggler_reason'], result
+    assert 'target could not be determined' in rows[pythons[1]]['straggler_reason'], result
+    assert pythons[1] in rows[pythons[0]]['straggler_reason'], result
 
 
 def test_distribution_unproved_alias_holds_shared_target():
@@ -401,6 +507,10 @@ def test_distribution_all_preflights_pass_pin():
 
 
 if __name__ == '__main__':
+    test_distribution_missing_import_only_holds_shared_site()
+    test_distribution_missing_import_holds_its_shared_site()
+    test_distribution_unstartable_interpreter_names_undetermined_target()
+    test_distribution_proof_template_copy_isolation()
     test_distribution_missing_interpreter_holds_no_target()
     test_distribution_refused_consumer_is_not_restarted()
     test_distribution_unproved_alias_holds_shared_target()

@@ -2,6 +2,10 @@
 tools/list / tools/call / notifications / errors) and that the tools return real structured data from the local
 corpus. Offline: no network, no LLM, no live pipe — handle() is exercised directly, then a full stdio round-trip
 via StringIO. The advise tool must agree with advise.ranked (one computation, two surfaces)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-server-")
 import os
 import sys
 import io

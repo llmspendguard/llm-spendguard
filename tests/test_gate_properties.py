@@ -9,6 +9,10 @@ properties no matter what:
 
 Hypothesis drives random kwargs, random injected helper failures, and random stream shapes through the real
 wrappers (`_wrap_rt` realtime + `_wrap` batch), sync and async. Offline, mocked, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-properties-")
 import os, sys, tempfile, asyncio
 from unittest import mock
 from functools import partial

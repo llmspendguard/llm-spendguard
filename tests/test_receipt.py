@@ -7,6 +7,10 @@ Guards the invariants the feature exists to hold:
   • est-value is stamped per-source so claude-code and claude.ai SUM rather than clobber, and carries an as-of date;
   • emit_flow NEVER raises into the caller and stays silent when a flow neither called nor spent.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-")
 import os, sys, io, tempfile, contextlib
 
 # Set unconditionally (before any spendguard import) so they hold whether THIS script self-isolates OR an external

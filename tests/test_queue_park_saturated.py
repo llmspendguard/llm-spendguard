@@ -9,6 +9,10 @@ re-saturated. This is what makes 'no user sees a 429' hold under the DURABLE que
   (4) the park cap (MAX_PARKS) → failed (a no-SLA task can't park forever);
   (5) a park that would push past the row's SLA deadline_ts → failed (honest deadline, never a silent breach).
 Hermetic: the real durable queue on an isolated SPENDGUARD_HOME; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-park-saturated-")
 import os
 import sys
 import tempfile

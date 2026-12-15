@@ -1,4 +1,8 @@
 """Offline phase-one cap, bounded FIFO, frame deadline and watchdog regression guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-pool-admission-bounds-")
 import os
 from concurrent.futures import ThreadPoolExecutor
 import socket

@@ -6,6 +6,10 @@ that the --intent substring filter works.
 
 Offline + hermetic: temp HOME, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-callio-status-")
 import os
 import sys
 import tempfile
