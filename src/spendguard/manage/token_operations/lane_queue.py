@@ -140,10 +140,6 @@ def _deadline_iso(sla_s):
 # sites + tests read `_queue_op` / `_queue_conn` / `_queue_db` locally while the pooling lives in ONE place.
 _QUEUE_KEY = "lane_queue"
 
-from contextvars import ContextVar
-
-_QUEUE_BATCH_SUBMISSION_TOKEN = ContextVar("queue_batch_submission_token", default=None)
-
 
 def _ensure_queue_schema(c):
     """Create the lane_queue table + its forward-only additive columns + the lease index (idempotent, cross-process
@@ -176,8 +172,6 @@ def _ensure_queue_schema(c):
                         ("fingerprint", "TEXT"), ("batch_handle", "TEXT"), ("batch_model", "TEXT"),
                         ("result_payload", "TEXT"), ("result_gap", "TEXT"), ("terminal_reason", "TEXT"),
                         ("terminal_ts", "TEXT"), ("gate_sig", "TEXT"),
-                        ("batch_claim_token", "TEXT"), ("batch_claim_state", "TEXT"),
-                        ("batch_claim_lease", "TEXT"), ("batch_claim_worker", "TEXT"), ("batch_claim_deadline", "REAL"),
                         ("result_migrated", "INTEGER DEFAULT 0"),
                         ("updated_utc_ms", QUEUE_UPDATED_INSTANT_COLUMN)):
         if _col in queue_existing_columns:
@@ -448,13 +442,77 @@ def _require_queue_gate(intent, gate_sig, count):
                                    (intent, status.get("reason")))
 
 
+class QueueOwnedRowId(int):
+    """An integer row identifier carrying the lease captured at acquisition."""
+    def __new__(cls, value, worker, lease_until):
+        instance = super().__new__(cls, value)
+        instance.worker = worker
+        instance.lease_until = lease_until
+        return instance
+
+
+def report_queue_lease_loss(row_id):
+    """Surface a rejected stale worker write."""
+    print("[spendguard] queue lost lease for row %s" % row_id, file=sys.stderr, flush=True)
+
+
+def recheck_queue_offload_rows(intent, rows):
+    """Read queue-backed requests afresh; leave independent requests untouched."""
+    accepted, refused = [], []
+    with _queue_op() as connection:
+        for request in rows:
+            row = connection.execute("SELECT state,intent,task,system,worker,lease_until FROM lane_queue WHERE id=?",
+                                     (request["id"],)).fetchone()
+            if row is None:
+                accepted.append(request)
+            elif row[0] not in ("leased", "queued_batch"):
+                refused.append({"id": request["id"], "reason": row[0]})
+            elif row[1] != intent:
+                refused.append({"id": request["id"], "reason": "intent_mismatch"})
+            elif row[0] == "leased" and request.get("worker") is not None and (
+                    (request.get("worker"), request.get("lease_until")) != (row[4], row[5])):
+                refused.append({"id": request["id"], "reason": "lost_lease"})
+            elif not row[2]:
+                refused.append({"id": request["id"], "reason": "empty_body"})
+            else:
+                accepted.append({**request, "task": row[2], "system": row[3]})
+    return accepted, refused
+
+
+def submit_queue_offload_with_refusals(submit_checked, intent, rows, batch_model, refused, **options):
+    """Keep refusal details alongside results for the remaining requests."""
+    if not rows:
+        return {"batch_id": None, "marked": 0, "error": "no eligible rows", "refused": refused}
+    outcome = submit_checked(intent, rows, batch_model, **options)
+    outcome["refused"] = refused
+    return outcome
+
+
+def queue_offload_shard_size(requested, minimum, count):
+    """Select a shard size that respects the bulk resilience minimum."""
+    return minimum - 1 if requested is None and minimum > 1 and count >= minimum else requested
+
+
+def queue_offload_owned_ids(rows):
+    """Carry the captured ownership through the integer batch marking API."""
+    return [QueueOwnedRowId(row["id"], row["worker"], row["lease_until"])
+            if row.get("worker") is not None else row["id"] for row in rows]
+
+
 def _record_blocked_queue_rows(rows):
     """Quarantine invalid leased rows once, preserving them for operator inspection."""
     now = _iso(_utcnow())
+    changed = 0
     with _queue_op() as connection:
-        connection.executemany("UPDATE lane_queue SET state='gate_blocked', terminal_reason='gate_blocked', "
-                               "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=?", [(now, row["id"]) for row in rows])
+        for row in rows:
+            cursor = connection.execute("UPDATE lane_queue SET state='gate_blocked', terminal_reason='gate_blocked', "
+                "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=? AND state='leased' AND worker=? AND lease_until=?",
+                (now, row["id"], row.get("worker"), row.get("lease_until")))
+            changed += cursor.rowcount
+            if not cursor.rowcount:
+                report_queue_lease_loss(row["id"])
         connection.commit()
+    return changed
 
 
 def queue_gate_blocked_summary():
@@ -640,15 +698,6 @@ def dedup_pending_against_done(chunk=5000):
     return {"fingerprinted": fingerprinted, "settled": settled}
 
 
-def reclaim_stale_batch_submission_claims(connection, now, lease_cutoff):
-    """Restore abandoned submission claims using their absolute Unix deadline."""
-    deadline = datetime.datetime.fromisoformat(lease_cutoff.replace("Z", "+00:00")).timestamp()
-    connection.execute("UPDATE lane_queue SET state=batch_claim_state,lease_until=batch_claim_lease,worker=batch_claim_worker,"
-                       "batch_claim_token=NULL,batch_claim_state=NULL,batch_claim_lease=NULL,batch_claim_worker=NULL,"
-                       "batch_claim_deadline=NULL,updated_ts=? WHERE state='batch_submitting' AND batch_claim_deadline<?",
-                       (now, deadline))
-
-
 def reclaim_expired_leases(connection=None, now=None):
     """Reclaim every expired lease using the queue's single retry-budget rule.
 
@@ -662,8 +711,6 @@ def reclaim_expired_leases(connection=None, now=None):
     now = normalize_ledger_time_bound(now, "now", "<=")
 
     def _reclaim_locked(active_connection):
-        if "batch_claim_deadline" in {column[1] for column in active_connection.execute("PRAGMA table_info(lane_queue)")}:
-            reclaim_stale_batch_submission_claims(active_connection, now, lease_cutoff)
         failed = active_connection.execute(
             "UPDATE lane_queue SET state='failed', terminal_reason='retry_budget_exhausted',terminal_ts=?,updated_ts=? "
             "WHERE state='leased' AND lease_until<? AND attempts>=max_attempts", (now, now, bind_ledger_time_bound(lease_cutoff))).rowcount
@@ -701,7 +748,8 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
     a higher-priority row of a DIFFERENT intent is simply picked up on the next round."""
     n = max(1, int(n))
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
-    worker = worker or f"drain-{os.getpid()}"
+    # A worker may reacquire within the same timestamp second; distinguish each lease.
+    worker = f"{worker or f'drain-{os.getpid()}'}:{uuid.uuid4().hex}"
     deadline_result = {"error": "queue deadline expired", "outcome": "deadline_exceeded"}
     deadline_audit, deadline_payload, _, _ = _queue_result_storage(deadline_result)
     now_dt = _utcnow()
@@ -751,8 +799,8 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
                     c.execute("UPDATE lane_queue SET state='leased', lease_until=?, attempts=attempts+1, "
                               "worker=?, updated_ts=? WHERE id=?", (until, worker, now, r[0]))
                 c.execute("COMMIT")
-                return [{"id": r[0], "intent": r[1], "task": r[2], "system": r[3], "reasoning": r[4],
-                         "sla_class": r[5], "gate_sig": r[7]} for r in rows]
+                return [{"id": QueueOwnedRowId(r[0], worker, until), "intent": r[1], "task": r[2], "system": r[3], "reasoning": r[4],
+                         "sla_class": r[5], "gate_sig": r[7], "worker": worker, "lease_until": until} for r in rows]
             except Exception:
                 c.execute("ROLLBACK")
                 raise
@@ -761,7 +809,7 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
         return []
 
 
-def settle(row_id, result):
+def settle(row_id, result, *, worker=None, lease_until=None):
     """Record the outcome of one leased task from a bulk_delegate result dict {text,lane,use_name,billed,error,reason}.
     Success (text and no error) → `done`. A task that could NOT get a governor slot (reason='dispatch_saturated') never
     RAN — it is not a failure but a capacity block, so it is PARKED (Step 4): deferred PARK_BACKOFF_S and retried when
@@ -770,6 +818,8 @@ def settle(row_id, result):
     CLASS-AWARE: a TRANSIENT outcome (_execution_accessors.RETRYABLE) retries (→ `pending`, counting an attempt) while attempts
     remain, else `failed`; a DETERMINISTIC outcome fails FAST (no wasted retries). A spend refusal / ledger LOCK
     propagates; any other hiccup is best-effort (the lease reclaims the row)."""
+    worker = worker if worker is not None else getattr(row_id, "worker", None)
+    lease_until = lease_until if lease_until is not None else getattr(row_id, "lease_until", None)
     result = result if isinstance(result, dict) else {}
     audit, full_payload, batch_handle, batch_model = _queue_result_storage(result)
     ok = bool(result.get("text")) and not result.get("error")
@@ -791,10 +841,12 @@ def settle(row_id, result):
     now = _iso(now_dt)
     try:
         with _queue_op() as c:
-            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint FROM lane_queue WHERE id=?",
+            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint, state FROM lane_queue WHERE id=?",
                             (row_id,)).fetchone()
             if not row:
-                return
+                if worker is not None:
+                    report_queue_lease_loss(row_id)
+                return False
             attempts, maxa, parks, deadline_ts, fp = row[0], row[1], (row[2] or 0), row[3], row[4]
             if ok:
                 state, defer_until, new_attempts, new_parks = "done", None, attempts, parks
@@ -867,11 +919,13 @@ def settle(row_id, result):
             # `done` (or vice-versa) — a cross-path double-settle/double-deliver. rowcount==0 means another path already
             # settled it: do NOT overwrite and do NOT let a caller count it again.
             cur = c.execute("UPDATE lane_queue SET state=?, result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane=?, billed=?, lease_until=NULL, defer_until=?, "
-                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND state IN ('leased','queued_batch')",
+                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_until=?) OR (state='queued_batch' AND ? IS NULL))",
                             (state, audit, full_payload, batch_handle, batch_model, result.get("lane"),
                              1 if result.get("billed") else 0, defer_until, new_attempts, new_parks,
-                             terminal_reason, terminal_reason, now, now, row_id))
+                             terminal_reason, terminal_reason, now, now, row_id, worker, lease_until, worker))
             settled = cur.rowcount > 0                   # True only if THIS call settled it (not an already-settled row)
+            if not settled and (worker is not None or row[5] == "leased"):
+                report_queue_lease_loss(row_id)
             if ok and settled and fp:
                 # CONTENT-ADDRESSED COALESCE: this row produced a result for fingerprint `fp`. Any OTHER PENDING row
                 # with the SAME fingerprint is byte-identical work — settle it FROM THIS result for $0 rather than let
@@ -928,85 +982,7 @@ def row_results(row_ids):
     return out
 
 
-def claim_queue_batch_submission(row_ids, intent):
-    """Reserve eligible rows and read their bodies under the queue writer."""
-    import datetime
-    import uuid
-    token = uuid.uuid4().hex
-    now = _utcnow()
-    seconds = float(_qcfg("queue_lease_s", LEASE_S_DEFAULT))
-    until = _iso(now + datetime.timedelta(seconds=seconds))
-    claimed, refused = [], []
-    with _queue_op() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        for row_id in dict.fromkeys(row_ids):
-            row = connection.execute("SELECT state,intent,task,system,lease_until,worker FROM lane_queue WHERE id=?", (row_id,)).fetchone()
-            if not row or row[0] not in ("leased", "queued_batch") or row[1] != intent:
-                reason = QUEUE_PROMPT_EXPIRED_MESSAGE if row and row[0] == "prompt_expired" else (row[0] if row else "row_missing")
-                refused.append({"id": row_id, "reason": reason})
-                continue
-            connection.execute("UPDATE lane_queue SET state='batch_submitting',batch_claim_token=?,batch_claim_state=?,"
-                               "batch_claim_lease=?,batch_claim_worker=?,lease_until=?,batch_claim_deadline=?,updated_ts=? WHERE id=?",
-                               (token, row[0], row[4], row[5], until, now.timestamp() + seconds, _iso(now), row_id))
-            claimed.append({"id": row_id, "task": row[2], "system": row[3]})
-        connection.commit()
-    return token, claimed, refused
-
-
-def release_queue_batch_submission(token):
-    """Restore unmarked claims after failure; a stale owner cannot release a newer claim."""
-    with _queue_op() as connection:
-        connection.execute("UPDATE lane_queue SET state=batch_claim_state,lease_until=batch_claim_lease,worker=batch_claim_worker,"
-                           "batch_claim_token=NULL,batch_claim_state=NULL,batch_claim_lease=NULL,batch_claim_worker=NULL,batch_claim_deadline=NULL,updated_ts=? "
-                           "WHERE state='batch_submitting' AND batch_claim_token=?", (_iso(_utcnow()), token))
-
-
-def execute_claimed_queue_offload(submit_claimed, intent, rows, batch_model, **options):
-    """Reserve queue rows for a provider operation and release unfinished claims."""
-    requested = list(rows or [])
-    if not requested:
-        return {"batch_id": None, "marked": 0, "error": "no rows"}
-    token, claimed, refused = claim_queue_batch_submission([row["id"] for row in requested], intent)
-    if not claimed:
-        return {"batch_id": None, "marked": 0, "error": "no eligible rows", "refused": refused}
-    context_token = _QUEUE_BATCH_SUBMISSION_TOKEN.set(token)
-    try:
-        result = submit_claimed(intent, claimed, batch_model, **options)
-        if refused:
-            result["refused"] = refused
-        return result
-    finally:
-        _QUEUE_BATCH_SUBMISSION_TOKEN.reset(context_token)
-        release_queue_batch_submission(token)
-
-
-def active_queue_batch_submission_token():
-    """Return this execution context's queue submission ownership token."""
-    return _QUEUE_BATCH_SUBMISSION_TOKEN.get()
-
-
-def read_queue_submission_claims(token, row_ids, intent):
-    """Revalidate ownership and load bodies even for nested submission calls."""
-    with _queue_op() as connection:
-        rows = []
-        for row_id in row_ids:
-            row = connection.execute("SELECT task,system FROM lane_queue WHERE id=? AND intent=? "
-                                     "AND state='batch_submitting' AND batch_claim_token=?",
-                                     (row_id, intent, token)).fetchone()
-            if row is None:
-                raise RuntimeError("batch submission claim no longer owned for row %s" % row_id)
-            rows.append({"id": row_id, "task": row[0], "system": row[1]})
-        return rows
-
-
-def choose_queue_batch_shard_size(shard_size, minimum, row_count):
-    """Choose the resilience shard size when the caller left it unspecified."""
-    if shard_size is None and minimum > 1 and row_count >= minimum:
-        return minimum - 1
-    return shard_size
-
-
-def mark_batched(row_ids, batch_id, batch_model=None, *, claim_token=None):
+def mark_batched(row_ids, batch_id, batch_model=None, *, lease_rows=None):
     """Move leased rows to the 'queued_batch' state, recording the batch handle (batch_id + model) so collect_batched
     can settle them later BY custom_id (== row id). Called by the drain OFFLOAD path right after submit_chat_tasks
     returns a batch_id. Stores the handle in dedicated uncapped columns plus the audit JSON, clears the lease, and does NOT count a
@@ -1019,19 +995,24 @@ def mark_batched(row_ids, batch_id, batch_model=None, *, claim_token=None):
     handle, full_payload, _, _ = _queue_result_storage(
         {"reason": "queued_batch", "batch": batch_id, "batch_model": batch_model})
     now = _iso(_utcnow())
+    owners = {row["id"]: row for row in (lease_rows or [])}
     try:
         marked = 0
         with _queue_op() as c:
             for rid in ids:
+                owner = owners.get(rid, {"worker": getattr(rid, "worker", None),
+                                         "lease_until": getattr(rid, "lease_until", None)})
                 # state IN ('leased','queued_batch'): a leased row on FIRST submit, OR a queued_batch row being
                 # RE-POINTED to a new batch_id when the tracker resubmits an expired/failed batch. COMMIT PER ROW so a
                 # crash mid-loop leaves the already-marked rows DURABLE (never a whole-mark rollback); count the rows
                 # ACTUALLY changed (a row in any other state is skipped) — never over-report by returning len(ids).
                 cur = c.execute("UPDATE lane_queue SET state='queued_batch', result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane='batch', "
-                                "lease_until=NULL, batch_claim_token=NULL,batch_claim_state=NULL,batch_claim_lease=NULL,batch_claim_worker=NULL,batch_claim_deadline=NULL, updated_ts=? "
-                                "WHERE id=? AND ((? IS NULL AND state IN ('leased','queued_batch')) OR "
-                                "(state='batch_submitting' AND batch_claim_token=?))",
-                                (handle, full_payload, batch_id, batch_model, now, rid, claim_token, claim_token))
+                                "lease_until=NULL, updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_until=?) OR (state='queued_batch' AND ? IS NULL))",
+                                (handle, full_payload, batch_id, batch_model, now, rid, owner.get("worker"), owner.get("lease_until"), owner.get("worker")))
+                if not cur.rowcount:
+                    current = c.execute("SELECT state FROM lane_queue WHERE id=?", (rid,)).fetchone()
+                    if owner.get("worker") is not None or (current and current[0] == "leased"):
+                        report_queue_lease_loss(rid)
                 c.commit()
                 marked += cur.rowcount if (cur.rowcount and cur.rowcount > 0) else 0
         return marked
@@ -1249,7 +1230,7 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
         _require_queue_gate(intent, gate_sig, len(tasks))
     maxa = int(_qcfg("queue_max_attempts", MAX_ATTEMPTS_DEFAULT))
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
-    worker = "submit-%d" % os.getpid()
+    worker = "submit-%d:%s" % (os.getpid(), uuid.uuid4().hex)
     now_dt = _utcnow()
     now, until = _iso(now_dt), _iso(now_dt + datetime.timedelta(seconds=lease_s))
     try:
@@ -1265,7 +1246,8 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
                             "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?,?)",
                             (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts,
                              until, worker, now, now, gate_sig, claims, int(not return_claims)))
-                ids.append({"id": cur.lastrowid, "claim_token": token} if return_claims else cur.lastrowid)
+                owned_id = QueueOwnedRowId(cur.lastrowid, worker, until)
+                ids.append({"id": owned_id, "claim_token": token, "worker": worker, "lease_until": until} if return_claims else owned_id)
             c.commit()
             return ids
     except Exception as _e:
@@ -2048,8 +2030,9 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
             try:
                 _require_queue_gate(intent, gate_sig, len(grp))
             except _queue_gate_exception():
-                _record_blocked_queue_rows(grp)
-                s["gate_blocked"] = s.get("gate_blocked", 0) + len(grp)
+                blocked = _record_blocked_queue_rows(grp)
+                s["gate_blocked"] = s.get("gate_blocked", 0) + blocked
+                s["lost_lease"] = s.get("lost_lease", 0) + len(grp) - blocked
                 continue
             results = routing_accessors.resolve_bulk_delegate([g["task"] for g in grp], intent, system=sys_, reasoning=rea,
                                                               deadline_s=lease_s, sla_class=sla_, record_route=False,
@@ -2057,7 +2040,9 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
             #                                       the queue rows — don't let each per-task _execution_accessors.resolve_call open a 2nd row
             for g, res in zip(grp, results):
                 res = res if isinstance(res, dict) else {"error": "no result"}
-                settle(g["id"], res)
+                if not settle(g["id"], res, worker=g["worker"], lease_until=g["lease_until"]):
+                    s["lost_lease"] = s.get("lost_lease", 0) + 1
+                    continue
                 s["ran"] += 1
                 if res.get("text") and not res.get("error"):
                     s["done"] += 1

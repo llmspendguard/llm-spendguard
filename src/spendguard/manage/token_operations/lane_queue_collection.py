@@ -195,10 +195,13 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
     results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
         reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
     for index, (claim, result) in enumerate(zip(claims, results)):
-        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"}):
+        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"},
+                             worker=claim["worker"], lease_until=claim["lease_until"]):
             response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
             if "snapshot" in response:
                 results[index] = response["snapshot"]["result"]
+        else:
+            results[index] = {"error": "queue lost lease", "served_via": "queue_pending"}
     return ids, results, True, []
 
 
@@ -266,7 +269,7 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
     if len(ids) != len(items):
         print("[spendguard] durable batch queue unavailable; refusing duplicate execution", file=sys.stderr)
         return {cid: {"error": "durable batch queue unavailable"} for cid, _ in items}
-    claimed = list(zip(ids, [task for _, task in items]))
+    claimed = list(zip(claims, [task for _, task in items]))
     resolved = {}
     if claimed:
         resolved.update(offload_claimed_storm_rows(lane_queue, submit_batch, claimed, intent, model))
@@ -283,14 +286,16 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
 
 def offload_claimed_storm_rows(lane_queue, submit_batch, claimed, intent, model):
     """Record an offload failure for each row owned by this caller."""
-    rows = [{"id": rid, "task": task} for rid, task in claimed]
+    rows = [{**claim, "task": task} for claim, task in claimed]
     offload = submit_batch(intent, rows, model)
     if offload.get("batch_id") or offload.get("batch_ids"):
         return {}
     error = "offload: %s" % (offload.get("error") or "offload produced no batch_id")
-    for rid, _ in claimed:
-        lane_queue.settle(rid, {"error": error})
-    return {rid: {"text": None, "status_code": None, "error": error} for rid, _ in claimed}
+    settled = {}
+    for claim, _ in claimed:
+        if lane_queue.settle(claim["id"], {"error": error}, worker=claim["worker"], lease_until=claim["lease_until"]):
+            settled[claim["id"]] = {"text": None, "status_code": None, "error": error}
+    return settled
 
 
 def poll_coalesced_storm_rows(lane_queue, pending, resolved, model, poll_interval, max_poll, poll_batch):

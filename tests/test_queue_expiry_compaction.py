@@ -224,65 +224,25 @@ def test_expired_batch_offload_rejects_stale_caller_snapshot():
     assert lane_queue.row_results([row_id])[row_id]["state"] == "prompt_expired"
 
 
-def test_batch_submission_failure_restores_prior_states():
+def test_batch_offload_reads_queue_body_and_preserves_independent_requests():
     from spendguard import batch_tracker, submit
     from spendguard.generate.execution import execution_accessors
-    for state in ("leased", "queued_batch"):
-        row_id = _expiry_proof_insert(state, TEST_OLD_DAYS)
-        with patch.object(execution_accessors, "resolve_provider_for", return_value="openai"), \
-             patch.object(batch_tracker, "_existing_offload_batch", return_value=None), \
-             patch.object(submit, "submit_chat_tasks", side_effect=RuntimeError("provider failed")):
-            outcome = batch_tracker.submit_offload(TEST_INTENT, [{"id": row_id, "task": TEST_SIGNATURE}], TEST_SIGNATURE, force=True)
-        assert outcome["error"]
-        assert lane_queue.row_results([row_id])[row_id]["state"] == state
-        with lane_queue._queue_op() as connection:
-            connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
 
-
-def test_batch_submission_claim_survives_expiry():
-    row_id = _expiry_proof_insert("leased", TEST_OLD_DAYS)
-    token, rows, refused = lane_queue.claim_queue_batch_submission([row_id], TEST_INTENT)
-    assert rows and not refused
-    try:
-        old = lane_queue._iso(lane_queue._utcnow() - datetime.timedelta(days=TEST_OLD_DAYS))
-        with lane_queue._queue_op() as connection:
-            connection.execute("UPDATE lane_queue SET updated_ts=? WHERE id=?", (old, row_id))
-        lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
-        assert lane_queue.row_results([row_id])[row_id]["state"] == "batch_submitting"
-        assert lane_queue.lease(1, row_ids=[row_id]) == []
-    finally:
-        lane_queue.release_queue_batch_submission(token)
-
-
-def test_batch_submission_uses_stored_body():
-    from spendguard import batch_tracker, submit
-    from spendguard.generate.execution import execution_accessors
-    row_id = _expiry_proof_insert("leased", TEST_OLD_DAYS)
+    row_id = _expiry_proof_insert("queued_batch", TEST_OLD_DAYS)
+    independent_id = "independent-request"
+    requests = [{"id": row_id, "task": TEST_SIGNATURE},
+                {"id": independent_id, "task": TEST_SIGNATURE}]
     with patch.object(execution_accessors, "resolve_provider_for", return_value="openai"), \
          patch.object(batch_tracker, "_existing_offload_batch", return_value=None), \
          patch.object(batch_tracker, "register_batch"), \
          patch.object(submit, "submit_chat_tasks", return_value={"batch_id": TEST_SIGNATURE}) as provider:
-        outcome = batch_tracker.submit_offload(TEST_INTENT, [{"id": row_id, "task": TEST_SIGNATURE}], TEST_SIGNATURE, force=True)
-    assert outcome["marked"] == 1
-    assert provider.call_args.args[0] == [{"custom_id": row_id, "content": TEST_PROMPT_BODY, "system": "instruction"}]
+        batch_tracker.submit_offload(TEST_INTENT, requests, TEST_SIGNATURE, force=True)
+    assert provider.call_args.args[0] == [
+        {"custom_id": row_id, "content": TEST_PROMPT_BODY, "system": "instruction"},
+        {"custom_id": independent_id, "content": TEST_SIGNATURE},
+    ]
     with lane_queue._queue_op() as connection:
         connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
-
-
-def test_batch_submission_stale_claim_restores_prior_state():
-    for state in ("leased", "queued_batch"):
-        row_id = _expiry_proof_insert(state, TEST_OLD_DAYS)
-        token, rows, refused = lane_queue.claim_queue_batch_submission([row_id], TEST_INTENT)
-        assert rows and not refused
-        old = lane_queue._iso(lane_queue._utcnow() - datetime.timedelta(days=TEST_OLD_DAYS))
-        with lane_queue._queue_op() as connection:
-            connection.execute("UPDATE lane_queue SET batch_claim_deadline=? WHERE id=?",
-                               (datetime.datetime.fromisoformat(old).timestamp(), row_id))
-        lane_queue.reclaim_expired_leases()
-        assert lane_queue.row_results([row_id])[row_id]["state"] == state
-        lane_queue.release_queue_batch_submission(token)
-        with lane_queue._queue_op() as connection:
-            connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
 
 
 def test_expired_row_is_excluded_from_batch_retry_selector():

@@ -389,18 +389,18 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
     create, and the create-then-crash window is recovered by scanning the provider for a batch carrying these rows'
     (globally-unique) custom_ids — an in-flight one that can't yet be confirmed is HELD, never resubmitted."""
     from ... import submit as _submit, lane_queue, bulk_resilience
-    claim_token = lane_queue.active_queue_batch_submission_token()
-    if claim_token is None:
-        return lane_queue.execute_claimed_queue_offload(submit_offload, intent, rows, batch_model,
-            cap_dollars=cap_dollars, expires_at=expires_at, shard_size=shard_size, force=force)
     from . import execution_accessors
     import spendguard.manage.admission.admission_accessors as gate
-    rows = lane_queue.read_queue_submission_claims(claim_token, [row["id"] for row in rows or []], intent)
+    rows = list(rows or [])
     if not rows:
         return {"batch_id": None, "marked": 0, "error": "no rows"}
+    rows, refused = lane_queue.recheck_queue_offload_rows(intent, rows)
+    if refused:
+        return lane_queue.submit_queue_offload_with_refusals(submit_offload, intent, rows, batch_model, refused,
+            cap_dollars=cap_dollars, expires_at=expires_at, shard_size=shard_size, force=force)
     resilience_min_units = config._cfg_get("bulk", "resilience_min_units", None)
     minimum = bulk_resilience._resilience_min_units(configured=resilience_min_units)
-    shard_size = lane_queue.choose_queue_batch_shard_size(shard_size, minimum, len(rows))
+    shard_size = lane_queue.queue_offload_shard_size(shard_size, minimum, len(rows))
     chunked = shard_size is not None and 0 < shard_size < len(rows)
     # This is the checkpointed path: every shard recurses through reconcile → create → durable row mark.
     # The provider sees request counts, not logical units packed upstream into each request.
@@ -423,7 +423,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         provider = execution_accessors.resolve_provider_for(batch_model)
     except Exception as e:
         return {"batch_id": None, "marked": 0, "error": "unknown provider for batch_model %r: %s" % (batch_model, type(e).__name__)}
-    row_ids = [r["id"] for r in rows]
+    row_ids = lane_queue.queue_offload_owned_ids(rows)
     key = _offload_key(row_ids, intent, batch_model, provider)
 
     # EXACTLY-ONCE step 1 — reconcile BEFORE paying: adopt an already-created batch for this exact row-set if one exists.
@@ -443,7 +443,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         # this offload later (the leased rows stay put, work never lost). Loud, never a silent blind submit.
         return {"batch_id": None, "marked": 0, "error": "reconcile: %s" % (type(e).__name__)}
     if existing:
-        marked = lane_queue.mark_batched(row_ids, existing, batch_model, claim_token=claim_token)
+        marked = lane_queue.mark_batched(row_ids, existing, batch_model)
         register_batch(existing, provider, batch_model, intent, len(row_ids), expires_at=expires_at,
                        task_ids=row_ids)   # INSERT OR IGNORE; manifest is submitted rows, not successful marks
         return {"batch_id": existing, "marked": marked, "error": None, "adopted": True}
@@ -479,7 +479,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         return {"batch_id": None, "marked": 0, "error": (res.get("error") if isinstance(res, dict) else "no batch_id")}
     if provider == "anthropic":
         _pending_confirm(key, bid)                     # pending → confirmed (a crash-retry now adopts by local lookup)
-    marked = lane_queue.mark_batched(row_ids, bid, batch_model, claim_token=claim_token)
+    marked = lane_queue.mark_batched(row_ids, bid, batch_model)
     register_batch(bid, provider, batch_model, intent, len(row_ids), expires_at=expires_at, task_ids=row_ids)
     return {"batch_id": bid, "marked": marked, "error": None}
 
