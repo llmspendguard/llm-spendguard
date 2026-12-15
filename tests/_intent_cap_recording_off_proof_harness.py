@@ -26,15 +26,16 @@ COMPRESSION_MODULE = importlib.util.module_from_spec(COMPRESSION_SPEC)
 COMPRESSION_SPEC.loader.exec_module(COMPRESSION_MODULE)
 decompress_retained_text = COMPRESSION_MODULE.decompress_retained_text
 COMPRESSED_TEXT_PREFIX = COMPRESSION_MODULE.COMPRESSED_TEXT_PREFIX
-RUNNER_SOURCE = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'test' / 'chunked_suite.py'
+RUNNER_SOURCE = pathlib.Path(__file__).resolve().parent / 'test_runner.py'
 RUNNER_TREE = ast.parse(RUNNER_SOURCE.read_text())
 RUNNER_FILE_BUDGET = next(ast.literal_eval(node.value) for node in RUNNER_TREE.body
                           if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'FILE_BUDGET_S' for target in node.targets))
+from _runner_budget_calibration import effective_runner_budget_scale
+RUNNER_FILE_BUDGET *= effective_runner_budget_scale()
 # Reserve half the runner's per-file budget for scheduling, reporting, and cleanup.
 CHILD_TIMEOUT_BUDGET_DIVISOR = 2
 CHILD_TIMEOUT_SECONDS = RUNNER_FILE_BUDGET / CHILD_TIMEOUT_BUDGET_DIVISOR
-RUNNER_REPORTING_RESERVE = next(ast.literal_eval(node.value) for node in RUNNER_TREE.body
-                                if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'TIMEOUT_DUMP_GRACE_S' for target in node.targets))
+RUNNER_REPORTING_RESERVE = RUNNER_FILE_BUDGET / CHILD_TIMEOUT_BUDGET_DIVISOR
 PROOF_CHILD_DEADLINE = time.monotonic() + RUNNER_FILE_BUDGET - RUNNER_REPORTING_RESERVE
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -155,7 +156,9 @@ def proof_child(scenario):
     import httpx2
     import openai
     import anthropic
-    from spendguard import config, gate, submit
+    from spendguard import config, gate, submit, models
+    from spendguard.manage.admission import admission_accessors
+    from spendguard.store.reference_data import pricing
     from spendguard.generate.execution import adapters
     from spendguard.store.call_corpus import calls
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
@@ -251,6 +254,24 @@ def proof_child(scenario):
     captured_warnings = []
     warning_records = []
     warning_origin_by_record = {}
+    writer_outcomes = []
+    price_outcomes = []
+    original_price = pricing.price
+    def observe_proof_price(*args, **kwargs):
+        try:
+            return original_price(*args, **kwargs)
+        except Exception as exc:
+            price_outcomes.append(type(exc).__name__)
+            raise
+    original_writer = admission_accessors.resolve_record_metered_success_for_intent_caps
+    def observe_proof_metered_writer(*args, **kwargs):
+        try:
+            result = original_writer(*args, **kwargs)
+        except Exception as exc:
+            writer_outcomes.append(type(exc).__name__)
+            raise
+        writer_outcomes.append('returned')
+        return result
     original_warn = warnings.warn
     def observe_warning(*args, **kwargs):
         frames = inspect.stack()
@@ -267,6 +288,11 @@ def proof_child(scenario):
         stack.enter_context(patch.object(anthropic, 'Anthropic', anthropic_factory))
         stack.enter_context(patch.object(submit, '_api_key', return_value=FAKE_API_KEY))
         stack.enter_context(patch.object(config, 'api_key', return_value=FAKE_API_KEY))
+        if scenario.get('nonstring_intent'):
+            stack.enter_context(patch.object(admission_accessors, 'resolve_record_metered_success_for_intent_caps', observe_proof_metered_writer))
+        if scenario.get('extra_proof'):
+            stack.enter_context(patch.object(models, 'resolve_effort', return_value=None))
+            stack.enter_context(patch.object(pricing, 'price', observe_proof_price))
         if scenario.get('cap') is not None and scenario.get('cap_source') == 'scoped':
             stack.enter_context(config.scoped_intent_cap(INTENT, scenario['cap']))
             stack.enter_context(config.scoped_intent_cap(SECOND_INTENT, scenario['cap']))
@@ -279,6 +305,7 @@ def proof_child(scenario):
             first_request = len(requests)
             started = time.monotonic()
             exception_chain = []
+            refusal_result = None
             warning_window = contextlib.ExitStack()
             warning_origin_by_record.clear()
             if scenario.get('unlabelled'):
@@ -289,7 +316,29 @@ def proof_child(scenario):
                         warnings.filterwarnings('error', category=ATTRIBUTION_WARNING_CATEGORY)
                 warning_window.enter_context(patch.object(warnings, 'warn', observe_warning))
             try:
-                if path == 'openai_batch_default_caller':
+                if path == 'nonstring_batch':
+                    with calls.context(intent=intent):
+                        value = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                    assert value.get('batch_id') == FAKE_BATCH_ID, repr(value)
+                elif path.startswith('unknown_'):
+                    model = ('claude-' if path == 'unknown_anthropic_batch' else 'gpt-') + uuid.uuid4().hex
+                    try:
+                        pricing.price(model)
+                    except pricing.PriceUnknownError:
+                        pass
+                    else:
+                        raise AssertionError('harness: model unexpectedly has a price')
+                    price_outcomes.clear()
+                    with calls.context(intent=INTENT):
+                        if path == 'unknown_realtime':
+                            openai.OpenAI().chat.completions.create(model=model, messages=[{'role': 'user', 'content': PROMPT}], max_completion_tokens=OUTPUT_LIMIT)
+                        elif path == 'unknown_openai_batch':
+                            value = submit.submit_chat_tasks([PROMPT], model, intent=INTENT, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                        else:
+                            value = submit.submit_message_batch([PROMPT], model, intent=INTENT, expected_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                    refusal_result = value
+                    raise AssertionError('unknown price result')
+                elif path == 'openai_batch_default_caller':
                     value = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, avg_out_tokens=EXPECTED_OUTPUT_TOKENS, **({} if intent is None else {'intent': intent}))
                     assert value.get('batch_id'), repr(value)
                 elif path == 'anthropic_batch_default_caller':
@@ -331,11 +380,11 @@ def proof_child(scenario):
             elapsed = time.monotonic() - started
             read_started = time.monotonic()
             try:
-                spend = None if scenario.get('no_ledger') else round(calls.intent_spend(intent) * NANO_PER_DOLLAR)
+                spend = None if scenario.get('no_ledger') or scenario.get('nonstring_intent') else round(calls.intent_spend(intent) * NANO_PER_DOLLAR)
             except Exception as exc:
                 spend = 'error:' + type(exc).__name__
                 reads.append({'path': path, 'intent': intent, 'elapsed': time.monotonic() - read_started, 'chain': proof_exception_chain(exc)})
-            outcomes.append({'path': path, 'intent': intent, 'outcome': outcome, 'elapsed': elapsed, 'chain': exception_chain, 'spend': spend, 'doors': doors[first_door:]})
+            outcomes.append({'path': path, 'intent': intent, 'outcome': outcome, 'elapsed': elapsed, 'chain': exception_chain, 'spend': spend, 'doors': doors[first_door:], 'request_count': len(requests) - first_request, 'writer_outcomes': list(writer_outcomes), 'price_outcomes': list(price_outcomes), 'refusal_result': refusal_result})
             if scenario.get('stop_on_refusal') and outcome != 'admitted':
                 break
     db = pathlib.Path(config.db_path())
@@ -347,7 +396,7 @@ def proof_child(scenario):
                 table_present = True
                 rows = [list(row) for row in connection.execute('SELECT intent, cost_nano, prompt_hash, prompt_snip, output_snip FROM calls')]
     final_spend = {}
-    for intent in (set() if scenario.get('no_ledger') else {item[1] for item in scenario['sequence']}):
+    for intent in (set() if scenario.get('no_ledger') or scenario.get('nonstring_intent') else {item[1] for item in scenario['sequence']}):
         read_started = time.monotonic()
         try:
             final_spend[intent] = round(calls.intent_spend(intent) * NANO_PER_DOLLAR)
@@ -434,12 +483,15 @@ def proof_report_deadlines(name, result):
     return deadline, relabelled
 
 
-def proof_case_jobs():
-    sizing_jobs = [{'sequence': [(path, INTENT)], 'backend': 'default', 'recording': True} for path in PATHS]
+def proof_case_jobs(group, backend, partition=None):
+    selected_paths = PATHS if partition is None else PATHS[partition::2]
+    selected_sequences = SEQUENCES if partition is None else dict(list(SEQUENCES.items())[partition::2])
+    sizing_paths = selected_paths if group == 'A' else (PATHS if group in ('B', 'CD', 'G') else (('realtime_sdk',) if group == 'X' else ()))
+    sizing_jobs = [{'sequence': [(path, INTENT)], 'backend': 'default', 'recording': True} for path in sizing_paths]
     with ThreadPoolExecutor(max_workers=PROOF_WORKER_LIMIT) as pool:
         sizes = list(pool.map(proof_run_scenario, sizing_jobs))
     sizing = {}
-    for path, result in zip(PATHS, sizes):
+    for path, result in zip(sizing_paths, sizes):
         deadline, relabelled = proof_report_deadlines('sizing_' + path, result)
         if deadline:
             raise TimeoutError('sizing_' + path + ' host deadline')
@@ -450,32 +502,44 @@ def proof_case_jobs():
             raise AssertionError('harness sizing ' + path + ': ' + repr(entries))
         sizing[path] = (entries[0]['doors'][-1]['estimate'], entries[0]['spend'] / NANO_PER_DOLLAR)
     jobs, cases = [], []
-    for backend in ('default', 'sqlite'):
-        for path in PATHS:
-            for source in ('config', 'scoped'):
-                estimate, amount = sizing[path]
-                cap = estimate + CAP_HEADROOM_CALLS * amount
-                seq = [(path, INTENT)] * MAX_CALLS
-                name = 'A_' + path + '_' + source + '_' + backend
-                cases.append((name, 'A', len(jobs)))
-                jobs.extend({'sequence': seq, 'backend': backend, 'recording': recording, 'cap': cap, 'cap_source': source, 'stop_on_refusal': True} for recording in (True, False))
-        for name, seq in SEQUENCES.items():
-            cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
-            cases.append(('B_' + name + '_' + backend, 'B', len(jobs)))
-            jobs.extend({'sequence': seq, 'backend': backend, 'recording': recording, 'cap': cap, 'cap_source': 'config'} for recording in (True, False))
-        for path in ('realtime_sdk', 'anthropic_realtime', 'openai_batch_default_caller', 'anthropic_batch_default_caller', 'adapters_call_public'):
-            for warning_mode in ('default', 'error', 'require'):
-                cases.append(('E_unlabelled_' + path + '_' + warning_mode + '_' + backend, 'E', len(jobs)))
-                jobs.append({'sequence': [(path, None)] * SEQUENCE_CALLS, 'backend': backend, 'recording': False, 'unlabelled': True, 'warning_mode': warning_mode})
+    for path in (selected_paths if group == 'A' else ()):
+        for source in ('config', 'scoped'):
+            estimate, amount = sizing[path]
+            cap = estimate + CAP_HEADROOM_CALLS * amount
+            seq = [(path, INTENT)] * MAX_CALLS
+            name = 'A_' + path + '_' + source + '_' + backend
+            cases.append((name, 'A', len(jobs)))
+            jobs.extend({'sequence': seq, 'backend': backend, 'recording': recording, 'cap': cap, 'cap_source': source, 'stop_on_refusal': True} for recording in (True, False))
+    for name, seq in (selected_sequences.items() if group == 'B' else ()):
+        cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
+        cases.append(('B_' + name + '_' + backend, 'B', len(jobs)))
+        jobs.extend({'sequence': seq, 'backend': backend, 'recording': recording, 'cap': cap, 'cap_source': 'config'} for recording in (True, False))
+    for path in (('realtime_sdk', 'anthropic_realtime', 'openai_batch_default_caller', 'anthropic_batch_default_caller', 'adapters_call_public') if group == 'E' else ()):
+        for warning_mode in ('default', 'error', 'require'):
+            cases.append(('E_unlabelled_' + path + '_' + warning_mode + '_' + backend, 'E', len(jobs)))
+            jobs.append({'sequence': [(path, None)] * SEQUENCE_CALLS, 'backend': backend, 'recording': False, 'unlabelled': True, 'warning_mode': warning_mode})
+    if group == 'E':
         cases.append(('E_unlabelled_recording_on_' + backend, 'E', len(jobs)))
         jobs.append({'sequence': [('realtime_sdk', None)], 'backend': backend, 'recording': True,
                      'unlabelled': True, 'warning_mode': 'observation', 'observation': True})
+    if group == 'G':
         cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
         for label, intent in (('labelled', INTENT), ('unlabelled', None)):
             cases.append(('G_no_ledger_opt_out_' + label + '_' + backend, 'G', len(jobs)))
             jobs.append({'sequence': [('realtime_sdk', intent)], 'backend': backend, 'recording': False,
                          'cap': cap if intent else None, 'cap_source': 'config', 'unlabelled': intent is None,
                          'warning_mode': 'default', 'no_ledger': True})
+    if group == 'X':
+        for path in ('realtime_sdk', 'nonstring_batch'):
+            for label, intent in (('int', 17), ('list', [17])):
+                cases.append(('X_nonstring_' + path + '_' + label, 'X', len(jobs)))
+                jobs.append({'sequence': [(path, intent)], 'backend': backend, 'recording': False, 'nonstring_intent': True, 'extra_proof': True})
+        estimate, amount = sizing['realtime_sdk']
+        cap = estimate + LARGE_CAP_MULTIPLIER * amount
+        for path in ('unknown_realtime', 'unknown_openai_batch', 'unknown_anthropic_batch'):
+            cases.append(('X_' + path, 'X', len(jobs)))
+            jobs.append({'sequence': [(path, INTENT)], 'backend': backend, 'recording': False, 'cap': cap, 'cap_source': 'config', 'extra_proof': True})
+    if group == 'CD':
         cases.append(('C_privacy_' + backend, 'C', len(jobs)))
         cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
         jobs.extend([{'sequence': [('realtime_sdk', INTENT)], 'backend': backend, 'recording': False, 'cap': cap, 'cap_source': 'config'}, {'sequence': [('realtime_sdk', INTENT), ('adapters_call_public', INTENT)], 'backend': backend, 'recording': True, 'cap': cap, 'cap_source': 'config', 'store_prompts': True}])
@@ -495,6 +559,25 @@ def proof_case_jobs():
 def proof_check_case(kind, reference, actual):
     if isinstance(reference, Exception) or isinstance(actual, Exception):
         raise AssertionError(('product: ' if any(isinstance(item, RuntimeError) and str(item).startswith('product:') for item in (reference, actual)) else 'harness: ') + repr((reference, actual)))
+    if kind == 'X':
+        outcome, = actual['outcomes']
+        if actual['rows']:
+            raise AssertionError('product: unexpected calls rows ' + repr(actual['rows']))
+        if outcome['path'].startswith('unknown_'):
+            chain = outcome['chain']
+            print('UNKNOWN_PRICE_REFUSAL ' + outcome['path'] + ' ' + json.dumps({'chain': chain, 'price_exceptions': outcome['price_outcomes'], 'result': outcome['refusal_result']}), flush=True)
+            if outcome['path'] == 'unknown_realtime':
+                refused = bool(chain) and chain[0]['type'] == 'SpendGateRefused'
+            else:
+                refusal = outcome['refusal_result'] or {}
+                refused = (not refusal.get('batch_id') and bool(refusal.get('error'))
+                           and 'PriceUnknownError' in outcome['price_outcomes'])
+            if not refused or outcome['request_count']:
+                raise AssertionError('product: unknown price outcome ' + repr(outcome))
+        elif (outcome['outcome'] != 'admitted' or not outcome['request_count']
+              or not outcome['writer_outcomes'] or any(item != 'returned' for item in outcome['writer_outcomes'])):
+            raise AssertionError('product: non-string intent outcome ' + repr(outcome))
+        return
     if kind in ('E', 'G'):
         outcomes = actual['outcomes']
         exceptions = [item['chain'] for item in outcomes if item['outcome'] != 'admitted']
@@ -566,67 +649,77 @@ def proof_check_case(kind, reference, actual):
         raise AssertionError('product: prior spend differs: ' + repr(([x['spend'] for x in observed], [x['spend'] for x in expected])))
 
 
-if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == '--child':
-        proof_child(json.loads(sys.argv[2]))
-    else:
-        print('SOURCE ' + str(SPENDGUARD_SOURCE), flush=True)
+def proof_expected_case_names(group, backend, partition):
+    if group == 'X':
+        return ['X_nonstring_' + path + '_' + label for path in ('realtime_sdk', 'nonstring_batch') for label in ('int', 'list')] + ['X_' + path for path in ('unknown_realtime', 'unknown_openai_batch', 'unknown_anthropic_batch')]
+    if group == 'A':
+        return ['A_' + path + '_' + source + '_' + backend for path in (PATHS if partition is None else PATHS[partition::2]) for source in ('config', 'scoped')]
+    if group == 'B':
+        return ['B_' + name + '_' + backend for name in (list(SEQUENCES) if partition is None else list(SEQUENCES)[partition::2])]
+    if group == 'CD':
+        return ['C_privacy_' + backend, 'D_both_off_' + backend]
+    if group == 'E':
+        return ['E_unlabelled_' + path + '_' + mode + '_' + backend for path in ('realtime_sdk', 'anthropic_realtime', 'openai_batch_default_caller', 'anthropic_batch_default_caller', 'adapters_call_public') for mode in ('default', 'error', 'require')] + ['E_unlabelled_recording_on_' + backend]
+    return ['G_no_ledger_opt_out_' + label + '_' + backend for label in ('labelled', 'unlabelled')]
+
+
+def proof_run_group(group, backend, partition=None):
+    print('SOURCE ' + str(SPENDGUARD_SOURCE), flush=True)
+    if group == 'E':
         proof_observe_bare_warning_error_startup()
-        try:
-            cases, results = proof_case_jobs()
-        except Exception as exc:
-            names = []
-            for backend in ('default', 'sqlite'):
-                names.extend('A_' + path + '_' + source + '_' + backend for path in PATHS for source in ('config', 'scoped'))
-                names.extend('B_' + name + '_' + backend for name in SEQUENCES)
-                names.append('C_privacy_' + backend)
-                names.append('D_both_off_' + backend)
-            for name in names:
-                if isinstance(exc, subprocess.TimeoutExpired):
-                    print('UNMEASURED ' + name + ' child timeout', flush=True)
-                elif isinstance(exc, TimeoutError):
-                    print('UNMEASURED ' + name + ' host deadline', flush=True)
-                else:
-                    print('FAIL ' + name + ' harness: ' + str(exc), flush=True)
-            print('CASES %d PASSED 0 FAILED %d' % (len(names), len(names)), flush=True)
-            sys.exit(1)
-        passed = 0
-        for name, kind, offset in cases:
-            deadline = False
-            relabelled = False
-            selected = results[offset:offset + (1 if kind in ('E', 'G') else 2)]
-            for result in selected:
-                if isinstance(result, Exception):
-                    continue
-                found_deadline, found_relabelled = proof_report_deadlines(name, result)
-                deadline |= found_deadline
-                relabelled |= found_relabelled
-            visible = selected if kind in ('C', 'D', 'E', 'G') else [selected[-1]]
-            locations = []
-            for result in visible:
-                if not isinstance(result, Exception):
-                    locations.extend(item for item in result['locations'] if item not in locations)
-            print('CONTENT_LOCATIONS ' + name + ' ' + json.dumps(locations), flush=True)
-            if any(isinstance(result, subprocess.TimeoutExpired) for result in selected):
+    try:
+        cases, results = proof_case_jobs(group, backend, partition)
+    except Exception as exc:
+        names = proof_expected_case_names(group, backend, partition)
+        for name in names:
+            if isinstance(exc, subprocess.TimeoutExpired):
                 print('UNMEASURED ' + name + ' child timeout', flush=True)
-                continue
-            if relabelled:
-                print('FAIL ' + name + ' product: deadline reported before its stated budget elapsed', flush=True)
-                continue
-            if deadline:
+            elif isinstance(exc, TimeoutError):
                 print('UNMEASURED ' + name + ' host deadline', flush=True)
-                continue
-            try:
-                if kind in ('E', 'G'):
-                    if isinstance(selected[0], Exception):
-                        print('UNLABELLED ' + name + ' ' + json.dumps({'responses': 0, 'exceptions': [{'type': type(selected[0]).__name__, 'detail': str(selected[0])}], 'warnings': [], 'calls_table_present': None, 'calls_rows': None}), flush=True)
-                    else:
-                        selected[0]['case_name'] = name
-                proof_check_case(kind, selected[0], selected[-1])
-            except Exception as exc:
-                print('FAIL ' + name + ' ' + str(exc), flush=True)
             else:
-                passed += 1
-                print('PASS ' + name, flush=True)
-        print('CASES %d PASSED %d FAILED %d' % (len(cases), passed, len(cases) - passed), flush=True)
-        sys.exit(passed != len(cases))
+                print('FAIL ' + name + ' harness: ' + str(exc), flush=True)
+        print('CASES %d PASSED 0 FAILED %d' % (len(names), len(names)), flush=True)
+        sys.exit(1)
+    passed = 0
+    for name, kind, offset in cases:
+        deadline = False
+        relabelled = False
+        selected = results[offset:offset + (1 if kind in ('E', 'G', 'X') else 2)]
+        for result in selected:
+            if isinstance(result, Exception):
+                continue
+            found_deadline, found_relabelled = proof_report_deadlines(name, result)
+            deadline |= found_deadline
+            relabelled |= found_relabelled
+        visible = selected if kind in ('C', 'D', 'E', 'G') else [selected[-1]]
+        locations = []
+        for result in visible:
+            if not isinstance(result, Exception):
+                locations.extend(item for item in result['locations'] if item not in locations)
+        print('CONTENT_LOCATIONS ' + name + ' ' + json.dumps(locations), flush=True)
+        if any(isinstance(result, subprocess.TimeoutExpired) for result in selected):
+            print('UNMEASURED ' + name + ' child timeout', flush=True)
+            continue
+        if relabelled:
+            print('FAIL ' + name + ' product: deadline reported before its stated budget elapsed', flush=True)
+            continue
+        if deadline:
+            print('UNMEASURED ' + name + ' host deadline', flush=True)
+            continue
+        try:
+            if kind in ('E', 'G'):
+                if isinstance(selected[0], Exception):
+                    print('UNLABELLED ' + name + ' ' + json.dumps({'responses': 0, 'exceptions': [{'type': type(selected[0]).__name__, 'detail': str(selected[0])}], 'warnings': [], 'calls_table_present': None, 'calls_rows': None}), flush=True)
+                else:
+                    selected[0]['case_name'] = name
+            proof_check_case(kind, selected[0], selected[-1])
+        except Exception as exc:
+            print('FAIL ' + name + ' ' + str(exc), flush=True)
+        else:
+            passed += 1
+            print('PASS ' + name, flush=True)
+    print('CASES %d PASSED %d FAILED %d' % (len(cases), passed, len(cases) - passed), flush=True)
+    sys.exit(passed != len(cases))
+
+if __name__ == '__main__':
+    proof_child(json.loads(sys.argv[2]))

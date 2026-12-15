@@ -815,7 +815,10 @@ def record_metered_success_for_intent_caps(*args, intent=None, **kwargs):
 
     Otherwise leave unlabelled calls unchanged and return None.
     """
-    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(map(str.strip, filter(None, (intent, _call_corpus_accessors.resolve_calls_current().get("intent"))))):
+    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(
+        isinstance(value, str) and value.strip()
+        for value in (intent, _call_corpus_accessors.resolve_calls_current().get("intent"))
+    ):
         return _call_corpus_accessors.resolve_calls_record_call(*args, intent=intent, **kwargs)
     return None
 

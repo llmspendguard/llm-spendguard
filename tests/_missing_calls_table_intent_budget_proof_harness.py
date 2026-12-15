@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import tempfile
 import traceback
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -32,7 +33,12 @@ MISSING_CALLS_OUTPUT_USAGE = 32
 MISSING_CALLS_COUNT = 8
 MISSING_CALLS_HEADROOM = 2.5
 MISSING_CALLS_ADAPTER_CAP_FACTOR = 1_000_000
-MISSING_CALLS_TIMEOUT = 100
+MISSING_CALLS_RUNNER_TREE = ast.parse((pathlib.Path(__file__).resolve().parent / 'test_runner.py').read_text())
+MISSING_CALLS_RUNNER_BUDGET = next(ast.literal_eval(node.value) for node in MISSING_CALLS_RUNNER_TREE.body
+                                   if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'FILE_BUDGET_S' for target in node.targets))
+from _runner_budget_calibration import effective_runner_budget_scale
+MISSING_CALLS_RUNNER_BUDGET *= effective_runner_budget_scale()
+MISSING_CALLS_DEADLINE = time.monotonic() + MISSING_CALLS_RUNNER_BUDGET / 2
 MISSING_CALLS_KEY = uuid.uuid4().hex
 MISSING_CALLS_FILE = 'file-' + uuid.uuid4().hex
 MISSING_CALLS_BATCH = 'batch-' + uuid.uuid4().hex
@@ -268,7 +274,7 @@ def missing_calls_run(state, backend, recording=False, cap=None):
             env[key] = str(directory)
         if recording:
             env['SPENDGUARD_CALLS'] = '1'
-        process = subprocess.run([sys.executable, __file__, '--child', state, backend, json.dumps(recording), json.dumps(cap)], env=env, capture_output=True, text=True, timeout=MISSING_CALLS_TIMEOUT)
+        process = subprocess.run([sys.executable, __file__, '--child', state, backend, json.dumps(recording), json.dumps(cap)], env=env, capture_output=True, text=True, timeout=max(0.001, MISSING_CALLS_DEADLINE - time.monotonic()))
         identities = [json.loads(line[9:]) for line in process.stdout.splitlines() if line.startswith('IDENTITY ')]
         results = [json.loads(line[7:]) for line in process.stdout.splitlines() if line.startswith('RESULT ')]
         if process.returncode or len(identities) != 1 or len(results) != 1:
@@ -278,12 +284,12 @@ def missing_calls_run(state, backend, recording=False, cap=None):
         return results[0]
 
 
-def missing_calls_main():
+def missing_calls_main(group, selected_backend):
     print('SOURCE ' + str(MISSING_CALLS_SOURCE), flush=True)
-    cases = [(state, backend) for backend in ('default', 'sqlite') for state in MISSING_CALLS_STATES]
+    cases = [(state, selected_backend) for state in MISSING_CALLS_STATES if ('S' if state in ('marker', 'corrupt', 'cap', 'present') else 'L' if state == 'legacy' else 'R') == group]
     caps, references, controls = {}, {}, {}
     try:
-        for backend in ('default', 'sqlite'):
+        for backend in (selected_backend,):
             sizing = missing_calls_run('sizing', backend, True)
             if sizing['outcomes'] != ['admitted'] or not sizing['doors'] or sizing['unit'] <= 0:
                 raise RuntimeError('sizing failed: ' + repr(sizing))
@@ -352,5 +358,3 @@ def missing_calls_main():
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == '--child':
         missing_calls_child(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]), json.loads(sys.argv[5]))
-    else:
-        sys.exit(missing_calls_main())
