@@ -80,6 +80,12 @@ QUEUE_STALE_DAYS_DEFAULT = 1.0  # hook classifications describe the triggering e
 QUEUE_MANAGER_IDLE_ROUNDS_DEFAULT = 1
 QUEUE_MANAGER_MAX_ITERS_DEFAULT = 100
 QUEUE_VACUUM_PAGES_DEFAULT = 8192
+QUEUE_BLOCKED_RETENTION_DAYS_DEFAULT = 1.0
+QUEUE_RECLAIM_MIN_FREE_PAGES_DEFAULT = 128
+QUEUE_PROMPT_EXPIRED_MESSAGE = "prompt expired; resubmit"
+QUEUE_MILLISECONDS_PER_SECOND = 1000
+QUEUE_UPDATED_INSTANT_COLUMN = ("INTEGER GENERATED ALWAYS AS "
+    "(unixepoch(updated_ts) * 1000 + CAST(substr(strftime('%f', updated_ts), 4, 3) AS INTEGER)) VIRTUAL")
 QUEUE_RECLAIM_BUSY_TIMEOUT_MS = 100
 QUEUE_RECLAIM_TIMEOUT_S_DEFAULT = 30.0
 QUEUE_RECLAIM_PROGRESS_OPS = 1000
@@ -160,19 +166,20 @@ def _ensure_queue_schema(c):
     # inspect metadata before ALTER so already-migrated scoped connections stay cheap. Keep the OperationalError
     # catch: concurrent connections can both observe a missing column before one adds it, and the second ALTER
     # then raises "duplicate column name". The metadata fast path must preserve that race-safe migration behavior.
-    queue_existing_columns = {row[1] for row in c.execute("PRAGMA table_info(lane_queue)")}
+    queue_existing_columns = {row[1] for row in c.execute("PRAGMA table_xinfo(lane_queue)")}
     for _col, _decl in (("sla_class", "TEXT DEFAULT 'batch'"), ("deadline_ts", "TEXT"),
                         ("defer_until", "TEXT"), ("parks", "INTEGER DEFAULT 0"),
                         ("fingerprint", "TEXT"), ("batch_handle", "TEXT"), ("batch_model", "TEXT"),
                         ("result_payload", "TEXT"), ("result_gap", "TEXT"), ("terminal_reason", "TEXT"),
                         ("terminal_ts", "TEXT"), ("gate_sig", "TEXT"),
-                        ("result_migrated", "INTEGER DEFAULT 0")):
+                        ("result_migrated", "INTEGER DEFAULT 0"),
+                        ("updated_utc_ms", QUEUE_UPDATED_INSTANT_COLUMN)):
         if _col in queue_existing_columns:
             continue
         try:
             c.execute(f"ALTER TABLE lane_queue ADD COLUMN {_col} {_decl}")
         except sqlite3.OperationalError:
-            if _col in {row[1] for row in c.execute("PRAGMA table_info(lane_queue)")}:
+            if _col in {row[1] for row in c.execute("PRAGMA table_xinfo(lane_queue)")}:
                 continue
             raise
     from .lane_queue_collection import ensure_queue_collection_schema
@@ -183,6 +190,7 @@ def _ensure_queue_schema(c):
     # every terminal row comparing updated_ts — on 137k terminal rows in a 2.7GB table that read most of the file
     # under the write lock every drain cycle (measured 2026-10-08). (state, updated_ts) makes it a bounded range scan.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_purge ON lane_queue(state, updated_ts)")
+    c.execute("CREATE INDEX IF NOT EXISTS lane_queue_blocked_expiry ON lane_queue(state, updated_utc_ms)")
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_terminal_retention ON lane_queue(state, terminal_ts)")
     # Index content-addressed coalescing for enqueue and settle.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_fingerprint ON lane_queue(fingerprint)")
@@ -476,11 +484,15 @@ def reauthorize_queue_intent(intent, gate_sig):
     """Attach a freshly proved call-class signature and requeue quarantined work for an intent."""
     _require_queue_gate(intent, gate_sig, 1)
     with _queue_op() as connection:
+        expired = connection.execute("SELECT COUNT(*) FROM lane_queue WHERE intent=? AND state='prompt_expired'", (intent,)).fetchone()[0]
         cursor = connection.execute("UPDATE lane_queue SET gate_sig=?,state='pending',terminal_reason=NULL, "
                                     "attempts=MAX(0,attempts-1),updated_ts=? "
                                     "WHERE intent=? AND state='gate_blocked'", (gate_sig, _iso(_utcnow()), intent))
         connection.commit()
-        return cursor.rowcount
+        released = cursor.rowcount
+    if expired:
+        raise ValueError(f"{QUEUE_PROMPT_EXPIRED_MESSAGE}; {expired} expired, {released} released")
+    return released
 
 
 def enqueue(intent, task, system=None, reasoning=None, priority=0, max_attempts=None,
@@ -884,9 +896,18 @@ def row_results(row_ids):
     with _queue_op() as c:
         rows = c.execute("SELECT id, state, result, task, system, result_payload, result_gap FROM lane_queue WHERE id IN (%s)"
                          % ",".join("?" * len(ids)), ids).fetchall()
+        missing_ids = set(ids) - {row[0] for row in rows}
+        expired_outcomes = (c.execute("SELECT id FROM lane_queue_outcome WHERE disposition='prompt_expired' AND id IN (%s)"
+                                      % ",".join("?" * len(missing_ids)), tuple(missing_ids)).fetchall()
+                            if missing_ids else ())
     for rid, state, rjson, task, system, payload, gap in rows:
         res = _read_queue_result(rid, rjson, payload, gap)
+        if state == "prompt_expired":
+            res = {"error": QUEUE_PROMPT_EXPIRED_MESSAGE}
         out[rid] = {"state": state, "result": res, "task": task, "system": system}
+    for (rid,) in expired_outcomes:
+        out.setdefault(rid, {"state": "prompt_expired", "result": {"error": QUEUE_PROMPT_EXPIRED_MESSAGE},
+                             "task": None, "system": None})
     return out
 
 
@@ -1310,6 +1331,7 @@ def queue_row_status(row_id, archive_path=None):
     except (TypeError, ValueError):
         return {"id": row_id, "disposition": "not_found"}
     columns = ("id", "state", "terminal_reason", "created_ts", "updated_ts", "lease_until", "deadline_ts")
+    outcome = None
     try:
         import contextlib
         with contextlib.closing(_queue_readonly_preview_connection()) as queue_connection:
@@ -1318,12 +1340,13 @@ def queue_row_status(row_id, archive_path=None):
             if not row:
                 from .lane_queue_collection import queue_collection_outcome_status
                 outcome = queue_collection_outcome_status(queue_connection, row_id)
-                if outcome:
+                if outcome and archive_path is None:
                     return outcome
         if row:
             record = dict(zip(columns, row))
             disposition = "queued" if record["state"] in ("pending", "queued_batch") else record["state"]
-            return {"id": row_id, "disposition": disposition, "reason": record["terminal_reason"],
+            reason = QUEUE_PROMPT_EXPIRED_MESSAGE if disposition == "prompt_expired" else record["terminal_reason"]
+            return {"id": row_id, "disposition": disposition, "reason": reason,
                     "created_ts": record["created_ts"], "updated_ts": record["updated_ts"],
                     "lease_until": record["lease_until"], "deadline_ts": record["deadline_ts"], "source": "live"}
     except Exception as error:
@@ -1346,6 +1369,8 @@ def queue_row_status(row_id, archive_path=None):
         except (FileNotFoundError, OSError):
             continue
     if archived_record is None:
+        if outcome:
+            return outcome
         if archive_undecodable_lines:
             import sys as _sysqrs                 # NAMED trace: unreadable archive evidence makes absence unknowable
             print("[spendguard] lane_queue.queue_row_status: %d undecodable archive line(s) while looking for row "
@@ -1470,6 +1495,8 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
                     queue_connection.execute("COMMIT")
                     break
                 _append_durable_queue_archive(archive_path, [dict(zip(cols, row)) for row in rows])
+                from .lane_queue_collection import retain_expired_queue_outcomes
+                retain_expired_queue_outcomes(queue_connection, [row[0] for row in rows], _iso(_utcnow()))
                 queue_connection.executemany("DELETE FROM lane_queue WHERE id=?", [(row[0],) for row in rows])
                 queue_connection.execute("COMMIT")
             except Exception:
@@ -1481,6 +1508,24 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
         if len(rows) < chunk:
             break
     return {"archived": archived, "deleted": deleted}
+
+
+def _expire_blocked_queue_prompts(chunk):
+    """Clear expired blocked prompts in bounded transactions, preserving their refusal."""
+    retention = float(_qcfg("queue_blocked_retention_days", QUEUE_BLOCKED_RETENTION_DAYS_DEFAULT))
+    cutoff = int((_utcnow() - datetime.timedelta(days=retention)).timestamp() * QUEUE_MILLISECONDS_PER_SECOND)
+    expired = 0
+    while True:
+        with _queue_op() as connection:
+            cursor = connection.execute(
+                "UPDATE lane_queue SET state='prompt_expired',task=NULL,system=NULL,"
+                "terminal_ts=COALESCE(terminal_ts,updated_ts) WHERE id IN "
+                "(SELECT id FROM lane_queue WHERE state='gate_blocked' AND updated_utc_ms<? "
+                "ORDER BY updated_utc_ms LIMIT ?)", (cutoff, chunk))
+            count = cursor.rowcount
+        expired += count
+        if count < chunk:
+            return expired
 
 
 def _reclaim_queue_freelist(vacuum_pages=None):
@@ -1499,14 +1544,15 @@ def _reclaim_queue_freelist(vacuum_pages=None):
                                               QUEUE_RECLAIM_PROGRESS_OPS)
         try:
             page_count = int(queue_connection.execute("PRAGMA page_count").fetchone()[0])
-            ratio_limit = float(_qcfg("queue_freelist_ratio_limit", QUEUE_FREELIST_RATIO_LIMIT_DEFAULT))
-            if (not queue_connection.execute("PRAGMA auto_vacuum").fetchone()[0]
-                    and page_count and freelist_before / page_count > ratio_limit):
-                # Incremental vacuum cannot reclaim pages in a legacy NONE file.
-                # VACUUM acquires SQLite's writer lock itself; a competing writer
-                # makes it fail within the short timeout without altering rows.
+            minimum = max(0, int(_qcfg("queue_reclaim_min_free_pages", QUEUE_RECLAIM_MIN_FREE_PAGES_DEFAULT)))
+            mode = "skipped"
+            if freelist_before > minimum and queue_connection.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                queue_connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
                 queue_connection.execute("VACUUM")
-            pages_to_reclaim = min(pages, freelist_before)
+                mode = "vacuum"
+            elif freelist_before > minimum:
+                mode = "incremental"
+            pages_to_reclaim = min(pages, freelist_before) if mode == "incremental" else 0
             for _ in range(pages_to_reclaim):
                 before_step = int(queue_connection.execute("PRAGMA freelist_count").fetchone()[0])
                 queue_connection.execute("PRAGMA incremental_vacuum(1)")
@@ -1515,6 +1561,7 @@ def _reclaim_queue_freelist(vacuum_pages=None):
                     break
             queue_connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             freelist_after = int(queue_connection.execute("PRAGMA freelist_count").fetchone()[0])
+            pages_after = int(queue_connection.execute("PRAGMA page_count").fetchone()[0])
         finally:
             queue_connection.set_progress_handler(None, 0)
             queue_connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
@@ -1522,6 +1569,7 @@ def _reclaim_queue_freelist(vacuum_pages=None):
     physical_bytes_reclaimed = max(0, bytes_before - bytes_after)
     logical_bytes_reclaimed = max(0, freelist_before - freelist_after) * page_size
     return {"freelist_before": freelist_before, "freelist_after": freelist_after,
+            "mode": mode, "pages_freed": max(0, page_count - pages_after),
             "bytes_before": bytes_before, "bytes_after": bytes_after,
             "physical_bytes_reclaimed": physical_bytes_reclaimed,
             "bytes_reclaimed": max(physical_bytes_reclaimed, logical_bytes_reclaimed)}
@@ -1589,6 +1637,7 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
     stale_result = {"archived": 0, "retired": 0, "deleted": 0}
     terminal_result = {"archived": 0, "deleted": 0}
     try:
+        _expire_blocked_queue_prompts(chunk)
         stale_result = _archive_then_retire_stale_queue_pass(
             "state IN ('pending','leased') AND (state='pending' OR lease_until<?) "
             "AND ((deadline_ts IS NOT NULL AND deadline_ts<?) OR created_ts<?)",
