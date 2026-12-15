@@ -30,7 +30,7 @@ Owner decision, 2026-12-14: a receipt section shows its content or a visible una
 
 ## Acceptance Scenarios
 
-Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
+Fixtures use independently supplied numbers; individual scenarios state their proving tests and coverage.
 
 - **TRUTH-005-AS-09** Given gate-recorded API spend and a positive provider reconciliation, when the receipt tally is read, the gate-recorded component equals the unchanged API amount for each window and the signed components sum to a separately labelled combined figure and the receipt names the addition without mixing estimated subscription value into billed dollars. Proving test: `tests/test_reconciled_provider_receipt.py::positive_provider_reconciliation`.
 - **TRUTH-005-AS-10** Given a negative provider reconciliation, when the receipt is rendered, over-attribution is shown separately as a subtraction and the components equal the separate combined figure while the API amount remains gate-recorded. Proving test: `tests/test_reconciled_provider_receipt.py::negative_provider_reconciliation`.
@@ -132,7 +132,7 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
   - Then: the failed section is named with a scrubbed, bounded reason; other sections remain, exclusions are named and machine-readable output remains valid. Deliberate refusals propagate.
   - Oracle: visible unavailable section, named exclusions and valid output without suppressing independent sections or refusals.
   - Entry point: `spendguard receipt`
-  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_exception_structure_guard.py`; includes the structural guard.
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_scope_discovery_failures_stage6.py`, `tests/test_receipt_closing_read_failures.py`, `tests/test_receipt_basis_error_sanitization.py`, `tests/test_receipt_exception_structure_guard.py`; includes the structural guard and stop-refresh diagnostic.
 - **TRUTH-005-AS-18**
   - Given: a complete receipt with every source available or never created.
   - When: Render text, line, JSON and stop-hook output.

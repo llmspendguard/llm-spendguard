@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_DIR = ROOT / 'src' / 'spendguard' / 'analyze' / 'spend_reporting'
-MODULES = ('receipt_cli.py', 'receipt_render.py', 'receipt_scope_discovery.py', 'receipt_tally.py', 'receipt_section_output.py', 'receipt_emit.py', 'receipt_flow_reads.py', 'receipt_cli_availability.py', 'receipt_statusline_cache.py')
+MODULES = ('receipt_cli.py', 'receipt_render.py', 'receipt_scope_discovery.py', 'receipt_tally.py', 'receipt_section_output.py', 'receipt_emit.py', 'receipt_flow_reads.py', 'receipt_cli_availability.py', 'receipt_statusline_cache.py', 'stop_receipt_renderer.py')
 QUEUE_PATH = ROOT / 'src' / 'spendguard' / 'manage' / 'token_operations' / 'lane_queue.py'
 QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth', 'queue_receipt_segment',
                              '_queue_receipt_visibility_lines', 'queue_gate_blocked_summary',
@@ -12,6 +12,12 @@ QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth',
                              '_decode_queue_audit', '_queue_bound_intents_for_signature'))
 # Keys are (file, enclosing function, exception type, occurrence); values explain the exception.
 JUSTIFIED_HANDLERS = {
+    ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(ValueError, OSError)', 1):
+        'Invalid or unreadable hook input uses an empty payload and session identifier.',
+    ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(OSError, ValueError, KeyError, TypeError)', 1):
+        'An unreadable or missing cache produces the visible warming message and requests refresh.',
+    ('stop_receipt_renderer.py', 'render_stop_receipt_cached', 'BlockingIOError', 1):
+        'A held refresh lock means another refresh is already in progress.',
     ('receipt_tally.py', '_receipt_est_records', 'FileNotFoundError', 1):
         'A cache that has never been built is absent; ledger records remain available.',
     ('receipt_tally.py', '_est_tally', 'FileNotFoundError', 1):
@@ -46,12 +52,16 @@ JUSTIFIED_HANDLERS = {
         'A stream write failure cannot change the already-rendered receipt text.',
     ('receipt_emit.py', '_write_statusline_cache', 'Exception', 1):
         'A cache write failure occurs after rendering and cannot change the receipt text.',
-    **{('receipt_emit.py', function, 'Exception', occurrence):
-       'advisory compaction suggestion; failure omits only the suggestion and changes no figure, count or section'
-       for function, occurrences in (('_compaction_hint', (1, 2, 3, 4)),
-                                     ('_nudge_should_fire', (1, 2)),
-                                     ('_compaction_nudge', (1, 2, 3, 4)))
-       for occurrence in occurrences},
+    ('receipt_emit.py', '_compaction_hint', 'Exception', 1): 'A cache read failure recomputes the compaction hint.',
+    ('receipt_emit.py', '_compaction_hint', 'Exception', 2): 'A configuration failure uses the default compaction threshold.',
+    ('receipt_emit.py', '_compaction_hint', 'Exception', 3): 'A ratio failure is reported on stderr and leaves the ratio unknown.',
+    ('receipt_emit.py', '_compaction_hint', 'Exception', 4): 'A cache write failure leaves the computed hint available.',
+    ('receipt_emit.py', '_nudge_should_fire', 'Exception', 1): 'A failed state read starts with empty nudge state.',
+    ('receipt_emit.py', '_nudge_should_fire', 'Exception', 2): 'A nudge state failure suppresses the advisory interrupt.',
+    ('receipt_emit.py', '_compaction_nudge', 'Exception', 1): 'A malformed transcript line is skipped while looking for usage.',
+    ('receipt_emit.py', '_compaction_nudge', 'Exception', 2): 'A hint read failure uses the default threshold.',
+    ('receipt_emit.py', '_compaction_nudge', 'Exception', 3): 'A rate failure omits the estimated reread cost from the nudge.',
+    ('receipt_emit.py', '_compaction_nudge', 'Exception', 4): 'An unexpected failure suppresses the advisory nudge.',
 }
 
 
@@ -180,11 +190,35 @@ def test_receipt_hook_settings_error_is_single_line():
     assert 'OSError: first second' in result
 
 
+def test_stop_refresh_error_is_scrubbed_single_line_and_bounded():
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    import shutil
+    from spendguard.egress.receipt_unavailability import RECEIPT_ERROR_DISPLAY_LENGTH
+
+    secret = 'private@example.com\n' + 'x' * (RECEIPT_ERROR_DISPLAY_LENGTH * 2)
+    with tempfile.TemporaryDirectory() as home:
+        installed = Path(home) / 'stop_receipt_renderer.py'
+        shutil.copyfile(RECEIPT_DIR / installed.name, installed)
+        result = subprocess.run(
+            [sys.executable, '-S', '-I', str(installed), secret],
+            input='{}', text=True, capture_output=True,
+            env={**os.environ, 'SPENDGUARD_HOME': home}, check=True,
+        )
+    assert secret not in result.stderr
+    assert 'private@example.com' not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert len(result.stderr.rstrip('\n')) <= len('Receipt refresh could not start: ') + RECEIPT_ERROR_DISPLAY_LENGTH
+
+
 if __name__ == '__main__':
     test_receipt_guard_rejects_discarded_unavailable_value()
     test_receipt_optional_diagnostics_report_failures()
     test_receipt_hook_settings_error_is_single_line()
     test_receipt_queue_segment_reports_read_failure()
     test_receipt_tally_exception_reprs_are_not_rendered()
+    test_stop_refresh_error_is_scrubbed_single_line_and_bounded()
     test_receipt_exception_structure_guard()
     print('receipt exception structure: passed')
