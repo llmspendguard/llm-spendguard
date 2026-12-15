@@ -205,7 +205,7 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
         policy["_reclaim_journal"].verify_pending(path)
         return size
     inspect_reclaim_candidate(home, category, path, now)
-    check_reclaim_owner_and_age(path, category, home, policy, now, _lsof_owner_output, HomeReclaimRefusal)
+    check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal)
     return size
 
 

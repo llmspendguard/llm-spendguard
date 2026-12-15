@@ -16,15 +16,21 @@ from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_NANOSE
 
 
 RESUME_CLOCK_POLL_SECONDS = 0.01
+RESUME_CLOCK_MARGIN_TICKS = 2
 
 
 def resume_proof_wait_for_tick(home, reference):
     probe = home / "clock-probe"
+    observed = 0
     try:
         while True:
             probe.write_text(str(time.time_ns()))
-            if probe.stat().st_ctime_ns > reference:
-                break
+            timestamp = probe.stat().st_ctime_ns
+            if timestamp > reference:
+                reference = timestamp
+                observed += 1
+                if observed == RESUME_CLOCK_MARGIN_TICKS:
+                    break
             time.sleep(RESUME_CLOCK_POLL_SECONDS)
     finally:
         probe.unlink()
@@ -42,6 +48,9 @@ def resume_proof_case(change, independent=False):
         old = (journal.now - timedelta(days=policy['ephemeral']['delegate_executions']['max_age_days']) - timedelta.resolution).timestamp()
         for item in (*original.iterdir(), original):
             os.utime(item, (old, old))
+        # Ensure the filesystem clock advances beyond the last descendant update;
+        # equal timestamps cannot prove ordering on coarse-grained filesystems.
+        resume_proof_wait_for_tick(home, max(item.lstat().st_ctime_ns for item in original.iterdir()))
         from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
         journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', policy, journal.now, home)
         pending = journal.pending_path(original)
@@ -81,7 +90,7 @@ def resume_proof_case(change, independent=False):
 
 def resume_proof_tree_boundaries():
     from dataclasses import replace
-    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility, reclaim_capture_tree_changed
+    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility, reclaim_capture_tree_changed, verify_reclaim_capture
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         original = home / "unit"
@@ -98,7 +107,12 @@ def resume_proof_tree_boundaries():
         journal.verify_pending(pending)
         reference = journal.entries[0]["rename_time_ns"]
         leaf_change = (pending / "nested" / "leaf").lstat().st_ctime_ns
-        assert not reclaim_capture_tree_changed(pending, replace(capture, captured_ns=leaf_change))
+        # The old strict-greater comparison accepted this ambiguous equal tick.
+        assert not leaf_change > leaf_change
+        assert reclaim_capture_tree_changed(pending, replace(capture, captured_ns=leaf_change))
+        assert not reclaim_capture_tree_changed(pending, replace(capture, captured_ns=leaf_change + 1))
+        assert verify_reclaim_capture(pending, original, replace(capture, filesystem_clock=False), home,
+                                      {'ephemeral': {}}, journal.now, home_reclaim.HomeReclaimRefusal)
         later = reference + RECLAIM_NANOSECONDS_PER_SECOND
         os.utime(pending / "nested" / "leaf", ns=(later, later))
         assert reclaim_capture_tree_changed(pending, capture), "changed nested leaf was accepted"

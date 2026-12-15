@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import stat
-import time
+import tempfile
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 
@@ -24,6 +24,7 @@ class ReclaimCaptureEvidence:
     snapshot_name: str | None
     captured_ns: int
     owner_database_present: bool | None
+    filesystem_clock: bool = False
 
 
 def capture_reclaim_eligibility(path, category, policy, now, home=None):
@@ -31,7 +32,10 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
     from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
         return None
-    captured_ns = time.time_ns()
+    # Use the filesystem's own timestamp clock, which can lag CLOCK_REALTIME.
+    # A same-tick descendant is ambiguous and is refused below.
+    with tempfile.TemporaryFile(dir=path.parent) as clock_probe:
+        captured_ns = os.fstat(clock_probe.fileno()).st_ctime_ns
     info = path.lstat()
     age_policy = policy['ephemeral'].get(category)
     threshold = (now.timestamp() - float(age_policy['max_age_days']) * RECLAIM_SECONDS_PER_DAY
@@ -54,7 +58,7 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
                                   info.st_size if single else None, info.st_mtime_ns if single else None,
                                   category, threshold, location, owner_ids,
                                   path.name if category == "state_snapshots" else None, captured_ns,
-                                  owner_database_present)
+                                  owner_database_present, True)
 
 
 def reclaim_capture_tree_changed(pending, evidence):
@@ -72,7 +76,7 @@ def reclaim_capture_tree_changed(pending, evidence):
         for name in (*directories, *files):
             child = (Path(root) / name).lstat()
             if ((evidence.threshold is not None and child.st_mtime >= evidence.threshold)
-                    or child.st_ctime_ns > evidence.captured_ns):
+                    or child.st_ctime_ns >= evidence.captured_ns):
                 return True
     return False
 
@@ -85,6 +89,8 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
     from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points, reclaim_check_mount_boundaries
     from spendguard.platform.home_reclaim_references import inspect_reclaim_candidate
     try:
+        if not evidence.filesystem_clock:
+            return ReclaimReferenceRefusal('capture lacks filesystem clock evidence')
         info = pending.lstat()
         if (info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None)) != (
                 evidence.device, evidence.inode, evidence.birthtime):

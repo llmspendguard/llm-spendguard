@@ -206,7 +206,7 @@ def reclaim_tree_under_age(path, cutoff):
     return False
 
 
-def check_reclaim_owner_and_age(path, category, home, policy, now, lsof_check, refusal_type):
+def check_reclaim_owner_and_age(path, category, home, policy, now, refusal_type):
     """Check the configured age and ownership evidence for ephemeral units."""
     if category not in policy["ephemeral"]:
         return
