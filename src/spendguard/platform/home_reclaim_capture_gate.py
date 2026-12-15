@@ -43,7 +43,7 @@ class ReclaimCaptureEvidence:
     filesystem_clock: bool = False
 
 
-def capture_reclaim_eligibility(path, category, policy, now, home=None):
+def capture_reclaim_eligibility(path, category, policy, now, home=None, abandonment=None):
     """Record the checked object's identity and applicable retention instant."""
     from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
@@ -63,6 +63,12 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
         from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location
         from spendguard.platform.home_reclaim_capture_ownership import capture_reclaim_owner_ids
         location = classify_reclaim_delegate_location(home, path)
+        if abandonment:
+            from spendguard.platform.home_reclaim_references import RECLAIM_SECONDS_PER_HOUR, reclaim_home_config_value
+            from spendguard.store.configuration.config_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
+            hours = float(reclaim_home_config_value(home, 'safety', 'reclaim.delegate_abandonment_age_hours',
+                                                    RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT))
+            threshold = now.timestamp() - hours * RECLAIM_SECONDS_PER_HOUR
         try:
             owner_ids = capture_reclaim_owner_ids(home, path, location)
             if location:

@@ -2142,7 +2142,7 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 
 ### C283: Preview or apply fail-closed reclamation of configured home artifacts with per-store accounting and reasons
 
-Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates. Originals that vanish before capture are counted and named as already removed by their owner, without removal credit or failure; missing pending paths remain failures.
+Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates. Originals that vanish before capture are counted and named as already removed by their owner, without removal credit or failure; missing pending paths remain failures. Lost-owner delegate jobs older than the configured abandonment age are reported separately; worktrees with uncommitted, untracked or unpushed work are archived before removal.
 
 Takes no parameters.
 

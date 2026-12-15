@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import stat
 
-from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown, reclaim_tree_under_age
 
 RECLAIM_STAT_BLOCK_BYTES = 512
 RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -100,6 +100,9 @@ def reclaim_filter_retained_executions(accepted_by_category, report_categories, 
                 summary["eligible_bytes"] -= size
                 summary["refused_bytes"] += size
                 summary["items"].remove(str(path))
+                summary["abandoned_items"] = [item for item in summary.get("abandoned_items", [])
+                                              if item["path"] != str(path)]
+                summary["abandoned"] = len(summary["abandoned_items"])
                 summary["reasons"][reason] = summary["reasons"].get(reason, 0) + 1
                 total_bytes -= size
                 refusals.append({"path": str(path), "reason": reason})
@@ -193,21 +196,11 @@ def reclaim_lsof_owner_output(path, executable, refusal_type):
     return output
 
 
-def reclaim_tree_under_age(path, cutoff):
-    """Check every entry without following symlinks, including dangling links."""
-    def raise_reclaim_age_walk_error(error):
-        raise error
-
-    if path.lstat().st_mtime >= cutoff:
-        return True
-    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_age_walk_error):
-        if any((Path(root) / name).lstat().st_mtime >= cutoff for name in (*directories, *files)):
-            return True
-    return False
-
-
 def check_reclaim_owner_and_age(path, category, home, policy, now, refusal_type):
     """Check the configured age and ownership evidence for ephemeral units."""
+    from spendguard.platform.home_reclaim_references import reclaim_delegate_abandonment
+    if reclaim_delegate_abandonment(home, path, now):
+        return
     if category not in policy["ephemeral"]:
         return
     seconds_per_day = 24 * 60 * 60

@@ -121,7 +121,7 @@ def codex_agentic_events_path():
     return path if path.is_absolute() else config.HOME / path
 
 
-def _invoke_recoverable_delegate(executor, *, plan, model, cwd):
+def _invoke_recoverable_delegate(executor, *, plan, model, cwd, effective_timeout=None):
     """Persist every route before its caller interprets the returned envelope."""
     from . import execution_journal
     execution_id = execution_journal.current_durable_execution_id()
@@ -132,6 +132,8 @@ def _invoke_recoverable_delegate(executor, *, plan, model, cwd):
             "schema_version": CODEX_AGENTIC_EVENTS_SCHEMA_VERSION})
     try:
         with execution_journal.durable_execution_scope(execution_id):
+            if effective_timeout is not None:
+                execution_journal.record_delegate_effective_timeout(execution_id, effective_timeout)
             execution = executor()
             # Raw transport files are independent of this complete, structured envelope.
             execution_journal.persist_durable_execution_payload(
@@ -515,7 +517,7 @@ def _route_agentic(plan, prompt, model, timeout, cwd, warm=False):
     def invoke_isolated_provider(workspace):
         return module.run_prompt(prompt, **{**kwargs, "cwd": workspace})
     return _invoke_recoverable_delegate(lambda: _run_isolated_agentic_provider(invoke_isolated_provider, cwd),
-                                        plan=plan, model=model, cwd=cwd)
+                                        plan=plan, model=model, cwd=cwd, effective_timeout=kwargs["timeout"])
 
 
 def _assemble_delegate_execution_result(execution, *, result, classification, estimate, intent, changed_files):

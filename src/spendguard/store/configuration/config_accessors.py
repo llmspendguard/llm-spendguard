@@ -5,6 +5,8 @@ This dependency-free leaf lets consumers such as ``resource_state`` use config's
 re-creating the cycle. Config wires its real functions during its eager import.
 """
 
+RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT = 24
+
 _load_persisted_state = None
 _save_persisted_state = None
 _get_config_value = None

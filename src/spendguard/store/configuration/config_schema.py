@@ -32,6 +32,8 @@ from spendguard.platform import (
     RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT,
 )
 
+from .config_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
+
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
     dict(section="delegate", key="jobs_db_path", store="config.json:delegate.jobs_db_path",
@@ -839,6 +841,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
            "Owning-side executable used to prove an ephemeral unit has no live process before deletion."),
           ("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT,
            "Maximum difference between credited allocation and observed free-space change without a discrepancy notice."),
+          ("delegate_abandonment_age_hours", RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT,
+           "Hours since the newest write before a lost-owner delegate job is considered abandoned."),
       )],
     dict(section="calibrate", key="pair_horizon_hours", store="(env only)", env="SPENDGUARD_PAIR_HORIZON_H",
          default="24", kind="int", secret=False,        # "number" was a one-off; every other numeric is int/float

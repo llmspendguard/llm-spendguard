@@ -5,9 +5,6 @@ from pathlib import Path
 import re
 
 from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusal_detail
-from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
-
-
 def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, snapshot_name=None):
     """Find snapshots outside their configured retention rank."""
     if not policy["enabled"]:
@@ -37,12 +34,14 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
     accounts for refused artifacts as well as those selected for removal.
     """
     from spendguard.platform.home_reclaim_references import (
-        ReclaimReferenceRefusal, ReclaimReferenceUnknown, classify_reclaim_delegate_location,
+        ReclaimReferenceRefusal, ReclaimReferenceUnknown,
     )
+    from spendguard.platform.home_reclaim_capture_ownership import reclaim_scan_registration_check
     refusals = []
     accepted: list[tuple[Path, int]] = []
     held_bytes = refused_bytes = could_not_evaluate = 0
     reasons: dict[str, int] = defaultdict(int)
+    abandoned_items = []
     for path in paths:
         size = 0
         try:
@@ -54,9 +53,11 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
                                         protect_nested=category in policy["caches"])
             held_bytes += size
             _check_reclaim_candidate(path, category, reclaim_home, policy, now)
-            if (not path.name.startswith(RECLAIM_PENDING_PREFIX)
-                    and classify_reclaim_delegate_location(reclaim_home, path) == worktree_category):
-                policy['_reclaim_journal'].verify_registration(path)
+            from spendguard.platform.home_reclaim_references import reclaim_delegate_abandonment
+            abandonment = reclaim_delegate_abandonment(reclaim_home, path, now)
+            reclaim_scan_registration_check(path, reclaim_home, policy, worktree_category, abandonment)
+            if abandonment:
+                abandoned_items.append({'path': str(path), 'reason': abandonment})
             accepted.append((path, size))
         except (HomeReclaimRefusal, ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
             detail = reclaim_refusal_detail(error)
@@ -74,7 +75,7 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
         "held_bytes": held_bytes, "eligible_bytes": category_bytes,
         "refused_bytes": refused_bytes, "reasons": dict(reasons),
         "could_not_evaluate": could_not_evaluate,
+        "abandoned": len(abandoned_items), "abandoned_items": abandoned_items,
     }
 
     return accepted, summary, refusals
-
