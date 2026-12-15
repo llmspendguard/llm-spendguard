@@ -98,7 +98,12 @@ DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
 from pathlib import Path
 preloaded = 'spendguard' in sys.modules
-import spendguard
+sites = site.getsitepackages()
+try:
+ import spendguard
+except Exception as exc:
+ print(json.dumps(dict(confirmed=False, site_packages=sites, error=f'{type(exc).__name__}: {exc}')))
+ sys.exit(0)
 from importlib.metadata import distribution, version
 from spendguard import release
 enforcing = False
@@ -121,7 +126,7 @@ except Exception as exc:
  installed_record = None
  error = f"metadata unavailable: {exc}" if error is None else f"{error}; metadata unavailable: {exc}"
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
- import_path=str(Path(spendguard.__file__).resolve()), site_packages=site.getsitepackages(),
+ import_path=str(Path(spendguard.__file__).resolve()), site_packages=sites,
  metadata_version=metadata_version,sha=identity.get('sha'),
  loaded_from_distribution=loaded_from_distribution, installed_record=installed_record,
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
@@ -1639,8 +1644,17 @@ def distribution_unproved_target_identities(planned, user_site_plans, candidate_
             except Exception:
                 site = None
         candidate_sites[python] = site
+        if site is None:
+            error = f"{error}; install target could not be determined"
         unproved.append((python, site, error))
     return unproved
+
+
+def annotate_distribution_undetermined_target_rows(rows, unproved):
+    reasons = {python: reason for python, site, reason in unproved if site is None}
+    for row in rows:
+        if row["surface"] in reasons:
+            row["straggler_reason"] = reasons[row["surface"]]
 
 
 def distribution_consumer_target_rows(python, interpreter_rows, target_sites):
@@ -1933,6 +1947,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         unproved = [entry for entry in unproved if not (
             entry[2] == "development checkout excluded from installation" and
             distribution_consumer_restart_refusal({"python_executable": entry[0]}, {}, {}, target, host_row) is None)]
+        unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
         refused = bool(preflight["failures"])
         blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
@@ -1946,6 +1961,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                              user_site_plans, install_results, wheel_error, checkout_error,
                                              policy, target, rows)
+        annotate_distribution_undetermined_target_rows(rows, unproved_classifications)
         annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
                                              wheel_candidates, editable_candidates)
         interpreter_rows = {row["surface"]: row for row in rows if row["surface"] in interpreters}
