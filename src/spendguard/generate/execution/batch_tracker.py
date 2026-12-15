@@ -636,6 +636,9 @@ def assert_batch_terminal_manifest(batch_id):
     outcomes = [rid for rid, value in recorded.items()
                 if value["state"] in ("done", "failed", "pending")
                 and (value["result"].get("text") or value["result"].get("error"))]
+    # A collected result has left the queue, but its compact outcome still
+    # proves that the corresponding manifest entry reached a terminal state.
+    outcomes.extend(lane_queue.collected_queue_outcome_ids(expected, recorded))
     WorkIntegrityProof("batch-terminal-manifest").assert_work_partition(expected, [outcomes])
 
 
@@ -646,8 +649,7 @@ def status():
         with config.ledger_op('batch_jobs', _ensure_batch_jobs_schema) as ledger_read_handle:
             rows = ledger_read_handle.execute("SELECT status, COUNT(*) FROM batch_jobs GROUP BY status").fetchall()
         out = {"open": 0, "failing": 0, "settled": 0, "failed": 0}
-        for st, n in rows:
-            out[st] = int(n)
+        out.update((st, int(n)) for st, n in rows)
         out["total"] = sum(v for k, v in out.items() if k != "total")
         return out
     except Exception as e:

@@ -15,7 +15,7 @@ _fixture_gate_lock = threading.RLock()
 def install_queue_fixture_gates(queue):
     """Bind a fresh, fixture-evaluated gate for each intent passed by the test."""
     bound_intents = set()
-    for method_name in ('enqueue_many', '_enqueue_leased', 'submit'):
+    for method_name in ('enqueue_many', 'enqueue_queue_claims', '_enqueue_leased', 'submit'):
         original = getattr(queue, method_name)
 
         @functools.wraps(original)

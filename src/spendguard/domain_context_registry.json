@@ -43,6 +43,7 @@
       ],
       "published_names": [
         "BILLED_VIOLATION_REQUIRED_FIELDS",
+        "CONFIG_JSON",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
@@ -429,7 +430,16 @@
       "surface_module": "spendguard.manage.token_operations",
       "layer": "L1",
       "published_names": [
+        "DELEGATE_JOBS_DATABASE_FILENAME",
+        "DELEGATE_JOB_LOST_STATE",
+        "DELEGATE_JOB_TERMINAL_STATES",
+        "DELEGATE_WORKTREE_DIRECTORY",
+        "DELEGATE_WORKTREE_METADATA_FILENAME",
+        "EXECUTION_STATE_FILENAME",
+        "EXECUTION_STORE_DIRECTORY",
+        "EXECUTION_TERMINAL_STATES",
         "current_durable_execution_id",
+        "delegate_worktree_primary_cwd",
         "run_owned_lane_subprocess"
       ]
     },
@@ -570,6 +580,7 @@
         "RECLAIM_DEFAULT_PROTECTION",
         "RECLAIM_DEFAULT_ROTATED_LOGS",
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
+        "RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "inspect_live_mcp_service",
         "print_declared_lane_catalog",

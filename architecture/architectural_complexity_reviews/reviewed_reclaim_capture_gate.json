@@ -1,0 +1,41 @@
+{
+  "justification": "Record new modules for detached candidate verification and journal extraction.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_capture_gate.py": {
+      "old": null,
+      "new": {
+        "max_cc": 9,
+        "mi": 45.2163310107431
+      }
+    },
+    "src/spendguard/platform/home_reclaim_capture_ownership.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 60.60865587778632
+      }
+    },
+    "src/spendguard/platform/home_reclaim_journal_missing.py": {
+      "old": null,
+      "new": {
+        "max_cc": 12,
+        "mi": 60.21488765540579
+      }
+    },
+    "src/spendguard/platform/home_reclaim_restore.py": {
+      "old": null,
+      "new": {
+        "max_cc": 3,
+        "mi": 61.74700309896858
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": null,
+      "new": {
+        "max_cc": 9,
+        "mi": 65.92024003493204
+      }
+    }
+  }
+}
