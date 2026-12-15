@@ -125,8 +125,23 @@ def _backup_json_before_replace(path, reason, keep_backups):
             pass                                  # a failed backup must not block a legitimate write
 
 
+def _rotate_json_previous_generation(path, staging_path):
+    """Preserve the old inode without copying bytes or removing the readable destination."""
+    previous = _pathlib.Path(str(path) + "~")
+    try:
+        os.link(path, staging_path)
+    except FileNotFoundError:
+        if path.exists():
+            raise
+        return
+    try:
+        os.replace(staging_path, previous)
+    finally:
+        staging_path.unlink(missing_ok=True)
+
+
 def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False,
-                replace_existing=False):
+                replace_existing=False, rotate_previous=False):
     """The ONE way this package rewrites a whole JSON file. Every such write goes through here.
 
     A SWEEP ON 2026-08-10 FOUND 29 WHOLE-FILE JSON WRITES ACROSS 20 MODULES, exactly ONE of them atomic and
@@ -217,7 +232,8 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         out = cur
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    _backup_json_before_replace(path, reason, keep_backups)
+    if not rotate_previous:
+        _backup_json_before_replace(path, reason, keep_backups)
     # UNIQUE staging file per writer. A FIXED `<name>.tmp` was SHARED by every process writing this path, and these
     # state files are written CONCURRENTLY across processes (resource_state._save fires on the hot dispatch path from
     # the scheduled reconcile, lane-drain, MCP servers and hook subprocesses; the per-process threading.Lock does not
@@ -227,8 +243,20 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     # every os.replace promote a COMPLETE file — last writer wins, every intermediate state parses.
     tmp = path.parent / f"{path.name}.{os.getpid()}.{uid(8)}.tmp"
     try:
-        tmp.write_text(_json.dumps(out, indent=2))
+        with tmp.open("w") as staged:
+            staged.write(_json.dumps(out, indent=2))
+            if rotate_previous:
+                staged.flush()
+                os.fsync(staged.fileno())
+        if rotate_previous:
+            _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
         os.replace(tmp, path)                    # atomic: readers never see a half-written file
+        if rotate_previous:
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
     finally:
         try:
             tmp.unlink()                          # only still here if write/replace failed — never leak a staging file
@@ -1039,7 +1067,7 @@ def load_state(name, default=None):
         return dict(default) if isinstance(default, dict) else (default if default is not None else {})
 
 
-def save_state(name, obj, loud=True):
+def save_state(name, obj, loud=True, rotate_previous=False):
     """Persist an adapter's state ATOMICALLY. Returns True on success.
 
     THERE WERE FIVE COPIES OF THIS, three of them byte-identical:
@@ -1060,7 +1088,7 @@ def save_state(name, obj, loud=True):
     try:
         HOME.mkdir(parents=True, exist_ok=True)
         return update_json(state_path(name), lambda d: obj, reason=f"{name} state",
-                           quarantine_unparseable=True) is not None
+                           quarantine_unparseable=True, rotate_previous=rotate_previous) is not None
     except Exception as e:
         if loud:
             import sys as _sys

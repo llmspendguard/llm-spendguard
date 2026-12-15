@@ -305,7 +305,9 @@ def true_down(since=None, billed_rows=None):
             by_model[f"{prov_name}:{jmodel}"] = round(delta, 2)
         # All reads/calculations finish before the snapshot and destructive clear.
         staged.commit()
-        from ...ledger import SpendLedger, ledger_posting_metadata
+        from ...ledger import SpendLedger, ledger_posting_metadata, live_dedup_key
+        from ...manage.admission import (capture_true_down_rows, persist_true_down_point,
+                                       planned_true_down_audit_ids, scoped_true_down_dedup_key)
         from .reconcile_maintenance_owner import owned_reconcile_maintenance_connection
         true_down_posting = ledger_posting_metadata()
         # Snapshot before SQLite's writer transaction; backup must never wait on our own uncommitted writes.
@@ -314,13 +316,28 @@ def true_down(since=None, billed_rows=None):
             correction_ledger = SpendLedger(owned_connection=correction_connection)
             with correction_ledger.bulk(commit_callback=correction_connection.commit_reconcile_maintenance_corrections):
                 correction_connection.execute("BEGIN IMMEDIATE")
-                budget.resolve_clear_readable_true_down(
-                    since, providers=[p for p in billed_rows if p not in read_gaps],
-                    maintenance_ledger=correction_ledger)
+                providers = [p for p in billed_rows if p not in read_gaps]
+                corrections = []
                 for proj, prov_name, model, day, share in staged.execute("SELECT * FROM corrections"):
-                    budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
-                                            maintenance_ledger=correction_ledger,
-                                            posting_metadata=true_down_posting)
+                    key = live_dedup_key(day + "T00:00:00+00:00:td")
+                    corrections.append((proj, prov_name, model, day, share, key))
+                point = {"version": 1, "since": since, "providers": providers,
+                         "columns": [r[1] for r in correction_connection.execute("PRAGMA table_info(spend_events)")],
+                         "before": capture_true_down_rows(correction_ledger, since, providers),
+                         "inserted_ids": [SpendLedger._evidence_id({"dedup_key": row[5]}) for row in corrections]}
+                point["inserted_audit_ids"] = planned_true_down_audit_ids(
+                    correction_ledger, len(point["before"]) + len(corrections))
+                point_path = persist_true_down_point(point)
+                budget.resolve_clear_readable_true_down(
+                    since, providers=providers,
+                    maintenance_ledger=correction_ledger)
+                for proj, prov_name, model, day, share, key in corrections:
+                    with scoped_true_down_dedup_key(key):
+                        budget.resolve_record_true_down(day, prov_name, model, share, project=proj,
+                                                maintenance_ledger=correction_ledger,
+                                                posting_metadata=true_down_posting)
+                point["after"] = capture_true_down_rows(correction_ledger, since, providers)
+                persist_true_down_point(point, point_path)
     return dict(since=since, trued_down=round(trued, 2), by_model=by_model, skipped=skipped_providers,
                 read_gaps=read_gaps,
                 estimate_unpriced_incomplete=sorted("%s:%s" % k for k in estimate_incomplete),

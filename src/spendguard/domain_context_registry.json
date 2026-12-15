@@ -398,10 +398,13 @@
         "BUDGET_AUXILIARY_POOL_KEY",
         "LaneUnavailableRefusal",
         "SpendGateRefused",
+        "capture_true_down_rows",
         "estimate_eval_billed_cost",
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "persist_true_down_point",
+        "planned_true_down_audit_ids",
         "receipt_flow_project",
         "receipt_flow_spent_total",
         "resolve__ensure_budget_auxiliary_read_schema",
@@ -410,7 +413,8 @@
         "route_headroom_threshold",
         "route_metered_readiness",
         "route_shed_lanes",
-        "scoped_sdk_retry_count"
+        "scoped_sdk_retry_count",
+        "scoped_true_down_dedup_key"
       ]
     },
     {

@@ -12,6 +12,8 @@ A completed job's artifact directory is a closed unit. Nested files do not thems
 
 Owner decisions, 2026-12-15 at 12:32 and 12:45: records of past work are kept, compact and quick to read; age is never a reason to delete them. At 13:02 the owner directed shipping working behavior and simplifying complexity iteratively. Delegate execution records are therefore compacted, not deleted for age.
 
+Owner decision, 2026-12-15 at 14:47: reduce repeated full-file writes. A true-down changes only its correction rows, so its recovery record should hold their before-images and inserted keys instead of copying the entire ledger for every run. A periodic full snapshot remains a separate safety net. Atomic replacement and a renamed previous generation protect the ingest state without repeatedly copying the old contents.
+
 The product home is private to its user. Concurrent actors in scope are that user's own processes and the user, acting at any moment, including by accident. Privacy is checked before deletion.
 
 ## Functional Requirements
@@ -30,6 +32,7 @@ The product home is private to its user. Concurrent actors in scope are that use
 - **SAFE-006-FR-10**: Retry every restore-blocked entry on every run without age, unchanged-tree or open-file checks. Return it only using an atomic exclusive rename; unavailable primitives or occupied destinations leave both paths reported and the entry blocked. A restored entry is protected from deletion during that run.
 - **SAFE-006-FR-11**: On Linux, snapshot the process mount table once per run and refuse candidates containing a mount point before walking them. An unreadable mount table makes candidates unevaluable. Retain per-entry device checks during the handle walk.
 - **SAFE-006-FR-13**: Preserve delegate execution records regardless of age. Reclaim may compact a record with a terminal event, or an owner-lost record with no writes for longer than the existing abandonment setting (otherwise the existing reclaim age bound), only after the applicable capture and open-file safeguards permit it. Write a compressed archive durably and verify every retained member against the captured directory before removing that directory. Resume interrupted compaction without losing or duplicating a record. Readers must handle both representations. Never compact a running record; report bytes before and after compaction.
+- **SAFE-006-FR-14**: Before a true-down mutates rows, durably retain a compact row-level restore point under the tool home; refuse the mutation if the record cannot be written. Restore points remain records regardless of age. A periodic full snapshot observes its configured throttle and retention. Claude Code ingest state updates use atomic replacement and retain at most one previous generation without copying old bytes.
 
 ## Acceptance Scenarios
 

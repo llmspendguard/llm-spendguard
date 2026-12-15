@@ -319,8 +319,9 @@ Each absence below carries the registry's reviewed reason.
 | C293 | Snapshot from recorded evidence and read-only checks for an exact provider:model; candidate ranking (pace, reserve, competing lanes) and request-dependent gates are conditions decided only by admission at call time. | exact-model-routes | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | capability_exact_model_routes_analyze_measurement_model_route_report_exact_model_route_report | [spendguard.analyze.measurement.model_route_report:exact_model_route_report](#core-0d3a626b476043c1a6c3c6d72aa36cbd3291048b35e05e1adb15aeeca927408e) |
 | C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
 | C295 | Refresh the current conversation residency summary cache. | residency-refresh | spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache | capability_residency_refresh_generate_spend_capture_claudecode_refresh_residency_summary_cache | [spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache](#core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6) |
+| C296 | Restore ledger rows from a true-down restore point. | restore-true-down | spendguard.manage.admission.budget_true_down:restore_true_down_point | capability_restore_true_down_manage_admission_budget_true_down_restore_true_down_point | [spendguard.manage.admission.budget_true_down:restore_true_down_point](#core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 771
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 774
 
 ## Capability parameter contracts
 
@@ -2221,6 +2222,14 @@ The optional conversation identifier selects the transcript to refresh.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | conv_id | Any | no | None | Conversation identifier; omit to select the current conversation. |
+
+### C296: Restore ledger rows from a true-down restore point.
+
+Applies a durable row-level true-down restore point in a ledger transaction.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
 
 ## Programmatic core contracts
 
@@ -6194,6 +6203,20 @@ Limit visible metered requests with reservations or pre-send refusals; subscript
 | label | string | no | None | Optional durable scope label; defaults to a generated unique label. |
 
 Returns: `ContextManager[BilledCeilingState]`
+
+<a id="core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6"></a>
+
+### `spendguard.manage.admission.budget_true_down:restore_true_down_point`
+
+Source: `src/spendguard/manage/admission/budget_true_down.py`
+
+Restore ledger rows from a compressed true-down restore point.
+
+| Parameter | Type | Required | Default | Contract |
+| --- | --- | --- | --- | --- |
+| path | str | yes | required | Path to a compressed true-down restore point. |
+
+Returns: `dict`
 
 <a id="core-1958ebc64fee5be51d385027c431c220235883abf79bcb3df7631bd391063f5d"></a>
 
