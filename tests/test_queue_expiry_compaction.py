@@ -207,6 +207,51 @@ def test_expired_coalesced_claim_cannot_lease():
         lane_queue, [row_id], [TEST_PROMPT_BODY], TEST_LEASE_SECONDS) == []
 
 
+
+def test_expired_batch_offload_rejects_stale_caller_snapshot():
+    from spendguard import batch_tracker, submit
+    from spendguard.generate.execution import execution_accessors
+
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    stale = [{"id": row_id, "task": TEST_PROMPT_BODY, "system": TEST_SIGNATURE}]
+    with patch.object(execution_accessors, "resolve_provider_for", return_value="openai"), \
+         patch.object(batch_tracker, "_existing_offload_batch", return_value=None), \
+         patch.object(submit, "submit_chat_tasks", return_value={"batch_id": TEST_SIGNATURE}) as provider:
+        outcome = batch_tracker.submit_offload(TEST_INTENT, stale, TEST_SIGNATURE, force=True)
+    assert not provider.called
+    assert outcome["error"]
+    assert lane_queue.row_results([row_id])[row_id]["state"] == "prompt_expired"
+
+
+def test_expired_row_is_excluded_from_batch_retry_selector():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    with lane_queue._queue_op() as connection:
+        connection.execute("UPDATE lane_queue SET batch_handle=? WHERE id=?", (TEST_SIGNATURE, row_id))
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    assert all(row["id"] != row_id for row in lane_queue.batched_rows(TEST_SIGNATURE))
+
+
+def test_batch_collection_does_not_revive_expired_row():
+    from spendguard.store.call_corpus import call_corpus_accessors
+
+    row_id = _expiry_proof_insert("queued_batch", TEST_OLD_DAYS)
+    with lane_queue._queue_op() as connection:
+        connection.execute("UPDATE lane_queue SET batch_handle=? WHERE id=?", (TEST_SIGNATURE, row_id))
+
+    def expire_during_collection(*_args):
+        with lane_queue._queue_op() as connection:
+            connection.execute("UPDATE lane_queue SET state='gate_blocked' WHERE id=?", (row_id,))
+        lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+        return {"results": {str(row_id): TEST_PROMPT_BODY}, "failed": {}, "not_ready": []}
+
+    with patch.object(call_corpus_accessors, "resolve_collect_chat_tasks", side_effect=expire_during_collection):
+        result = lane_queue.collect_batched()
+    assert result["collected"] == 0
+    assert any(error.get("row") == row_id for error in result["collect_errors"])
+    assert lane_queue.row_results([row_id])[row_id]["state"] == "prompt_expired"
+
+
 if __name__ == "__main__":
     from _pytest_fixture_bridge import run_pytest_style
     raise SystemExit(run_pytest_style(globals()))
