@@ -57,8 +57,12 @@ def exercise_execution_compaction():
             archive = delegate_record_archive_path(done)
             assert first['failures'] and archive.is_file() and not done.exists()
             assert running.exists()
+            with tempfile.NamedTemporaryFile(dir=archive.parent, prefix=archive.name, delete=False) as interrupted:
+                interrupted.write(b'partial archive')
+                stray = Path(interrupted.name)
             second = reclaim()
             assert not second['failures'], second['failures']
+            assert stray.exists()
             assert archive.is_file() and not done.exists()
             assert read_delegate_record_bytes(done, 'stdout.txt') == COMPACTION_TEST_PAYLOAD
             assert second['categories']['delegate_executions']['compacted'] == 2

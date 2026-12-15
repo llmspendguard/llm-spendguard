@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-delegate-record-archive-")
 
 from pathlib import Path
+import os
 import tarfile
 from tempfile import TemporaryDirectory
 
@@ -77,7 +78,43 @@ def verify_delegate_record_corruption_refused():
         assert (directory / "evidence").read_bytes() == b"original"
 
 
+def verify_delegate_archive_interrupted_temporary_file_recovery():
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        directory = root / "record"
+        directory.mkdir()
+        evidence = b"survives interruption"
+        (directory / "evidence").write_bytes(evidence)
+        archive = delegate_record_archive_path(directory)
+        child = os.fork()
+        if child == 0:
+            def interrupt_archive_publication(temporary, target):
+                os._exit(0)
+
+            ensure_verified_delegate_record_archive(
+                directory, archive, rename_without_replacement=interrupt_archive_publication,
+            )
+            os._exit(1)
+        _, status = os.waitpid(child, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        leftovers = set(root.iterdir()) - {directory}
+        assert len(leftovers) == 1
+        temporary, = leftovers
+        assert temporary.is_file() and temporary.parent == archive.parent
+        assert not archive.exists()
+        assert list_delegate_record_directories(root) == [directory]
+        ensure_verified_delegate_record_archive(
+            directory, archive, rename_without_replacement=reclaim_rename_without_replacement,
+        )
+        assert temporary.exists()
+        assert list_delegate_record_directories(root) == [directory]
+        (directory / "evidence").unlink()
+        directory.rmdir()
+        assert read_delegate_record_bytes(directory, "evidence") == evidence
+
+
 if __name__ == "__main__":
     verify_delegate_record_archive_roundtrip()
     verify_delegate_record_corruption_refused()
+    verify_delegate_archive_interrupted_temporary_file_recovery()
     print("delegate execution record archive checks passed")
