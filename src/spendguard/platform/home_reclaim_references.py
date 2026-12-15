@@ -183,11 +183,11 @@ def inspect_reclaim_candidate(home, category, path, now):
         location = classify_reclaim_delegate_location(home, path)
         if location == "delegate_executions":
             _reclaim_execution_reference(database, path, candidate=(Path(home), path), now=now)
+            raise ReclaimReferenceRefusal("delegate execution record must be retained")
         elif location == "delegate_worktrees":
             _reclaim_worktree_reference(Path(home), database, journal, path, now)
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown):
         raise
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ReclaimReferenceUnknown(f"delegate reference evidence unavailable: {error}") from error
-
 

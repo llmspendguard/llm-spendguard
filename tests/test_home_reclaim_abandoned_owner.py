@@ -13,6 +13,8 @@ import tempfile
 from unittest.mock import patch
 
 from spendguard.platform import home_reclaim
+from spendguard.platform.home_reclaim_processing import delete_reclaim_candidate
+from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
 from spendguard.store.configuration import CONFIG_JSON
 
 OLD_AGE_HOURS = 48
@@ -64,27 +66,39 @@ def prove_abandoned_execution_age_and_open_file():
         old = create_abandoned_execution(home, "old", OLD_AGE_HOURS)
         young = create_abandoned_execution(home, "young", YOUNG_AGE_HOURS)
         held = create_abandoned_execution(home, "held", OLD_AGE_HOURS)
+        finished = create_abandoned_execution(home, "finished", OLD_AGE_HOURS)
+        (finished / "state.json").write_text(json.dumps({"state": "success"}))
+        set_abandoned_fixture_age(finished, OLD_AGE_HOURS)
         report = apply_abandoned_fixture(home, {(held / "state.json").resolve()})
         summary = report["categories"]["delegate_executions"]
-        assert not old.exists(), report
+        assert old.exists() and finished.exists(), report
         assert young.exists() and held.exists(), report
-        assert summary["abandoned"] == 1, report
-        assert any(item["path"] == str(old) and "abandoned (older than" in item["reason"]
-                   for item in summary["abandoned_items"]), report
-        assert summary["could_not_evaluate"] >= 1, report
+        assert summary["could_not_evaluate"] == 0, report
+        assert any(item["path"] == str(old) and "record must be retained" in item["reason"]
+                   for item in report["refusals"]), report
+        assert any(item["path"] == str(young) and "waiting" in item["reason"]
+                   for item in report["refusals"]), report
         assert any(item["path"] == str(held) and "open file" in item["reason"] for item in report["refusals"]), report
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         write_abandoned_fixture_settings(home, LARGER_CUTOFF_HOURS)
         old = create_abandoned_execution(home, "cutoff", OLD_AGE_HOURS)
         report = apply_abandoned_fixture(home)
-        assert old.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 1, report
+        assert old.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         write_abandoned_fixture_settings(home, SMALLER_CUTOFF_HOURS)
         young = create_abandoned_execution(home, "lower-cutoff", YOUNG_AGE_HOURS)
         report = apply_abandoned_fixture(home)
-        assert not young.exists() and report["categories"]["delegate_executions"]["abandoned"] == 1, report
+        assert young.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
+
+
+def prove_pending_execution_remains_protected():
+    try:
+        delete_reclaim_candidate("delegate_executions", Path(".reclaim-pending-fixture"), None, None)
+    except ReclaimReferenceRefusal:
+        return
+    raise AssertionError("pending execution deletion was not refused")
 
 
 def prove_abandoned_clean_worktree_removed():
@@ -166,6 +180,7 @@ def prove_abandoned_dirty_worktree_archive_restores():
 
 if __name__ == "__main__":
     prove_abandoned_execution_age_and_open_file()
+    prove_pending_execution_remains_protected()
     prove_abandoned_clean_worktree_removed()
     prove_abandoned_dirty_worktree_archive_restores()
     print("OK abandoned execution age, open file, configurable cutoff, and clean worktree")

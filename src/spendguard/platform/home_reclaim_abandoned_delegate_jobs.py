@@ -96,7 +96,7 @@ def _reclaim_execution_reference(database, execution_dir, *, candidate=None, now
         raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
     if lost:
         if candidate is None or now is None or not reclaim_abandonment_age_reason(candidate[0], candidate[1], now):
-            raise ReclaimReferenceUnknown("delegate job owner was lost")
+            raise ReclaimReferenceRefusal("owner lost; waiting for the configured abandonment age")
     return lost
 
 
