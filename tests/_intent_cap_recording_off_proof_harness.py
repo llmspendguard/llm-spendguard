@@ -14,6 +14,7 @@ import tempfile
 import time
 import traceback
 import warnings
+import types
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -160,6 +161,7 @@ def proof_child(scenario):
     from spendguard.manage.admission import admission_accessors
     from spendguard.store.reference_data import pricing
     from spendguard.generate.execution import adapters
+    from spendguard.generate.spend_capture import realtime_spend_recorder
     from spendguard.store.call_corpus import calls
     from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
     for key in ('GATE_ALLOW', 'GATE_DISABLE', 'SPENDGUARD_NO_LEDGER'):
@@ -172,12 +174,14 @@ def proof_child(scenario):
             settings.setdefault('budget', {})['backend'] = 'sqlite'
         if scenario.get('cap') is not None and scenario.get('cap_source') == 'config' and not scenario.get('cap_after_first'):
             settings.setdefault('caps', {}).setdefault('intent_caps', {}).update({INTENT: scenario['cap'], SECOND_INTENT: scenario['cap']})
+        if scenario.get('cap') is not None and scenario.get('cap_source') == 'family':
+            settings.setdefault('caps', {}).setdefault('intent_caps', {})[INTENT.rsplit(':', 1)[0] + ':*'] = scenario['cap']
         if scenario.get('disable_retention'):
             settings.setdefault('content_retention', {})['enabled'] = False
             settings.setdefault('advisor', {})['route_through_queue'] = False
         if scenario.get('store_prompts'):
             settings.setdefault('calls', {})['store_prompts'] = True
-    if scenario['backend'] == 'sqlite' or (scenario.get('cap') is not None and scenario.get('cap_source') == 'config') or scenario.get('store_prompts') or scenario.get('disable_retention'):
+    if scenario['backend'] == 'sqlite' or (scenario.get('cap') is not None and scenario.get('cap_source') in ('config', 'family')) or scenario.get('store_prompts') or scenario.get('disable_retention'):
         config.save_config(configure, reason='offline proof')
     gate.install(register_interpreter=False)
     original_door = gate._intent_door_gate
@@ -229,7 +233,10 @@ def proof_child(scenario):
         if path == '/v1/chat/completions':
             payload = json.loads(request.content)
             output = min(USAGE_OUTPUT, payload.get('max_completion_tokens') or payload.get('max_tokens') or USAGE_OUTPUT)
-            return transport_module.Response(200, json={'id': REQUEST_ID, 'object': 'chat.completion', 'created': 0, 'model': OPENAI_MODEL, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': RESPONSE_TEXT}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': USAGE_INPUT, 'completion_tokens': output, 'total_tokens': USAGE_INPUT + output}})
+            usage = {'prompt_tokens': USAGE_INPUT, 'completion_tokens': output, 'total_tokens': USAGE_INPUT + output}
+            if scenario.get('unit_surface') == 'tool_fee':
+                usage['server_tool_use'] = {'web_search_requests': 1}
+            return transport_module.Response(200, json={'id': REQUEST_ID, 'object': 'chat.completion', 'created': 0, 'model': OPENAI_MODEL, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': RESPONSE_TEXT}, 'finish_reason': 'stop'}], 'usage': usage})
         if path == '/v1/files':
             return transport_module.Response(200, json={'id': FAKE_INPUT_FILE_ID, 'object': 'file', 'bytes': 0, 'created_at': 0, 'filename': 'fixture.jsonl', 'purpose': 'batch'})
         if path == '/v1/batches':
@@ -254,6 +261,7 @@ def proof_child(scenario):
     captured_warnings = []
     warning_records = []
     warning_origin_by_record = {}
+    batch_gap_payloads = []
     writer_outcomes = []
     price_outcomes = []
     original_price = pricing.price
@@ -288,6 +296,18 @@ def proof_child(scenario):
         stack.enter_context(patch.object(anthropic, 'Anthropic', anthropic_factory))
         stack.enter_context(patch.object(submit, '_api_key', return_value=FAKE_API_KEY))
         stack.enter_context(patch.object(config, 'api_key', return_value=FAKE_API_KEY))
+        if scenario.get('unit_surface') == 'tool_fee':
+            stack.enter_context(patch.object(realtime_spend_recorder, '_tool_fee_count', return_value=1))
+        if scenario.get('allow'):
+            stack.enter_context(patch.dict(os.environ, {'GATE_ALLOW': '1'}))
+        if scenario.get('batch_calls_failure'):
+            original_deadletter_append = admission_accessors.resolve_append_admission_deadletter
+            def observe_batch_gap_append(path, payload):
+                batch_gap_payloads.append(dict(payload))
+                return original_deadletter_append(path, payload)
+            stack.enter_context(patch.object(admission_accessors, 'resolve_append_admission_deadletter', observe_batch_gap_append))
+            stack.enter_context(patch.object(calls, 'record_call', side_effect=sqlite3.OperationalError('injected calls write failure')))
+            stack.enter_context(patch.object(models, 'resolve_effort', return_value=None))
         if scenario.get('nonstring_intent'):
             stack.enter_context(patch.object(admission_accessors, 'resolve_record_metered_success_for_intent_caps', observe_proof_metered_writer))
         if scenario.get('extra_proof'):
@@ -316,7 +336,47 @@ def proof_child(scenario):
                         warnings.filterwarnings('error', category=ATTRIBUTION_WARNING_CATEGORY)
                 warning_window.enter_context(patch.object(warnings, 'warn', observe_warning))
             try:
-                if path == 'nonstring_batch':
+                if path == 'unknown_unit_surface':
+                    surface = scenario['unit_surface']
+                    with (calls.context(intent=intent) if intent is not None else contextlib.nullcontext()):
+                        if surface == 'tool_fee':
+                            value = openai.OpenAI().chat.completions.create(model=OPENAI_MODEL, messages=[{'role': 'user', 'content': PROMPT}], max_completion_tokens=OUTPUT_LIMIT, tools=[{'type': 'web_search'}])
+                        else:
+                            estimator, accounting = {
+                                'image': (gate._est_usd_images, gate._act_images),
+                                'speech': (gate._est_usd_speech, gate._act_speech),
+                                'transcription': (gate._est_usd_transcription, gate._act_transcription),
+                            }[surface]
+                            def offline_unit_request(_self, _surface=surface, **kwargs):
+                                requests.append('/unit/' + _surface)
+                                return types.SimpleNamespace(data=[object()], duration=1, usage=None)
+                            wrapped = gate._wrap_rt_units(offline_unit_request, estimator, accounting, False)
+                            value = wrapped(None, model=OPENAI_MODEL, input=PROMPT)
+                elif path == 'accepted_batch_calls_gap':
+                    entrypoint = scenario['entrypoint']
+                    context_only = scenario.get('context_only', False)
+                    call_intent = None if context_only else intent
+                    with calls.context(intent=intent) if context_only else contextlib.nullcontext():
+                        if entrypoint == 'guarded_submit':
+                            prepared = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, submit=False, intent=call_intent, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                            value = submit.guarded_submit(prepared['jsonl'], OPENAI_MODEL, None, intent=call_intent, preflight=False, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                            if scenario.get('marker_dropped'):
+                                plain = str(value)
+                                formatted = f'{value}'
+                                joined = '' + value
+                                del value
+                                assert type(plain) is str and type(formatted) is str
+                                assert all(not hasattr(item, 'cap_record_missing') for item in (plain, formatted, joined))
+                                refusal_result = {'batch_id': plain, 'marker_dropped': True}
+                            else:
+                                refusal_result = {'batch_id': str(value), 'cap_record_missing': getattr(value, 'cap_record_missing', False)}
+                        elif entrypoint == 'submit_chat_tasks':
+                            value = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, intent=call_intent, preflight=False, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                            refusal_result = value
+                        else:
+                            value = submit.submit_message_batch([PROMPT], ANTHROPIC_MODEL, intent=call_intent, preflight=False, expected_out_tokens=EXPECTED_OUTPUT_TOKENS)
+                            refusal_result = value
+                elif path == 'nonstring_batch':
                     with calls.context(intent=intent):
                         value = submit.submit_chat_tasks([PROMPT], OPENAI_MODEL, avg_out_tokens=EXPECTED_OUTPUT_TOKENS)
                     assert value.get('batch_id') == FAKE_BATCH_ID, repr(value)
@@ -403,7 +463,7 @@ def proof_child(scenario):
         except Exception as exc:
             final_spend[intent] = 'error:' + type(exc).__name__
             reads.append({'path': 'final_spend', 'intent': intent, 'elapsed': time.monotonic() - read_started, 'chain': proof_exception_chain(exc)})
-    print('RESULT ' + json.dumps({'outcomes': outcomes, 'rows': rows, 'final_spend': final_spend, 'reads': reads, 'table_present': table_present, 'warnings': captured_warnings}), flush=True)
+    print('RESULT ' + json.dumps({'outcomes': outcomes, 'rows': rows, 'final_spend': final_spend, 'reads': reads, 'table_present': table_present, 'warnings': captured_warnings, 'batch_gap_payloads': batch_gap_payloads, 'requests': requests}), flush=True)
 
 
 
