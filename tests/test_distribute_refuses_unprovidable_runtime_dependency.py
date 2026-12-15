@@ -208,7 +208,8 @@ DISTRIBUTION_FLEET_SECOND_MODULE = 'spendguard_pin_second_dependency'
 
 
 def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_site=False, shared_venv_site=False,
-                                      alias_venv=False, unproved_alias=False, consumer_restarts=False):
+                                      alias_venv=False, unproved_alias=False, consumer_restarts=False,
+                                      broken_import=False, broken_shared_site=False, cannot_start=False):
     """Exercise real pip resolution and installation in independently provisioned venvs."""
     with guard_distribution_running_interpreter_site(), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -289,6 +290,26 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         apply_fixture_command(consumers[0][1], '-m', 'pip', 'wheel', '--no-index', '--no-deps',
                               '--no-build-isolation', '--wheel-dir', wheelhouse, release, env=environment)
         wheel = next(wheelhouse.glob('llm_spendguard-*.whl'))
+        if broken_import:
+            broken, broken_python = consumers[-1]
+            broken_site = Path(apply_fixture_command(broken_python, '-c', 'import site; print(site.getsitepackages()[0])',
+                                                     env=environment).stdout.strip())
+            if broken_shared_site:
+                healthy, healthy_python = consumers[0]
+                healthy_site = Path(apply_fixture_command(healthy_python, '-c', 'import site; print(site.getsitepackages()[0])',
+                                                          env=environment).stdout.strip())
+                shutil.rmtree(broken_site)
+                broken_site.symlink_to(healthy_site, target_is_directory=True)
+                broken_site = healthy_site
+                (healthy_site / 'fixture_conditional_source.pth').write_text(
+                    f'import sys; sys.path.append({str(release / "src")!r}) if sys.prefix == {str(healthy)!r} else None\n')
+            shutil.rmtree(broken_site / 'spendguard')
+            (broken_site / 'spendguard_gate_hook.pth').write_text('import spendguard\n')
+        if cannot_start:
+            broken_python = consumers[-1][1]
+            broken_python.unlink()
+            broken_python.write_text('not an executable interpreter')
+            broken_python.chmod(0o755)
         snapshots = [{str(path.relative_to(consumer)): path.read_bytes() for path in consumer.rglob('*') if path.is_file()}
                      for consumer, _ in consumers]
         if shared_framework_site:
@@ -348,8 +369,10 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
                 assert fleet.register_enforcing_interpreter(), fleet._registration_failure
                 result = distribution.distribute_fleet(settings={}, roots=[])
         rows = {row['surface']: row for row in result['surfaces']}
-        versions = [apply_fixture_command(python, '-c', 'import spendguard; print(spendguard.__version__)',
-                                          env=environment).stdout.strip() for _, python in consumers]
+        versions = [None if (broken_import or cannot_start) and index == len(consumers) - 1 else
+                    apply_fixture_command(python, '-c', 'import spendguard; print(spendguard.__version__)',
+                                          env=environment).stdout.strip()
+                    for index, (_, python) in enumerate(consumers)]
         after = [{str(path.relative_to(consumer)): path.read_bytes() for path in consumer.rglob('*') if path.is_file()}
                  for consumer, _ in consumers]
         if shared_framework_site:
@@ -359,6 +382,34 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if alias_venv:
             return (*outcome, refresh.call_count)
         return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
+
+
+def test_distribution_missing_import_only_holds_shared_site():
+    result, rows, pythons, versions, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], broken_import=True)
+    assert 'import_source_unproven' in rows[pythons[1]]['straggler_reason'], result
+    assert 'spendguard' in rows[pythons[1]]['straggler_reason'], result
+    assert rows[pythons[0]]['action_taken'] != 'preflight-held', result
+    assert versions[0] == DISTRIBUTION_PIN_NEW_VERSION, result
+
+
+def test_distribution_missing_import_holds_its_shared_site():
+    result, rows, pythons, _, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], broken_import=True, broken_shared_site=True)
+    assert 'import_source_unproven' in rows[pythons[1]]['straggler_reason'], result
+    assert rows[pythons[1]]['probe']['site_packages'], result
+    assert rows[pythons[0]]['action_taken'] == 'preflight-held', result
+    assert pythons[1] in rows[pythons[0]]['straggler_reason'], result
+    assert 'target could not be determined' not in rows[pythons[0]]['straggler_reason'], result
+
+
+def test_distribution_unstartable_interpreter_names_undetermined_target():
+    result, rows, pythons, _, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0, 1}], cannot_start=True)
+    assert rows[pythons[0]]['action_taken'] == 'preflight-held', result
+    assert 'target could not be determined' in rows[pythons[0]]['straggler_reason'], result
+    assert 'target could not be determined' in rows[pythons[1]]['straggler_reason'], result
+    assert pythons[1] in rows[pythons[0]]['straggler_reason'], result
 
 
 def test_distribution_unproved_alias_holds_shared_target():
@@ -456,6 +507,9 @@ def test_distribution_all_preflights_pass_pin():
 
 
 if __name__ == '__main__':
+    test_distribution_missing_import_only_holds_shared_site()
+    test_distribution_missing_import_holds_its_shared_site()
+    test_distribution_unstartable_interpreter_names_undetermined_target()
     test_distribution_proof_template_copy_isolation()
     test_distribution_missing_interpreter_holds_no_target()
     test_distribution_refused_consumer_is_not_restarted()
