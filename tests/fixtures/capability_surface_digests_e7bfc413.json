@@ -1,14 +1,14 @@
 {
-  "api_existing_documentation": "d1779ef723e93008d09d7313ebc93a3ab719d9fdf65e2f043917094b696da267",
-  "mcp": "49b60c34a847f146f70e8bb9584d961b97ae61c0f8b263b5973b1eefc5d51ff8",
-  "cli_callable": "90a119429adacc0db44317b5a62f211c221d5668c9dac796b64dfc778b0119cc",
+  "api_existing_documentation": "ecaed79b4d742cf5a3b56770d18944e2e5982489290db82668b3ca0d4ec4e869",
+  "mcp": "6d09874155d83a9e2ca1b07324e6e419b90bc0af26010b8c946e609186f2fe40",
+  "cli_callable": "46e3515368b01801514507d442fee06f7af05ca770a97bdfff5a2f7589e88a3e",
   "cli_dispatch": "a716f295d92f561a7177f2d1e9ed62f5cb9dea68ecbcc863251322db89a2d3bf",
   "cli_parser_projections": "d452974634cf0e0611dbf4125a406cd9f6fd63a6efcc4525d18348fb8ed0eec0",
   "cli_grouped_help": "dfc68413cc6caa9acd3b8fb76196264c5e3738854d759cdff2b2742330638b3c",
-  "cli_parser": "98cc2797aecbcc022dcfe0c0b3ee88fee37a435e0dce8dbf8ef8f2d5e2bc6fa1",
-  "cli_command_help": "9408379ae11972bff5c9e17b0d5c9963dec72191f5ef01d6e4f847ed4c07d9b3",
-  "reference": "47e9784f3eeb4e496a9fce99699bbae7dcc64f3491cdfb6f7f2f8d291e99093d",
+  "cli_parser": "f00acf7e6ce1c8e3711a27efc808167a6a426b42ff3d34571ad6a30c6878a55e",
+  "cli_command_help": "81af30f3384b898a4ee3f4bd4c8df49a9459e1dd04853f84c35d6e9429fd5634",
+  "reference": "c6df02765c06f0b398c78e49fbbeeffa52c902ab66d1c51cefd9e39effe841f4",
   "scorecard": "1efe272c647f2585e6417bcc5edb5aab2e679975bfb95d1d8e81008398357a6e",
-  "api_hooked": "241548a68c38f86868bb7113c9d42bb0644e5a3a06701e152037e53fae01d811",
-  "api_hookless": "7ee942bd03d612dd0bfb9e4991d690f6fd57e9583f7cebc9f4dd7e4bdc58b400"
+  "api_hooked": "25d42178017c4dab1a256b22a8061bbeb74e5b772e7e16a29df7b4fc566978b4",
+  "api_hookless": "325132b59c2035ce519f179d3a8ca2a2642eb1966fe383dfcaffd3c3dce71156"
 }

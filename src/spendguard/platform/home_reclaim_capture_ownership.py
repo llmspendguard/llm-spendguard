@@ -2,15 +2,13 @@
 import json
 
 
-
-
 def verify_detached_execution_ownership(home, original, pending, owner_locations, candidate, now):
-    """Check the original database key and the detached execution state."""
+    """Check detached worktree ownership against the abandonment policy."""
     from spendguard.platform import home_reclaim_references as reclaim_refs
     from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandoned_worktree_owner_reference
     database, _ = owner_locations(home)
-    return reclaim_abandoned_worktree_owner_reference(database, pending, reclaim_refs, candidate=(home, candidate),
-                                                      now=now)
+    return reclaim_abandoned_worktree_owner_reference(database, pending, reclaim_refs, candidate=(home, candidate), now=now)
+
 
 
 def capture_reclaim_owner_ids(home, path, location):
@@ -77,7 +75,8 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
         raise ReclaimReferenceUnknown('captured owner identifiers missing')
     if evidence.location == 'delegate_executions':
         from spendguard.platform.home_reclaim_references import _reclaim_execution_reference
-        _reclaim_execution_reference(database, pending, owner_id=evidence.owner_ids[0], detached=True)
+        _reclaim_execution_reference(database, pending, execution_id=evidence.owner_ids[0], compact_record=True,
+                                     home=home, now=now)
         return
     abandoned = False
     for owner_id in evidence.owner_ids:
@@ -86,7 +85,7 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
             raise ReclaimReferenceUnknown('invalid captured owner identifier')
         sidecar = execution / DELEGATE_WORKTREE_METADATA_FILENAME
         metadata = json.loads(sidecar.read_text(encoding='utf-8'))
-        if Path(metadata['path']).expanduser() != original:
+        if Path(metadata['path']).expanduser().resolve() != original:
             raise ReclaimReferenceUnknown('worktree owner record changed')
         lost = verify_detached_execution_ownership(home, Path(owner_id), execution, _reclaim_owner_locations, pending, now)
         abandoned |= lost

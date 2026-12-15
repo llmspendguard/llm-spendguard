@@ -1,4 +1,5 @@
 """Project recorded Codex transport events into attributable timing evidence."""
+import io
 import json
 
 DELEGATE_PHASE_SIDECAR_SUFFIX = ".phases.json"
@@ -13,10 +14,13 @@ def write_delegate_process_phase_evidence(stdout_path, evidence):
 
 def summarize_delegate_phase_evidence(stdout_path, thread_id):
     """Return observed timings for one thread; missing evidence remains unknown."""
-    if not stdout_path.exists():
+    from .delegate_execution_record_store import delegate_record_member_exists, read_delegate_record_text
+    directory = stdout_path.parent
+    if not delegate_record_member_exists(directory, stdout_path.name):
         return None
-    sidecar = stdout_path.with_name(stdout_path.name + DELEGATE_PHASE_SIDECAR_SUFFIX)
-    process_phases = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {}
+    sidecar_name = stdout_path.name + DELEGATE_PHASE_SIDECAR_SUFFIX
+    process_phases = (json.loads(read_delegate_record_text(directory, sidecar_name))
+                      if delegate_record_member_exists(directory, sidecar_name) else {})
     hooks = []
     starts = {}
     command_ms = 0
@@ -24,7 +28,7 @@ def summarize_delegate_phase_evidence(stdout_path, thread_id):
     thread_start = turn_start = turn_end = first_token = None
     mcp_times = []
     malformed = 0
-    with stdout_path.open(encoding="utf-8") as stream:
+    with io.StringIO(read_delegate_record_text(directory, stdout_path.name)) as stream:
         for line in stream:
             try:
                 event = json.loads(line)

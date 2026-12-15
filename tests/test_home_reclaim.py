@@ -18,6 +18,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from _script_checks import record_script_check
 from spendguard.platform import home_reclaim_allocation_ownership
 from spendguard.platform import home_reclaim
+from spendguard.manage.token_operations.delegate_execution_record_store import (
+    delegate_record_archive_path, read_delegate_record_bytes,
+)
 
 NOW = datetime(2026, 11, 17, tzinfo=timezone.utc)
 OLD = NOW - timedelta(days=8)
@@ -70,20 +73,25 @@ def main() -> int:
             record_script_check(failures, "dry-run selects and counts bytes without deleting",
                                 not dry["apply"] and dry["freed_bytes"] == 0 and dry["total_bytes"] > 0 and
                                 old_execution.parent.exists() and cache_item.exists() and rotated.exists())
-            expected_counts = {"delegate_executions": 2, "delegate_worktrees": 1,
+            expected_counts = {"delegate_worktrees": 1,
                                "distribution_checkouts": 1, "distribution_wheels": 1,
                                "rotated_logs": 1, "state_snapshots": 1}
             record_script_check(failures, "positive and negative selectors are exact",
                                 all(dry["categories"][key]["count"] == value
                                     for key, value in expected_counts.items()) and
+                                set(dry["categories"]["delegate_executions"]["items"]) ==
+                                {str(old_execution.parent.resolve()), str(owner.resolve())} and
                                 dry["categories"]["state_snapshots"]["items"] == [str(older.resolve())] and
                                 recent_execution.exists() and live_log.exists() and newest.exists() and
                                 live_state.exists() and backup_state.exists())
 
             applied = home_reclaim.reclaim_home_artifacts(apply=True, home=str(reclaim_home), now_utc=NOW.isoformat())
-            record_script_check(failures, "apply deletes only selected units and reports freed bytes",
+            record_script_check(failures, "apply compacts execution records and removes other selected units",
                                 applied["freed_bytes"] > 0 and
-                                not old_execution.parent.exists() and not old_worktree.parent.exists() and
+                                delegate_record_archive_path(old_execution.parent).is_file() and
+                                read_delegate_record_bytes(old_execution.parent, old_execution.name) == b"payload" and
+                                applied["categories"]["delegate_executions"]["compacted"] == 2 and
+                                not old_worktree.parent.exists() and
                                 not cache_item.exists() and not wheel_item.exists() and not rotated.exists() and
                                 not older.exists() and recent_execution.exists() and live_log.exists() and
                                 newest.exists() and live_state.exists() and backup_state.exists())

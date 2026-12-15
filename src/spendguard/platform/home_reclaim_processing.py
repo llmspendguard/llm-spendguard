@@ -6,6 +6,7 @@ its journal entry for the normal recovery checks.  Worktrees precede their
 owning executions, whose metadata is needed until the worktrees are removed.
 """
 import shutil
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from spendguard.platform.home_reclaim_references import (
 )
 
 DELEGATE_WORKTREE_CATEGORY = "delegate_worktrees"
+DELEGATE_EXECUTION_CATEGORY = "delegate_executions"
 
 
 def reclaim_worktree_needs_archive(path):
@@ -69,12 +71,40 @@ def delete_reclaim_candidate(category, path, journal, executable):
     original = journal.original_path(pending)
     from spendguard.platform.home_reclaim_confirmation import reclaim_confirm_detached
     reclaim_confirm_detached(pending, original, journal, getattr(journal, "capture_gate_context", None))
-    enforce_reclaim_detached_gate(pending, original, journal, executable, None, None)
+    from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
+    resuming = category == DELEGATE_EXECUTION_CATEGORY and entry.get('state') == RECLAIM_REMOVING
+    if resuming:
+        from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, check_reclaim_open_paths
+        check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+    else:
+        enforce_reclaim_detached_gate(pending, original, journal, executable, None, None)
     entry = next(item for item in journal.entries if item['pending'] == str(pending))
     registration = entry.get('registration')
     if category == DELEGATE_WORKTREE_CATEGORY and registration is None and (pending / '.git').exists():
         raise ReclaimReferenceUnknown('could not evaluate: worktree registration unreadable')
-    from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
+    if category == DELEGATE_EXECUTION_CATEGORY:
+        from spendguard.manage.token_operations import (
+            delegate_record_archive_path, ensure_verified_delegate_record_archive,
+        )
+        archive = delegate_record_archive_path(original)
+        if resuming and not archive.is_file():
+            raise ReclaimReferenceUnknown('cannot resume execution removal without its verified archive')
+        try:
+            from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
+            ensure_verified_delegate_record_archive(pending, archive, allow_missing_source=resuming,
+                                                    rename_without_replacement=reclaim_rename_without_replacement)
+        except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
+            raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
+        if resuming:
+            check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+        else:
+            from spendguard.platform.home_reclaim_capture_gate import ReclaimCaptureEvidence, verify_reclaim_capture
+            from spendguard.platform.home_reclaim_restore import restore_refused_reclaim_capture
+            evidence = ReclaimCaptureEvidence(**entry['capture'])
+            refusal = verify_reclaim_capture(pending, original, evidence,
+                                             *journal.capture_gate_context, registration=registration)
+            if refusal is not None:
+                restore_refused_reclaim_capture(pending, journal, refusal)
     journal.set_reclaim_state(pending, RECLAIM_REMOVING)
     credited, error = reclaim_unlink_pending_tree(pending, journal)
     if error:
@@ -136,6 +166,15 @@ def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal
     reason = reclaim_worktree_retention_reason(path, home, set())
     if reason:
         raise refusal_type(reason)
+    location = classify_reclaim_delegate_location(home, path)
+    if location == DELEGATE_EXECUTION_CATEGORY and not path.name.startswith(RECLAIM_PENDING_PREFIX):
+        from spendguard.manage.token_operations import delegate_record_archive_path, ensure_verified_delegate_record_archive
+        from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
+        try:
+            ensure_verified_delegate_record_archive(
+                path, delegate_record_archive_path(path), rename_without_replacement=reclaim_rename_without_replacement)
+        except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
+            raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
     journal = policy['_reclaim_journal']
     journal.capture_evidence = capture
     journal.capture_gate_context = (home, policy, now, refusal_type)
@@ -166,6 +205,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
         try:
             reclaim_prepare_candidate_capture(path, category, reclaim_home, policy, now,
                                               HomeReclaimRefusal, _check_reclaim_candidate)
+            original = (policy['_reclaim_journal'].original_path(path)
+                        if path.name.startswith(RECLAIM_PENDING_PREFIX) else path)
             credited, error, pruned = delete_reclaim_candidate(
                 classify_reclaim_delegate_location(reclaim_home, path) or category,
                 path, policy['_reclaim_journal'], policy['lsof_executable'])
@@ -177,7 +218,14 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
                 continue
             if pruned:
                 registrations_pruned.append(str(path))
-            report_categories[category]["deleted"] += 1
+            if classify_reclaim_delegate_location(reclaim_home, path) == DELEGATE_EXECUTION_CATEGORY:
+                from spendguard.manage.token_operations import delegate_record_archive_path
+                summary = report_categories[category]
+                summary['compacted'] += 1
+                summary['compacted_bytes_before'] += size
+                summary['compacted_bytes_after'] += delegate_record_archive_path(original).stat().st_size
+            else:
+                report_categories[category]["deleted"] += 1
         except ReclaimCandidateVanished:
             already_removed.append({'path': str(path), 'reason': 'already removed by its owner'})
         except (ReclaimReferenceRefusal, ReclaimReferenceUnknown) as error:
