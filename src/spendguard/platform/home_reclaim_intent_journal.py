@@ -91,8 +91,9 @@ class ReclaimIntentJournal:
         reclaim_remove_registration(identity, original)
 
     def record_reclaim_intent(self, original: Path, pending: Path, category=None):
+        from spendguard.platform.home_reclaim_capture_gate import reclaim_original_lstat
         from spendguard.platform.home_reclaim_references import RECLAIM_RENAMED
-        info = original.lstat()
+        info = reclaim_original_lstat(original)
         entry = {"original": str(original), "pending": str(pending),
                              "time": self.now.isoformat(), "rename_time_ns": time.time_ns(), "run_id": self.run_id,
                              "device": info.st_dev, "inode": info.st_ino,
@@ -130,4 +131,3 @@ class ReclaimIntentJournal:
             return f'registration left in place: {error}', False
         self.finish(pending)
         return None, True
-

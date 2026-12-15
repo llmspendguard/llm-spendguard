@@ -10,6 +10,22 @@ from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal,
 RECLAIM_SECONDS_PER_DAY = 24 * 60 * 60
 
 
+class ReclaimCandidateVanished(RuntimeError):
+    """The original candidate disappeared before it was detached."""
+
+
+def reclaim_original_lstat(path):
+    """Identify a missing original only when its parent is still accessible."""
+    from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
+    try:
+        return path.lstat()
+    except FileNotFoundError as error:
+        if path.name.startswith(RECLAIM_PENDING_PREFIX):
+            raise
+        path.parent.stat()
+        raise ReclaimCandidateVanished(str(path)) from error
+
+
 @dataclass(frozen=True)
 class ReclaimCaptureEvidence:
     device: int
@@ -36,7 +52,7 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
     # A same-tick descendant is ambiguous and is refused below.
     with tempfile.TemporaryFile(dir=path.parent) as clock_probe:
         captured_ns = os.fstat(clock_probe.fileno()).st_ctime_ns
-    info = path.lstat()
+    info = reclaim_original_lstat(path)
     age_policy = policy['ephemeral'].get(category)
     threshold = (now.timestamp() - float(age_policy['max_age_days']) * RECLAIM_SECONDS_PER_DAY
                  if age_policy is not None else None)
