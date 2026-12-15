@@ -57,6 +57,8 @@ STATE_WRITES_REVIEWED = {
     ("src/spendguard/manage/token_operations/lane_queue.py", "mark_batched"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "requeue_from_batch"): 1,
     ("src/spendguard/manage/token_operations/lane_queue.py", "_archive_then_retire_stale_queue_pass"): 1,
+    # Reviewed: only blocked rows become terminal and their prompt bodies are cleared atomically.
+    ("src/spendguard/manage/token_operations/lane_queue.py", "_expire_blocked_queue_prompts"): 1,
 }
 
 

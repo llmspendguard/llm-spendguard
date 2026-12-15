@@ -36,14 +36,22 @@ def _run_honesty_guard_drain(max_iters):
 def test_drain_cap_reports_actual_leased_rows():
     row_id = lane_queue.enqueue(CAP_TEST_INTENT, "leave this work leased")
     assert row_id is not None
-    with patch.object(lane_queue, "_qcfg", side_effect=lambda name, default: 0), \
+    leased_rows = []
+    original_lease = lane_queue.lease
+    def capture_drain_lease(*args, **kwargs):
+        rows = original_lease(*args, **kwargs)
+        leased_rows.extend(rows)
+        return rows
+    with patch.object(lane_queue, "lease", side_effect=capture_drain_lease), \
+            patch.object(lane_queue, "_qcfg", side_effect=lambda name, default: 0), \
             patch.object(routing_accessors, "resolve_bulk_delegate", return_value=[]):
         summary = _run_honesty_guard_drain(CAP_TEST_MAX_ITERS)
     assert summary.get("capped") is True, summary
     assert summary["remaining_at_cap"]["leased"] > 0, summary
     assert summary["remaining_at_cap"]["pending"] == 0, summary
     # Finish the deliberately stranded fixture through the real state transition.
-    assert lane_queue.settle(row_id, {"text": "fixture recovered", "billed": False})
+    assert lane_queue.settle(row_id, {"text": "fixture recovered", "billed": False},
+                             worker=leased_rows[0]["worker"], lease_until=leased_rows[0]["lease_until"])
 
 
 def test_drain_cap_clean_completion_and_uncapped_idle():

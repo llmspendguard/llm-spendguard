@@ -39,6 +39,20 @@ def queue_collection_submission_counters(connection):
     FROM records""").fetchone()
 
 
+def retain_expired_queue_outcomes(connection, row_ids, collected_at):
+    """Keep compact outcomes when uncollected terminal rows age out."""
+    connection.executemany("""INSERT OR IGNORE INTO lane_queue_outcome
+        (id,intent,fingerprint,lane,model,disposition,failure_reason,prompt_bytes,result_bytes,
+         enqueue_ts,finish_ts,collect_ts,submitters_served,ledger_reference,claim_tokens)
+        SELECT id,intent,fingerprint,lane,COALESCE(batch_model,
+            CASE WHEN json_valid(result_payload) THEN json_extract(result_payload,'$.model') END),
+            state,terminal_reason,length(CAST(COALESCE(task,'') AS BLOB))+
+            length(CAST(COALESCE(system,'') AS BLOB)),
+            length(CAST(COALESCE(result_payload,result,'') AS BLOB)),created_ts,
+            COALESCE(terminal_ts,updated_ts),?,0,NULL,claim_tokens FROM lane_queue WHERE id=?""",
+        [(collected_at, row_id) for row_id in row_ids])
+
+
 def append_queue_claim(cursor, row_id, state, stored_claims, has_plain_submitter):
     """Store all claims, including acknowledged tombstones; NULL marks a legacy row."""
     import datetime
@@ -57,9 +71,11 @@ def append_queue_claim(cursor, row_id, state, stored_claims, has_plain_submitter
 def collected_queue_claim_status(connection, row_id, token):
     """Recognize retried claims from the outcome's durable token tombstones."""
     import json
-    outcome = connection.execute("SELECT claim_tokens FROM lane_queue_outcome WHERE id=?", (row_id,)).fetchone()
+    outcome = connection.execute("SELECT claim_tokens,disposition FROM lane_queue_outcome WHERE id=?", (row_id,)).fetchone()
     if not outcome:
         return "row_missing"
+    if outcome[1] == "prompt_expired":
+        return "prompt expired; resubmit"
     tokens = json.loads(outcome[0])["tokens"] if outcome[0] else {}
     return "acknowledged" if token in tokens else "foreign_claim_token"
 
@@ -69,6 +85,8 @@ def validate_queue_collection_claim(connection, row_id, token, row):
     import json
     if not row:
         return None, collected_queue_claim_status(connection, row_id, token)
+    if row[0] == "prompt_expired":
+        return None, "prompt expired; resubmit"
     if row[1] is None:
         return None, "legacy_claims_unknown"
     storage = json.loads(row[1])
@@ -138,7 +156,8 @@ def queue_collection_outcome_status(connection, row_id):
         return None
     reason_count = connection.execute("SELECT COUNT(*) FROM lane_queue_outcome "
                                       "WHERE disposition='failed' AND failure_reason IS ?", (row[1],)).fetchone()[0] if row[0] == "failed" else 0
-    return {"id": row_id, "disposition": row[0], "reason": row[1], "reason_count": reason_count, "created_ts": row[2],
+    reason = "prompt expired; resubmit" if row[0] == "prompt_expired" else row[1]
+    return {"id": row_id, "disposition": row[0], "reason": reason, "reason_count": reason_count, "created_ts": row[2],
             "updated_ts": row[3], "lease_until": None, "deadline_ts": None, "source": "outcome"}
 
 
@@ -176,10 +195,13 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
     results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
         reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
     for index, (claim, result) in enumerate(zip(claims, results)):
-        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"}):
+        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"},
+                             worker=claim["worker"], lease_until=claim["lease_until"]):
             response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
             if "snapshot" in response:
                 results[index] = response["snapshot"]["result"]
+        elif not lane_queue.queue_claim_still_owned(claim):
+            results[index] = {"error": "queue lost lease", "served_via": "queue_pending"}
     return ids, results, True, []
 
 
@@ -204,7 +226,7 @@ def await_coalesced_queue_results(lane_queue, outstanding, resolved, stop_at):
     import time
     while outstanding and time.monotonic() < stop_at:
         for row_id, info in lane_queue.row_results(outstanding).items():
-            if info["state"] in ("done", "failed"):
+            if info["state"] in ("done", "failed", "prompt_expired"):
                 resolved[row_id] = info["result"]
                 outstanding.remove(row_id)
         if outstanding:
@@ -229,6 +251,9 @@ def collect_queue_manifest_results(lane_queue, manifest):
     for response in lane_queue.acknowledge_collected_results(claims, include_results=True):
         if "snapshot" in response:
             results[response["id"]] = response["snapshot"]
+        elif response.get("reason") == "prompt expired; resubmit":
+            results[response["id"]] = {"state": "prompt_expired", "result": {"error": response["reason"]},
+                                       "task": None, "system": None}
     return results
 
 
@@ -244,7 +269,7 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
     if len(ids) != len(items):
         print("[spendguard] durable batch queue unavailable; refusing duplicate execution", file=sys.stderr)
         return {cid: {"error": "durable batch queue unavailable"} for cid, _ in items}
-    claimed = list(zip(ids, [task for _, task in items]))
+    claimed = list(zip(claims, [task for _, task in items]))
     resolved = {}
     if claimed:
         resolved.update(offload_claimed_storm_rows(lane_queue, submit_batch, claimed, intent, model))
@@ -261,14 +286,16 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
 
 def offload_claimed_storm_rows(lane_queue, submit_batch, claimed, intent, model):
     """Record an offload failure for each row owned by this caller."""
-    rows = [{"id": rid, "task": task} for rid, task in claimed]
+    rows = [{**claim, "task": task} for claim, task in claimed]
     offload = submit_batch(intent, rows, model)
     if offload.get("batch_id") or offload.get("batch_ids"):
         return {}
     error = "offload: %s" % (offload.get("error") or "offload produced no batch_id")
-    for rid, _ in claimed:
-        lane_queue.settle(rid, {"error": error})
-    return {rid: {"text": None, "status_code": None, "error": error} for rid, _ in claimed}
+    settled = {}
+    for claim, _ in claimed:
+        if lane_queue.settle(claim["id"], {"error": error}, worker=claim["worker"], lease_until=claim["lease_until"]):
+            settled[claim["id"]] = {"text": None, "status_code": None, "error": error}
+    return settled
 
 
 def poll_coalesced_storm_rows(lane_queue, pending, resolved, model, poll_interval, max_poll, poll_batch):
@@ -277,7 +304,7 @@ def poll_coalesced_storm_rows(lane_queue, pending, resolved, model, poll_interva
     deadline = time.monotonic() + max_poll
     while pending and time.monotonic() < deadline:
         for rid, info in lane_queue.row_results(pending).items():
-            if info["state"] in ("done", "failed"):
+            if info["state"] in ("done", "failed", "prompt_expired"):
                 resolved[rid] = info["result"]
                 pending.remove(rid)
         if pending:

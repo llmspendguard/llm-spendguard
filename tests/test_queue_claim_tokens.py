@@ -34,8 +34,9 @@ def queue_claim_json_child(serialized):
 def prove_bare_queue_id_refused_without_data_loss():
     handle = queue.enqueue("bare-id-refusal", "task")
     row_id = int(handle)
-    assert queue.lease(1, row_ids=[row_id])[0]["id"] == row_id
-    assert queue.settle(row_id, {"text": "retained result"})
+    leased = queue.lease(1, row_ids=[row_id])[0]
+    assert leased["id"] == row_id
+    assert queue.settle(leased["id"], {"text": "retained result"})
     response = queue.acknowledge_collected_results([row_id])
     assert response[0]["reason"] == "claim_token_required"
     assert queue.row_results([row_id])[row_id]["result"]["text"] == "retained result"
@@ -45,8 +46,9 @@ def prove_queue_claim_json_process_roundtrip():
     claim = queue.enqueue_queue_claims("json-process-claim", ["task"])[0]
     assert type(claim) is dict and set(claim) == {"id", "claim_token"}
     assert type(claim["id"]) is int and type(claim["claim_token"]) is str
-    assert queue.lease(1, row_ids=[claim["id"]])[0]["id"] == claim["id"]
-    assert queue.settle(claim["id"], {"text": "result"})
+    leased = queue.lease(1, row_ids=[claim["id"]])[0]
+    assert leased["id"] == claim["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     child = multiprocessing.get_context("spawn").Process(target=queue_claim_json_child, args=(json.dumps(claim),))
     child.start()
     child.join()
@@ -60,8 +62,9 @@ def prove_queue_claim_retry():
     a = queue.enqueue_queue_claims("claim-retry", ["task"])[0]
     b = queue.enqueue_queue_claims("claim-retry", ["task"])[0]
     assert a["id"] == b["id"] and a["claim_token"] != b["claim_token"]
-    assert queue.lease(1, row_ids=[a["id"]])[0]["id"] == a["id"]
-    assert queue.settle(a["id"], {"text": "result"})
+    leased = queue.lease(1, row_ids=[a["id"]])[0]
+    assert leased["id"] == a["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     queue.acknowledge_collected_results([a])
     queue.acknowledge_collected_results([a])
     assert queue.row_results([b["id"]])[b["id"]]["result"]["text"] == "result"
@@ -84,15 +87,15 @@ def prove_queue_plain_and_claim_submissions_retain_result():
         else:
             claim = queue.enqueue_queue_claims(intent, ["task"])[0]
             if order == "plain_after_finish":
-                assert queue.lease(1, row_ids=[claim["id"]])
-                assert queue.settle(claim["id"], {"text": "retained"})
+                leased = queue.lease(1, row_ids=[claim["id"]])[0]
+                assert queue.settle(leased["id"], {"text": "retained"})
             row_id = queue.enqueue(intent, "task")
         assert row_id == claim["id"]
         with queue._queue_op() as connection:
             assert connection.execute("SELECT has_plain_submitter FROM lane_queue WHERE id=?", (row_id,)).fetchone()[0] == 1
         if order != "plain_after_finish":
-            assert queue.lease(1, row_ids=[row_id])
-            assert queue.settle(row_id, {"text": "retained"})
+            leased = queue.lease(1, row_ids=[row_id])[0]
+            assert queue.settle(leased["id"], {"text": "retained"})
         assert queue.row_results([row_id])[row_id]["result"]["text"] == "retained"
         assert queue.acknowledge_collected_results([claim])[0]["reason"] == "acknowledged"
         assert queue.row_results([row_id])[row_id]["result"]["text"] == "retained"
@@ -108,8 +111,9 @@ def prove_queue_legacy_claim_retention():
     with queue._queue_op() as conn:
         storage = json.loads(conn.execute("SELECT claim_tokens FROM lane_queue WHERE id=?", (a["id"],)).fetchone()[0])
         assert storage["legacy"] and b["claim_token"] in storage["tokens"]
-    assert queue.lease(1, row_ids=[a["id"]])[0]["id"] == a["id"]
-    assert queue.settle(a["id"], {"text": "result"})
+    leased = queue.lease(1, row_ids=[a["id"]])[0]
+    assert leased["id"] == a["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     queue.acknowledge_collected_results([a, b, a])
     assert a["id"] in queue.row_results([a["id"]])
     clock = queue._utcnow
@@ -124,8 +128,9 @@ def prove_queue_legacy_claim_retention():
 def prove_queue_foreign_claim_refusal():
     a = queue.enqueue_queue_claims("foreign-claim-a", ["task"])[0]
     b = queue.enqueue_queue_claims("foreign-claim-b", ["task"])[0]
-    assert queue.lease(1, row_ids=[a["id"]])[0]["id"] == a["id"]
-    assert queue.settle(a["id"], {"text": "result"})
+    leased = queue.lease(1, row_ids=[a["id"]])[0]
+    assert leased["id"] == a["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     with queue._queue_op() as conn:
         before = conn.execute("SELECT * FROM lane_queue WHERE id=?", (a["id"],)).fetchone()
     result = queue.acknowledge_collected_results(a["id"], b["claim_token"])
@@ -176,8 +181,9 @@ def prove_queue_concurrent_claims():
     a = queue.enqueue_queue_claims("concurrent-claims", ["task"])[0]
     b = queue.enqueue_queue_claims("concurrent-claims", ["task"])[0]
     assert a["claim_token"] != b["claim_token"]
-    assert queue.lease(1, row_ids=[a["id"]])[0]["id"] == a["id"]
-    assert queue.settle(a["id"], {"text": "result"})
+    leased = queue.lease(1, row_ids=[a["id"]])[0]
+    assert leased["id"] == a["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     start = multiprocessing.Event()
     workers = [multiprocessing.Process(target=queue_claim_concurrent_ack, args=(claim, start)) for claim in (a, b)]
     for worker in workers:

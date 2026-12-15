@@ -95,7 +95,9 @@ ck("the solo (distinct fingerprint) WAS leased alongside it", solo in leased_ids
 leased_twin_id = leased_twin.pop()
 other_twin = (t2 if leased_twin_id == t1 else t1)
 ck("the un-leased twin is still pending", _row(other_twin)[0] == "pending")
-lq.settle(leased_twin_id, {"text": "twin answer", "lane": "codex", "billed": True})
+leased_twin_row = next(row for row in leased if row["id"] == leased_twin_id)
+lq.settle(leased_twin_id, {"text": "twin answer", "lane": "codex", "billed": True},
+          worker=leased_twin_row["worker"], lease_until=leased_twin_row["lease_until"])
 settled_twin = _row(leased_twin_id)
 otw = _row(other_twin)
 ck("settling the leased twin coalesced the pending twin to done ($0)",

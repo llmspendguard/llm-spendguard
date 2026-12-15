@@ -38,8 +38,9 @@ def assert_queue_durable_audit(row_id):
 
 # Independent identical rows exercise both settle and its pending-twin coalesce writer.
 primary, twin = queue.enqueue_many(TEST_INTENT, ["same-task", "same-task"], dedup=False)
-assert queue.lease(1)[0]["id"] == primary
-assert queue.settle(primary, {"text": OVERSIZED_TEXT, "lane": TEST_LANE,
+leased_primary = queue.lease(1)[0]
+assert leased_primary["id"] == primary
+assert queue.settle(leased_primary["id"], {"text": OVERSIZED_TEXT, "lane": TEST_LANE,
                               "metadata": {"complete": OVERSIZED_TEXT}})
 for row_id in (primary, twin):
     assert_queue_durable_audit(row_id)

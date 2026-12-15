@@ -219,7 +219,8 @@ def _prove_scale_progress_guard(checks, settles, completed_depth):
         checks.ck("stalled drain: progress guard fails", not _scale_drain_complete(lq.queue_depth(), VOLUME + 1))
     leased_probe = lq.lease(LEASE_BATCH)
     assert any(row["id"] == probe_id for row in leased_probe)
-    lq.settle(probe_id, {"text": "ok", "lane": "test"})
+    probe_lease = next(row for row in leased_probe if row["id"] == probe_id)
+    lq.settle(probe_lease["id"], {"text": "ok", "lane": "test"})
 
 def _attempts(rid):
     with lq._queue_op() as conn:

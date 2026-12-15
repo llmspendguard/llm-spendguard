@@ -21,8 +21,9 @@ def prove_queue_enqueue_counter_separation():
     plain = queue.enqueue(intent, "second")
     assert queue.enqueue(intent, "second") == plain
     assert queue.enqueue(intent, "second") == plain
-    assert queue.lease(1)[0]["id"] == claims[0]["id"]
-    assert queue.settle(claims[0]["id"], {"text": "result"})
+    leased = queue.lease(1)[0]
+    assert leased["id"] == claims[0]["id"]
+    assert queue.settle(leased["id"], {"text": "result"})
     finished = queue.enqueue_queue_claims(intent, ["first"])
     queue.acknowledge_collected_results([claims[0], *joins, *finished])
     again = queue.enqueue_queue_claims(intent, ["first", "first"], dedup=False)
