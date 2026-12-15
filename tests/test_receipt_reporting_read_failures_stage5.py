@@ -1,4 +1,8 @@
 """A failed learned-tip read must remain distinguishable from an empty read."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-reporting-read-failures-stage5-")
+
 from unittest.mock import patch
 import importlib.util
 from pathlib import Path

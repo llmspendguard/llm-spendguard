@@ -1,4 +1,8 @@
 """Receipt exception handlers must propagate or represent unavailable sections."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-exception-structure-guard-")
+
 import ast
 from pathlib import Path
 

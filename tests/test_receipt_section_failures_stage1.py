@@ -1,4 +1,8 @@
 """Offline proofs that receipt sections remain visible on reader failure."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-section-failures-stage1-")
+
 import contextlib
 import io
 from unittest.mock import patch

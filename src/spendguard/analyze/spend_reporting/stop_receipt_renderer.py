@@ -45,7 +45,7 @@ def render_stop_receipt_cached():
     except (OSError, ValueError) as exc:
         import site
         site.addsitedir(site.getsitepackages([str(Path(sys.executable).parent.parent)])[0])
-        from spendguard.egress.receipt_unavailability import ReceiptSectionUnavailable
+        from spendguard.analyze.spend_reporting.receipt_section_output import ReceiptSectionUnavailable
         print(f"Receipt refresh could not start: {ReceiptSectionUnavailable(exc).reason}", file=sys.stderr)
 
 

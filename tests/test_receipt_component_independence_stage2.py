@@ -1,4 +1,8 @@
 """Regression proofs for independently rendered, safe receipt diagnostics."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-component-independence-stage2-")
+
 import contextlib
 import io
 import json

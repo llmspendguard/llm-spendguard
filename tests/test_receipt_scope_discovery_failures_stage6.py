@@ -1,4 +1,8 @@
 """Receipt scope discovery reports failed reads instead of empty scopes."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-scope-discovery-failures-stage6-")
+
 from unittest.mock import patch
 
 from spendguard.analyze.spend_reporting import receipt_render

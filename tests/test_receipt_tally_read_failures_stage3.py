@@ -1,4 +1,8 @@
 """Each receipt tally reader distinguishes an unreadable source from an empty one."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-tally-read-failures-stage3-")
+
 import ast
 import contextlib
 import json

@@ -1,4 +1,8 @@
 """Plan-basis ledger failures cannot inject multiline or unbounded receipt output."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-basis-error-sanitization-")
+
 from spendguard.generate.spend_capture.plan_usage_basis import receipt_plan_values_with_gaps
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 from spendguard.egress import RECEIPT_ERROR_DISPLAY_LENGTH
