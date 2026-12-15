@@ -1,0 +1,150 @@
+"""Regressions for the caller hand-off and the branch-point lease."""
+import ast
+import inspect
+import os
+import threading
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-handoff-boundary-")
+os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
+os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
+
+from _queue_gated_fixture import install_queue_fixture_gates  # noqa: E402
+from spendguard.manage.token_operations import lane_queue, lane_queue_collection, storm_submit  # noqa: E402
+
+install_queue_fixture_gates(lane_queue)
+
+HANDOFF_PROOF_WAIT_SECONDS = 10
+HANDOFF_OUTER_TIMEOUT_SECONDS = 0.2
+
+
+def prove_sync_acknowledgement_is_last():
+    tree = ast.parse(inspect.getsource(lane_queue.submit))
+    body = tree.body[0].body
+    assert isinstance(body[-1], ast.Return) and isinstance(body[-1].value, ast.Name)
+    assert isinstance(body[-2], ast.Expr) and isinstance(body[-2].value, ast.Call)
+    assert getattr(body[-2].value.func, "id", None) == "acknowledge_collected_results"
+
+
+def prove_sync_lease_uses_queue_default():
+    for submitter in (lane_queue_collection.submit_coalesced_queue_results,
+                      lane_queue_collection.run_coalesced_storm_batch):
+        tree = ast.parse(inspect.getsource(submitter))
+        claim = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                     and getattr(node.func, "id", None) == "claim_coalesced_queue_rows")
+        assert isinstance(claim.args[-1], ast.Constant) and claim.args[-1].value is None
+    calls = []
+    original = lane_queue.lease
+    lane_queue.lease = lambda *args, **kwargs: calls.append(kwargs) or []
+    try:
+        lane_queue_collection.claim_coalesced_queue_rows(lane_queue, [1], ["task"], None)
+    finally:
+        lane_queue.lease = original
+    assert calls[0].get("lease_s") is None, calls
+
+
+def prove_sync_unsettled_claims_are_not_acknowledged():
+    original_settle = lane_queue.settle
+    original_enqueue = lane_queue.enqueue_queue_claims
+    original_delegate = lane_queue.routing_accessors.resolve_bulk_delegate
+    original_ack = lane_queue.acknowledge_collected_results
+    acknowledgements = []
+    try:
+        for failure in (True, False):
+            result = {"error": "retryable"} if not failure else {"text": "produced"}
+            retained = {"text": "previously stored result"}
+            def enqueue_with_retained_result(*args, stored=retained, **kwargs):
+                import json
+                claims = original_enqueue(*args, **kwargs)
+                with lane_queue._queue_op() as connection:
+                    connection.execute("UPDATE lane_queue SET result_payload=? WHERE id=?",
+                                       (json.dumps(stored), claims[0]["id"]))
+                    connection.commit()
+                return claims
+            lane_queue.enqueue_queue_claims = enqueue_with_retained_result if failure else original_enqueue
+            lane_queue.routing_accessors.resolve_bulk_delegate = lambda *args, outcome=result, **kwargs: [outcome]
+            lane_queue.settle = (lambda *args: False) if failure else original_settle
+            lane_queue.acknowledge_collected_results = lambda claims: acknowledgements.extend(claims)
+            receipt = lane_queue.submit(f"unsettled-{failure}", ["task"])
+            rid = receipt["queued"][0]
+            row = lane_queue.row_results([rid])[rid]
+            assert receipt["results"] == [result]
+            assert row["state"] == ("leased" if failure else "pending")
+            assert row["result"] == (retained if failure else result)
+            assert not acknowledgements
+            with lane_queue._queue_op() as connection:
+                assert not connection.execute("SELECT id FROM lane_queue_outcome WHERE id=?", (rid,)).fetchone()
+    finally:
+        lane_queue.settle = original_settle
+        lane_queue.enqueue_queue_claims = original_enqueue
+        lane_queue.routing_accessors.resolve_bulk_delegate = original_delegate
+        lane_queue.acknowledge_collected_results = original_ack
+
+
+def prove_storm_outer_timeout_retains_late_completion():
+    from spendguard import batch_tracker
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    ids, workers = [], []
+    original_submit, original_rate = batch_tracker.submit_offload, storm_submit.sustainable_rate_per_s
+    original_provider = storm_submit._execution_accessors.resolve_provider_for
+    original_coalescer = storm_submit.StormCoalescer
+
+    class TimeoutProofCoalescer:
+        def __init__(self, *, execute_batch, **kwargs):
+            self.execute_batch = execute_batch
+
+        def submit_all(self, tasks):
+            from concurrent.futures import Future
+            future = Future()
+            def run_worker():
+                future.set_result(self.execute_batch([("item", tasks[0])])["item"])
+            self.worker = threading.Thread(target=run_worker)
+            self.worker.start()
+            workers.append(self.worker)
+            assert started.wait(HANDOFF_PROOF_WAIT_SECONDS)
+            return [future]
+
+        def close(self, wait=False):
+            pass
+
+    def delayed_offload(intent, rows, model):
+        ids.extend(row["id"] for row in rows)
+        started.set()
+        assert release.wait(HANDOFF_PROOF_WAIT_SECONDS)
+        for row in rows:
+            lane_queue.settle(row["id"], {"text": "late"})
+        finished.set()
+        return {"batch_id": "offline"}
+
+    batch_tracker.submit_offload = delayed_offload
+    storm_submit.StormCoalescer = TimeoutProofCoalescer
+    storm_submit.sustainable_rate_per_s = lambda *args: 1
+    storm_submit._execution_accessors.resolve_provider_for = lambda model: "openai"
+    try:
+        result = storm_submit.submit_storm(["task"], "boundary-storm", "offline",
+            execute_batch=storm_submit.durable_batch_executor("offline", "boundary-storm", poll_interval_s=0),
+            deadline_s=0, idle_gap_s=0, max_wait_s=0, collect_timeout_s=HANDOFF_OUTER_TIMEOUT_SECONDS)
+        assert started.is_set() and result[0]["served_via"] == "backpressure"
+        release.set()
+        assert finished.wait(HANDOFF_PROOF_WAIT_SECONDS)
+        workers[0].join(HANDOFF_PROOF_WAIT_SECONDS)
+        assert not workers[0].is_alive()
+        assert lane_queue.row_results(ids)[ids[0]]["result"]["text"] == "late"
+        with lane_queue._queue_op() as connection:
+            assert not connection.execute("SELECT id FROM lane_queue_outcome WHERE id=?", (ids[0],)).fetchone()
+    finally:
+        release.set()
+        batch_tracker.submit_offload, storm_submit.sustainable_rate_per_s = original_submit, original_rate
+        storm_submit._execution_accessors.resolve_provider_for = original_provider
+        storm_submit.StormCoalescer = original_coalescer
+
+
+if __name__ == "__main__":
+    import sys
+    proofs = sys.argv[1:] or ["prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
+                              "prove_storm_outer_timeout_retains_late_completion",
+                              "prove_sync_unsettled_claims_are_not_acknowledged"]
+    for proof in proofs:
+        globals()[proof]()
+        print("PASS", proof)

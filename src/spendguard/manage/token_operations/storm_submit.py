@@ -15,7 +15,6 @@ one). The caller's blocked-thread risk is bounded by submit_storm's `collect_tim
 typed backpressure, not a hang), independent of how long the batch worker itself polls. realtime rides the real
 governed metered path here (_execution_accessors.resolve_call → dispatch.admit → the cross-process rate window → _call_guarded)."""
 from spendguard.generate.execution import execution_accessors as _execution_accessors
-import sys
 from dataclasses import dataclass
 import time
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -159,47 +158,16 @@ def durable_batch_executor(model, intent, batch_model=None, poll_interval_s=2.0,
     lane_queue.collect_batched until the rows settle and return {custom_id: result}. The batch_id is durably recorded ON
     the rows at submit, so a SIGKILL mid-batch loses nothing: the rows persist (sqlite) and a restart/drain reconciles
     them (collect_batched reattaches by the stored handle) — no dropped request, no double-spend. `batch_model` defaults
-    to `model` (must be a batch-capable openai/anthropic model). Durable enqueue unavailable → honest NON-durable
-    fallback to default_batch_executor (loud, never a silent downgrade)."""
+    to `model` (must be a batch-capable openai/anthropic model). Durable enqueue failure returns an error without running potentially duplicated work."""
     from ... import lane_queue as _lq, batch_tracker as _bt
+    from .lane_queue_collection import run_coalesced_storm_batch
     bm = batch_model or model
 
     def _run_durable_batch(items):
-        items = list(items)
-        if not items:
-            return {}
-        row_ids = _lq._enqueue_leased(intent, [p for _c, p in items], sla_class="batch")
-        if len(row_ids) != len(items):
-            print("[spendguard] durable_batch_executor: durable enqueue unavailable — falling back to the in-memory "
-                  "(NON-crash-resumable) batch executor for this cohort.", file=sys.stderr)
-            return default_batch_executor(model, intent)(items)
-        cid_by_row = {rid: cid for rid, (cid, _p) in zip(row_ids, items)}
-        rows = [{"id": rid, "task": p} for rid, (_c, p) in zip(row_ids, items)]
-        off = _bt.submit_offload(intent, rows, bm)                   # exactly-once: adopt-or-submit + mark queued_batch
-        if not (off.get("batch_id") or off.get("batch_ids")):
-            err = off.get("error") or "offload produced no batch_id"
-            for rid in row_ids:
-                _lq.settle(rid, {"error": "offload: %s" % err})      # don't leave rows stuck; surface per-item
-            return {cid: {"text": None, "status_code": None, "error": "offload: %s" % err} for cid in cid_by_row.values()}
-        results, pending, t0 = {}, set(row_ids), time.monotonic()
-        while pending and (time.monotonic() - t0) < max_poll_s:
-            _lq.collect_batched(model=bm)                            # settle queued_batch rows from the provider batch
-            try:
-                rr = _lq.row_results(list(pending))
-            except Exception:
-                rr = {}                                              # transient read failure THIS round → retry next poll
-                #                                                      (never settle/ceiling on a read hiccup; a persistent
-                #                                                      failure for the whole window still surfaces as backpressure)
-            for rid, info in rr.items():
-                if info["state"] in ("done", "failed"):
-                    results[cid_by_row[rid]] = info["result"]
-                    pending.discard(rid)
-            if pending:
-                time.sleep(poll_interval_s)
-        for rid in pending:                                          # poll ceiling → typed backpressure (no silent drop)
-            results[cid_by_row[rid]] = {"text": None, "status_code": None, "served_via": "batch_pending",
-                                        "error": "durable batch poll ceiling (max_poll_s=%.0fs) — still pending" % max_poll_s}
-        return results
+        return run_coalesced_storm_batch(
+            _lq, items, intent, bm, poll_interval_s, max_poll_s,
+            lambda intent, rows, model: _bt.submit_offload(intent, rows, model),
+            lambda model: _lq.collect_batched(model=model))
     return _run_durable_batch
 
 
@@ -239,8 +207,16 @@ def submit_storm(tasks, intent, model, execute_batch=None, deadline_s=30.0, syst
                 out.append({"text": None, "status_code": None, "served_via": "backpressure",
                             "error": "storm: result not ready within collect_timeout_s=%.0fs (batch ETA exceeded the "
                                      "wait) — typed backpressure, not a blocked thread" % collect_timeout_s})
-        return out
     finally:
         # every result is already collected or typed-backpressured above, so do NOT re-block draining a stuck batch
         # future here (that would reintroduce the hang collect_timeout_s just prevented).
         coalescer.close(wait=False)
+    from .lane_queue_collection import QUEUE_HANDOFF_CLAIM_FIELD, collect_queue_manifest_results
+    claims = [item[QUEUE_HANDOFF_CLAIM_FIELD] for item in out
+              if isinstance(item, dict) and QUEUE_HANDOFF_CLAIM_FIELD in item]
+    result = [{key: value for key, value in item.items() if key != QUEUE_HANDOFF_CLAIM_FIELD}
+              if isinstance(item, dict) else item for item in out]
+    if claims:
+        from ... import lane_queue
+        collect_queue_manifest_results(lane_queue, claims)
+    return result
