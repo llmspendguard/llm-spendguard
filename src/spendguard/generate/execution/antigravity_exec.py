@@ -250,6 +250,8 @@ def _quota_reset_s():
     rows = usage()
     if not rows:
         return None
+    # The provider reset is an absolute wall-clock instant.
+    # This is compared with the provider's absolute reset time.
     now = time.time()
     resets = [float(r.get("reset_ts") or 0) - now for r in rows if int(r.get("remaining_pct", 100)) <= 0]
     resets = [s for s in resets if s > 0]
@@ -294,7 +296,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         cmd += ["--mode", ANTIGRAVITY_AGENT_EXECUTION_MODE]
     if model:
         cmd += ["--model", model.split(":", 1)[-1]]   # forward the requested id; a bad one fails → API fallback
-    t0 = time.time()
+    t0 = time.monotonic()
     neutral_cwd = None
     try:
         if not agentic:

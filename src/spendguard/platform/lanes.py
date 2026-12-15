@@ -363,6 +363,7 @@ def refresh_headroom_if_stale():
     if hours <= 0:
         return {"skipped": "headroom_refresh_hours=0"}
     snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+    # This measures the age of a stamp persisted by another process.
     age_h = (time.time() - float(snap.get("asof") or 0)) / 3600.0
     if snap.get("rows") and age_h < hours:
         return {"fresh": True, "age_hours": round(age_h, 2)}
@@ -437,6 +438,7 @@ def lane_headroom(do_fetch=True):
     except Exception:
         pass                                                # sampling is a bonus; never fail the live read over it
     try:
+        # This snapshot stamp is persisted.
         config.save_state(_HEADROOM_SNAPSHOT, {"asof": time.time(), "rows": out}, loud=False)
     except Exception:
         pass                                                # persistence is a bonus; never fail the live read over it

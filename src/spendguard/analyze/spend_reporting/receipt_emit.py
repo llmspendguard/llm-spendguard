@@ -142,6 +142,7 @@ def _compaction_hint():
     pending_compaction_scope = ledger_bulk_scope_matches(config.db_path())
     hp = config.HOME / "compaction_hint.json"
     try:
+        # This measures age from a file modification time.
         if not pending_compaction_scope and (time.time() - hp.stat().st_mtime) < 3600:
             return json.loads(hp.read_text())
     except Exception:

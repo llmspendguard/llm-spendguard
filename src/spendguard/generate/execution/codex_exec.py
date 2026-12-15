@@ -309,6 +309,7 @@ def _token_unexpired(now=None, margin=None):
         if not exp:
             return None
         _m = _TOKEN_EXPIRY_MARGIN_S if margin is None else margin
+        # The token expiration claim is an absolute wall-clock instant.
         return (float(exp) - (now if now is not None else time.time())) > _m
     except Exception:
         return None
@@ -595,6 +596,8 @@ def gc_shell_snapshots(max_age_days=7, apply=False):
     except OSError as e:                                  # a real scan failure is surfaced, not a false 'empty, clean'
         out["error"] = f"{type(e).__name__}: {str(e)[:80]}"
         return out
+    # File modification times are wall-clock instants.
+    # This cutoff is compared with file modification times.
     cutoff = time.time() - max(0.0, float(max_age_days)) * 86400.0
     for name in names:
         p = os.path.join(d, name)
@@ -795,20 +798,20 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
             if thread:
                 command.extend((CODEX_EXEC_RESUME_SUBCOMMAND, thread))
             command.append(prompt)
-            started_at = time.time()
+            started_at = time.monotonic()
             try:
                 completed = _run_cold_codex_with_reaper(
                     command, resolved_timeout, environment, resolved_cwd)
             except subprocess.TimeoutExpired as error:
                 return {"error": f"cold codex execution timed out after {resolved_timeout} seconds",
                         "thread": _codex_thread_from_events(error.output) or thread,
-                        "timed_out": True, "latency": time.time() - started_at}
+                        "timed_out": True, "latency": time.monotonic() - started_at}
             thread = _codex_thread_from_events(completed.stdout) or thread
             if completed.returncode != 0:
                 return {"error": completed.stderr.strip() or
                         f"cold codex execution exited {completed.returncode}", "thread": thread,
                         "exit_status": completed.returncode, "timed_out": False,
-                        "latency": time.time() - started_at}
+                        "latency": time.monotonic() - started_at}
             try:
                 with open(output_path, encoding="utf-8") as output_stream:
                     answer = output_stream.read()
@@ -817,7 +820,7 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
             if not answer:
                 return {"error": "cold codex execution produced an empty final message", "thread": thread}
             return {"text": answer, "thread": thread, "error": None,
-                    "latency": round(time.time() - started_at, 2), "effort": effort}
+                    "latency": round(time.monotonic() - started_at, 2), "effort": effort}
     finally:
         if leased_thread:
             from ...execution_journal import settle_execution_codex_session as settle_codex_session_lease
@@ -841,7 +844,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
         from ... import execution_journal
         from ...manage.token_operations import token_operations_accessors
         _full = (f"{system.strip()}\n\n{prompt}" if system else prompt)
-        _t0 = time.time()
+        _t0 = time.monotonic()
         try:
             _r = token_operations_accessors.resolve_run_warm(
                 _full, model=model, reasoning=reasoning, sandbox=sandbox, cwd=cwd,
@@ -859,7 +862,7 @@ def _run_prompt_in_cwd(prompt, system=None, model=None, timeout=TIMEOUT_S, reaso
             return {"text": _txt, "in_tok": len(_full) // 4, "out_tok": len(_txt) // 4,   # est: the tool returns no usage
                     "execution_started": bool(_r.get("thread") and _r.get("turn") and _r.get("process_pid")),
                     "thread": _r.get("thread"), "turn": _r.get("turn"), "process_pid": _r.get("process_pid"),
-                    "latency": round(time.time() - _t0, 2), "effort": _eff, "error": None,
+                    "latency": round(time.monotonic() - _t0, 2), "effort": _eff, "error": None,
                     "sandbox": _r.get("sandbox"), "sandbox_policy": _r.get("sandbox_policy")}
         _derr = _r.get("error") or "codex warm admission returned no final message"
         provider_error = _r.get("provider_error")
@@ -904,7 +907,7 @@ def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEO
                 execution_journal.terminalize_durable_execution(dispatch_id, "failure")
                 raise
     complete_prompt = f"{system.strip()}\n\n{prompt}" if system else prompt
-    started_at = time.time()
+    started_at = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX) as output_directory:
         output_path = os.fspath(execution_journal.durable_execution_payload_paths(dispatch_id)["result"])
         # codex-cli >=0.160: `--approve-for-me` runs in (and implies) the workspace-write sandbox and REJECTS a
@@ -947,7 +950,7 @@ def _run_agentic_codex_exec_inner(prompt, system=None, model=None, timeout=TIMEO
                 "execution_started": True, "thread": thread_id, "transport": "codex-exec-mcp",
                 "approval_mode": CODEX_AGENTIC_APPROVAL_FLAG,
                 "required_mcp_servers": list(config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])),
-                "latency": round(time.time() - started_at, 2), "effort": effort, "error": None}
+                "latency": round(time.monotonic() - started_at, 2), "effort": effort, "error": None}
 
 
 from . import execution_accessors as _execution_accessors

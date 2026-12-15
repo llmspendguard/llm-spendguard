@@ -19,6 +19,7 @@ def _render_cached_statusline(context):
         return render_line(tally())
     cache = _statusline_cache_path()
     try:
+        # This measures age from a file modification time.
         if (time.time() - cache.stat().st_mtime) < float(_STATUSLINE_CACHE_S):
             return cache.read_text()
     except Exception:

@@ -22,7 +22,9 @@ def render_stop_receipt_cached():
     try:
         entry = json.loads((home / STOP_RECEIPT_CACHE).read_text())["sessions"][sid]
         output = entry["output"]
-        if (age := int(time.time() - entry["updated_at"])) > STOP_RECEIPT_FRESHNESS_SECONDS:
+        # This measures the age of a stamp persisted by another process.
+        age = max(0, int(time.time() - entry["updated_at"]))
+        if age > STOP_RECEIPT_FRESHNESS_SECONDS:
             output["systemMessage"] += f"\nReceipt cached {age}s ago (stale; refreshing)."
     except (OSError, ValueError, KeyError, TypeError):
         output = {"systemMessage": "Receipt warming up; refresh requested."}

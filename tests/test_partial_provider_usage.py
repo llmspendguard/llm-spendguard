@@ -126,7 +126,7 @@ def test_provider_cache_presence_survives_accounting_to_input_floor():
             before_id = calls._calls_db().execute("SELECT MAX(rowid) FROM calls").fetchone()[0] or 0
             if streaming:
                 list(gate._observe_stream(iter([response]), PARTIAL_USAGE_MODEL, {},
-                                          estimate, time.time(), False))
+                                          estimate, time.monotonic(), False))
             else:
                 gate._rt_account(PARTIAL_USAGE_MODEL, {}, response, estimate, gate._act_oai_chat)
             row = calls._calls_db().execute(

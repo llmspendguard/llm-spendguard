@@ -366,6 +366,7 @@ def bakeoff(intent, candidates=None, prompts=None, sample_n=5, run=False, budget
                          "good_rate": results[arm]["good_rate"]} for arm in results}
         reading_id = None
         try:
+            # This reading timestamp is persisted.
             reading_id = measurement.record_reading(
                 intent=intent, kind="bakeoff", judge_mix=[judge_model], judge_basis="configured",
                 judge_pinned=_judge_pinned, parent_id=parent_reading,
