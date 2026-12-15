@@ -6,7 +6,7 @@ import os
 
 from spendguard.platform import platform_accessors as _platform_accessors
 from ... import config, lane_economics, lane_registry
-from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE, LedgerReadOpenError, LedgerReadTableAbsent, LedgerReadTimeout, LedgerSQLReadRequest
+from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE, LedgerReadCorruptDatabaseError, LedgerReadOpenError, LedgerReadTableAbsent, LedgerReadTimeout, LedgerSQLReadRequest
 from spendguard.store.spend_search.ledger_read_accessors import resolve_read_ledger_sql as read_ledger_sql
 
 MIN_SAMPLES_FOR_MEASURED = 5
@@ -127,7 +127,7 @@ def measured_lane_token_cost(intent=None):
             f"SELECT {lane_expr}, COUNT(*), {average_sql} "
             f"FROM calls WHERE {lane_expr} IS NOT NULL GROUP BY {lane_expr}",
             required_tables=(LEDGER_CALLS_TABLE,)))
-    except LedgerReadTimeout:
+    except (LedgerReadTimeout, LedgerReadCorruptDatabaseError):
         degraded_costs = _read_degraded_lane_cost_maxima(intent)
         if degraded_costs is None:
             raise

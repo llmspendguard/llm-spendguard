@@ -18,6 +18,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-lane-error-reason-")
 import os
+import sqlite3
+from unittest.mock import patch
 import sys
 import tempfile
 
@@ -30,6 +32,16 @@ from _script_checks import record_script_check
 from spendguard import (adapters, lane_balance, lane_catalog, lane_bandit, lane_economics,
                         dispatch as _dispatch)
 from spendguard.dispatch import DispatchTimeout
+
+LANE_STORE_FAILURE_SQL = "SELECT * FROM absent_lane_store_table"
+LANE_STORE_FAILURE_LIMITS = [(1.0, 1, None)]
+LANE_STORE_FAILURE_TASK = "lane-store-failure"
+LANE_STORE_FAILURE_INTENT = "lane-store-failure:probe"
+LANE_STORE_FAILURE_EXPECTED_REASON = "dispatch"
+LANE_STORE_FAILURE_RPM = 60
+LANE_STORE_FAILURE_DEADLINE = 1.0
+LANE_STORE_FAILURE_ERROR_PREFIX = "shared rate store"
+LANE_STORE_REAL_ACQUIRE = _dispatch.acquire
 
 fails = []
 
@@ -99,6 +111,100 @@ def _acquire_boom(*a, **k):
 
 r = row_for(_SERVED, acquire=_acquire_boom)
 record_script_check(fails, "non-deliberate governor error → row.reason == 'dispatch'", r.get("reason") == "dispatch" and r.get("text") is None)
+
+# A real SQLite store failure must refuse before the stub transport is invoked.
+def lane_store_failure_refuses_without_transport():
+    from spendguard import xp_rate_window as rate
+    with sqlite3.connect(":memory:") as connection:
+        try:
+            connection.execute(LANE_STORE_FAILURE_SQL)
+        except sqlite3.Error as error:
+            store_error = error
+    calls = []
+    governor_errors = []
+    def capture_lane_governor_error(*args, **kwargs):
+        try:
+            return LANE_STORE_REAL_ACQUIRE(*args, **kwargs)
+        except Exception as error:
+            governor_errors.append(error)
+            raise
+    def count_lane_transport(*args, **kwargs):
+        calls.append(True)
+        return dict(_SERVED)
+    governor = _dispatch.Governor()
+    with patch.object(_dispatch, "acquire", capture_lane_governor_error), \
+         patch.object(adapters, "call", count_lane_transport), \
+         patch.object(adapters, "_lane_for", return_value=None), \
+         patch.object(_dispatch, "_GOV", governor), \
+         patch.object(_dispatch, "_off", return_value=False), \
+         patch.object(rate, "_xp_rate_off", return_value=False), \
+         patch.object(_dispatch, "_catalog_rate", return_value=(LANE_STORE_FAILURE_RPM, 0)), \
+         patch.object(_dispatch, "_learned_conn", return_value=0), \
+         patch.object(_dispatch._LearnedLimits, "for_vendor", return_value={}), \
+         patch.object(rate, "_commit_rate_window_reservation", side_effect=store_error):
+        row = lane_balance.bulk_delegate([LANE_STORE_FAILURE_TASK], LANE_STORE_FAILURE_INTENT,
+                                         deadline_s=LANE_STORE_FAILURE_DEADLINE, force=True)[0]
+    observed = f"observed {type(row).__name__}: {row}; transport calls={calls}"
+    assert row.get("reason") == LANE_STORE_FAILURE_EXPECTED_REASON and row.get("text") is None and not calls, observed
+    assert governor_errors, observed
+    assert type(store_error).__name__ in row.get("error", ""), observed
+    assert str(store_error) in row.get("error", ""), observed
+    assert str(governor_errors[0]) in row.get("error", ""), observed
+    print(f"lane store failure row error: {row.get('error')}")
+
+
+def api_store_failure_row_keeps_full_store_error():
+    from spendguard import xp_rate_window as rate
+    with sqlite3.connect(":memory:") as connection:
+        try:
+            connection.execute(LANE_STORE_FAILURE_SQL)
+        except sqlite3.Error as error:
+            store_error = error
+    calls = []
+    governor_errors = []
+    def capture_api_governor_error(*args, **kwargs):
+        try:
+            return LANE_STORE_REAL_ACQUIRE(*args, **kwargs)
+        except Exception as error:
+            governor_errors.append(error)
+            raise
+    def count_api_transport(*args, **kwargs):
+        calls.append(True)
+        return dict(_SERVED)
+    governor = _dispatch.Governor()
+    with patch.object(_dispatch, "acquire", capture_api_governor_error), \
+         patch.object(adapters, "call", count_api_transport), \
+         patch.object(adapters, "_lane_for", return_value=None), \
+         patch.object(_dispatch, "_GOV", governor), \
+         patch.object(_dispatch, "_off", return_value=False), \
+         patch.object(rate, "_xp_rate_off", return_value=False), \
+         patch.object(_dispatch, "_catalog_rate", return_value=(LANE_STORE_FAILURE_RPM, 0)), \
+         patch.object(_dispatch, "_learned_conn", return_value=0), \
+         patch.object(_dispatch._LearnedLimits, "for_vendor", return_value={}), \
+         patch.object(rate, "_commit_rate_window_reservation", side_effect=store_error):
+        row = lane_balance.bulk_delegate([LANE_STORE_FAILURE_TASK], LANE_STORE_FAILURE_INTENT,
+                                         deadline_s=LANE_STORE_FAILURE_DEADLINE, force=True,
+                                         model_for=lambda task: f"{_SERVED['provider']}:{_SERVED['model']}")[0]
+    observed = f"observed {type(row).__name__}: {row}; transport calls={calls}"
+    assert row.get("reason") == LANE_STORE_FAILURE_EXPECTED_REASON and row.get("text") is None and not calls, observed
+    assert governor_errors, observed
+    assert type(store_error).__name__ in row.get("error", ""), observed
+    assert str(store_error) in row.get("error", ""), observed
+    assert str(governor_errors[0]) in row.get("error", ""), observed
+    print(f"api store failure row error: {row.get('error')}")
+
+
+try:
+    lane_store_failure_refuses_without_transport()
+    record_script_check(fails, "rate store failure → dispatch refusal without transport", True)
+except Exception as error:
+    record_script_check(fails, f"rate store failure → dispatch refusal without transport: {type(error).__name__}: {error}", False)
+
+try:
+    api_store_failure_row_keeps_full_store_error()
+    record_script_check(fails, "api rate store failure → dispatch refusal without transport", True)
+except Exception as error:
+    record_script_check(fails, f"api rate store failure → dispatch refusal without transport: {type(error).__name__}: {error}", False)
 
 # ── arity_miss: a shape-perfect but INCOMPLETE envelope (dropped ids) → a MISS with reason 'arity_miss' ──
 r = row_for({**_SERVED, "text": '{"results":[]}'}, expect_ids=lambda t: ["id1", "id2"])
