@@ -1,4 +1,8 @@
 """Offline guard: unnamed chat calls default cheaply; only unnamed measurements refuse."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-model-none-defaults-to-cheap-chat-")
 import os
 import sys
 import tempfile

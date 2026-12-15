@@ -7,6 +7,10 @@ change to config.content_hash or a caller's byte-encoding/length fails loudly in
 
 Offline, $0. Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-content-hash-shared-")
 import hashlib
 import os
 import sys

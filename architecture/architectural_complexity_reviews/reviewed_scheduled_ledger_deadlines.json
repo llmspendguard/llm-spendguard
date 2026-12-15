@@ -1,0 +1,46 @@
+{
+  "justification": "Reviewed scheduled ledger deadline isolation and cadence outcome handling.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_gap_ownership.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 61.69561707279945
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 61.23261985574464
+      }
+    },
+    "src/spendguard/egress/saas.py": {
+      "old": {
+        "max_cc": 39,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 40,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/admission/budget_ledger_access.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 36.40281098874692
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 36.289807949859586
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 49.094404235172725
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 46.60810136635653
+      }
+    }
+  }
+}

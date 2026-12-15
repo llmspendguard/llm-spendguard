@@ -1,4 +1,8 @@
 """Offline mutation guard: fleet actions require a recycle-proof (pid, create_time) identity."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-pid-identity-")
 import os
 import inspect
 import sqlite3

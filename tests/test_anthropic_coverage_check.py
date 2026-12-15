@@ -3,17 +3,9 @@ import os
 import tempfile
 import unittest
 
-_previous_home = os.environ.get("SPENDGUARD_HOME")
-_test_home = tempfile.TemporaryDirectory(prefix="anthropic-coverage-")
-os.environ["SPENDGUARD_HOME"] = _test_home.name
+from _pytest_fixture_bridge import align_test_startup_home
 
-
-def tearDownModule():
-    if _previous_home is None:
-        os.environ.pop("SPENDGUARD_HOME", None)
-    else:
-        os.environ["SPENDGUARD_HOME"] = _previous_home
-    _test_home.cleanup()
+align_test_startup_home(prefix="sg-test-anthropic-coverage-check-")
 
 
 class AnthropicCoveragePins(unittest.TestCase):

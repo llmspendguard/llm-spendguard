@@ -1,4 +1,8 @@
 """Runtime resource locations must exist in both the checkout and a built wheel."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-packaged-resource-resolution-")
 from importlib.resources import files
 from pathlib import Path
 import subprocess

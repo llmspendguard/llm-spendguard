@@ -1,4 +1,8 @@
 """Pool status reports worker lease and retirement evidence."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-pool-status-evidence-")
 import os
 import tempfile
 from unittest.mock import Mock, patch

@@ -1,4 +1,8 @@
 """Real WAL growth, pinned-reader contention, interval retry and mutation guards."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import pathlib
 import sqlite3
 import sys
@@ -8,9 +12,8 @@ from contextlib import contextmanager, ExitStack
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config, ledger_wal_maintenance as maintenance
 from spendguard.store.configuration import ledger_connection

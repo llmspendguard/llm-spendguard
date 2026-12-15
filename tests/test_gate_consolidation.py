@@ -14,6 +14,10 @@ invariant it owns.
 
 Hermetic: recorder/precheck/accounting no-op'd (control flow, not the ledger), a fake SDK module in sys.modules;
 no network, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-consolidation-")
 import os
 import sys
 import tempfile

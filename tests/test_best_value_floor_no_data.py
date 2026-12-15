@@ -12,6 +12,10 @@ to _pick=None -> the call continued to an empty/unparseable result a fail-closed
   (d) an EXPLICIT reasoning="best-value" (the caller DELEGATED the model) still resolves cross-model (pin_model=False).
 Hermetic: best_value.select_model_effort + adapters._call_guarded stubbed; SPENDGUARD_DEFAULT_REASONING=best-value; no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-best-value-floor-no-data-")
 import os
 import sys
 import tempfile

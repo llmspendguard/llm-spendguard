@@ -4,6 +4,10 @@ open). Guards: per-day dating (two runs, same org+provider, DIFFERENT days → s
 row with no day falls back to the window start, and a non-positive row is COUNTED (skipped), never silently dropped.
 Offline: budget.record_reconciled/clear_reconciled mocked, isolated home, no real ledger writes.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-recon-dating-")
 import json
 import os
 import sys

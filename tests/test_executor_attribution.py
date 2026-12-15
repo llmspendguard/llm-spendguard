@@ -12,6 +12,10 @@ as a lane.
 
 The recording test DRIVES gate._record_rt (not a seeded row), so it fails if the real path ever writes NULL again.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-executor-attribution-")
 import os
 import sys
 import tempfile

@@ -7,6 +7,10 @@ cutoff a per-turn hook may hard-code); the tok/turn count is the signal. Pins:
   2. a small session → no nudge; no transcript → no nudge (graceful, never raises).
   3. it reads the LAST turn (so once a session compacts and drops below threshold, the nudge disappears).
 Hermetic: isolated home + fabricated transcript + hint. Zero spend, no import of the heavy path."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-statusline-compaction-nudge-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,4 +1,8 @@
 """Offline process-table safety and cold-run failure isolation; never signals real processes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-stdio-reaper-")
 import os
 import sys
 import tempfile

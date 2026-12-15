@@ -18,6 +18,10 @@ TWO LAYERS, because the defect came back at a different layer each time:
   MEASURED budget, a truncated reply is retried at double, and a reply that is STILL truncated comes back
   with text=None so that no caller can parse it into a confident empty answer.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-no-call-can-be-silently-truncated-")
 import ast
 import json
 import os

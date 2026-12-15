@@ -9,6 +9,10 @@ error→status→transport branch. Offline + deterministic ($0, no provider call
 
 Isolation: SPENDGUARD_HOME → tempfile.mkdtemp before importing spendguard (fresh subprocess per test in chunked_suite).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-refusal-not-retryable-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-gaterefuse-")

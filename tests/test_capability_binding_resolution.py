@@ -1,5 +1,9 @@
 """Every registered callable must resolve before a surface invokes it."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-binding-resolution-")
+
 import os
 import subprocess
 import sys

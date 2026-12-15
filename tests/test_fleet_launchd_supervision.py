@@ -1,4 +1,8 @@
 """Offline Phase-1 fleet control-plane guarantees; never touches real launchd or the real registry."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-launchd-supervision-")
 import os
 import pathlib
 import sqlite3

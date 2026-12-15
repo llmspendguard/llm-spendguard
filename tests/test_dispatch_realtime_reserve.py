@@ -9,6 +9,10 @@ Tests the _Bucket primitive DIRECTLY (rpm=0 → no pacing, deterministic; no Gov
   · reserve is capped at limit-1: a 1-slot bucket can't reserve (batch would deadlock forever otherwise).
 No deadlock: every acquire runs under a finite deadline, so a lock-order bug would surface as a DispatchTimeout or a
 suite-budget overrun, never a silent hang. Lock order is fixed (batch: sub → main; realtime: main only)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-realtime-reserve-")
 import os
 import sys
 import tempfile

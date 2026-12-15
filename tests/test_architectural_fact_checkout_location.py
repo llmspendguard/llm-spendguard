@@ -1,5 +1,9 @@
 """Checkout-only architecture facts must not be shipped or silently misplaced."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-architectural-fact-checkout-location-")
+
 import glob
 import json
 import os

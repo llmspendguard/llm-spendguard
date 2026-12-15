@@ -1,4 +1,8 @@
 """Offline contract for streaming embedding Batch API results; run this file directly."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-collect-embed-batch-", enabled=__name__ == "__main__")
 import json
 import os
 import tempfile

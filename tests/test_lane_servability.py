@@ -6,6 +6,10 @@ Pins the policy that must never silently regress: a model is SERVED only with a 
 wall of recent failures with ZERO recent successes; a loud SHIFT only when it ALSO had real prior successes (so a
 model that NEVER worked is not shouted about); and the /models cross-check tells a lane/plan drop (still metered)
 from a provider-wide drop (gone) from a rename (a near-match appeared) — never a guess."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-servability-")
 import os
 import sys
 import tempfile

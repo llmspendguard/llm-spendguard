@@ -1,4 +1,8 @@
 """Discoverable documentation must remain derived from current capability contracts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-documentation-guard-")
 from pathlib import Path
 
 import spendguard

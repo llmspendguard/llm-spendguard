@@ -5,6 +5,10 @@ $). check_runaway must FIRE on such a reply even when the call requested structu
 goes through the SAME _call_guarded while-loop, so the breaker sees its out_tok. This proves (a) the breaker is wired
 on the schema path (it is CALLED for a schema call), and (b) its arithmetic trips when out_tok >> the class norm.
 Offline: _call_once / input-fit / output-ceiling stubbed; no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-guardrail-e-schema-")
 import os
 import sys
 import tempfile

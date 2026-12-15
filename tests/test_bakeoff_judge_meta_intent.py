@@ -5,6 +5,10 @@ inside an ambient context, adapters.call does not override the intent, so the ju
 intent (the attribution split the warden saw — some rows under the real intent, some under the bakeoff's). The fix
 wraps the judge in an explicit nested context, exactly as requirement_judge._meta_call already does. Offline: adapters
 is stubbed; no network, no model call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bakeoff-judge-meta-intent-")
 import os
 import sys
 import tempfile

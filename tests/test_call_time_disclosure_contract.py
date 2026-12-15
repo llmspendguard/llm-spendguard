@@ -1,4 +1,8 @@
 """Disclosure must describe each calls boundary without altering reader values."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-call-time-disclosure-contract-")
 import datetime
 import copy
 import json

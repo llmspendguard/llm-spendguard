@@ -1,4 +1,8 @@
 """A failed registration is retried, while success is cached until fork."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-registration-retry-after-failure-")
 import os
 import sys
 import threading

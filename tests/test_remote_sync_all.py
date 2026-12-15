@@ -5,6 +5,10 @@ its project, a box with no SSH endpoint is SKIPPED (not an error), a FAILED pull
 synced/zero — the teardown-safety contract), and --dry runs nothing. Offline: instances/attributions/sync injected,
 no network, no SSH.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-remote-sync-all-")
 import os
 import sys
 import tempfile

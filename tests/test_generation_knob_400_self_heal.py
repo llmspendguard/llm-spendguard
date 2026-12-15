@@ -1,4 +1,8 @@
 """Offline regression proof for typed generation-knob 400 healing."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-generation-knob-400-self-heal-")
 import os
 import sys
 import tempfile

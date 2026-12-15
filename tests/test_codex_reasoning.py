@@ -3,6 +3,10 @@
 standard ordinal 'minimal' → 'none'; the rest pass through. run_prompt forwards reasoning to warm admission
 and reports the applied effort. Offline: warm admission is stubbed, so no codex process runs.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-reasoning-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Contract for reading dependency evidence without choosing a test policy."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-test-dependency-map-reader-')
 import sys
 from pathlib import Path
 

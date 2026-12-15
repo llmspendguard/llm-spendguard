@@ -6,6 +6,35 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
+  seconds" or as a rate deadline. Every affected caller still refuses.
+  - Budget reads (`budget_projection_reader`), `SpendLedger` reads (`get`, `history`, `spent_dec`,
+    `verify_audit_chain`), `spent_dec`'s reopen on entry (an internal path) and acquiring the reconcile
+    maintenance writer converted any ledger error into a deadline. Each now converts only a timeout; a schema
+    or open error keeps its own class and text.
+  - The bounded read handle reported any SQLite error that arrived after the read budget as a timeout, and a
+    corrupt or not-a-database file at open as a query deadline. A schema error now stays a
+    `LedgerReadSchemaError` whenever it arrives, and a corrupt file raises the new
+    `LedgerReadCorruptDatabaseError` (a `LedgerReadOpenError`) with SQLite's own text. Plan-quota measurement
+    treats a corrupt ledger as before: cached maxima, or it refuses.
+  - The shared rate window (`xp_rate_window.reserve`) raised `RateDeadline` for a store failure and retried it
+    until the deadline. It now raises the new `RateWindowStoreFailure` at once, with the real error's class
+    and text, and retries only a busy, locked or interrupted store. A bulk-fan row that hits such a failure is
+    recorded as a dispatch failure and retried, not parked as saturated. The row's `error` now carries the
+    governor error's class and full text (`dispatch: <class>: <text>`); it was cut to 60 characters, which
+    dropped the SQLite class and message.
+  - A refusal because the governor itself failed reaches the caller named as that. `vendor_call.call` returns
+    the new result kind `governor_unavailable` (it returned `deadline_exceeded`), and `adapters.call`'s error
+    reads `dispatch governor_unavailable (...)`. A genuine saturation or timeout keeps `deadline_exceeded`.
+    The new kind is a failure kind and is not in `RETRYABLE`: the rate window already retries a busy, locked
+    or interrupted store itself, so a retry would only repeat the refusal.
+  - `dispatch.admit` with `shed=True` names a rate-store failure during its metered retry the same way; it
+    returned that refusal worded as a deadline.
+  - `SpendLedger.spent_dec`'s cleanup wrapped a failed reconnect as a query deadline; it now keeps its own
+    class and text (an internal path).
+  - If you call `dispatch.acquire` directly: a rate-store failure now raises `RateWindowStoreFailure`. It
+    used to arrive as `DispatchTimeout`, which is one of `gate.deliberate_stop_types()`; the new class is not.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.

@@ -5,6 +5,10 @@ ground-truth billed stream, split into the three streams — never conflated:
   • Console/API credit grants → realtime_usd, source='anthropic-invoice-api' (the API PURCHASE side, kept separate
     so it is never summed into the overage).
 Idempotent on dedup_key='inv:<invoice_id>'. Hermetic: isolated home + a fabricated CSV. Zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-claude-code-invoice-ingest-")
 import os, sys, tempfile, sqlite3
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

@@ -1,12 +1,15 @@
 """Offline contract proof: refresh output carries provenance through the catalog writer."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import bulkgate, config, model_catalog, refresh  # noqa: E402
 

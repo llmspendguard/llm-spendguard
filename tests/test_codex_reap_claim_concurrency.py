@@ -1,4 +1,8 @@
 """Direct regression checks for session deletion claims and writer contention."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home("sg-reap-claims-")
 import datetime
 import os
 import multiprocessing
@@ -9,9 +13,7 @@ from unittest.mock import patch
 import uuid
 import psutil
 
-from _pytest_fixture_bridge import align_test_startup_home
 
-align_test_startup_home("sg-reap-claims-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 from spendguard import config, delegate_jobs, warm_stdio_daemon  # noqa: E402
 

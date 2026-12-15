@@ -1,4 +1,8 @@
 """Doctor warns about editable metadata lag and continues to bind genuine install drift."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-doctor-binds-stale-editable-install-")
 import os
 import sys
 import io

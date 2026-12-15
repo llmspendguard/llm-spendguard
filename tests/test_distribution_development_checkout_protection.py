@@ -1,4 +1,8 @@
 """Development source identity must protect a sibling worktree."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-development-checkout-protection-")
 import tempfile
 from unittest.mock import patch
 from pathlib import Path

@@ -1,4 +1,8 @@
 """Installer migration and doctor notice regression checks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stop-receipt-install-migration-")
 import json
 import fcntl
 import importlib.util

@@ -8,6 +8,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="backfill-timestamp-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-backfill-timestamp-resolution-")
+
 import json
 from pathlib import Path
 

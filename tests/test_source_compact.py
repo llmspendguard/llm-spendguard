@@ -13,6 +13,10 @@ re-parse check during development, both from rebuilding source instead of editin
 Both are the same mistake: reproducing a lexer's output means reproducing every lexical rule you did not
 think about. Editing spans in place reproduces none of them.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-source-compact-")
 import ast
 import pathlib
 import sys

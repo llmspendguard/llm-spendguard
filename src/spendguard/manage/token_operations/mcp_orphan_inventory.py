@@ -240,10 +240,23 @@ def recheck_and_reap_mcp_candidate(candidate, row, ancestry, is_lane, snapshot_r
         candidate["evidence"] += "; recheck or group containment failed"
 
 
+def classify_lane_orphan_provenance_against_execution_journals(pid, rows, members):
+    """The lane verdict, where a record written before owning-journal recording is matched to its journal.
+
+    The classifier cannot import the journal without an import cycle, so the sweep describes the store to it.
+    """
+    from . import execution_journal
+    journal_store = {"root": execution_journal.durable_execution_store_root(),
+                     "state_filename": execution_journal.EXECUTION_STATE_FILENAME,
+                     "terminal_states": list(execution_journal.EXECUTION_TERMINAL_STATES)}
+    return classify_lane_orphan_provenance(pid, rows, members, journal_store=journal_store)
+
+
 def scan_configured_mcp_orphans(*, execute=False, snapshot_reader=read_mcp_process_snapshot,
                                 protected_reader=read_mcp_launchd_job_pids,
                                 peer_probe=probe_mcp_stdin_peer, command_reader=read_configured_mcp_commands,
-                                candidate_guard=None, lane_classifier=classify_lane_orphan_provenance,
+                                candidate_guard=None,
+                                lane_classifier=classify_lane_orphan_provenance_against_execution_journals,
                                 sections=None):
     """Inventory every configured MCP tree, and safely reap only independently proven leaks."""
     from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches

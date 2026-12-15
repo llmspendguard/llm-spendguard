@@ -14,6 +14,10 @@ The two no_metered_fallback outcomes are told apart STRUCTURALLY (which branch s
 vs 'lane_error' executor error), never by a substring of the error prose. Offline: the lane, the OpenAI SDK client,
 the key, served-check and route_decision are stubbed — no network, no spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-metered-fallback-separation-")
 import os
 import sys
 import tempfile

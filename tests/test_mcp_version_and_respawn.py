@@ -8,6 +8,10 @@ carries the served short sha; (3) serve_stdio drains-then-exits after a response
 processing NO further request; (4) with auto-respawn OFF it keeps serving; (5) the env toggle parses.
 
 Hermetic: release is stubbed (no git, no pointer); serve_stdio is driven with StringIO; no network, no ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-version-and-respawn-")
 import io
 import json
 import os

@@ -72,7 +72,7 @@ def _provider_batch_by_day(since, batches=None):
     return prov, pending
 
 
-def _compute(since=None):
+def _compute(since=None, read_budget=None):
     """Local-vs-provider batch reconciliation WITHOUT printing. Answers TWO questions that must NOT be conflated:
       • LEAK = provider batch truth that is NOT in the ledger AT ALL (neither gate-recorded NOR already reconciled/
         backfilled). This is the alarm — genuinely ungoverned spend — so it is measured vs local INCLUDING the
@@ -86,9 +86,10 @@ def _compute(since=None):
     import spendguard.manage.admission.admission_accessors as budget
     since = since or config.month_start_utc()
     prov, pending = _provider_batch_by_day(since)
-    accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False)    # gate-recorded + backfill = what the ledger accounts for
-    gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True)     # what the gate captured LIVE (capture-rate signal)
-    cutoff = budget.resolve_ledger_start("batch") or budget.resolve_ledger_start() or since
+    read_options = {"deadline_s": read_budget} if read_budget is not None else {}
+    accounted = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=False, **read_options)    # gate-recorded + backfill = what the ledger accounts for
+    gate_only = budget.resolve_by_day(kind="batch", since=since, exclude_reconciled=True, **read_options)     # what the gate captured LIVE (capture-rate signal)
+    cutoff = budget.resolve_ledger_start("batch", **read_options) or budget.resolve_ledger_start(**read_options) or since
     post_p = sum(v for d, v in prov.items() if d >= cutoff)
     post_a = sum(v for d, v in accounted.items() if d >= cutoff)
     post_g = sum(v for d, v in gate_only.items() if d >= cutoff)
@@ -105,7 +106,7 @@ def _compute(since=None):
     # that were never real. We report the size and name the action; what survives a reconcile is cause (b).
     overhang = max(0.0, round(post_a - post_p, 2))
     return dict(since=since, cutoff=cutoff, prov=prov, local_batch=accounted, gate_batch=gate_only, pre_ledger=pre_ledger,
-                local_rt=budget.resolve_by_day(kind="realtime", since=since), meta=budget.resolve_by_day(kind="meta", since=since),
+                local_rt=budget.resolve_by_day(kind="realtime", since=since, **read_options), meta=budget.resolve_by_day(kind="meta", since=since, **read_options),
                 pending=pending, post_p=post_p, post_l=post_a, post_g=post_g, leak=leak, overhang=overhang,
                 coverage=(post_a / post_p * 100) if post_p else 100.0,
                 capture_rate=(post_g / post_p * 100) if post_p else 100.0)
@@ -732,7 +733,7 @@ def _render_leak_line(c):
     return f"ledger batch: ✓ {c['coverage']:.0f}% dollar coverage of priced batches since {c['cutoff']}, no material leak — {cap_s}{pre_s}."
 
 
-def leak_line(since=None, strict_provider_fetch=False):
+def leak_line(since=None, strict_provider_fetch=False, read_budget=None):
     """One-line batch status for the report (or None if nothing to compare). Distinguishes:
       • a real LEAK — provider truth NOT in the ledger at all (alarm, ungoverned spend);
       • a capture-rate gap — gate didn't record it live, but reconcile backfilled it (accounted, just not captured
@@ -743,7 +744,7 @@ def leak_line(since=None, strict_provider_fetch=False):
     Every SUCCESSFUL computation (including a 'nothing to compare' None — that too is knowledge) persists to
     leak_line.json for cached_leak_line() readers; a failed compute is NOT cached (failure isn't knowledge)."""
     try:
-        c = _compute(since)
+        c = _compute(since, read_budget=read_budget) if read_budget is not None else _compute(since)
     except Exception as e:
         if strict_provider_fetch:
             raise
@@ -1021,7 +1022,7 @@ def run_periodic_leak_cache_refresh():
     import logging
     from logging.handlers import RotatingFileHandler
     try:
-        leak_line(strict_provider_fetch=True)
+        leak_line(strict_provider_fetch=True, read_budget=config.LEAK_CACHE_REFRESH_READ_TIME_BUDGET_S)
     except Exception as error:
         config.HOME.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(config.HOME / LEAK_REFRESH_FAILURE_LOG_BASENAME,

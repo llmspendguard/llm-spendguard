@@ -1,13 +1,16 @@
 """Concurrent cold ledger opens share one fully consumed WAL transition."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sys
 import threading
 import multiprocessing
 import os
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import config
 from spendguard.store.configuration import ledger_connection

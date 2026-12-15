@@ -1,4 +1,8 @@
 """Phase 3: lossless compressed content, legacy reads, indexed lookup, bounded backfill."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-content-compression-and-lookup-")
 import json
 import os
 import sqlite3
