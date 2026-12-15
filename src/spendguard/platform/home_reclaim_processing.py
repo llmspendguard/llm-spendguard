@@ -31,7 +31,16 @@ def delete_reclaim_candidate(category, path, journal, executable):
         if pending.exists() or pending.is_symlink():
             raise ReclaimReferenceUnknown(f"reclaim pending path already exists: {pending}")
         journal.record_reclaim_intent(path, pending, category)
-        path.rename(pending)
+        try:
+            path.rename(pending)
+        except FileNotFoundError:
+            from spendguard.platform.home_reclaim_capture_gate import ReclaimCandidateVanished, reclaim_original_lstat
+            try:
+                reclaim_original_lstat(path)
+            except ReclaimCandidateVanished:
+                journal.finish(pending)
+                raise
+            raise
     else:
         journal.verify_pending(pending)
     from spendguard.platform.home_reclaim_restore import enforce_reclaim_detached_gate
@@ -92,12 +101,16 @@ def reclaim_record_apply_refusal(summary, refusals, path, size, error):
 
 
 def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_category, report_categories,
-                                      refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate):
+                                      refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate,
+                                      already_removed=None):
     """Remove accepted candidates independently while retaining partial credits."""
     from spendguard.platform.home_reclaim_references import (
         ReclaimReferenceRefusal, ReclaimReferenceUnknown, classify_reclaim_delegate_location,
     )
+    from spendguard.platform.home_reclaim_capture_gate import ReclaimCandidateVanished
     freed_bytes = 0
+    if already_removed is None:
+        already_removed = []
     registrations_pruned = []
     # Worktree checks need the execution's owner record, so preserve it until
     # all worktree candidates have been checked and removed.
@@ -126,6 +139,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
             if pruned:
                 registrations_pruned.append(str(path))
             report_categories[category]["deleted"] += 1
+        except ReclaimCandidateVanished:
+            already_removed.append({'path': str(path), 'reason': 'already removed by its owner'})
         except (ReclaimReferenceRefusal, ReclaimReferenceUnknown) as error:
             reclaim_record_apply_refusal(report_categories[category], refusals, path, size, error)
         except (HomeReclaimRefusal, OSError) as error:
@@ -161,12 +176,13 @@ def process_reclaim_selection(reclaim_home, policy, now, selected, apply,
     total_bytes += retained_bytes
     refusals.extend(retained_refusals)
     failures: list[dict[str, str]] = []
+    already_removed: list[dict[str, str]] = []
     registrations_pruned = []
     free_before = shutil.disk_usage(reclaim_home).free
     if apply:
         freed_bytes, registrations_pruned = reclaim_apply_selected_candidates(
             reclaim_home, policy, now, accepted_by_category, report_categories,
-            refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate)
+            refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate, already_removed)
 
     free_change = shutil.disk_usage(reclaim_home).free - free_before
     return ReclaimAllocationReport({
@@ -176,7 +192,8 @@ def process_reclaim_selection(reclaim_home, policy, now, selected, apply,
         "filesystem_free_space_change_bytes": free_change,
         "free_space_discrepancy": apply and abs(free_change - freed_bytes) > int(policy["free_space_tolerance_bytes"]),
         "refusals": refusals,
-        "failures": failures, "registrations_pruned": registrations_pruned,
+        "failures": failures, "already_removed": already_removed, "already_removed_count": len(already_removed),
+        "registrations_pruned": registrations_pruned,
     })
 
 class ReclaimAllocationReport(dict):
