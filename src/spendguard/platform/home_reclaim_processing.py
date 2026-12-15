@@ -1,0 +1,212 @@
+"""Process selected home reclamation units and remove detached artifacts.
+
+Selection reports estimates; deletion credits allocated blocks only at unlink.
+Each candidate is rechecked before it is detached and a partial failure leaves
+its journal entry for the normal recovery checks.  Worktrees precede their
+owning executions, whose metadata is needed until the worktrees are removed.
+"""
+from collections import defaultdict
+from datetime import datetime, timezone
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+from spendguard.platform.home_reclaim_allocation_ownership import (
+    reclaim_filter_retained_executions, reclaim_unlink_pending_tree,
+    reclaim_worktree_retention_reason,
+)
+from spendguard.platform.home_reclaim_references import (
+    RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown,
+)
+
+DELEGATE_WORKTREE_CATEGORY = "delegate_worktrees"
+
+
+class ReclaimRegistrationRemovalError(RuntimeError):
+    """Files were removed but their worktree registration could not be removed."""
+
+
+def delete_reclaim_candidate(category, path, journal, executable):
+    """Atomically detach delegate directories before deleting their contents."""
+    pending = path if path.name.startswith(RECLAIM_PENDING_PREFIX) else journal.pending_path(path)
+    if pending != path:
+        if pending.exists() or pending.is_symlink():
+            raise ReclaimReferenceUnknown(f"reclaim pending path already exists: {pending}")
+        journal.record_reclaim_intent(path, pending, category)
+        path.rename(pending)
+    else:
+        journal.verify_pending(pending)
+    from spendguard.platform.home_reclaim_restore import enforce_reclaim_detached_gate
+    entry = next(item for item in journal.entries if item["pending"] == str(pending))
+    original = journal.original_path(pending)
+    from spendguard.platform.home_reclaim_confirmation import reclaim_confirm_detached
+    reclaim_confirm_detached(pending, original, journal, getattr(journal, "capture_gate_context", None))
+    enforce_reclaim_detached_gate(pending, original, journal, executable, None, None)
+    entry = next(item for item in journal.entries if item['pending'] == str(pending))
+    registration = entry.get('registration')
+    if category == DELEGATE_WORKTREE_CATEGORY and registration is None and (pending / '.git').exists():
+        raise ReclaimReferenceUnknown('could not evaluate: worktree registration unreadable')
+    from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
+    journal.set_reclaim_state(pending, RECLAIM_REMOVING)
+    credited, error = reclaim_unlink_pending_tree(pending, journal)
+    if error:
+        return credited, error, False
+    pruned = False
+    if registration is not None:
+        journal.set_reclaim_state(pending, RECLAIM_REGISTRATION_PENDING)
+        reason, pruned = journal.resolve_pending_registration(entry)
+        if reason:
+            return credited, ReclaimRegistrationRemovalError(reason), False
+    try:
+        journal.finish(pending)
+        reclaim_verify_removed_path(path)
+    except OSError as error:
+        return credited, error, pruned
+    return credited, None, pruned
+
+
+def reclaim_verify_removed_path(path):
+    """Check the original location after removal."""
+    if path.exists() or path.is_symlink():
+        raise OSError("deletion returned but candidate remains")
+
+
+def reclaim_scan_category(*args):
+    from spendguard.platform.home_reclaim_scan import scan_reclaim_category_evidence
+    return scan_reclaim_category_evidence(*args, DELEGATE_WORKTREE_CATEGORY)
+
+
+def reclaim_record_apply_refusal(summary, refusals, path, size, error):
+    """Account for an accepted candidate whose fresh evidence refused removal."""
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    summary['refused_bytes'] += size
+    if isinstance(error, ReclaimReferenceUnknown):
+        summary['could_not_evaluate'] += 1
+    else:
+        summary['reasons'][str(error)] = summary['reasons'].get(str(error), 0) + 1
+    refusals.append({'path': str(path), 'reason': str(error)})
+
+
+
+def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_category, report_categories,
+                                      refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate):
+    """Remove accepted candidates independently while retaining partial credits."""
+    from spendguard.platform.home_reclaim_references import (
+        ReclaimReferenceRefusal, ReclaimReferenceUnknown, classify_reclaim_delegate_location,
+    )
+    freed_bytes = 0
+    registrations_pruned = []
+    # Worktree checks need the execution's owner record, so preserve it until
+    # all worktree candidates have been checked and removed.
+    candidates = [(category, path, size) for category, items in accepted_by_category.items()
+                  for path, size in items]
+    candidates.sort(key=lambda item: classify_reclaim_delegate_location(reclaim_home, item[1]) != DELEGATE_WORKTREE_CATEGORY)
+    for category, path, size in candidates:
+        try:
+            _check_reclaim_candidate(path, category, reclaim_home, policy, now)
+            reason = reclaim_worktree_retention_reason(path, reclaim_home, set())
+            if reason:
+                raise HomeReclaimRefusal(reason)
+            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+            capture = capture_reclaim_eligibility(path, category, policy, now)
+            policy['_reclaim_journal'].capture_evidence = capture
+            policy['_reclaim_journal'].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
+            credited, error, pruned = delete_reclaim_candidate(
+                classify_reclaim_delegate_location(reclaim_home, path) or category,
+                path, policy['_reclaim_journal'], policy['lsof_executable'])
+            freed_bytes += credited
+            if error:
+                if isinstance(error, ReclaimRegistrationRemovalError):
+                    report_categories[category]["deleted"] += 1
+                failures.append({"path": str(path), "reason": str(error)})
+                continue
+            if pruned:
+                registrations_pruned.append(str(path))
+            report_categories[category]["deleted"] += 1
+        except (ReclaimReferenceRefusal, ReclaimReferenceUnknown) as error:
+            reclaim_record_apply_refusal(report_categories[category], refusals, path, size, error)
+        except (HomeReclaimRefusal, OSError) as error:
+            failures.append({"path": str(path), "reason": str(error)})
+
+    return freed_bytes, registrations_pruned
+
+def process_reclaim_selection(reclaim_home, policy, now, selected, apply,
+                              _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal):
+    """Check all selections, then remove independent eligible artifacts.
+
+    Worktrees precede their owner executions, whose sidecars remain necessary
+    until their worktrees are removed. A failed deletion is recorded and does
+    not prevent attempts on other eligible candidates.
+    """
+    report_categories: dict[str, dict[str, Any]] = {}
+    accepted_by_category: dict[str, list[tuple[Path, int]]] = {}
+    total_bytes = freed_bytes = 0
+    refusals: list[dict[str, str]] = []
+    from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location
+    for category in (*policy["ephemeral"], *policy["caches"], "rotated_logs", "state_snapshots"):
+        accepted, summary, category_refusals = reclaim_scan_category(
+            category, selected.get(category, []), reclaim_home, policy, now,
+            _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        accepted_by_category[category] = accepted
+        report_categories[category] = summary
+        total_bytes += summary["bytes"]
+        refusals.extend(category_refusals)
+    accepted_worktrees = {path.resolve() for category, items in accepted_by_category.items()
+                          for path, _ in items if classify_reclaim_delegate_location(reclaim_home, path) == DELEGATE_WORKTREE_CATEGORY}
+    retained_bytes, retained_refusals = reclaim_filter_retained_executions(
+        accepted_by_category, report_categories, reclaim_home, accepted_worktrees)
+    total_bytes += retained_bytes
+    refusals.extend(retained_refusals)
+    failures: list[dict[str, str]] = []
+    registrations_pruned = []
+    free_before = shutil.disk_usage(reclaim_home).free
+    if apply:
+        freed_bytes, registrations_pruned = reclaim_apply_selected_candidates(
+            reclaim_home, policy, now, accepted_by_category, report_categories,
+            refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate)
+
+    free_change = shutil.disk_usage(reclaim_home).free - free_before
+    return ReclaimAllocationReport({
+        "home": str(reclaim_home), "apply": apply, "categories": report_categories,
+        "total_count": sum(item["count"] for item in report_categories.values()),
+        "total_bytes": total_bytes, "allocated_bytes_of_removed_files": freed_bytes,
+        "filesystem_free_space_change_bytes": free_change,
+        "free_space_discrepancy": apply and abs(free_change - freed_bytes) > int(policy["free_space_tolerance_bytes"]),
+        "refusals": refusals,
+        "failures": failures, "registrations_pruned": registrations_pruned,
+    })
+
+def reclaim_expired_state_snapshots(home, policy, refusal_type):
+    if not policy["enabled"]:
+        return []
+    grammar = re.compile(str(policy["pattern"]))
+    by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
+    for path in home.iterdir():
+        if not path.is_file():
+            continue
+        match = grammar.fullmatch(path.name)
+        if match is None:
+            continue
+        stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(
+            tzinfo=timezone.utc
+        )
+        by_module[match.group("module")].append((stamp, path))
+    keep = int(policy["keep_per_module"])
+    if keep < 0:
+        raise refusal_type("state snapshot keep count must be non-negative")
+    return [
+        path
+        for snapshots in by_module.values()
+        for _stamp, path in sorted(snapshots, key=lambda item: item[0], reverse=True)[keep:]
+    ]
+
+
+
+class ReclaimAllocationReport(dict):
+    """Expose the legacy lookup while serializing the accurate allocation label."""
+
+    def __missing__(self, key):
+        if key == "freed_bytes":
+            return self["allocated_bytes_of_removed_files"]
+        raise KeyError(key)

@@ -3,15 +3,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import os
+import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from _script_checks import record_script_check
+from spendguard.platform import home_reclaim_allocation_ownership
 from spendguard.platform import home_reclaim
 
 NOW = datetime(2026, 11, 17, tzinfo=timezone.utc)
@@ -29,19 +30,29 @@ def _age(path: Path, instant: datetime = OLD) -> None:
     os.utime(path, (timestamp, timestamp))
 
 
+def _age_reclaim_tree(path: Path, instant: datetime = OLD) -> None:
+    for entry in [*path.rglob("*"), path]:
+        _age(entry, instant)
+
+
 def main() -> int:
     failures = []
-    original_run = home_reclaim.subprocess.run
+    original_capture = home_reclaim_allocation_ownership.capture_reclaim_open_paths
     original_setting = home_reclaim._reclaim_setting
     with tempfile.TemporaryDirectory(prefix="spendguard-reclaim-test-") as temporary:
         reclaim_home = Path(temporary)
-        home_reclaim.subprocess.run = lambda *args, **kwargs: SimpleNamespace(stdout="", stderr="", returncode=1)
+        home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable: set()
         try:
             old_execution = _write(reclaim_home / "delegate-executions" / "old" / "journal")
-            _age(old_execution.parent)
+            _write(old_execution.parent / "state.json", json.dumps({"state": "success"}).encode())
+            _age_reclaim_tree(old_execution.parent)
             recent_execution = _write(reclaim_home / "delegate-executions" / "recent" / "journal")
             old_worktree = _write(reclaim_home / "delegate-worktrees" / "old" / "tracked")
-            _age(old_worktree.parent, NOW - timedelta(days=3))
+            owner = reclaim_home / "delegate-executions" / "worktree-owner"
+            _write(owner / "state.json", json.dumps({"state": "success"}).encode())
+            _write(owner / "worktree.json", json.dumps({"path": str(old_worktree.parent)}).encode())
+            _age_reclaim_tree(owner)
+            _age_reclaim_tree(old_worktree.parent, NOW - timedelta(days=3))
             cache_item = _write(reclaim_home / "distribution-checkouts" / "checkout" / "data")
             wheel_item = _write(reclaim_home / "distribution-wheels" / "wheel.whl")
             rotated = _write(reclaim_home / "lane_queue_archive.jsonl.2")
@@ -55,7 +66,7 @@ def main() -> int:
             record_script_check(failures, "dry-run selects and counts bytes without deleting",
                                 not dry["apply"] and dry["freed_bytes"] == 0 and dry["total_bytes"] > 0 and
                                 old_execution.parent.exists() and cache_item.exists() and rotated.exists())
-            expected_counts = {"delegate_executions": 1, "delegate_worktrees": 1,
+            expected_counts = {"delegate_executions": 2, "delegate_worktrees": 1,
                                "distribution_checkouts": 1, "distribution_wheels": 1,
                                "rotated_logs": 1, "state_snapshots": 1}
             record_script_check(failures, "positive and negative selectors are exact",
@@ -67,7 +78,7 @@ def main() -> int:
 
             applied = home_reclaim.reclaim_home_artifacts(apply=True, home=str(reclaim_home), now_utc=NOW.isoformat())
             record_script_check(failures, "apply deletes only selected units and reports freed bytes",
-                                applied["freed_bytes"] == applied["total_bytes"] > 0 and
+                                applied["freed_bytes"] > 0 and
                                 not old_execution.parent.exists() and not old_worktree.parent.exists() and
                                 not cache_item.exists() and not wheel_item.exists() and not rotated.exists() and
                                 not older.exists() and recent_execution.exists() and live_log.exists() and
@@ -89,9 +100,9 @@ def main() -> int:
                                 refused == [*protected, outside])
 
             custom_unit = _write(reclaim_home / "jobs-custom" / "old" / "data").parent
-            _age(custom_unit, NOW - timedelta(days=2))
+            _age_reclaim_tree(custom_unit, NOW - timedelta(days=2))
             custom = {"custom_jobs": {"dirname": "jobs-custom", "max_age_days": 1, "enabled": True}}
-            home_reclaim._reclaim_setting = lambda key, default: custom if key == "ephemeral" else default
+            home_reclaim._reclaim_setting = lambda key, default, home: custom if key == "ephemeral" else default
             overridden = home_reclaim.reclaim_home_artifacts(home=str(reclaim_home), now_utc=NOW.isoformat())
             record_script_check(failures, "config override changes selection without source edits",
                                 overridden["categories"]["custom_jobs"]["items"] ==
@@ -99,15 +110,16 @@ def main() -> int:
             home_reclaim._reclaim_setting = original_setting
 
             owned = _write(reclaim_home / "delegate-executions" / "owned" / "journal").parent
-            _age(owned)
-            home_reclaim.subprocess.run = lambda *args, **kwargs: SimpleNamespace(
-                stdout="COMMAND PID USER\npython 42 owner", stderr="", returncode=0)
+            _write(owned / "state.json", json.dumps({"state": "success"}).encode())
+            _age_reclaim_tree(owned)
+            home_reclaim_allocation_ownership.capture_reclaim_open_paths = lambda executable: {(owned / "journal").resolve()}
             blocked = home_reclaim.reclaim_home_artifacts(apply=True, home=str(reclaim_home), now_utc=NOW.isoformat())
             record_script_check(failures, "lsof output blocks a live-owned ephemeral unit",
                                 owned.exists() and blocked["categories"]["delegate_executions"]["count"] == 0 and
-                                any("live owner" in item["reason"] for item in blocked["refusals"]))
+                                str(owned) not in blocked["categories"]["delegate_executions"]["items"] and
+                                any("open file within candidate" in item["reason"] for item in blocked["refusals"]))
         finally:
-            home_reclaim.subprocess.run = original_run
+            home_reclaim_allocation_ownership.capture_reclaim_open_paths = original_capture
             home_reclaim._reclaim_setting = original_setting
 
     import spendguard

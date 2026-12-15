@@ -16,11 +16,10 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
+import sys
 from typing import Any
 
-from spendguard.store.configuration import active_spendguard_home, reclaim_config_value
+from spendguard.store.configuration import active_spendguard_home
 
 
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
@@ -50,25 +49,31 @@ RECLAIM_DEFAULT_PROTECTION = {
     "live_state_pattern": r"^.+\.json~?$",
 }
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
-RECLAIM_SECONDS_PER_DAY = 24 * 60 * 60
+RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
+RECLAIM_EXIT_SUCCESS = 0
+RECLAIM_EXIT_INCOMPLETE = 2
 
 
 class HomeReclaimRefusal(RuntimeError):
     """A candidate could not be proven safe; deletion is deliberately refused."""
 
 
-def _reclaim_setting(key: str, default: Any) -> Any:
-    return reclaim_config_value("safety", f"reclaim.{key}", default)
+
+def _reclaim_setting(key: str, default: Any, home: Path) -> Any:
+    from spendguard.platform.home_reclaim_references import reclaim_home_config_value
+
+    return reclaim_home_config_value(home, "safety", f"reclaim.{key}", default)
 
 
-def _resolved_reclaim_policy() -> dict[str, Any]:
+def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
     return {
-        "ephemeral": _reclaim_setting("ephemeral", RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES),
-        "caches": _reclaim_setting("caches", RECLAIM_DEFAULT_CACHE_DIRECTORIES),
-        "rotated_logs": _reclaim_setting("rotated_logs", RECLAIM_DEFAULT_ROTATED_LOGS),
-        "state_snapshots": _reclaim_setting("state_snapshots", RECLAIM_DEFAULT_STATE_SNAPSHOTS),
-        "protection": _reclaim_setting("protection", RECLAIM_DEFAULT_PROTECTION),
-        "lsof_executable": _reclaim_setting("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT),
+        "ephemeral": _reclaim_setting("ephemeral", RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES, home),
+        "caches": _reclaim_setting("caches", RECLAIM_DEFAULT_CACHE_DIRECTORIES, home),
+        "rotated_logs": _reclaim_setting("rotated_logs", RECLAIM_DEFAULT_ROTATED_LOGS, home),
+        "state_snapshots": _reclaim_setting("state_snapshots", RECLAIM_DEFAULT_STATE_SNAPSHOTS, home),
+        "protection": _reclaim_setting("protection", RECLAIM_DEFAULT_PROTECTION, home),
+        "lsof_executable": _reclaim_setting("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT, home),
+        "free_space_tolerance_bytes": _reclaim_setting("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT, home),
     }
 
 
@@ -89,13 +94,14 @@ def _assert_reclaim_path_safe(
         raise HomeReclaimRefusal("configured home itself is protected")
     if relative.parts[0] in set(protection["protected_directories"]):
         raise HomeReclaimRefusal(f"protected directory: {path}")
-    if path.name in set(protection["exact_names"]):
+    if len(relative.parts) == 1 and path.name in set(protection["exact_names"]):
         raise HomeReclaimRefusal(f"protected live file: {path}")
     is_explicit_snapshot = (
         allowed_live_state_pattern is not None
         and re.fullmatch(allowed_live_state_pattern, path.name) is not None
     )
-    if re.fullmatch(str(protection["live_state_pattern"]), path.name) and not is_explicit_snapshot:
+    if (len(relative.parts) == 1 and re.fullmatch(str(protection["live_state_pattern"]), path.name)
+            and not is_explicit_snapshot):
         raise HomeReclaimRefusal(f"live JSON state is protected: {path}")
     return candidate_real
 
@@ -106,74 +112,61 @@ def _contained_tree_size(
     protection: dict[str, Any],
     *,
     allowed_live_state_pattern: str | None = None,
+    protect_nested: bool = False,
 ) -> int:
     _assert_reclaim_path_safe(
         path, home, protection, allowed_live_state_pattern=allowed_live_state_pattern,
     )
+    from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_STAT_BLOCK_BYTES
+    from spendguard.platform.home_reclaim_handle_walk import reclaim_handle_tree
+    from spendguard.platform.home_reclaim_references import reclaim_cache_path_check
+
+    _, error = reclaim_handle_tree(path, False, RECLAIM_STAT_BLOCK_BYTES)
+    if error:
+        if str(error) == "contains another filesystem":
+            raise HomeReclaimRefusal(str(error))
+        raise error
+
+    if protect_nested:
+        reclaim_cache_path_check(path, protection, HomeReclaimRefusal)
     if path.is_symlink() or path.is_file():
         return path.lstat().st_size
     total = path.lstat().st_size
-    for root, directories, files in os.walk(path, followlinks=False):
+    def raise_reclaim_walk_error(error: OSError) -> None:
+        raise error
+
+    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_walk_error):
         root_path = Path(root)
         for name in (*directories, *files):
             child = root_path / name
-            _assert_reclaim_path_safe(child, home, protection)
+            if protect_nested:
+                _assert_reclaim_path_safe(child, home, protection)
+                reclaim_cache_path_check(child, protection, HomeReclaimRefusal)
             total += child.lstat().st_size
     return total
 
 
 def _lsof_owner_output(path: Path, executable: str) -> str:
-    try:
-        completed = subprocess.run(
-            [executable, str(path)], capture_output=True, text=True, check=False,
-        )
-    except OSError as error:
-        raise HomeReclaimRefusal(f"owner check unavailable for {path}: {error}") from error
-    # Deliberately decide from OUTPUT, never exit status: lsof commonly exits 1 for
-    # "no owner", while a nonzero exit can still carry ownership/error evidence.
-    output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part.strip())
-    if output:
-        raise HomeReclaimRefusal(f"live owner or unclean owner check for {path}: {output}")
-    return output
+    from spendguard.platform.home_reclaim_allocation_ownership import reclaim_lsof_owner_output
+    return reclaim_lsof_owner_output(path, executable, HomeReclaimRefusal)
 
 
 def _state_snapshot_candidates(home: Path, policy: dict[str, Any]) -> list[Path]:
-    if not policy["enabled"]:
-        return []
-    grammar = re.compile(str(policy["pattern"]))
-    by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
-    for path in home.iterdir():
-        if not path.is_file():
-            continue
-        match = grammar.fullmatch(path.name)
-        if match is None:
-            continue
-        stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(
-            tzinfo=timezone.utc
-        )
-        by_module[match.group("module")].append((stamp, path))
-    keep = int(policy["keep_per_module"])
-    if keep < 0:
-        raise HomeReclaimRefusal("state snapshot keep count must be non-negative")
-    return [
-        path
-        for snapshots in by_module.values()
-        for _stamp, path in sorted(snapshots, key=lambda item: item[0], reverse=True)[keep:]
-    ]
+    from spendguard.platform.home_reclaim_processing import reclaim_expired_state_snapshots
+
+    return reclaim_expired_state_snapshots(home, policy, HomeReclaimRefusal)
 
 
 def _selected_reclaim_units(home: Path, policy: dict[str, Any], now: datetime) -> dict[str, list[Path]]:
     selected: dict[str, list[Path]] = defaultdict(list)
-    now_timestamp = now.timestamp()
     for category, declaration in policy["ephemeral"].items():
         if not declaration["enabled"]:
             continue
         parent = home / str(declaration["dirname"])
         if not parent.exists():
             continue
-        cutoff = now_timestamp - float(declaration["max_age_days"]) * RECLAIM_SECONDS_PER_DAY
         selected[category].extend(
-            child for child in parent.iterdir() if child.is_dir() and child.stat().st_mtime < cutoff
+            child for child in parent.iterdir() if child.is_dir() and not child.is_symlink()
         )
     for category, declaration in policy["caches"].items():
         if declaration["enabled"]:
@@ -190,6 +183,32 @@ def _selected_reclaim_units(home: Path, policy: dict[str, Any], now: datetime) -
     return dict(selected)
 
 
+def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict[str, Any], now: datetime) -> int:
+    from spendguard.platform.home_reclaim_references import (
+        RECLAIM_PENDING_PREFIX,
+        inspect_reclaim_candidate,
+    )
+
+    from spendguard.platform.home_reclaim_allocation_ownership import (
+        check_reclaim_open_paths, check_reclaim_owner_and_age, reclaim_pending_block_state,
+    )
+
+    if policy.get("_reclaim_privacy_error") is not None:
+        raise policy["_reclaim_privacy_error"]
+    if not reclaim_pending_block_state(path, policy["_reclaim_journal"]):
+        check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
+
+    snapshot_pattern = str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots" else None
+    size = _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
+                                protect_nested=category in policy["caches"])
+    if path.name.startswith(RECLAIM_PENDING_PREFIX):
+        policy["_reclaim_journal"].verify_pending(path)
+        return size
+    inspect_reclaim_candidate(home, category, path, now)
+    check_reclaim_owner_and_age(path, category, home, policy, now, _lsof_owner_output, HomeReclaimRefusal)
+    return size
+
+
 def reclaim_home_artifacts(
     *, apply: bool = False, home: str | None = None, now_utc: str | None = None,
 ) -> dict[str, Any]:
@@ -203,79 +222,57 @@ def reclaim_home_artifacts(
     now = datetime.fromisoformat(now_utc) if now_utc else datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise HomeReclaimRefusal("now_utc must include a timezone")
-    policy = _resolved_reclaim_policy()
-    selected = _selected_reclaim_units(reclaim_home, policy, now.astimezone(timezone.utc))
-    report_categories: dict[str, dict[str, Any]] = {}
-    accepted_by_category: dict[str, list[tuple[Path, int]]] = {}
-    total_bytes = freed_bytes = 0
-    refusals: list[dict[str, str]] = []
-    ephemeral_categories = set(policy["ephemeral"])
-    for category in (*policy["ephemeral"], *policy["caches"], "rotated_logs", "state_snapshots"):
-        accepted: list[tuple[Path, int]] = []
-        for path in selected.get(category, []):
-            try:
-                snapshot_pattern = (
-                    str(policy["state_snapshots"]["pattern"])
-                    if category == "state_snapshots"
-                    else None
-                )
-                size = _contained_tree_size(
-                    path,
-                    reclaim_home,
-                    policy["protection"],
-                    allowed_live_state_pattern=snapshot_pattern,
-                )
-                if category in ephemeral_categories:
-                    _lsof_owner_output(path, str(policy["lsof_executable"]))
-                accepted.append((path, size))
-            except (HomeReclaimRefusal, OSError) as error:
-                refusals.append({"path": str(path), "reason": str(error)})
-        category_bytes = sum(size for _path, size in accepted)
-        total_bytes += category_bytes
-        accepted_by_category[category] = accepted
-        report_categories[category] = {
-            "count": len(accepted), "bytes": category_bytes, "deleted": 0,
-            "items": [str(path) for path, _size in accepted],
-        }
-    # A failed preflight closes the entire apply operation before any mutation.
-    # Revalidation below additionally protects against races after preflight.
-    if apply and not refusals:
-        for category, accepted in accepted_by_category.items():
-            for path, size in accepted:
-                try:
-                    snapshot_pattern = (
-                        str(policy["state_snapshots"]["pattern"])
-                        if category == "state_snapshots"
-                        else None
-                    )
-                    _assert_reclaim_path_safe(
-                        path,
-                        reclaim_home,
-                        policy["protection"],
-                        allowed_live_state_pattern=snapshot_pattern,
-                    )
-                    if category in ephemeral_categories:
-                        _lsof_owner_output(path, str(policy["lsof_executable"]))
-                    if path.is_dir() and not path.is_symlink():
-                        shutil.rmtree(path)
-                    else:
-                        path.unlink()
-                    freed_bytes += size
-                    report_categories[category]["deleted"] += 1
-                except (HomeReclaimRefusal, OSError) as error:
-                    refusals.append({"path": str(path), "reason": str(error)})
-                    break
-            if refusals:
-                break
-    return {
-        "home": str(reclaim_home), "apply": apply, "categories": report_categories,
-        "total_count": sum(item["count"] for item in report_categories.values()),
-        "total_bytes": total_bytes, "freed_bytes": freed_bytes, "refusals": refusals,
-    }
+    from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, verify_reclaim_private_roots
+    from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal, reclaim_run_lock
+    from spendguard.platform.home_reclaim_processing import process_reclaim_selection
+    from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
+
+    with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
+        policy = _resolved_reclaim_policy(reclaim_home)
+        from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
+        policy['_reclaim_mount_points'] = capture_reclaim_mount_points()
+        try:
+            verify_reclaim_private_roots(reclaim_home)
+        except (OSError, ReclaimReferenceUnknown) as error:
+            policy["_reclaim_privacy_error"] = ReclaimReferenceUnknown(str(error))
+        policy["_reclaim_journal"] = ReclaimIntentJournal(reclaim_home, now, HomeReclaimRefusal)
+        policy["_reclaim_journal"].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
+        policy["_reclaim_journal"].finish_missing()
+        from spendguard.platform.home_reclaim_exclusive_rename import reclaim_restore_blocked_entries
+        protected, restore_failures = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
+        pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
+                                 if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
+        policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
+        from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
+        recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
+            policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
+        protected.update(recovered_protected)
+        selected = _selected_reclaim_units(reclaim_home, policy, now.astimezone(timezone.utc))
+        for entry in policy["_reclaim_journal"].entries:
+            category = entry.get("category")
+            pending = Path(entry["pending"])
+            if category in (*policy["ephemeral"], *policy["caches"], "rotated_logs", "state_snapshots"):
+                units = selected.setdefault(category, [])
+                if pending not in units and (pending.exists() or pending.is_symlink()):
+                    units.append(pending)
+        selected = {category: [path for path in paths if path not in protected]
+                    for category, paths in selected.items()}
+        report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
+                                           _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        report["refusals"].extend(recovered_refusals)
+        report["failures"].extend((*restore_failures, *recovered_failures))
+        from spendguard.platform.home_reclaim_registration_recovery import reclaim_finish_pending_registrations
+        reclaim_finish_pending_registrations(policy["_reclaim_journal"], pending_registrations, report, apply)
+        from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED
+        report["restore_blocked"] = sum(entry.get("state") == RECLAIM_RESTORE_BLOCKED
+                                        for entry in policy["_reclaim_journal"].entries)
+        from spendguard.platform.home_reclaim_confirmation import report_unfinished_reclaim_intents
+        report_unfinished_reclaim_intents(policy["_reclaim_journal"], report)
+        return report
 
 
 def run_home_reclaim_cli(
-    *, apply: bool = False, json_output: bool = False, home: str | None = None,
+    *, apply: bool = False, json_output: bool = False, home: str | None = None, verbose: bool = False,
 ) -> int:
     """Render home reclamation; this does not run ledger VACUUM/recovery."""
     import json
@@ -283,16 +280,10 @@ def run_home_reclaim_cli(
     try:
         report = reclaim_home_artifacts(apply=apply, home=home)
     except (HomeReclaimRefusal, OSError, ValueError) as error:
-        print(json.dumps({"error": str(error)}) if json_output else f"REFUSED: {error}")
-        return 2
-    if json_output:
-        print(json.dumps(report, sort_keys=True))
-    else:
-        mode = "APPLY" if apply else "DRY-RUN"
-        print(f"spendguard reclaim {mode} (home artifacts only; ledger VACUUM is scripts/ops/ledger_reclaim.py)")
-        for category, result in report["categories"].items():
-            print(f"{category}: {result['count']} item(s), {result['bytes']} bytes")
-        print(f"total: {report['total_count']} item(s), {report['total_bytes']} bytes; freed {report['freed_bytes']} bytes")
-        for refusal in report["refusals"]:
-            print(f"REFUSED {refusal['path']}: {refusal['reason']}")
-    return 2 if report["refusals"] else 0
+        print(json.dumps({"error": str(error)}) if json_output else f"REFUSED: {error}", file=sys.stderr)
+        return RECLAIM_EXIT_INCOMPLETE
+    from spendguard.platform.home_reclaim_cli_render import render_reclaim_cli_report
+    render_reclaim_cli_report(report, apply, json_output, verbose)
+    incomplete = (report["failures"] or report.get("restore_blocked", 0) or
+                  any(item["could_not_evaluate"] for item in report["categories"].values()))
+    return RECLAIM_EXIT_INCOMPLETE if apply and incomplete else RECLAIM_EXIT_SUCCESS
