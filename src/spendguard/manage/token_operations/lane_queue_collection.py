@@ -110,7 +110,6 @@ def acknowledge_queue_result_claims(lane_queue, handles, include_results=False):
                 results.append({"id": row_id, "reason": "result_gap", "snapshot": snapshot})
                 continue
             claims[token] = True
-            connection.execute("UPDATE lane_queue SET claim_tokens=? WHERE id=?", (json.dumps(claim_storage), row_id))
             if all((*claims.values(), not row[2])):
                 connection.execute("""INSERT INTO lane_queue_outcome
                     (id,intent,fingerprint,lane,model,disposition,failure_reason,prompt_bytes,result_bytes,
@@ -118,9 +117,11 @@ def acknowledge_queue_result_claims(lane_queue, handles, include_results=False):
                     SELECT id,intent,fingerprint,lane,COALESCE(batch_model, CASE WHEN json_valid(result_payload) THEN json_extract(result_payload,'$.model') END),state,terminal_reason,
                         length(CAST(COALESCE(task,'') AS BLOB))+length(CAST(COALESCE(system,'') AS BLOB)),
                         length(CAST(COALESCE(result_payload,result,'') AS BLOB)),created_ts,
-                        COALESCE(terminal_ts,updated_ts),?,?,NULL,claim_tokens FROM lane_queue WHERE id=?""",
-                    (lane_queue._utcnow().isoformat(), len(claims), row_id))
+                        COALESCE(terminal_ts,updated_ts),?,?,NULL,? FROM lane_queue WHERE id=?""",
+                    (lane_queue._utcnow().isoformat(), len(claims), json.dumps(claim_storage), row_id))
                 connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
+            else:
+                connection.execute("UPDATE lane_queue SET claim_tokens=? WHERE id=?", (json.dumps(claim_storage), row_id))
             response = {"id": row_id, "reason": "acknowledged"}
             if include_results:
                 response["snapshot"] = snapshot
@@ -161,8 +162,9 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
     import sys
     import time
 
-    claims = lane_queue.enqueue_queue_claims(intent, tasks, system=system, reasoning=reasoning, priority=priority,
-                                          sla_class=sla_class, deadline_ts=deadline_ts, gate_sig=bulk_kwargs.get("gate_sig"))
+    claims = lane_queue._enqueue_leased(intent, tasks, system=system, reasoning=reasoning, priority=priority,
+                                        sla_class=sla_class, deadline_ts=deadline_ts, gate_sig=bulk_kwargs.get("gate_sig"),
+                                        return_claims=True)
     ids = [claim["id"] for claim in claims]
     require_writer_live()
     if len(ids) != len(tasks):
@@ -171,21 +173,14 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
         print("[spendguard] durable queue unavailable; refusing duplicate execution", file=sys.stderr)
         results = [{"error": "durable queue unavailable", "served_via": "queue_unavailable"} for _ in tasks]
         return ids, results, False, []
-    claimed = claim_coalesced_queue_rows(lane_queue, ids, tasks, None)
-    resolved = {}
-    uncollectable = set()
-    if claimed:
-        produced = lane_queue.routing_accessors.resolve_bulk_delegate([task for _, task in claimed], intent, system=system,
-                                                            reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()),
-                                                            record_route=False, **bulk_kwargs)
-        for (row_id, _), result in zip(claimed, produced):
-            if not settle_collectable_queue_result(lane_queue, row_id, result):
-                uncollectable.add(row_id)
-            resolved[row_id] = result
-    outstanding = await_coalesced_queue_results(lane_queue, set(ids) - set(resolved), resolved, stop_at)
-    results = [resolved[row_id] for row_id in ids]
-    collected = [claim for claim in claims if claim["id"] not in outstanding | uncollectable]
-    return ids, results, True, collected
+    results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
+        reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
+    for index, (claim, result) in enumerate(zip(claims, results)):
+        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"}):
+            response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
+            if "snapshot" in response:
+                results[index] = response["snapshot"]["result"]
+    return ids, results, True, []
 
 
 def settle_collectable_queue_result(lane_queue, row_id, result):

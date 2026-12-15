@@ -188,13 +188,13 @@ def prove_sync_submit_collection():
         assert repeated["queued"][0] != row_id and repeated["results"][0]["text"] == answer
         assert calls == [[task], [task]]
         assert queue.queue_row_status(repeated["queued"][0])["disposition"] == "done"
-        assert queue.queue_depth()["resubmitted_enqueues"] == previous_resubmissions + 1
+        assert queue.queue_depth()["resubmitted_enqueues"] == previous_resubmissions
     finally:
         routing_accessors.set_bulk_delegate_resolver(original)
 
 
-def prove_sync_submit_coalesces_finished():
-    """A synchronous submitter joins an uncollected completed row without running it again."""
+def prove_sync_submit_runs_independently_of_finished():
+    """A synchronous submitter runs independently of an uncollected completed row."""
     intent = "sync-finished-coalescing-proof"
     task = "sync coalesced task"
     answer = "existing answer"
@@ -212,8 +212,8 @@ def prove_sync_submit_coalesces_finished():
     routing_accessors.set_bulk_delegate_resolver(unexpected_sync_execution)
     try:
         receipt = queue.submit(intent, [task], wait=True)
-        assert receipt["queued"] == [row_id]
-        assert receipt["results"][0]["text"] == answer and not calls
+        assert receipt["queued"][0] != row_id
+        assert receipt["results"][0]["text"] == "unexpected second execution" and calls == [[task]]
         assert queue.row_results([row_id])[row_id]["result"]["text"] == answer
         queue.acknowledge_collected_results([original_claim])
         assert row_id not in queue.row_results([row_id])
@@ -331,6 +331,6 @@ if __name__ == "__main__":
     prove_storm_waits_for_other_worker()
     prove_storm_duplicate_batch_offloads_once()
     prove_sync_submit_collection()
-    prove_sync_submit_coalesces_finished()
+    prove_sync_submit_runs_independently_of_finished()
     prove_queue_collection_handoff()
     prove_queue_outcome_retention()

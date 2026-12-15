@@ -17,14 +17,46 @@ install_queue_fixture_gates(lane_queue)
 
 HANDOFF_PROOF_WAIT_SECONDS = 10
 HANDOFF_OUTER_TIMEOUT_SECONDS = 0.2
+MERGE_BASE_SYNC_STATEMENTS = 6
+# The acknowledgement reads the claim/result, inserts the outcome and deletes
+# the row; its SELECT protects the acknowledged snapshot against a retry race.
+ACKNOWLEDGEMENT_STATEMENTS = 3
+
+
+def prove_sync_statement_count():
+    from contextlib import contextmanager
+    statements = []
+    original_op = lane_queue._queue_op
+    original_delegate = lane_queue.routing_accessors.resolve_bulk_delegate
+    with original_op():
+        pass
+    @contextmanager
+    def trace_queue_operation():
+        with original_op() as connection:
+            connection.set_trace_callback(statements.append)
+            try:
+                yield connection
+            finally:
+                connection.set_trace_callback(None)
+    lane_queue._queue_op = trace_queue_operation
+    lane_queue.routing_accessors.resolve_bulk_delegate = lambda tasks, *args, **kwargs: [{"text": task} for task in tasks]
+    try:
+        receipt = lane_queue.submit("statement-count", ["fresh task"])
+        assert receipt["results"] == [{"text": "fresh task"}]
+    finally:
+        lane_queue._queue_op = original_op
+        lane_queue.routing_accessors.resolve_bulk_delegate = original_delegate
+    operations = [statement for statement in statements if statement.split()[0].upper() not in {"BEGIN", "COMMIT", "ROLLBACK"}]
+    assert not any(statement.lstrip().upper().startswith(("PRAGMA", "CREATE", "ALTER")) for statement in operations), operations
+    assert len(operations) == MERGE_BASE_SYNC_STATEMENTS + ACKNOWLEDGEMENT_STATEMENTS, operations
 
 
 def prove_sync_acknowledgement_is_last():
-    tree = ast.parse(inspect.getsource(lane_queue.submit))
-    body = tree.body[0].body
-    assert isinstance(body[-1], ast.Return) and isinstance(body[-1].value, ast.Name)
-    assert isinstance(body[-2], ast.Expr) and isinstance(body[-2].value, ast.Call)
-    assert getattr(body[-2].value.func, "id", None) == "acknowledge_collected_results"
+    tree = ast.parse(inspect.getsource(lane_queue_collection.submit_coalesced_queue_results))
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert any(getattr(node.func, "attr", None) == "acknowledge_collected_results"
+               and any(keyword.arg == "include_results" for keyword in node.keywords) for node in calls)
+    assert not any(getattr(node.func, "attr", None) == "row_results" for node in calls)
 
 
 def prove_bookkeeping_cannot_settle_unrelated_pending_task():
@@ -57,8 +89,7 @@ def prove_handoff_reads_the_acknowledged_retry_result():
 
 
 def prove_sync_lease_uses_queue_default():
-    for submitter in (lane_queue_collection.submit_coalesced_queue_results,
-                      lane_queue_collection.run_coalesced_storm_batch):
+    for submitter in (lane_queue_collection.run_coalesced_storm_batch,):
         tree = ast.parse(inspect.getsource(submitter))
         claim = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
                      and getattr(node.func, "id", None) == "claim_coalesced_queue_rows")
@@ -75,7 +106,7 @@ def prove_sync_lease_uses_queue_default():
 
 def prove_sync_unsettled_claims_are_not_acknowledged():
     original_settle = lane_queue.settle
-    original_enqueue = lane_queue.enqueue_queue_claims
+    original_enqueue = lane_queue._enqueue_leased
     original_delegate = lane_queue.routing_accessors.resolve_bulk_delegate
     original_ack = lane_queue.acknowledge_collected_results
     acknowledgements = []
@@ -91,10 +122,14 @@ def prove_sync_unsettled_claims_are_not_acknowledged():
                                        (json.dumps(stored), claims[0]["id"]))
                     connection.commit()
                 return claims
-            lane_queue.enqueue_queue_claims = enqueue_with_retained_result if failure else original_enqueue
+            lane_queue._enqueue_leased = enqueue_with_retained_result if failure else original_enqueue
             lane_queue.routing_accessors.resolve_bulk_delegate = lambda *args, outcome=result, **kwargs: [outcome]
             lane_queue.settle = (lambda *args: False) if failure else original_settle
-            lane_queue.acknowledge_collected_results = lambda claims: acknowledgements.extend(claims)
+            def capture_acknowledgements(claims, **kwargs):
+                responses = original_ack(claims, **kwargs)
+                acknowledgements.extend(item for item in responses if item["reason"] == "acknowledged")
+                return responses
+            lane_queue.acknowledge_collected_results = capture_acknowledgements
             receipt = lane_queue.submit(f"unsettled-{failure}", ["task"])
             rid = receipt["queued"][0]
             row = lane_queue.row_results([rid])[rid]
@@ -106,7 +141,7 @@ def prove_sync_unsettled_claims_are_not_acknowledged():
                 assert not connection.execute("SELECT id FROM lane_queue_outcome WHERE id=?", (rid,)).fetchone()
     finally:
         lane_queue.settle = original_settle
-        lane_queue.enqueue_queue_claims = original_enqueue
+        lane_queue._enqueue_leased = original_enqueue
         lane_queue.routing_accessors.resolve_bulk_delegate = original_delegate
         lane_queue.acknowledge_collected_results = original_ack
 
@@ -171,7 +206,7 @@ def prove_storm_outer_timeout_retains_late_completion():
 
 if __name__ == "__main__":
     import sys
-    proofs = sys.argv[1:] or ["prove_handoff_reads_the_acknowledged_retry_result", "prove_bookkeeping_cannot_settle_unrelated_pending_task", "prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
+    proofs = sys.argv[1:] or ["prove_sync_statement_count", "prove_handoff_reads_the_acknowledged_retry_result", "prove_bookkeeping_cannot_settle_unrelated_pending_task", "prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
                               "prove_storm_outer_timeout_retains_late_completion",
                               "prove_sync_unsettled_claims_are_not_acknowledged"]
     for proof in proofs:

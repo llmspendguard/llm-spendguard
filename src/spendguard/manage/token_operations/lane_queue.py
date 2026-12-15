@@ -1095,7 +1095,8 @@ def requeue_from_batch(row_ids, reason):
 
 
 def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIORITY_INTERACTIVE,
-                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False):
+                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False,
+                    return_claims=False):
     """Enqueue rows ALREADY OWNED by this worker (state='leased', attempts=1, a fresh lease_until) — the atomic
     enqueue the SYNC submit() fast-path needs so the drain daemon never races it for the just-added rows. Returns the
     ids in task order. A DELIBERATE stop (spend refusal / ledger LOCK) PROPAGATES — never swallowed to a [] that reads
@@ -1116,15 +1117,15 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
             cur = c.cursor()
             ids = []
             for t in tasks:
-                # Bookkeeping lacks the actual call's system instruction, so it
-                # cannot safely share a content fingerprint with queued work.
-                fingerprint = uuid.uuid4().hex if bookkeeping else _fingerprint(intent, t, system, reasoning)
+                token = uuid.uuid4().hex if return_claims else None
+                claims = json.dumps({"legacy": False, "tokens": {token: False},
+                    "submitted": {token: now}, "inflight_joins": 0}) if return_claims else None
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
-                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig,fingerprint) "
-                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?)",
+                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig,claim_tokens,has_plain_submitter) "
+                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?,?)",
                             (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts,
-                             until, worker, now_dt.isoformat(), now, gate_sig, fingerprint))
-                ids.append(cur.lastrowid)
+                             until, worker, now, now, gate_sig, claims, int(not return_claims)))
+                ids.append({"id": cur.lastrowid, "claim_token": token} if return_claims else cur.lastrowid)
             c.commit()
             return ids
     except Exception as _e:
@@ -1176,9 +1177,7 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
         ids, results, durable, collected = submit_coalesced_queue_results(
             sys.modules[__name__], intent, tasks, system, reasoning, priority, sla_class, _dl,
             scope.deadline_at, bulk_kwargs, require_ledger_writer_request_live)
-    receipt = {"queued": ids, "results": results, "durable": durable}
-    acknowledge_collected_results(collected)
-    return receipt
+    return {"queued": ids, "results": results, "durable": durable}
 
 
 def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None):
