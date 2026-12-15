@@ -189,3 +189,30 @@ def advance_rollup_published_frontier(connection, owner, sequence):
         (sequence, owner))
     if cursor.rowcount != 1:
         raise sqlite3.IntegrityError("rollup publisher does not own the lease")
+
+
+ROLLUP_RETIRED_DRAIN_BATCH_ROWS = 10000
+
+
+def drain_retired_rollup_journal_batch(connection, *, batch_rows=ROLLUP_RETIRED_DRAIN_BATCH_ROWS):
+    """Retire unused capture and delete one bounded sequence-ordered batch atomically."""
+    if batch_rows <= 0:
+        raise ValueError("batch_rows must be positive")
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        for name in _rollup_capture_trigger_statements():
+            connection.execute(f"DROP TRIGGER IF EXISTS {_rollup_capture_identifier(name)}")
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+            (ROLLUP_CHANGE_TABLE,)).fetchone()
+        deleted = 0
+        if exists:
+            deleted = connection.execute(
+                f"DELETE FROM {ROLLUP_CHANGE_TABLE} WHERE sequence IN "
+                f"(SELECT sequence FROM {ROLLUP_CHANGE_TABLE} ORDER BY sequence LIMIT ?)",
+                (batch_rows,)).rowcount
+        connection.commit()
+        return deleted
+    except BaseException:
+        connection.rollback()
+        raise
