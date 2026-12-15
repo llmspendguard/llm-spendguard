@@ -32,12 +32,15 @@ import datetime
 import contextlib
 import json
 import logging
+import math
 import os
 import pathlib
 import sqlite3
 import time
 
 from ... import config
+
+LANE_DRAIN_NEVER_RAN = -math.inf
 
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
 MAX_ATTEMPTS_DEFAULT = 10       # DURABLE retry budget: re-enqueue a RETRYABLE (transient) failure up to this many times
@@ -388,6 +391,7 @@ def bind_queue_intent_gate(intent, gate_sig):
         raise _queue_gate_exception()("Cannot bind queue intent %r to an unproven signature: %s" %
                                    (intent, status.get("reason")))
     with _queue_op() as connection:
+        # This queue metadata instant is persisted.
         connection.execute("INSERT OR REPLACE INTO gate_queue_intent_binding(intent,sig,bound_at) VALUES (?,?,?)",
                            (intent, gate_sig, time.time()))
         connection.commit()
@@ -1419,6 +1423,7 @@ def purge_due(min_interval_s=None):
     iv = float(min_interval_s if min_interval_s is not None else _qcfg("queue_purge_min_interval_s", PURGE_MIN_INTERVAL_S_DEFAULT))
     try:
         stamp = float(_queue_meta_get(QUEUE_PURGE_STAMP_KEY, 0.0))
+        # This measures the age of the purge stamp persisted across processes.
         return not (_t.time() - stamp < max(0.0, iv))
     except (TypeError, ValueError, OverflowError):
         return True
@@ -1566,6 +1571,7 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
             "state IN ('done','failed','retired') AND COALESCE(terminal_ts,created_ts)<?",
             (terminal_cutoff,), archive_path, chunk)
         reclaim_result = _reclaim_queue_freelist()
+        # This queue metadata instant is persisted.
         if not _queue_meta_set(QUEUE_PURGE_STAMP_KEY, _t.time()):
             return {"stale": stale_result, "terminal": terminal_result,
                     "archived": stale_result["archived"] + terminal_result["archived"],
@@ -1771,8 +1777,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
     worker = worker or f"drain-{os.getpid()}"
     s = {"ran": 0, "done": 0, "failed": 0, "billed": 0, "by_lane": {}, "rounds": 0}
     idle = iters = 0
-    _last_poll = 0.0                                                     # throttle for the batch_tracker poll (below)
-    _last_dedup = 0.0                                                    # throttle for the consumer-side dedup (below)
+    _last_poll = LANE_DRAIN_NEVER_RAN                                    # throttle for the batch_tracker poll (below)
+    _last_dedup = LANE_DRAIN_NEVER_RAN                                   # throttle for the consumer-side dedup (below)
     while True:
         if forever:
             from spendguard.platform import platform_accessors as _platform_accessors
@@ -1807,8 +1813,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
         # THROTTLED (queue.dedup_interval_s, default 60s) — cheap when idle (empty backfill + no-match UPDATE), runs on
         # iteration 1 (covers a bounded foreground drain) and periodically (covers a long daemon's arriving rows). A
         # deliberate spend/lock stop propagates; any other hiccup never blocks draining.
-        if time.time() - _last_dedup >= float(_qcfg("queue_dedup_interval_s", 60.0)):
-            _last_dedup = time.time()
+        if time.monotonic() - _last_dedup >= float(_qcfg("queue_dedup_interval_s", 60.0)):
+            _last_dedup = time.monotonic()
             try:
                 _dd = dedup_pending_against_done()
                 if _dd.get("settled") or _dd.get("fingerprinted"):
@@ -1849,8 +1855,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
         # BATCH-TRACKER POLL (C3b) — settle ready batch offloads (out-of-order) + fail over expired ones. THROTTLED
         # (queue.planner_poll_s, default 30s) because batches take minutes→24h, so a per-round status poll would over-hit
         # the provider. $0 + NO submit (poll never spends); a deliberate stop propagates. Default on (queue.planner_poll).
-        if _qcfg("queue_planner_poll", 1) and (time.time() - _last_poll) >= float(_qcfg("queue_planner_poll_s", 30)):
-            _last_poll = time.time()
+        if _qcfg("queue_planner_poll", 1) and (time.monotonic() - _last_poll) >= float(_qcfg("queue_planner_poll_s", 30)):
+            _last_poll = time.monotonic()
             try:
                 _execution_accessors.resolve_poll()
             except Exception as _pe:

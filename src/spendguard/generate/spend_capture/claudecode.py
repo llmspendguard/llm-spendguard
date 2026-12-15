@@ -342,6 +342,7 @@ def _walk_session_files(root, suffix, prefix=""):
                     and entry[3] - stat.st_mtime_ns > DIRECTORY_CACHE_RACY_WINDOW_NS):
                 files, directories = json.loads(entry[4])
             else:
+                # This persisted scan instant is compared with directory modification times.
                 scanned = time.time_ns()
                 try:
                     with os.scandir(directory) as iterator:
@@ -1310,6 +1311,7 @@ def refresh_residency_summary_cache(conv_id=None):
     paths = [os.path.expanduser("~/.claude/CLAUDE.md")]
     paths += glob.glob(os.path.expanduser("~/.claude/projects/*/memory/MEMORY.md"))
     result = residency_decomposition(conv_id, instruction_paths=paths)
+    # This computed-at stamp is persisted.
     computed_at = time.time()
     config.update_json(
         _residency_summary_cache_path(),
@@ -1330,6 +1332,7 @@ def residency_summary_lines(refresh_command, conv_id=None):
         with open(cache_path, encoding="utf-8") as cache_file:
             cached = json.load(cache_file)
         computed_at = float(cached.get("ts", 0.0))
+        # This measures the age of a stamp persisted by another process.
         age = time.time() - computed_at
         if age >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
             return [f"residency : unknown (stale; age {age:.0f}s, limit {RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s; run spendguard {refresh_command})"]
