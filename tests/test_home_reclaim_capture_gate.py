@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
+
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership as ownership
 from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal
 from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility, reclaim_capture_tree_changed
@@ -29,6 +31,7 @@ def proof_reclaim_capture_separates_age_and_change():
         os.utime(leaf, (old, old))
         os.utime(candidate, (old, old))
         policy = {'ephemeral': {'fixture': {'max_age_days': CAPTURE_FIXTURE_RETENTION_DAYS}}}
+        wait_for_filesystem_clock_past_tree(candidate.parent, candidate)
         capture = capture_reclaim_eligibility(candidate, 'fixture', policy, now)
         assert not reclaim_capture_tree_changed(candidate, capture)
         leaf.write_text('new')
@@ -61,6 +64,7 @@ def proof_reclaim_capture_races(mode):
             return original(journal, path, pending, category)
         # The cutoff is fixed before the mutation, and newly written entries must be later.
         now = datetime.now(timezone.utc) if mode != 'ordinary' else now
+        wait_for_filesystem_clock_past_tree(home, candidate)
         with patch.object(ownership, 'capture_reclaim_open_paths', return_value={home}), \
              patch.object(ReclaimIntentJournal, 'record_reclaim_intent', mutate_before_reclaim_rename):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True, now_utc=now.isoformat())

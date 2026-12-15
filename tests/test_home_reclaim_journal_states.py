@@ -11,6 +11,8 @@ import tempfile
 import time
 from unittest.mock import patch
 
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
+
 from spendguard.platform import home_reclaim, home_reclaim_intent_journal
 from spendguard.platform.home_reclaim_processing import delete_reclaim_candidate
 
@@ -40,6 +42,7 @@ def journal_state_fixture(home):
     for item in (original / 'leaf', original):
         os.utime(item, (old, old))
     from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+    wait_for_filesystem_clock_past_tree(home, original)
     journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', policy, journal.now, home)
     pending = journal.pending_path(original)
     journal.record_reclaim_intent(original, pending, 'delegate_executions')
@@ -75,6 +78,7 @@ def journal_state_partial_proof():
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
         from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
         policy = home_reclaim._resolved_reclaim_policy(home)
+        wait_for_filesystem_clock_past_tree(home, original)
         journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', {'ephemeral': {}}, journal.now)
         journal.capture_gate_context = (home, policy, journal.now, home_reclaim.HomeReclaimRefusal)
         real_unlink = os.unlink
@@ -116,6 +120,7 @@ def journal_state_blocked_proof():
         original.rmdir()
         independent = home / 'lane_queue_archive.jsonl.1'
         independent.write_text('discard')
+        wait_for_filesystem_clock_past_tree(home, independent)
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value={pending}):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         assert original.joinpath('leaf').read_text() == 'old' and not pending.exists(), report

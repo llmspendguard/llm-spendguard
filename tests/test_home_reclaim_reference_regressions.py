@@ -17,6 +17,8 @@ from unittest.mock import patch
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="reclaim-reference-home-")
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
+
 from spendguard.platform import home_reclaim_allocation_ownership
 from spendguard.platform import home_reclaim, home_reclaim_processing, home_reclaim_references as refs
 from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal
@@ -48,6 +50,7 @@ def reclaim_registered_worktrees_regression_checks():
             from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
             policy = home_reclaim._resolved_reclaim_policy(root)
             normal_journal = ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError)
+            wait_for_filesystem_clock_past_tree(root, normal, first)
             normal_journal.capture_evidence = capture_reclaim_eligibility(normal, 'delegate_worktrees', {'ephemeral': {}}, normal_journal.now)
             normal_journal.capture_gate_context = (root, policy, normal_journal.now, home_reclaim.HomeReclaimRefusal)
             with patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):
@@ -206,6 +209,7 @@ def reclaim_interrupted_registration_recovery_proof():
             journal = ReclaimIntentJournal(root, datetime.now(timezone.utc), RuntimeError)
             from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
             policy = home_reclaim._resolved_reclaim_policy(root)
+            wait_for_filesystem_clock_past_tree(root, original)
             journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_worktrees', {'ephemeral': {}}, journal.now)
             journal.capture_gate_context = (root, policy, journal.now, home_reclaim.HomeReclaimRefusal)
             with patch.object(home_reclaim_allocation_ownership, 'capture_reclaim_open_paths', return_value=set()), \
@@ -226,6 +230,7 @@ def reclaim_interrupted_registration_recovery_proof():
                 if replacement is None:
                     independent = root / 'lane_queue_archive.jsonl.1'
                     independent.write_text('discard')
+                    wait_for_filesystem_clock_past_tree(root, independent)
                     with patch('spendguard.platform.home_reclaim_registration.reclaim_remove_registration',
                                side_effect=PermissionError('unreadable')):
                         unreadable = home_reclaim.reclaim_home_artifacts(home=str(root), apply=True)

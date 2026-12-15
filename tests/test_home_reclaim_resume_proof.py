@@ -8,32 +8,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import os
-import time
 from unittest.mock import patch
+
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
 
 from spendguard.platform import home_reclaim, home_reclaim_intent_journal
 from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_NANOSECONDS_PER_SECOND
-
-
-RESUME_CLOCK_POLL_SECONDS = 0.01
-RESUME_CLOCK_MARGIN_TICKS = 2
-
-
-def resume_proof_wait_for_tick(home, reference):
-    probe = home / "clock-probe"
-    observed = 0
-    try:
-        while True:
-            probe.write_text(str(time.time_ns()))
-            timestamp = probe.stat().st_ctime_ns
-            if timestamp > reference:
-                reference = timestamp
-                observed += 1
-                if observed == RESUME_CLOCK_MARGIN_TICKS:
-                    break
-            time.sleep(RESUME_CLOCK_POLL_SECONDS)
-    finally:
-        probe.unlink()
 
 
 def resume_proof_case(change, independent=False):
@@ -50,7 +30,7 @@ def resume_proof_case(change, independent=False):
             os.utime(item, (old, old))
         # Ensure the filesystem clock advances beyond the last descendant update;
         # equal timestamps cannot prove ordering on coarse-grained filesystems.
-        resume_proof_wait_for_tick(home, max(item.lstat().st_ctime_ns for item in original.iterdir()))
+        wait_for_filesystem_clock_past_tree(home, original)
         from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
         journal.capture_evidence = capture_reclaim_eligibility(original, 'delegate_executions', policy, journal.now, home)
         pending = journal.pending_path(original)
@@ -65,7 +45,7 @@ def resume_proof_case(change, independent=False):
             journal.entries[0]["inode"] = info.st_ino
             journal.persist()
         if change:
-            resume_proof_wait_for_tick(home, journal.entries[0]["rename_time_ns"])
+            wait_for_filesystem_clock_past_tree(home, pending, journal.path)
             (pending / "new").write_text("new")
             assert (pending / "new").stat().st_ctime_ns > journal.entries[0]["rename_time_ns"]
         accepted = home / "lane_queue_archive.jsonl.1"
@@ -75,11 +55,13 @@ def resume_proof_case(change, independent=False):
                 os.utime(path, ns=(earlier, earlier))
         if independent:
             accepted.write_text("reclaimable")
+            wait_for_filesystem_clock_past_tree(home, accepted)
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         if change:
             assert (original / "new").exists() and not pending.exists(), (change, report)
-            expected = 'different item' if change == 'replace' else 'changed after the eligibility check'
+            expected = ('different item' if change == 'replace' and hasattr(original.lstat(), 'st_birthtime')
+                        else 'changed after the eligibility check')
             assert any(expected in item["reason"] for item in report["refusals"]), report
             assert not home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal).entries
         else:
@@ -100,6 +82,7 @@ def resume_proof_tree_boundaries():
         leaf = nested / "leaf"
         leaf.write_text("data")
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(home, datetime.now(timezone.utc), home_reclaim.HomeReclaimRefusal)
+        wait_for_filesystem_clock_past_tree(home, original)
         capture = capture_reclaim_eligibility(original, 'fixture', {'ephemeral': {}}, journal.now)
         pending = journal.pending_path(original)
         journal.record_reclaim_intent(original, pending)

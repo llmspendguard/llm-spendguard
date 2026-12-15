@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
+
 from spendguard.platform import home_reclaim
 from spendguard.platform.home_reclaim_allocation_ownership import verify_reclaim_private_roots
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
@@ -80,6 +82,7 @@ def reclaim_external_link_check():
                 scanned.append(path)
             return original_lstat(path, *args, **kwargs)
 
+        wait_for_filesystem_clock_past_tree(home, candidate)
         with patch.object(Path, "lstat", observe_reclaim_lstat), \
              patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
@@ -99,6 +102,7 @@ def main() -> int:
         (refused / "state.json").write_text("{}", encoding="utf-8")
         old = (datetime.now(timezone.utc) - timedelta(days=30)).timestamp()
         os.utime(refused, (old, old))
+        wait_for_filesystem_clock_past_tree(home, accepted, refused)
         report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         assert not accepted.exists(), f"accepted item suppressed by refusal: {report}"
         assert report["freed_bytes"] > 0

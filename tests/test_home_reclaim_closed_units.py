@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("SPENDGUARD_NO_AUTOINSTALL", "1")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from _filesystem_clock_tick import wait_for_filesystem_clock_past_tree
+
 from spendguard.platform import home_reclaim, home_reclaim_intent_journal
 from spendguard.manage.token_operations import delegate_jobs
 
@@ -80,6 +82,7 @@ def closed_reclaim_checks():
             else:
                 live.write_bytes(CLOSED_UNIT_PAYLOAD)
         protected_contents = {live: live.read_bytes() for live in protected_paths}
+        wait_for_filesystem_clock_past_tree(home, old, dangling, recent, recent_again, late, pending, running, job_unit, unknown)
         # No lsof processes own the isolated test paths.
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             preview = closed_reclaim_report(home)
@@ -145,6 +148,7 @@ def closed_reclaim_cli_failure_checks():
             if isinstance(path, str) and path.endswith("-" + wheel.name):
                 raise PermissionError("forced deletion failure")
             return original_unlink(path, *args, **kwargs)
+        wait_for_filesystem_clock_past_tree(home, wheel, other)
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("os.unlink", fail_one_unlink), redirect_stdout(stdout), redirect_stderr(stderr):
             status = home_reclaim.run_home_reclaim_cli(apply=True, home=str(home))
@@ -207,6 +211,7 @@ def closed_reclaim_registered_pending_check():
         journal = home_reclaim_intent_journal.ReclaimIntentJournal(root, CLOSED_UNIT_CLOCK, home_reclaim.HomeReclaimRefusal)
         from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
         policy = home_reclaim._resolved_reclaim_policy(root)
+        wait_for_filesystem_clock_past_tree(root, worktree)
         journal.capture_evidence = capture_reclaim_eligibility(worktree, 'delegate_worktrees', {'ephemeral': {}}, CLOSED_UNIT_CLOCK)
         journal.capture_gate_context = (root, policy, CLOSED_UNIT_CLOCK, home_reclaim.HomeReclaimRefusal)
         with patch("spendguard.platform.home_reclaim_processing.reclaim_unlink_pending_tree", return_value=(0, OSError("interrupted"))), \
@@ -233,6 +238,7 @@ def closed_reclaim_journal_recovery_check():
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
         unit = make_closed_reclaim_unit(home, "interrupted", "success")
+        wait_for_filesystem_clock_past_tree(home, unit)
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             with patch("spendguard.platform.home_reclaim_processing.reclaim_unlink_pending_tree", return_value=(0, OSError("interrupted"))):
                 first = closed_reclaim_report(home, apply=True)
