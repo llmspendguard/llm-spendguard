@@ -36,7 +36,9 @@ import math
 import os
 import pathlib
 import sqlite3
+import sys
 import time
+import uuid
 
 from ... import config
 
@@ -169,6 +171,8 @@ def _ensure_queue_schema(c):
             c.execute(f"ALTER TABLE lane_queue ADD COLUMN {_col} {_decl}")
         except sqlite3.OperationalError:
             pass                                  # already present (or a concurrent racer just added it) — goal holds
+    from .lane_queue_collection import ensure_queue_collection_schema
+    ensure_queue_collection_schema(c)
     # index the lease hot-path (pick highest-priority oldest pending) so a deep backlog stays cheap to poll.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue(state, priority DESC, id)")
     # index the PURGE path (terminal rows older than a cutoff). Without this, purge narrowed by state then SCANNED
@@ -176,9 +180,7 @@ def _ensure_queue_schema(c):
     # under the write lock every drain cycle (measured 2026-10-08). (state, updated_ts) makes it a bounded range scan.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_purge ON lane_queue(state, updated_ts)")
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_terminal_retention ON lane_queue(state, terminal_ts)")
-    # index the DEDUP lookup: enqueue checks "does an identical (fingerprint) task already have a result or sit
-    # in-flight?" and settle coalesces same-fingerprint pending rows. A point lookup on fingerprint, so one commit of
-    # a 6k backfill stays cheap even against a deep table.
+    # Index content-addressed coalescing for enqueue and settle.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_fingerprint ON lane_queue(fingerprint)")
     # The migration predicate must stay indexed: scoped readers ensure this schema on every open.
     # Retain the predicate rather than a process/file marker so late legacy rows are still repaired.
@@ -463,7 +465,7 @@ def reauthorize_queue_intent(intent, gate_sig):
 def enqueue(intent, task, system=None, reasoning=None, priority=0, max_attempts=None,
             sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None):
     """Append ONE gated task without running it: work is accepted at any utilization and
-    sits `pending` until a drainer has lane capacity. Returns the row id, or None for a transient sqlite operational
+    sits `pending` until a drainer has lane capacity. Returns a plain row id, or None for a transient sqlite operational
     failure; other errors propagate. `dedup` (default True): see enqueue_many — identical work is coalesced instead
     of re-bought."""
     return (enqueue_many(intent, [task], system=system, reasoning=reasoning, priority=priority,
@@ -484,27 +486,28 @@ def _degrade_transient_lane_queue_write_error(operation, error):
 
 def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
                  sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None):
+    """Enqueue tasks and return plain row identifiers."""
+    claims = enqueue_queue_claims(intent, tasks, system, reasoning, priority, max_attempts,
+                                  sla_class, deadline_ts, dedup, gate_sig=gate_sig, _plain_submitter=True)
+    return [claim["id"] for claim in claims]
+
+
+def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
+                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False):
     """Append many tasks of ONE intent in a single transaction (a 6k-item backfill is one commit). `sla_class`
     ('realtime' | 'batch') and `deadline_ts` (absolute ISO SLA deadline, or None) are stamped on every row so the
     scheduler/drain can serve tight-deadline realtime work first within capacity. Returns the row ids in order; empty
     input or a transient sqlite OperationalError returns [] (the latter with a loud stderr diagnostic). Guard,
     deliberate-stop, lock, and programming errors propagate.
 
-    CONTENT-ADDRESSED DEDUP (`dedup`, default True): the queue NEVER re-buys work it already has. Before inserting,
-    each task's fingerprint (_fingerprint of intent/task/system/reasoning) is looked up; if a non-FAILED row with the
-    same fingerprint already exists, this task COALESCES onto it — returning that existing id instead of inserting a
-    row that would re-execute — preferring a DONE row (its result is reused for $0) over an in-flight pending/leased
-    one (the single execution serves every caller). Duplicates WITHIN this same call coalesce too. Measured
-    2026-10-09: with no dedup, one intent had ~20x content-duplicate rows (4,698 metered calls for ~239 unique tasks)
-    — draining them would have re-bought finished work. A caller that deliberately wants independent repeats of an
-    identical prompt (e.g. variance sampling) passes dedup=False. The fingerprint is ALWAYS stored so later enqueues
-    and settle-coalescing can dedup against this row regardless of this flag. The returned ids stay 1:1 with `tasks`."""
+    Identical tasks coalesce while their row remains in the queue. A caller requesting independent
+    repeats can pass dedup=False. Returned claims remain 1:1 with tasks; each has its own claim token."""
     tasks = [t for t in (tasks or []) if t is not None]
     if not intent or not tasks:
         return []
     _require_queue_gate(intent, gate_sig, len(tasks))
     maxa = int(max_attempts if max_attempts is not None else _qcfg("queue_max_attempts", MAX_ATTEMPTS_DEFAULT))
-    now = _iso(_utcnow())
+    now = _utcnow().isoformat()
     try:
         with _queue_op() as c:
             cur = c.cursor()
@@ -512,26 +515,35 @@ def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_att
             seen_fp = {}                              # fingerprint -> id already inserted/matched in THIS call (intra-batch dedup)
             for t in tasks:
                 fp = _fingerprint(intent, t, system, reasoning)
+                from .lane_queue_collection import append_queue_claim
                 if dedup:
-                    hit = seen_fp.get(fp)
-                    if hit is None:
-                        # Prefer a DONE row (its result is reusable for $0) over an in-flight pending/leased/queued_batch
-                        # one; never coalesce onto a FAILED row (new work deserves a fresh attempt). ORDER BY makes
-                        # 'done' win, then the oldest live row.
+                    row = seen_fp.get(fp)
+                    if row is None:
+                        # Prefer a completed row over in-flight work; both retain their submitter claims.
                         row = cur.execute(
-                            "SELECT id FROM lane_queue WHERE fingerprint=? AND state NOT IN ('failed','gate_blocked') AND gate_sig=? "
+                            "SELECT id,state,claim_tokens,has_plain_submitter FROM lane_queue WHERE fingerprint=? AND state IN ('pending','leased','queued_batch','done') AND gate_sig=? "
                             "ORDER BY (state='done') DESC, id ASC LIMIT 1", (fp, gate_sig)).fetchone()
-                        hit = row[0] if row else None
-                    if hit is not None:
-                        seen_fp[fp] = hit
-                        ids.append(hit)               # COALESCE — identical work shares one row, never re-executed
+                    if row is not None:
+                        hit, state, stored_claims, has_plain = row
+                        if _plain_submitter:
+                            if not has_plain:
+                                cur.execute("UPDATE lane_queue SET has_plain_submitter=1 WHERE id=?", (hit,))
+                            has_plain = True
+                            ids.append({"id": hit})
+                        else:
+                            claim, stored_claims = append_queue_claim(cur, hit, state, stored_claims, has_plain)
+                            ids.append(claim)
+                        seen_fp[fp] = (hit, state, stored_claims, has_plain)
                         continue
+                token = None if _plain_submitter else uuid.uuid4().hex
+                claims = None if _plain_submitter else json.dumps({"legacy": False, "tokens": {token: False},
+                                     "submitted": {token: _utcnow().isoformat()}, "inflight_joins": 0})
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
-                            "max_attempts,sla_class,deadline_ts,fingerprint,created_ts,updated_ts,gate_sig) "
-                            "VALUES(?,?,?,?,?, 'pending', 0, ?,?,?,?,?,?,?)",
-                            (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts, fp, now, now, gate_sig))
-                seen_fp[fp] = cur.lastrowid
-                ids.append(cur.lastrowid)
+                            "max_attempts,sla_class,deadline_ts,fingerprint,created_ts,updated_ts,gate_sig,claim_tokens,has_plain_submitter) "
+                            "VALUES(?,?,?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?)",
+                            (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts, fp, now, now, gate_sig, claims, int(_plain_submitter)))
+                seen_fp[fp] = (cur.lastrowid, "pending", claims, _plain_submitter)
+                ids.append({"id": cur.lastrowid} if _plain_submitter else {"id": cur.lastrowid, "claim_token": token})
             c.commit()
             return ids
     except Exception as error:
@@ -626,7 +638,7 @@ def reclaim_expired_leases(connection=None, now=None):
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
 
 
-def lease(n, worker=None, lease_s=None):
+def lease(n, worker=None, lease_s=None, row_ids=None):
     """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent — SLA/priority order: highest
     priority, then REALTIME before batch, then the tightest SLA deadline (deadline_ts asc, nulls last), then oldest —
     marking them `leased` with a fresh lease_until and attempts+1. First, within the SAME write lock, RECLAIMS
@@ -662,23 +674,21 @@ def lease(n, worker=None, lease_s=None):
                 # in the time that is available'. The order is TOTAL (id ASC breaks every tie), so leasing is stable.
                 _ORDER = ("priority DESC, (sla_class='realtime') DESC, (deadline_ts IS NULL) ASC, deadline_ts ASC, "
                           "id ASC")
-                # A PARKED row (defer_until in the future) is pending but NOT yet leasable — it is waiting out its
-                # capacity backpressure; only rows whose defer window has passed (or that were never parked) are picked.
+                # Parked rows are eligible only after their defer window passes.
                 _ready = "(defer_until IS NULL OR defer_until<=?)"
+                if row_ids is not None:
+                    _ready += " AND id IN (SELECT value FROM json_each(?))"
+                ready_args = (now,) if row_ids is None else (now, json.dumps(list(row_ids)))
                 top = c.execute("SELECT intent FROM lane_queue WHERE state='pending' AND " + _ready
-                                + " ORDER BY " + _ORDER + " LIMIT 1", (now,)).fetchone()
+                                + " ORDER BY " + _ORDER + " LIMIT 1", ready_args).fetchone()
                 if not top:
                     c.execute("COMMIT")
                     return []
                 intent = top[0]
                 cand = c.execute("SELECT id,intent,task,system,reasoning,sla_class,fingerprint,gate_sig FROM lane_queue "
                                  "WHERE state='pending' AND intent=? AND " + _ready + " ORDER BY " + _ORDER
-                                 + " LIMIT ?", (intent, now, n)).fetchall()
-                # DEDUP WITHIN THE BATCH: lease at most ONE row per fingerprint. A same-fingerprint TWIN is left
-                # pending — settle() coalesces it from the leased row's result ($0) — so the drain never executes
-                # byte-identical work twice in one batch (the residual re-buy that pending-pending duplicates would
-                # otherwise cause; enqueue-dedup + settle-from-done close the other paths). A NULL fingerprint (not
-                # yet backfilled) is treated as DISTINCT — never coalesced on uncertainty.
+                                 + " LIMIT ?", (intent, *ready_args, n)).fetchall()
+                # Lease one row per fingerprint; settle coalesces twins. NULL fingerprints remain distinct.
                 rows, _seen_fp = [], set()
                 for r in cand:
                     fp = r[6]
@@ -1086,7 +1096,8 @@ def requeue_from_batch(row_ids, reason):
 
 
 def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIORITY_INTERACTIVE,
-                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False):
+                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False,
+                    return_claims=False):
     """Enqueue rows ALREADY OWNED by this worker (state='leased', attempts=1, a fresh lease_until) — the atomic
     enqueue the SYNC submit() fast-path needs so the drain daemon never races it for the just-added rows. Returns the
     ids in task order. A DELIBERATE stop (spend refusal / ledger LOCK) PROPAGATES — never swallowed to a [] that reads
@@ -1107,12 +1118,15 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
             cur = c.cursor()
             ids = []
             for t in tasks:
+                token = uuid.uuid4().hex if return_claims else None
+                claims = json.dumps({"legacy": False, "tokens": {token: False},
+                    "submitted": {token: now}, "inflight_joins": 0}) if return_claims else None
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
-                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig) "
-                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?)",
+                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig,claim_tokens,has_plain_submitter) "
+                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?,?)",
                             (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts,
-                             until, worker, now, now, gate_sig))
-                ids.append(cur.lastrowid)
+                             until, worker, now, now, gate_sig, claims, int(not return_claims)))
+                ids.append({"id": cur.lastrowid, "claim_token": token} if return_claims else cur.lastrowid)
             c.commit()
             return ids
     except Exception as _e:
@@ -1129,16 +1143,12 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
            system=None, reasoning=None, deadline_s=None, **bulk_kwargs):
     """THE FRONT DOOR — every request enters the durable queue here (priority + service class + SLA), so it is
     recorded, prioritisable and crash-recoverable. Two modes:
-      • wait=True (the SYNC FAST-PATH, default for an interactive/realtime caller): enqueue the rows ALREADY LEASED to
-        us (so the daemon never races them), run them INLINE through the now-bulletproof lane_balance.bulk_delegate
-        (never crash, never empty), settle each, and RETURN {results: [...] in task order, ids, durable}. No
-        drain-daemon loop latency — the row is durable (a dead worker's rows reclaim to pending), but the caller gets
-        its answer NOW.
+      • wait=True: claim pending rows, execute them inline, and wait for any existing owner to finish.
+        Return results in task order; acknowledge each collected result.
       • wait=False (async / batch backfill): enqueue 'pending' and RETURN {queued: ids, durable}; the lane-drain
         daemon runs them on spare capacity. A 6k-item backfill enqueues in one commit and never blocks.
-    HONEST DEGRADATION: the queue is an ENHANCEMENT, never a GATE on the caller's result — if the durable store is
-    (non-deliberately) unwritable the work STILL runs and its results are returned, but `durable` is False and a loud
-    stderr line says so; submit NEVER claims a durability it did not get. A DELIBERATE stop (a spend refusal / ledger
+    If the durable store is unavailable, return an error without executing potentially duplicated work. A DELIBERATE
+    stop (a spend refusal / ledger
     LOCK from the durable store, or a spend refusal from the run) PROPAGATES as a typed signal, never swallowed. The
     SLA (`sla_s` seconds) becomes an absolute deadline_ts on every row AND bounds the inline run's deadline. Extra
     bulk_delegate kwargs (schema, on_miss, base_fallback, lanes, …) pass through."""
@@ -1157,32 +1167,18 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
         return {"accepted": bool(ids), "queued": ids, "queued_count": len(ids), "results": None,
                 "durable": durable, "will_process": bool(ids), "status_handles": ids,
                 "status_query": "spendguard dispatch --id <id>"}
-    # SYNC FAST-PATH — own the rows from the start (no daemon race), run inline via the bulletproof engine, settle.
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
-    from ...ledger_writer import require_ledger_writer_request_live
-    import time
-    _run_dl = float(deadline_s if deadline_s is not None else (sla_s if sla_s else LEASE_S_DEFAULT))
-    with ledger_request_scope(deadline_s=_run_dl) as submit_admission_scope:
-        ids = _enqueue_leased(intent, tasks, system=system, reasoning=reasoning, priority=priority,
-                              sla_class=sla_class, deadline_ts=_dl, gate_sig=bulk_kwargs.get("gate_sig"))
-        require_ledger_writer_request_live()
-        _run_dl = submit_admission_scope.deadline_at - time.monotonic()
+    from .lane_queue_collection import submit_coalesced_queue_results
     bulk_kwargs["refuse_billed"] = True
     bulk_kwargs["on_miss"] = "error"
-    bulk_kwargs.pop("record_route", None)               # these rows ARE the queue — force record_route=False so each
-    results = routing_accessors.resolve_bulk_delegate(tasks, intent, system=system, reasoning=reasoning,  # per-task _execution_accessors.resolve_call
-                                                      deadline_s=_run_dl, record_route=False, **bulk_kwargs)  # doesn't open a 2nd row
-    for rid, res in zip(ids, results):                 # settle every row we DID durably record
-        settle(rid, res if isinstance(res, dict) else {"error": "no result"})
-    _durable = len(ids) == len(tasks)
-    if not _durable:
-        # the durable enqueue was (non-deliberately) unavailable: the work ran and results are returned, but we do
-        # NOT claim it was recorded/crash-recoverable — never a plausible-success that was never queued.
-        import sys as _sys
-        print("[spendguard] lane_queue.submit: durable enqueue UNAVAILABLE for intent %r — ran %d task(s) DIRECTLY "
-              "and return results, but they were NOT durably recorded this run (durable=False)." % (intent, len(tasks)),
-              file=_sys.stderr)
-    return {"queued": ids, "results": results, "durable": _durable}
+    bulk_kwargs.pop("record_route", None)
+    run_deadline = float(deadline_s if deadline_s is not None else (sla_s if sla_s else LEASE_S_DEFAULT))
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
+    from ...ledger_writer import require_ledger_writer_request_live
+    with ledger_request_scope(deadline_s=run_deadline) as scope:
+        ids, results, durable, collected = submit_coalesced_queue_results(
+            sys.modules[__name__], intent, tasks, system, reasoning, priority, sla_class, _dl,
+            scope.deadline_at, bulk_kwargs, require_ledger_writer_request_live)
+    return {"queued": ids, "results": results, "durable": durable}
 
 
 def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None):
@@ -1269,11 +1265,17 @@ def queue_depth():
         now = _iso(_utcnow())
         with _queue_op() as c:
             rows = c.execute("SELECT state, COUNT(*) FROM lane_queue GROUP BY state").fetchall()
+            from .lane_queue_collection import queue_collection_submission_counters
+            metrics = queue_collection_submission_counters(c)
             parked = c.execute("SELECT COUNT(*) FROM lane_queue WHERE state='pending' AND defer_until IS NOT NULL "
                                "AND defer_until>?", (now,)).fetchone()
         out = {"pending": 0, "leased": 0, "queued_batch": 0, "done": 0, "failed": 0, "retired": 0}
         for st, n in rows:
             out[st] = n
+        out.update({"total_enqueues": metrics[0] + metrics[1] + metrics[2],
+                    "coalesced_enqueues": metrics[1] + metrics[2],
+                    "claim_inflight_joins": metrics[1], "claim_finished_joins": metrics[2],
+                    "resubmitted_enqueues": metrics[3]})
         out["parked"] = int(parked[0]) if parked else 0
         return out
     except Exception as _e:
@@ -1295,14 +1297,20 @@ def queue_row_status(row_id, archive_path=None):
         with contextlib.closing(_queue_readonly_preview_connection()) as queue_connection:
             row = queue_connection.execute(
                 f"SELECT {','.join(columns)} FROM lane_queue WHERE id=?", (row_id,)).fetchone()
+            if not row:
+                from .lane_queue_collection import queue_collection_outcome_status
+                outcome = queue_collection_outcome_status(queue_connection, row_id)
+                if outcome:
+                    return outcome
         if row:
             record = dict(zip(columns, row))
             disposition = "queued" if record["state"] in ("pending", "queued_batch") else record["state"]
             return {"id": row_id, "disposition": disposition, "reason": record["terminal_reason"],
                     "created_ts": record["created_ts"], "updated_ts": record["updated_ts"],
                     "lease_until": record["lease_until"], "deadline_ts": record["deadline_ts"], "source": "live"}
-    except Exception:
-        pass
+    except Exception as error:
+        return {"id": row_id, "disposition": "indeterminate", "reason": "queue_read_unavailable",
+                "detail": str(error)}
     archive = archive_path or str(config.HOME / "lane_queue_archive.jsonl")
     archived_record = None
     archive_undecodable_lines = 0
@@ -1570,6 +1578,8 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
         terminal_result = _archive_then_delete_queue_pass(
             "state IN ('done','failed','retired') AND COALESCE(terminal_ts,created_ts)<?",
             (terminal_cutoff,), archive_path, chunk)
+        from .lane_queue_collection import purge_queue_collection_outcomes
+        purge_queue_collection_outcomes(sys.modules[__name__], terminal_cutoff, chunk)
         reclaim_result = _reclaim_queue_freelist()
         # This queue metadata instant is persisted.
         if not _queue_meta_set(QUEUE_PURGE_STAMP_KEY, _t.time()):
@@ -1960,3 +1970,17 @@ def queue_overload_warning_lines() -> list:
         return []
     return [f"🔴 lane queue overload skips: {history['count']} · first {history['first_ts']} · "
             f"last {history['last_ts']} · load ceiling {history['ceiling']}"]
+
+
+def acknowledge_collected_results(row_ids, claim_token=None, *, include_results=False):
+    """Record a hand-off using a claim handle, or a row id and its token."""
+    from .lane_queue_collection import acknowledge_queue_result_claims
+    if claim_token is not None:
+        row_ids = [{"id": row_ids, "claim_token": claim_token}]
+    elif isinstance(row_ids, (dict, int)):
+        row_ids = [row_ids]
+    return acknowledge_queue_result_claims(sys.modules[__name__], row_ids, include_results=include_results)
+
+def collected_queue_outcome_ids(expected, recorded):
+    from .lane_queue_collection import find_collected_queue_outcome_ids
+    return find_collected_queue_outcome_ids(expected, recorded, queue_row_status)
