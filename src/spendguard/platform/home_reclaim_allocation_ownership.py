@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import stat
 
-from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown, reclaim_tree_under_age
+from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
 
 RECLAIM_STAT_BLOCK_BYTES = 512
 RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -198,13 +198,14 @@ def reclaim_lsof_owner_output(path, executable, refusal_type):
 
 def check_reclaim_owner_and_age(path, category, home, policy, now, refusal_type):
     """Check the configured age and ownership evidence for ephemeral units."""
-    from spendguard.platform.home_reclaim_references import reclaim_delegate_abandonment
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
     if reclaim_delegate_abandonment(home, path, now):
         return
     if category not in policy["ephemeral"]:
         return
     seconds_per_day = 24 * 60 * 60
     cutoff = now.timestamp() - float(policy["ephemeral"][category]["max_age_days"]) * seconds_per_day
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_tree_under_age
     if reclaim_tree_under_age(path, cutoff):
         raise refusal_type("under age bound")
 

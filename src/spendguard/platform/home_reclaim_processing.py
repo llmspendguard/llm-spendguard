@@ -13,9 +13,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import (
     reclaim_filter_retained_executions, reclaim_unlink_pending_tree,
     reclaim_worktree_retention_reason,
 )
-from spendguard.platform.home_reclaim_intent_journal import (
-    archive_abandoned_reclaim_worktree,
-)
+from spendguard.platform.home_reclaim_abandoned_delegate_jobs import archive_abandoned_reclaim_worktree
 from spendguard.platform.home_reclaim_references import (
     RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown,
 )
@@ -127,8 +125,9 @@ def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal
     """Recheck eligibility and save any worktree content before detaching it."""
     from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
     from spendguard.platform.home_reclaim_references import (
-        classify_reclaim_delegate_location, reclaim_delegate_abandonment,
+        classify_reclaim_delegate_location,
     )
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
     check(path, category, home, policy, now)
     abandonment = reclaim_delegate_abandonment(home, path, now)
     capture = capture_reclaim_eligibility(path, category, policy, now, home, abandonment)

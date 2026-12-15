@@ -7,7 +7,7 @@ from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal,
 def reclaim_confirm_detached(pending, original, journal, context):
     """Verify the recorded capture again, then durably authorize deletion."""
     from spendguard.platform.home_reclaim_capture_gate import ReclaimCaptureEvidence, verify_reclaim_capture
-    from spendguard.platform.home_reclaim_intent_journal import verify_abandoned_reclaim_archive
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import verify_abandoned_reclaim_archive
     from spendguard.platform.home_reclaim_restore import restore_refused_reclaim_capture
 
     entry = next(item for item in journal.entries if item['pending'] == str(pending))

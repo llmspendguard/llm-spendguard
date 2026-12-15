@@ -5,52 +5,16 @@ Each rename has an intent persisted first, and a partial deletion retains that
 intent so recovery can check whether the remaining tree is safe to resume.
 """
 from contextlib import contextmanager
-import hashlib
 from datetime import datetime
 import fcntl
 import json
 import os
-import shutil
-import subprocess
-import tarfile
 import time
 from pathlib import Path
 import uuid
 
 RECLAIM_JOURNAL_FILENAME = ".reclaim-journal.json"
 RECLAIM_LOCK_FILENAME = ".reclaim-run.lock"
-
-
-RECLAIM_ARCHIVE_DIRECTORY = ".reclaim-archive"
-RECLAIM_ARCHIVE_TREE = "worktree.tar"
-RECLAIM_ARCHIVE_BUNDLE = "commits.bundle"
-RECLAIM_ARCHIVE_MANIFEST = "manifest.json"
-RECLAIM_ARCHIVE_HASH_BLOCK_BYTES = 1024 * 1024
-
-
-def reclaim_archive_digest(path):
-    """Hash the complete archive object for later detached verification."""
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for block in iter(lambda: stream.read(RECLAIM_ARCHIVE_HASH_BLOCK_BYTES), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def verify_abandoned_reclaim_archive(record, home):
-    """Verify both complete saved objects remain in the private archive."""
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
-    try:
-        directory = Path(record['directory'])
-        root = home / RECLAIM_ARCHIVE_DIRECTORY
-        if root.is_symlink() or directory.is_symlink() or directory.parent != root:
-            raise ValueError('archive location changed')
-        for name, key in ((RECLAIM_ARCHIVE_TREE, 'tree_sha256'), (RECLAIM_ARCHIVE_BUNDLE, 'bundle_sha256')):
-            saved = directory / name
-            if saved.is_symlink() or reclaim_archive_digest(saved) != record[key]:
-                raise ValueError(f'archive verification failed: {name}')
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ReclaimReferenceUnknown(f'could not evaluate worktree archive: {error}') from error
 
 
 @contextmanager
@@ -180,40 +144,3 @@ def report_unfinished_reclaim_intents(journal, report):
 
 
 
-def archive_abandoned_reclaim_worktree(path, home):
-    """Save the complete worktree and reachable commits without following links."""
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
-    archive_root = home / RECLAIM_ARCHIVE_DIRECTORY
-    if archive_root.is_symlink():
-        raise ReclaimReferenceUnknown('reclaim archive directory is a symlink')
-    archive_root.mkdir(mode=0o700, exist_ok=True)
-    archive = archive_root / uuid.uuid4().hex
-    archive.mkdir(mode=0o700)
-    tree, bundle = archive / RECLAIM_ARCHIVE_TREE, archive / RECLAIM_ARCHIVE_BUNDLE
-    try:
-        with tarfile.open(tree, 'x', dereference=False) as output:
-            output.add(path, arcname='.')
-        result = subprocess.run(['git', '-C', str(path), 'bundle', 'create', str(bundle), '--all', 'HEAD'],
-                                capture_output=True, check=False)
-        if result.returncode:
-            raise ReclaimReferenceUnknown(f'worktree bundle failed: {result.stderr.decode(errors="replace")}')
-        for saved in (tree, bundle):
-            with saved.open('rb') as stream:
-                os.fsync(stream.fileno())
-        record = {'directory': str(archive), 'original': str(path),
-                  'tree_sha256': reclaim_archive_digest(tree),
-                  'bundle_sha256': reclaim_archive_digest(bundle)}
-        with (archive / RECLAIM_ARCHIVE_MANIFEST).open('x') as stream:
-            json.dump(record, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        for directory in (archive, archive_root, home):
-            descriptor = os.open(directory, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-        return record
-    except (OSError, tarfile.TarError, ReclaimReferenceUnknown):
-        shutil.rmtree(archive)
-        raise

@@ -36,7 +36,7 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
     from spendguard.platform.home_reclaim_references import (
         ReclaimReferenceRefusal, ReclaimReferenceUnknown,
     )
-    from spendguard.platform.home_reclaim_capture_ownership import reclaim_scan_registration_check
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_scan_registration_check
     refusals = []
     accepted: list[tuple[Path, int]] = []
     held_bytes = refused_bytes = could_not_evaluate = 0
@@ -53,7 +53,7 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
                                         protect_nested=category in policy["caches"])
             held_bytes += size
             _check_reclaim_candidate(path, category, reclaim_home, policy, now)
-            from spendguard.platform.home_reclaim_references import reclaim_delegate_abandonment
+            from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
             abandonment = reclaim_delegate_abandonment(reclaim_home, path, now)
             reclaim_scan_registration_check(path, reclaim_home, policy, worktree_category, abandonment)
             if abandonment:

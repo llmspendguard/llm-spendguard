@@ -271,7 +271,7 @@ def begin_durable_execution(metadata=None):
     owner = psutil.Process((metadata or {}).get("owner_pid"))
     state = {"execution_id": execution_id, "state": "running", "owner_pid": owner.pid,
              "owner_birth": owner.create_time(), "owner_psutil_version": psutil.__version__,
-             "metadata": metadata or {}, "exit_code": None, "process_identity_coverage": "incomplete"}
+             "metadata": metadata or {}, "exit_code": None}
     with _locked_durable_execution(execution_id):
         for filename in EXECUTION_PAYLOAD_FILENAMES.values():
             (directory / filename).touch()
@@ -479,15 +479,6 @@ def _durable_execution_owner_alive(record):
 
 
 @_protect_durable_execution_io
-def record_delegate_effective_timeout(execution_id, timeout):
-    """Record the resolved provider timeout without asserting a process deadline."""
-    with _locked_durable_execution(execution_id) as directory:
-        record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
-        record["effective_timeout_s"] = timeout
-        _write_durable_execution_state(directory, record)
-
-
-@_protect_durable_execution_io
 def bind_durable_execution_child(execution_id, pid):
     import psutil
     try:
@@ -499,11 +490,6 @@ def bind_durable_execution_child(execution_id, pid):
         record["child_pid"] = pid
         record["child_birth"] = birth
         record["child_psutil_version"] = psutil.__version__
-        identity = {"pid": pid, "birth": birth, "psutil_version": psutil.__version__}
-        identities = record.setdefault("direct_child_identities", [])
-        if identity not in identities:
-            identities.append(identity)
-        record["process_identity_coverage"] = "incomplete"
         _write_durable_execution_state(directory, record)
 
 

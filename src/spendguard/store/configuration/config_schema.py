@@ -32,7 +32,7 @@ from spendguard.platform import (
     RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT,
 )
 
-from .config_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
+from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
 
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [

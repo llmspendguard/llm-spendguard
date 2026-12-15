@@ -2,17 +2,11 @@
 import json
 
 
-def reclaim_scan_registration_check(path, home, policy, worktree_category, abandonment):
-    """Verify registered worktrees before accepting a scanned candidate."""
-    from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, classify_reclaim_delegate_location
-    if (not path.name.startswith(RECLAIM_PENDING_PREFIX)
-            and classify_reclaim_delegate_location(home, path) == worktree_category):
-        policy['_reclaim_journal'].verify_registration(path, allow_dirty=bool(abandonment))
 
 
 def verify_detached_execution_ownership(home, original, pending, owner_locations, candidate, now):
     """Check the original database key and the detached execution state."""
-    from spendguard.platform.home_reclaim_references import _reclaim_execution_reference
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import _reclaim_execution_reference
     database, _ = owner_locations(home)
     return _reclaim_execution_reference(database, pending, candidate=(home, candidate),
                                         now=now, owner_id=original.name)
@@ -63,17 +57,10 @@ def verify_reclaim_captured_registration(pending, original, registration, allow_
     if (admin / 'locked').exists():
         raise ReclaimReferenceRefusal('registered worktree is locked')
     if not (allow_dirty and registration.get('reclaim_archive')):
+        from spendguard.platform.home_reclaim_abandoned_delegate_jobs import verify_reclaim_captured_cleanliness
         verify_reclaim_captured_cleanliness(pending, _reclaim_git_output, ReclaimReferenceRefusal)
 
 
-def verify_reclaim_captured_cleanliness(pending, git_output, refusal_type):
-    """Recheck the detached worktree for changes that have not been archived."""
-    for args in (('ls-files', '--others', '--exclude-standard', '-z'),
-                 ('ls-files', '--others', '--ignored', '--exclude-standard', '-z'),
-                 ('status', '--porcelain', '--untracked-files=all'),
-                 ('rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes')):
-        if git_output(pending, *args):
-            raise refusal_type('registered worktree has uncommitted, untracked, ignored or unpatched work')
 
 
 def verify_reclaim_captured_owners(home, pending, original, evidence, registration, now):

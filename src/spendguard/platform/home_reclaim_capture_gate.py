@@ -64,8 +64,9 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None, abandonm
         from spendguard.platform.home_reclaim_capture_ownership import capture_reclaim_owner_ids
         location = classify_reclaim_delegate_location(home, path)
         if abandonment:
-            from spendguard.platform.home_reclaim_references import RECLAIM_SECONDS_PER_HOUR, reclaim_home_config_value
-            from spendguard.store.configuration.config_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
+            from spendguard.platform.home_reclaim_abandoned_delegate_jobs import RECLAIM_SECONDS_PER_HOUR
+            from spendguard.platform.home_reclaim_references import reclaim_home_config_value
+            from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
             hours = float(reclaim_home_config_value(home, 'safety', 'reclaim.delegate_abandonment_age_hours',
                                                     RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT))
             threshold = now.timestamp() - hours * RECLAIM_SECONDS_PER_HOUR
