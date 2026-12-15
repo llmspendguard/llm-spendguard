@@ -70,6 +70,7 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
     category_bytes = sum(size for _path, size in accepted)
     summary = {
         "count": len(accepted), "bytes": category_bytes, "deleted": 0,
+        "compacted": 0, "compacted_bytes_before": 0, "compacted_bytes_after": 0,
         "items": [str(path) for path, _size in accepted],
         "held_bytes": held_bytes, "eligible_bytes": category_bytes,
         "refused_bytes": refused_bytes, "reasons": dict(reasons),
@@ -77,4 +78,3 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
     }
 
     return accepted, summary, refusals
-

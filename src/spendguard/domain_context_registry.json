@@ -435,11 +435,18 @@
         "DELEGATE_JOB_TERMINAL_STATES",
         "DELEGATE_WORKTREE_DIRECTORY",
         "DELEGATE_WORKTREE_METADATA_FILENAME",
+        "EXECUTION_EVENTS_FILENAME",
+        "EXECUTION_INFERENTIAL_AUTHORITY",
         "EXECUTION_STATE_FILENAME",
         "EXECUTION_STORE_DIRECTORY",
         "EXECUTION_TERMINAL_STATES",
         "current_durable_execution_id",
+        "delegate_record_archive_path",
+        "delegate_record_member_exists",
         "delegate_worktree_primary_cwd",
+        "durable_execution_has_live_process",
+        "ensure_verified_delegate_record_archive",
+        "read_delegate_record_text",
         "run_owned_lane_subprocess"
       ]
     },

@@ -78,23 +78,58 @@ def _reclaim_job_states(database, execution_id):
         raise ReclaimReferenceUnknown(f"delegate job store unavailable: {error}") from error
 
 
-def _reclaim_execution_reference(database, execution_dir):
+def _reclaim_lost_job_has_codex_provider(database, execution_id):
+    from spendguard.manage.token_operations.delegate_jobs import DELEGATE_JOB_CHILD_COMPLETION_PROVIDER
+    from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE
+
+    try:
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            return connection.execute(
+                "SELECT 1 FROM delegate_jobs WHERE execution_id = ? AND state = ? AND provider = ? LIMIT 1",
+                (execution_id, DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_CHILD_COMPLETION_PROVIDER),
+            ).fetchone() is not None
+    except sqlite3.Error as error:
+        raise ReclaimReferenceUnknown(f"delegate job provider unavailable: {error}") from error
+
+
+def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, compact_record=False):
     from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES
     from spendguard.manage.token_operations import EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES
 
-    for state in _reclaim_job_states(database, execution_dir.name):
-        if state == DELEGATE_JOB_LOST_STATE:
+    job_states = _reclaim_job_states(database, execution_id or execution_dir.name)
+    for state in job_states:
+        if state == DELEGATE_JOB_LOST_STATE and not compact_record:
             raise ReclaimReferenceUnknown("delegate job owner was lost")
         if state not in DELEGATE_JOB_TERMINAL_STATES:
             raise ReclaimReferenceRefusal(f"unsettled delegate job: {state}")
+    from spendguard.manage.token_operations import (
+        delegate_record_member_exists, read_delegate_record_text,
+    )
     state_path = execution_dir / EXECUTION_STATE_FILENAME
-    if not state_path.exists():
+    if not delegate_record_member_exists(execution_dir, EXECUTION_STATE_FILENAME):
         raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
-    record = json.loads(state_path.read_text(encoding="utf-8"))
-    if record["state"] == DELEGATE_JOB_LOST_STATE:
+    record = json.loads(read_delegate_record_text(execution_dir, EXECUTION_STATE_FILENAME))
+    if record["state"] == DELEGATE_JOB_LOST_STATE and not compact_record:
         raise ReclaimReferenceUnknown("execution owner was lost")
+    if DELEGATE_JOB_LOST_STATE in job_states:
+        if (record["state"] != DELEGATE_JOB_LOST_STATE
+                or _reclaim_lost_job_has_codex_provider(database, execution_id or execution_dir.name)):
+            raise ReclaimReferenceUnknown("delegate job loss may still be reconciled")
     if record["state"] not in EXECUTION_TERMINAL_STATES:
         raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
+    if compact_record:
+        from spendguard.manage.token_operations import (
+            EXECUTION_EVENTS_FILENAME, EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_has_live_process,
+        )
+        if durable_execution_has_live_process(record):
+            raise ReclaimReferenceRefusal('execution process is still live')
+        events = read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME)
+        terminal = [json.loads(line) for line in events.splitlines() if line.strip()]
+        end = next((event for event in terminal if event.get('phase') == 'end'), None)
+        if (end is None or end.get('state') != record['state']
+                or 'exit_code' not in record or record['exit_code'] != end.get('exit_code')
+                or record.get('terminal_authority') != end.get('terminal_authority', EXECUTION_INFERENTIAL_AUTHORITY)):
+            raise ReclaimReferenceUnknown('terminal event missing or inconsistent with execution state')
 
 
 def _reclaim_git_output(cwd, *args):
@@ -198,7 +233,9 @@ def inspect_reclaim_candidate(home, category, path, now):
         database, journal = _reclaim_owner_locations(Path(home).resolve())
         location = classify_reclaim_delegate_location(home, path)
         if location == "delegate_executions":
-            _reclaim_execution_reference(database, path)
+            if path.is_file():
+                raise ReclaimReferenceRefusal('compacted execution archives are retained')
+            _reclaim_execution_reference(database, path, compact_record=True)
         elif location == "delegate_worktrees":
             _reclaim_worktree_reference(database, journal, path, now)
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown):

@@ -2,26 +2,11 @@
 import json
 
 
-def verify_detached_execution_ownership(home, original, pending, owner_locations):
+def verify_detached_execution_ownership(home, original, pending, owner_locations, *, compact_record=False):
     """Check the original database key and the detached execution state."""
-    from spendguard.manage.token_operations import (
-        DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES,
-        EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES,
-    )
-    from spendguard.platform.home_reclaim_references import (
-        ReclaimReferenceRefusal, ReclaimReferenceUnknown, _reclaim_job_states,
-    )
+    from spendguard.platform.home_reclaim_references import _reclaim_execution_reference
     database, _ = owner_locations(home)
-    for state in _reclaim_job_states(database, original.name):
-        if state == DELEGATE_JOB_LOST_STATE:
-            raise ReclaimReferenceUnknown('delegate job owner was lost')
-        if state not in DELEGATE_JOB_TERMINAL_STATES:
-            raise ReclaimReferenceRefusal(f'unsettled delegate job: {state}')
-    state = json.loads((pending / EXECUTION_STATE_FILENAME).read_text(encoding='utf-8'))['state']
-    if state == DELEGATE_JOB_LOST_STATE:
-        raise ReclaimReferenceUnknown('execution owner was lost')
-    if state not in EXECUTION_TERMINAL_STATES:
-        raise ReclaimReferenceRefusal(f'unsettled execution: {state}')
+    _reclaim_execution_reference(database, pending, execution_id=original.name, compact_record=compact_record)
 
 
 def capture_reclaim_owner_ids(home, path, location):
@@ -89,7 +74,8 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
     if not evidence.owner_ids:
         raise ReclaimReferenceUnknown('captured owner identifiers missing')
     if evidence.location == 'delegate_executions':
-        verify_detached_execution_ownership(home, Path(evidence.owner_ids[0]), pending, _reclaim_owner_locations)
+        verify_detached_execution_ownership(home, Path(evidence.owner_ids[0]), pending, _reclaim_owner_locations,
+                                            compact_record=True)
         return
     verify_reclaim_captured_registration(pending, original, registration)
     for owner_id in evidence.owner_ids:
