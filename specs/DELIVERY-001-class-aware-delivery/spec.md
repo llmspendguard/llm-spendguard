@@ -272,6 +272,10 @@ Related but separate: semantic agreement and in-flight budget accounting are not
 Owner decision 2026-12-14: on the synchronous path the result is handed off in the caller's own process, and acknowledgement commits immediately before the function returns. If the process dies in that instant the caller is gone too; an identical task submitted after restart runs again, exactly the owner's rule for a task submitted after collection. An uncollected result still leaves by the existing retention expiry, unchanged from the merge-base.
 
 Open pre-existing items:
+- Bookkeeping instruction loss: merge-base `src/spendguard/generate/execution/adapters.py:1044`, `src/spendguard/manage/token_operations/lane_queue.py:1190`, `:556`, `:817`; branch `src/spendguard/generate/execution/adapters.py:1044`, `src/spendguard/manage/token_operations/lane_queue.py:1186`, `:568`, `:827`.
+  1. Start an adapter call with system instruction X; `record_open` records its intent and task without X.
+  2. Enqueue the same intent and task with no system, then run `dedup_pending_against_done` to fingerprint both NULL-system rows.
+  3. Settle the X call: its result also settles the pending no-system row.
 - `src/spendguard/manage/token_operations/lane_queue.py:649`: a call running longer than its lease can be reclaimed and leased to another worker; reproduce by holding a call past the lease and invoking `lease()` again before it settles.
 - `src/spendguard/manage/token_operations/lane_queue_collection.py:177`: the synchronous path returns the produced result even when settlement fails or remains retryable; the merge-base also ignored `settle()`'s return. Such claims are not acknowledged here.
 

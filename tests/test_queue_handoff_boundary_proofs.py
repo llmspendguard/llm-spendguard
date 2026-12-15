@@ -18,6 +18,8 @@ install_queue_fixture_gates(lane_queue)
 HANDOFF_PROOF_WAIT_SECONDS = 10
 HANDOFF_OUTER_TIMEOUT_SECONDS = 0.2
 MERGE_BASE_SYNC_STATEMENTS = 6
+MERGE_BASE_STORM_STATEMENTS = 7
+STORM_ADDITIONAL_COLLECTION_STATEMENTS = 4
 # The acknowledgement reads the claim/result, inserts the outcome and deletes
 # the row; its SELECT protects the acknowledged snapshot against a retry race.
 ACKNOWLEDGEMENT_STATEMENTS = 3
@@ -49,6 +51,37 @@ def prove_sync_statement_count():
     operations = [statement for statement in statements if statement.split()[0].upper() not in {"BEGIN", "COMMIT", "ROLLBACK"}]
     assert not any(statement.lstrip().upper().startswith(("PRAGMA", "CREATE", "ALTER")) for statement in operations), operations
     assert len(operations) == MERGE_BASE_SYNC_STATEMENTS + ACKNOWLEDGEMENT_STATEMENTS, operations
+
+
+def prove_storm_statement_count():
+    from contextlib import contextmanager
+    statements = []
+    original_op = lane_queue._queue_op
+    with original_op():
+        pass
+    @contextmanager
+    def trace_storm_queue_operation():
+        with original_op() as connection:
+            connection.set_trace_callback(statements.append)
+            try:
+                yield connection
+            finally:
+                connection.set_trace_callback(None)
+    def settle_storm_offline(intent, rows, model):
+        for row in rows:
+            assert lane_queue.settle(row["id"], {"text": row["task"]})
+        return {"batch_id": "offline"}
+    lane_queue._queue_op = trace_storm_queue_operation
+    try:
+        result = lane_queue_collection.run_coalesced_storm_batch(
+            lane_queue, [("id", "fresh task")], "storm-statement-count", "offline", 0, 1,
+            settle_storm_offline, lambda model: None)
+        assert result["id"]["text"] == "fresh task"
+        lane_queue_collection.collect_queue_manifest_results(lane_queue, [result["id"]["_queue_claim"]])
+    finally:
+        lane_queue._queue_op = original_op
+    operations = [statement for statement in statements if statement.split()[0].upper() not in {"BEGIN", "COMMIT", "ROLLBACK"}]
+    assert len(operations) == MERGE_BASE_STORM_STATEMENTS + STORM_ADDITIONAL_COLLECTION_STATEMENTS, operations
 
 
 def prove_sync_acknowledgement_is_last():
@@ -89,11 +122,6 @@ def prove_handoff_reads_the_acknowledged_retry_result():
 
 
 def prove_sync_lease_uses_queue_default():
-    for submitter in (lane_queue_collection.run_coalesced_storm_batch,):
-        tree = ast.parse(inspect.getsource(submitter))
-        claim = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
-                     and getattr(node.func, "id", None) == "claim_coalesced_queue_rows")
-        assert isinstance(claim.args[-1], ast.Constant) and claim.args[-1].value is None
     calls = []
     original = lane_queue.lease
     lane_queue.lease = lambda *args, **kwargs: calls.append(kwargs) or []
@@ -206,7 +234,7 @@ def prove_storm_outer_timeout_retains_late_completion():
 
 if __name__ == "__main__":
     import sys
-    proofs = sys.argv[1:] or ["prove_sync_statement_count", "prove_handoff_reads_the_acknowledged_retry_result", "prove_bookkeeping_cannot_settle_unrelated_pending_task", "prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
+    proofs = sys.argv[1:] or ["prove_storm_statement_count", "prove_sync_statement_count", "prove_handoff_reads_the_acknowledged_retry_result", "prove_bookkeeping_cannot_settle_unrelated_pending_task", "prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
                               "prove_storm_outer_timeout_retains_late_completion",
                               "prove_sync_unsettled_claims_are_not_acknowledged"]
     for proof in proofs:

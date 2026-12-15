@@ -239,12 +239,12 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
     items = list(items)
     if not items:
         return {}
-    claims = lane_queue.enqueue_queue_claims(intent, [task for _, task in items], sla_class="batch", _dedup_model=model)
+    claims = lane_queue._enqueue_leased(intent, [task for _, task in items], sla_class="batch", return_claims=True)
     ids = [claim["id"] for claim in claims]
     if len(ids) != len(items):
         print("[spendguard] durable batch queue unavailable; refusing duplicate execution", file=sys.stderr)
         return {cid: {"error": "durable batch queue unavailable"} for cid, _ in items}
-    claimed = claim_coalesced_queue_rows(lane_queue, ids, [task for _, task in items], None)
+    claimed = list(zip(ids, [task for _, task in items]))
     resolved = {}
     if claimed:
         resolved.update(offload_claimed_storm_rows(lane_queue, submit_batch, claimed, intent, model))

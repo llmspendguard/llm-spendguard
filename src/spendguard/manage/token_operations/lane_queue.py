@@ -489,8 +489,7 @@ def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_att
 
 
 def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
-                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False,
-                         _dedup_model=None):
+                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False):
     """Append many tasks of ONE intent in a single transaction (a 6k-item backfill is one commit). `sla_class`
     ('realtime' | 'batch') and `deadline_ts` (absolute ISO SLA deadline, or None) are stamped on every row so the
     scheduler/drain can serve tight-deadline realtime work first within capacity. Returns the row ids in order; empty
@@ -512,8 +511,6 @@ def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0,
             seen_fp = {}                              # fingerprint -> id already inserted/matched in THIS call (intra-batch dedup)
             for t in tasks:
                 fp = _fingerprint(intent, t, system, reasoning)
-                if _dedup_model is not None:
-                    fp = _fingerprint(fp, _dedup_model)
                 from .lane_queue_collection import append_queue_claim
                 if dedup:
                     row = seen_fp.get(fp)

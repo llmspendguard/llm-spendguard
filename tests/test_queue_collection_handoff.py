@@ -32,7 +32,7 @@ def prove_storm_offload_failure_collection():
     from spendguard import batch_tracker
     from spendguard.manage.token_operations import storm_submit
 
-    original_enqueue, original_offload = queue.enqueue_queue_claims, batch_tracker.submit_offload
+    original_enqueue, original_offload = queue._enqueue_leased, batch_tracker.submit_offload
     captured = []
 
     def enqueue_final_failure(*args, **kwargs):
@@ -43,7 +43,7 @@ def prove_storm_offload_failure_collection():
             conn.commit()
         return ids
 
-    queue.enqueue_queue_claims = enqueue_final_failure
+    queue._enqueue_leased = enqueue_final_failure
     batch_tracker.submit_offload = lambda *args, **kwargs: {"error": "offline failure"}
     try:
         results = storm_submit.durable_batch_executor("offline", "storm-failure")([("item", "prompt")])
@@ -52,111 +52,63 @@ def prove_storm_offload_failure_collection():
         assert queue.queue_row_status(captured[0])["source"] == "outcome"
         assert captured[0] not in queue.row_results(captured)
     finally:
-        queue.enqueue_queue_claims, batch_tracker.submit_offload = original_enqueue, original_offload
+        queue._enqueue_leased, batch_tracker.submit_offload = original_enqueue, original_offload
 
 
-def prove_storm_coalesced_claims():
-    """Two batch submitters reuse one uncollected result, without another offload."""
+def prove_storm_independent_submissions():
+    """Different system instructions cannot share a concurrent storm row."""
     from spendguard import batch_tracker
     from spendguard.manage.token_operations import storm_submit
 
-    original_claim = queue.enqueue_queue_claims("storm-coalescence", ["shared prompt"], _dedup_model="offline")[0]
-    rid = original_claim["id"]
-    assert [row["id"] for row in queue.lease(1)] == [rid]
-    assert queue.settle(rid, {"text": "shared result"})
-    original = batch_tracker.submit_offload
-    def unexpected_offload(*args, **kwargs):
-        raise AssertionError("coalesced task was submitted again")
-    batch_tracker.submit_offload = unexpected_offload
-    try:
-        results = storm_submit.durable_batch_executor("offline", "storm-coalescence")(
-            [("one", "shared prompt"), ("two", "shared prompt")])
-        assert results["one"]["text"] == results["two"]["text"] == "shared result"
-        assert queue.queue_row_status(rid)["disposition"] == "done"
-        assert queue.row_results([rid])[rid]["result"]["text"] == results["one"]["text"]
-        queue.acknowledge_collected_results([results["one"]["_queue_claim"], results["two"]["_queue_claim"]])
-        assert queue.row_results([rid])[rid]["result"]["text"] == "shared result"
-        queue.acknowledge_collected_results([original_claim])
-        assert rid not in queue.row_results([rid])
-    finally:
-        batch_tracker.submit_offload = original
+    barrier = threading.Barrier(INFLIGHT_PROOF_SUBMITTERS)
+    context = threading.local()
+    rows_seen = {}
+    original = (batch_tracker.submit_offload, storm_submit.StormCoalescer,
+                storm_submit.sustainable_rate_per_s, storm_submit._execution_accessors.resolve_provider_for)
 
-
-def prove_storm_waits_for_other_worker():
-    """Two overlapping callers share one execution and retain both claims."""
-    from spendguard import batch_tracker
-    from spendguard.manage.token_operations import storm_submit
-
-    started, joined = threading.Event(), threading.Event()
-    original_offload, original_collect, original_enqueue = (
-        batch_tracker.submit_offload, queue.collect_batched, queue.enqueue_queue_claims)
-    executions, submissions = [], []
-
-    def record_overlapping_enqueue(*args, **kwargs):
-        handles = original_enqueue(*args, **kwargs)
-        submissions.append(handles)
-        if len(submissions) == INFLIGHT_PROOF_SUBMITTERS:
-            joined.set()
-        return handles
-
-    def execute_inflight_once(intent, rows, model):
-        executions.extend(row["id"] for row in rows)
-        started.set()
-        assert joined.wait(INFLIGHT_PROOF_TIMEOUT_SECONDS)
+    def settle_own_rows(intent, rows, model):
+        instruction = context.instruction
+        rows_seen[instruction] = [row["id"] for row in rows]
+        barrier.wait(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS)
         for row in rows:
-            assert queue.settle(row["id"], {"text": "other worker result"})
+            assert queue.settle(row["id"], {"text": instruction})
         return {"batch_id": "offline"}
 
-    batch_tracker.submit_offload = execute_inflight_once
-    queue.collect_batched = lambda **kwargs: None
-    queue.enqueue_queue_claims = record_overlapping_enqueue
+    class IndependentStormProofCoalescer:
+        def __init__(self, execute_batch, **kwargs):
+            self.execute_batch = execute_batch
+        def submit_all(self, tasks):
+            result = self.execute_batch(list(enumerate(tasks)))
+            futures = []
+            for index in range(len(tasks)):
+                future = concurrent.futures.Future()
+                future.set_result(result[index])
+                futures.append(future)
+            return futures
+        def close(self, wait):
+            pass
+
+    def submit_instruction(instruction):
+        context.instruction = instruction
+        executor = storm_submit.durable_batch_executor("offline", "storm-independent", poll_interval_s=0,
+                                                       max_poll_s=INFLIGHT_PROOF_TIMEOUT_SECONDS)
+        return storm_submit.submit_storm(["same task"], "storm-independent", "offline",
+                                         system=instruction, execute_batch=executor)
+
+    batch_tracker.submit_offload = settle_own_rows
+    storm_submit.StormCoalescer = IndependentStormProofCoalescer
+    storm_submit.sustainable_rate_per_s = lambda *args: 1
+    storm_submit._execution_accessors.resolve_provider_for = lambda model: "offline"
+    instructions = ("system X", "system Y")
     try:
-        execute = storm_submit.durable_batch_executor("offline", "storm-leased", poll_interval_s=0)
         with concurrent.futures.ThreadPoolExecutor(max_workers=INFLIGHT_PROOF_SUBMITTERS) as pool:
-            first = pool.submit(execute, [("first", "leased prompt")])
-            assert started.wait(INFLIGHT_PROOF_TIMEOUT_SECONDS)
-            second = pool.submit(execute, [("second", "leased prompt")])
-            first_result = first.result(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS)["first"]
-            second_result = second.result(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS)["second"]
-        assert len(executions) == INFLIGHT_PROOF_EXECUTIONS
-        assert submissions[0][0]["id"] == submissions[1][0]["id"] == executions[0]
-        assert first_result["text"] == second_result["text"] == "other worker result"
-        queue.acknowledge_collected_results([first_result["_queue_claim"]])
-        assert queue.row_results(executions)[executions[0]]["result"]["text"] == second_result["text"]
-        with queue._queue_op() as connection:
-            assert not connection.execute("SELECT id FROM lane_queue_outcome WHERE id=?", (executions[0],)).fetchone()
-        queue.acknowledge_collected_results([second_result["_queue_claim"]])
-        assert executions[0] not in queue.row_results(executions)
-        with queue._queue_op() as connection:
-            assert connection.execute("SELECT submitters_served FROM lane_queue_outcome WHERE id=?",
-                                      (executions[0],)).fetchone() == (INFLIGHT_PROOF_SUBMITTERS,)
+            futures = [pool.submit(submit_instruction, instruction) for instruction in instructions]
+            results = [future.result(timeout=INFLIGHT_PROOF_TIMEOUT_SECONDS) for future in futures]
+        assert len({rows_seen[instruction][0] for instruction in instructions}) == INFLIGHT_PROOF_SUBMITTERS
+        assert [result[0]["text"] for result in results] == list(instructions)
     finally:
-        batch_tracker.submit_offload, queue.collect_batched, queue.enqueue_queue_claims = (
-            original_offload, original_collect, original_enqueue)
-
-
-def prove_storm_duplicate_batch_offloads_once():
-    """Duplicate prompts in a cohort produce one batch row and two returned results."""
-    from spendguard import batch_tracker
-    from spendguard.manage.token_operations import storm_submit
-
-    original = batch_tracker.submit_offload
-    calls = []
-    def settle_single_offload(intent, rows, model):
-        calls.append(rows)
-        for row in rows:
-            assert queue.settle(row["id"], {"text": "one execution"})
-        return {"batch_id": "offline"}
-    batch_tracker.submit_offload = settle_single_offload
-    try:
-        result = storm_submit.durable_batch_executor("offline", "storm-duplicate")(
-            [("one", "same prompt"), ("two", "same prompt")])
-        assert sum(len(batch) for batch in calls) == 1
-        assert result["one"]["text"] == result["two"]["text"] == "one execution"
-        queue.acknowledge_collected_results([result["one"]["_queue_claim"], result["two"]["_queue_claim"]])
-        assert calls[0][0]["id"] not in queue.row_results([calls[0][0]["id"]])
-    finally:
-        batch_tracker.submit_offload = original
+        (batch_tracker.submit_offload, storm_submit.StormCoalescer,
+         storm_submit.sustainable_rate_per_s, storm_submit._execution_accessors.resolve_provider_for) = original
 
 
 def prove_sync_submit_collection():
@@ -327,9 +279,7 @@ def prove_queue_outcome_retention():
 
 if __name__ == "__main__":
     prove_storm_offload_failure_collection()
-    prove_storm_coalesced_claims()
-    prove_storm_waits_for_other_worker()
-    prove_storm_duplicate_batch_offloads_once()
+    prove_storm_independent_submissions()
     prove_sync_submit_collection()
     prove_sync_submit_runs_independently_of_finished()
     prove_queue_collection_handoff()
