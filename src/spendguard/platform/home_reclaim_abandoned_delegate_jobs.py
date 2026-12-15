@@ -25,9 +25,8 @@ def reclaim_archive_digest(path):
     return digest.hexdigest()
 
 
-def verify_abandoned_reclaim_archive(record, home):
+def verify_abandoned_reclaim_archive(record, home, unknown_type):
     """Verify both complete saved objects remain in the private archive."""
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
     try:
         directory = Path(record['directory'])
         root = home / RECLAIM_ARCHIVE_DIRECTORY
@@ -38,12 +37,12 @@ def verify_abandoned_reclaim_archive(record, home):
             if saved.is_symlink() or reclaim_archive_digest(saved) != record[key]:
                 raise ValueError(f'archive verification failed: {name}')
     except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ReclaimReferenceUnknown(f'could not evaluate worktree archive: {error}') from error
+        raise unknown_type(f'could not evaluate worktree archive: {error}') from error
 
 
-def archive_abandoned_reclaim_worktree(path, home):
+def archive_abandoned_reclaim_worktree(path, home, refs):
     """Save the complete worktree and reachable commits without following links."""
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    ReclaimReferenceUnknown = refs.ReclaimReferenceUnknown
     archive_root = home / RECLAIM_ARCHIVE_DIRECTORY
     if archive_root.is_symlink():
         raise ReclaimReferenceUnknown('reclaim archive directory is a symlink')
@@ -80,12 +79,13 @@ def archive_abandoned_reclaim_worktree(path, home):
         raise
 
 
-def _reclaim_execution_reference(database, execution_dir, *, candidate=None, now=None, owner_id=None):
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown, ReclaimReferenceRefusal
+def _reclaim_execution_reference(database, execution_dir, refs, *, candidate=None, now=None, owner_id=None):
+    ReclaimReferenceUnknown = refs.ReclaimReferenceUnknown
+    ReclaimReferenceRefusal = refs.ReclaimReferenceRefusal
     from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE
     from spendguard.manage.token_operations import EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES
 
-    lost = reclaim_lost_job_states(database, owner_id or execution_dir.name)
+    lost = reclaim_lost_job_states(database, owner_id or execution_dir.name, refs)
     state_path = execution_dir / EXECUTION_STATE_FILENAME
     if not state_path.exists():
         raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
@@ -95,14 +95,15 @@ def _reclaim_execution_reference(database, execution_dir, *, candidate=None, now
     elif record["state"] not in EXECUTION_TERMINAL_STATES and not lost:
         raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
     if lost:
-        if candidate is None or now is None or not reclaim_abandonment_age_reason(candidate[0], candidate[1], now):
+        if candidate is None or now is None or not reclaim_abandonment_age_reason(candidate[0], candidate[1], now, refs):
             raise ReclaimReferenceRefusal("owner lost; waiting for the configured abandonment age")
     return lost
 
 
-def reclaim_lost_job_states(database, execution_id):
+def reclaim_lost_job_states(database, execution_id, refs):
     """Refuse unsettled job rows and report whether any owner was lost."""
-    from spendguard.platform.home_reclaim_references import _reclaim_job_states, ReclaimReferenceRefusal
+    _reclaim_job_states = refs._reclaim_job_states
+    ReclaimReferenceRefusal = refs.ReclaimReferenceRefusal
     from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES
     lost = False
     for state in _reclaim_job_states(database, execution_id):
@@ -113,9 +114,9 @@ def reclaim_lost_job_states(database, execution_id):
     return lost
 
 
-def reclaim_abandonment_age_reason(home, path, now):
+def reclaim_abandonment_age_reason(home, path, now, refs):
     """Return the configured abandonment explanation only for an entirely old tree."""
-    from spendguard.platform.home_reclaim_references import reclaim_home_config_value
+    reclaim_home_config_value = refs.reclaim_home_config_value
     from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
 
     hours = float(reclaim_home_config_value(home, 'safety', 'reclaim.delegate_abandonment_age_hours',
@@ -140,9 +141,10 @@ def reclaim_tree_under_age(path, cutoff):
     return False
 
 
-def reclaim_registered_worktree_cleanliness(path):
+def reclaim_registered_worktree_cleanliness(path, refs):
     """Refuse unarchived local content or commits in a registered worktree."""
-    from spendguard.platform.home_reclaim_references import _reclaim_git_output, ReclaimReferenceRefusal
+    _reclaim_git_output = refs._reclaim_git_output
+    ReclaimReferenceRefusal = refs.ReclaimReferenceRefusal
     if _reclaim_git_output(path, "ls-files", "--others", "--exclude-standard", "-z") or _reclaim_git_output(
         path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
     ):
@@ -153,9 +155,10 @@ def reclaim_registered_worktree_cleanliness(path):
         raise ReclaimReferenceRefusal("registered worktree has unpatched commits")
 
 
-def reclaim_worktree_retention_reference(metadata, sidecar, now):
+def reclaim_worktree_retention_reference(metadata, sidecar, now, refs):
     """Enforce the recorded retention deadline and patch capture."""
-    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown, ReclaimReferenceRefusal
+    ReclaimReferenceUnknown = refs.ReclaimReferenceUnknown
+    ReclaimReferenceRefusal = refs.ReclaimReferenceRefusal
     deadline = metadata.get("reclaim_not_before")
     if metadata.get("retained") and not deadline:
         raise ReclaimReferenceUnknown(f"retained worktree has no deadline: {sidecar}")
@@ -170,28 +173,30 @@ def reclaim_worktree_retention_reference(metadata, sidecar, now):
         raise ReclaimReferenceRefusal("worktree patch has not been captured")
 
 
-def reclaim_delegate_abandonment(home, path, now):
+def reclaim_delegate_abandonment(home, path, now, refs):
     """Describe an old lost-owner item after validating all its owners."""
-    from spendguard.platform.home_reclaim_references import _reclaim_owner_locations, classify_reclaim_delegate_location
+    _reclaim_owner_locations = refs._reclaim_owner_locations
+    classify_reclaim_delegate_location = refs.classify_reclaim_delegate_location
     database, journal = _reclaim_owner_locations(Path(home))
     location = classify_reclaim_delegate_location(home, path)
     if location == 'delegate_executions':
-        lost = _reclaim_execution_reference(database, path, candidate=(home, path), now=now)
+        lost = _reclaim_execution_reference(database, path, refs, candidate=(home, path), now=now)
     elif location == 'delegate_worktrees':
         from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
         lost = False
         for sidecar in journal.glob(f'*/{DELEGATE_WORKTREE_METADATA_FILENAME}'):
             metadata = json.loads(sidecar.read_text(encoding='utf-8'))
             if Path(metadata['path']).expanduser().resolve() == path.resolve():
-                lost |= _reclaim_execution_reference(database, sidecar.parent, candidate=(home, path), now=now)
+                lost |= _reclaim_execution_reference(database, sidecar.parent, refs, candidate=(home, path), now=now)
     else:
         return None
-    return reclaim_abandonment_age_reason(home, path, now) if lost else None
+    return reclaim_abandonment_age_reason(home, path, now, refs) if lost else None
 
 
-def reclaim_scan_registration_check(path, home, policy, worktree_category, abandonment):
+def reclaim_scan_registration_check(path, home, policy, worktree_category, abandonment, refs):
     """Verify registered worktrees before accepting a scanned candidate."""
-    from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, classify_reclaim_delegate_location
+    RECLAIM_PENDING_PREFIX = refs.RECLAIM_PENDING_PREFIX
+    classify_reclaim_delegate_location = refs.classify_reclaim_delegate_location
     if (not path.name.startswith(RECLAIM_PENDING_PREFIX)
             and classify_reclaim_delegate_location(home, path) == worktree_category):
         policy['_reclaim_journal'].verify_registration(path, allow_dirty=bool(abandonment))
@@ -205,3 +210,11 @@ def verify_reclaim_captured_cleanliness(pending, git_output, refusal_type):
                  ('rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes')):
         if git_output(pending, *args):
             raise refusal_type('registered worktree has uncommitted, untracked, ignored or unpatched work')
+
+
+def record_reclaim_scan_abandonment(path, home, policy, now, worktree_category, abandoned_items, refs):
+    """Verify registration and record the abandonment reason when present."""
+    abandonment = reclaim_delegate_abandonment(home, path, now, refs)
+    reclaim_scan_registration_check(path, home, policy, worktree_category, abandonment, refs)
+    if abandonment:
+        abandoned_items.append({'path': str(path), 'reason': abandonment})

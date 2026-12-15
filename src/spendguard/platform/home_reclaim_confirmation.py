@@ -25,7 +25,7 @@ def reclaim_confirm_detached(pending, original, journal, context):
         registration = entry.get('registration')
         archive = entry.get('archive')
         if archive is not None:
-            verify_abandoned_reclaim_archive(archive, context[0])
+            verify_abandoned_reclaim_archive(archive, context[0], ReclaimReferenceUnknown)
             if registration is None:
                 raise ValueError('archive requires a worktree registration')
             registration = {**registration, 'reclaim_archive': archive}

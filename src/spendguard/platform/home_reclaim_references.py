@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import re
 import os
 from pathlib import Path
@@ -124,7 +125,7 @@ def _reclaim_registered_worktree(path, *, allow_dirty=False):
     if allow_dirty:
         return primary
     from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_registered_worktree_cleanliness
-    reclaim_registered_worktree_cleanliness(path)
+    reclaim_registered_worktree_cleanliness(path, sys.modules[__name__])
     return primary
 
 
@@ -145,11 +146,11 @@ def _reclaim_worktree_reference(home, database, journal, path, now):
         if Path(metadata["path"]).expanduser().resolve() != path.resolve():
             continue
         matched = True
-        abandoned = _reclaim_execution_reference(database, sidecar.parent, candidate=(home, path), now=now)
+        abandoned = _reclaim_execution_reference(database, sidecar.parent, sys.modules[__name__], candidate=(home, path), now=now)
         _reclaim_registered_worktree(path, allow_dirty=abandoned)
         if abandoned:
             continue
-        reclaim_worktree_retention_reference(metadata, sidecar, now)
+        reclaim_worktree_retention_reference(metadata, sidecar, now, sys.modules[__name__])
     if not matched:
         _reclaim_registered_worktree(path)
         raise ReclaimReferenceUnknown(f"worktree owner record missing: {path}")
@@ -182,7 +183,7 @@ def inspect_reclaim_candidate(home, category, path, now):
         database, journal = _reclaim_owner_locations(Path(home).resolve())
         location = classify_reclaim_delegate_location(home, path)
         if location == "delegate_executions":
-            _reclaim_execution_reference(database, path, candidate=(Path(home), path), now=now)
+            _reclaim_execution_reference(database, path, sys.modules[__name__], candidate=(Path(home), path), now=now)
             raise ReclaimReferenceRefusal("delegate execution record must be retained")
         elif location == "delegate_worktrees":
             _reclaim_worktree_reference(Path(home), database, journal, path, now)

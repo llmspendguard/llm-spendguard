@@ -93,6 +93,18 @@ def prove_abandoned_execution_age_and_open_file():
         assert young.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
 
 
+def prove_young_lost_owner_waits_without_unknown_evidence():
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        write_abandoned_fixture_settings(home)
+        young = create_abandoned_execution(home, "waiting", YOUNG_AGE_HOURS)
+        report = apply_abandoned_fixture(home)
+        assert young.exists(), report
+        assert report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
+        assert any(item["path"] == str(young) and "waiting" in item["reason"]
+                   for item in report["refusals"]), report
+
+
 def prove_pending_execution_remains_protected():
     try:
         delete_reclaim_candidate("delegate_executions", Path(".reclaim-pending-fixture"), None, None)
@@ -181,6 +193,7 @@ def prove_abandoned_dirty_worktree_archive_restores():
 if __name__ == "__main__":
     prove_abandoned_execution_age_and_open_file()
     prove_pending_execution_remains_protected()
+    prove_young_lost_owner_waits_without_unknown_evidence()
     prove_abandoned_clean_worktree_removed()
     prove_abandoned_dirty_worktree_archive_restores()
     print("OK abandoned execution age, open file, configurable cutoff, and clean worktree")

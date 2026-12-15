@@ -6,9 +6,10 @@ import json
 
 def verify_detached_execution_ownership(home, original, pending, owner_locations, candidate, now):
     """Check the original database key and the detached execution state."""
+    from spendguard.platform import home_reclaim_references as reclaim_refs
     from spendguard.platform.home_reclaim_abandoned_delegate_jobs import _reclaim_execution_reference
     database, _ = owner_locations(home)
-    return _reclaim_execution_reference(database, pending, candidate=(home, candidate),
+    return _reclaim_execution_reference(database, pending, reclaim_refs, candidate=(home, candidate),
                                         now=now, owner_id=original.name)
 
 

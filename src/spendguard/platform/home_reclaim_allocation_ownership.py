@@ -198,8 +198,9 @@ def reclaim_lsof_owner_output(path, executable, refusal_type):
 
 def check_reclaim_owner_and_age(path, category, home, policy, now, refusal_type):
     """Check the configured age and ownership evidence for ephemeral units."""
+    from spendguard.platform import home_reclaim_references as reclaim_refs
     from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
-    if reclaim_delegate_abandonment(home, path, now):
+    if reclaim_delegate_abandonment(home, path, now, reclaim_refs):
         return
     if category not in policy["ephemeral"]:
         return
