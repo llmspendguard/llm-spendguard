@@ -24,6 +24,10 @@ def reclaim_cli_exit_status_proof():
     category['reasons'] = {'too recent': 1}
     report['refusals'] = [{'path': 'unit', 'reason': 'too recent'}]
     assert run(True) == 0
+    output = StringIO()
+    with patch.object(home_reclaim, 'reclaim_home_artifacts', return_value=report), redirect_stdout(output):
+        assert home_reclaim.run_home_reclaim_cli(apply=True) == 0
+    assert 'REFUSED unit: too recent' in output.getvalue()
     category['could_not_evaluate'] = 1
     assert run(True) != 0
     category['could_not_evaluate'] = 0

@@ -33,9 +33,7 @@ def render_reclaim_cli_report(report, apply, json_output, verbose):
             print("Allocated bytes of removed files and observed free-space change differ beyond the configured tolerance.")
         for path in report['registrations_pruned']:
             print(f"registration pruned: {path}")
-        if verbose:
-            for refusal in report["refusals"]:
-                print(f"REFUSED {refusal['path']}: {refusal['reason']}")
+        for refusal in report["refusals"]:
+            print(f"REFUSED {refusal['path']}: {refusal['reason']}")
     for failure in report["failures"]:
         print(f"FAILED {failure['path']}: {failure['reason']}", file=sys.stderr)
-

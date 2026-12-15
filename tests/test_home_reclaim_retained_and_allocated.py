@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from spendguard.platform import home_reclaim
 from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
@@ -14,6 +15,10 @@ RECLAIM_PROOF_CLOCK = datetime.now(timezone.utc)
 RECLAIM_PROOF_OLD = (RECLAIM_PROOF_CLOCK - timedelta(days=90)).timestamp()
 RECLAIM_PROOF_BLOCK_BYTES = 512
 RECLAIM_PROOF_SPARSE_OFFSET = 64 * 1024 * 1024
+
+
+def reclaim_proof_confirmed_journal(path):
+    return SimpleNamespace(entries=[{'pending': str(path), 'confirmed': True}])
 
 
 def age_reclaim_proof_tree(path):
@@ -164,7 +169,7 @@ def proof_unlink_mixed_tree_allocations():
         (tree / 'external-symlink').symlink_to(target)
         expected = sum(item.stat().st_blocks * RECLAIM_PROOF_BLOCK_BYTES for item in (sparse, internal))
         assert sparse.stat().st_size > sparse.stat().st_blocks * RECLAIM_PROOF_BLOCK_BYTES
-        credited, error = reclaim_unlink_pending_tree(tree)
+        credited, error = reclaim_unlink_pending_tree(tree, reclaim_proof_confirmed_journal(tree))
         assert error is None and credited == expected, (credited, expected, error)
         assert target.read_bytes() == b'target' and (root / 'surviving').read_bytes() == b'linked'
 
@@ -187,6 +192,7 @@ def proof_reclaim_prune_failure_keeps_credit():
     import subprocess
     from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal
     from spendguard.platform.home_reclaim_processing import delete_reclaim_candidate
+    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp).resolve()
         repository = home / 'repository'
@@ -201,7 +207,10 @@ def proof_reclaim_prune_failure_keeps_credit():
         git('worktree', 'add', '--detach', str(worktree))
         expected = sum(item.lstat().st_blocks * RECLAIM_PROOF_BLOCK_BYTES for item in worktree.iterdir())
         journal = ReclaimIntentJournal(home, RECLAIM_PROOF_CLOCK, home_reclaim.HomeReclaimRefusal)
+        journal.capture_evidence = capture_reclaim_eligibility(worktree, 'delegate_worktrees', {'ephemeral': {}}, RECLAIM_PROOF_CLOCK)
+        journal.capture_gate_context = (home, {}, RECLAIM_PROOF_CLOCK, home_reclaim.HomeReclaimRefusal)
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value=set()), \
+             patch('spendguard.platform.home_reclaim_capture_gate.verify_reclaim_capture', return_value=None), \
              patch('spendguard.platform.home_reclaim_registration.reclaim_remove_registration', side_effect=OSError('cleanup failed')):
             credited, error, pruned = delete_reclaim_candidate('delegate_worktrees', worktree, journal, 'fixture')
         assert credited == expected and str(error) == 'registration left in place: cleanup failed' and not pruned and not worktree.exists()
@@ -232,7 +241,7 @@ def proof_reclaim_handle_replacement_refused():
                 child.symlink_to(outside, target_is_directory=True)
             return info
         with patch('os.stat', side_effect=replace_after_enumeration):
-            _, error = reclaim_unlink_pending_tree(tree)
+            _, error = reclaim_unlink_pending_tree(tree, reclaim_proof_confirmed_journal(tree))
         assert swapped and error is not None and target.read_text() == 'outside'
 
 
@@ -254,7 +263,7 @@ def proof_reclaim_foreign_device_refused():
                 return os.stat_result(values)
             return info
         with patch('os.stat', side_effect=foreign_device_stat):
-            _, error = reclaim_unlink_pending_tree(tree)
+            _, error = reclaim_unlink_pending_tree(tree, reclaim_proof_confirmed_journal(tree))
         assert error is not None and 'contains another filesystem' in str(error) and target.exists()
         with patch('os.stat', side_effect=foreign_device_stat):
             try:
@@ -285,7 +294,7 @@ def proof_reclaim_replacement_reported():
         target.write_text('outside')
         original_stat = os.stat
         original_remove = ownership.reclaim_unlink_pending_tree
-        def remove_with_replacement(pending):
+        def remove_with_replacement(pending, journal):
             def replace_child(path, *args, **kwargs):
                 info = original_stat(path, *args, **kwargs)
                 if path == 'child' and kwargs.get('dir_fd') is not None:
@@ -293,7 +302,7 @@ def proof_reclaim_replacement_reported():
                     (pending / 'child').symlink_to(outside, target_is_directory=True)
                 return info
             with patch('os.stat', side_effect=replace_child):
-                return original_remove(pending)
+                return original_remove(pending, journal)
         with patch.object(ownership, 'capture_reclaim_open_paths', return_value=set()), \
                 patch.object(processing, 'reclaim_unlink_pending_tree', side_effect=remove_with_replacement):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
@@ -308,8 +317,9 @@ def proof_reclaim_unavailable_handles_fail_closed():
         tree.mkdir()
         target = tree / 'payload'
         target.write_text('preserve')
+        journal = reclaim_proof_confirmed_journal(tree)
         with patch.object(walker, 'RECLAIM_HANDLE_OPERATIONS_AVAILABLE', False):
-            credited, error = reclaim_unlink_pending_tree(tree)
+            credited, error = reclaim_unlink_pending_tree(tree, journal)
         assert credited == 0 and str(error) == walker.RECLAIM_HANDLE_UNAVAILABLE and target.exists()
 
 

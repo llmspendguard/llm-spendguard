@@ -5,9 +5,6 @@ Each candidate is rechecked before it is detached and a partial failure leaves
 its journal entry for the normal recovery checks.  Worktrees precede their
 owning executions, whose metadata is needed until the worktrees are removed.
 """
-from collections import defaultdict
-from datetime import datetime, timezone
-import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -109,7 +106,7 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
             if reason:
                 raise HomeReclaimRefusal(reason)
             from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
-            capture = capture_reclaim_eligibility(path, category, policy, now)
+            capture = capture_reclaim_eligibility(path, category, policy, now, reclaim_home)
             policy['_reclaim_journal'].capture_evidence = capture
             policy['_reclaim_journal'].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
             credited, error, pruned = delete_reclaim_candidate(
@@ -176,32 +173,6 @@ def process_reclaim_selection(reclaim_home, policy, now, selected, apply,
         "refusals": refusals,
         "failures": failures, "registrations_pruned": registrations_pruned,
     })
-
-def reclaim_expired_state_snapshots(home, policy, refusal_type):
-    if not policy["enabled"]:
-        return []
-    grammar = re.compile(str(policy["pattern"]))
-    by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
-    for path in home.iterdir():
-        if not path.is_file():
-            continue
-        match = grammar.fullmatch(path.name)
-        if match is None:
-            continue
-        stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(
-            tzinfo=timezone.utc
-        )
-        by_module[match.group("module")].append((stamp, path))
-    keep = int(policy["keep_per_module"])
-    if keep < 0:
-        raise refusal_type("state snapshot keep count must be non-negative")
-    return [
-        path
-        for snapshots in by_module.values()
-        for _stamp, path in sorted(snapshots, key=lambda item: item[0], reverse=True)[keep:]
-    ]
-
-
 
 class ReclaimAllocationReport(dict):
     """Expose the legacy lookup while serializing the accurate allocation label."""

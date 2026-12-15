@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from contextlib import redirect_stdout
+from io import StringIO
 
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership as ownership
 from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal
@@ -68,9 +70,35 @@ def proof_reclaim_unconfirmed_walk_refused():
         assert (pending / 'leaf').read_text() == 'keep'
 
 
+def proof_reclaim_restored_refusal_is_printed():
+    from spendguard.platform import home_reclaim_capture_gate as gate
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
+    with TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        candidate = home / home_reclaim.RECLAIM_DEFAULT_CACHE_DIRECTORIES['distribution_wheels']['dirname'] / 'candidate'
+        candidate.mkdir(parents=True)
+        (candidate / 'leaf').write_text('keep')
+        with patch.object(ownership, 'capture_reclaim_open_paths', return_value={home}), \
+             patch.object(gate, 'verify_reclaim_capture', side_effect=KeyboardInterrupt):
+            try:
+                home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError('capture did not interrupt')
+        output = StringIO()
+        with patch.object(ownership, 'capture_reclaim_open_paths', return_value={home}), \
+             patch.object(gate, 'verify_reclaim_capture', return_value=ReclaimReferenceRefusal('decided refusal')), \
+             redirect_stdout(output):
+            status = home_reclaim.run_home_reclaim_cli(home=str(home), apply=True)
+        assert status == 0 and (candidate / 'leaf').read_text() == 'keep'
+        assert 'REFUSED ' in output.getvalue() and 'decided refusal' in output.getvalue()
+
+
 if __name__ == '__main__':
     proof_reclaim_confirmation_crash()
     proof_reclaim_confirmation_crash(change=True)
     proof_reclaim_unconfirmed_walk_refused()
     proof_reclaim_confirmation_crash(confirmed=True)
+    proof_reclaim_restored_refusal_is_printed()
     print('OK s1-4a s1-4b s1-6 s1-7')

@@ -18,9 +18,12 @@ class ReclaimCaptureEvidence:
     mtime_ns: int | None
     category: str
     threshold: float
+    location: str | None
+    owner_ids: tuple
+    snapshot_name: str | None
 
 
-def capture_reclaim_eligibility(path, category, policy, now):
+def capture_reclaim_eligibility(path, category, policy, now, home=None):
     """Record the checked object's identity and applicable retention instant."""
     from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
@@ -29,9 +32,19 @@ def capture_reclaim_eligibility(path, category, policy, now):
     age_days = policy['ephemeral'].get(category, {}).get('max_age_days', 0)
     threshold = now.timestamp() - float(age_days) * RECLAIM_SECONDS_PER_DAY
     single = stat.S_ISREG(info.st_mode)
+    location, owner_ids = None, ()
+    if home is not None:
+        from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location
+        from spendguard.platform.home_reclaim_capture_ownership import capture_reclaim_owner_ids
+        location = classify_reclaim_delegate_location(home, path)
+        try:
+            owner_ids = capture_reclaim_owner_ids(home, path, location)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ReclaimReferenceUnknown(f'could not evaluate: owner identifiers: {error}') from error
     return ReclaimCaptureEvidence(info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None),
                                   info.st_size if single else None, info.st_mtime_ns if single else None,
-                                  category, threshold)
+                                  category, threshold, location, owner_ids,
+                                  path.name if category == "state_snapshots" else None)
 
 
 def reclaim_capture_tree_changed(pending, evidence):
@@ -53,13 +66,13 @@ def reclaim_capture_tree_changed(pending, evidence):
     return False
 
 
-def verify_reclaim_capture(pending, original, evidence, home, policy, now, refusal_type):
+def verify_reclaim_capture(pending, original, evidence, home, policy, now, refusal_type, registration=None):
     """Return a refusal exception, or None only when detached evidence is safe."""
     from spendguard.platform.home_reclaim_allocation_ownership import (
         capture_reclaim_open_paths, check_reclaim_open_paths, reclaim_worktree_retention_reason,
     )
     from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points, reclaim_check_mount_boundaries
-    from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location, inspect_reclaim_candidate
+    from spendguard.platform.home_reclaim_references import inspect_reclaim_candidate
     try:
         info = pending.lstat()
         if (info.st_dev, info.st_ino, getattr(info, 'st_birthtime', None)) != (
@@ -67,14 +80,15 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
             return ReclaimReferenceRefusal('a different item was captured')
         if reclaim_capture_tree_changed(pending, evidence):
             return ReclaimReferenceRefusal('changed after the eligibility check')
-        location = classify_reclaim_delegate_location(home, original)
-        if location == 'delegate_executions':
-            from spendguard.platform.home_reclaim_references import _reclaim_owner_locations
-            # The database keys the execution by its original name.
-            from spendguard.platform.home_reclaim_capture_ownership import verify_detached_execution_ownership
-            verify_detached_execution_ownership(home, original, pending, _reclaim_owner_locations)
-        elif location == 'delegate_worktrees':
-            return ReclaimReferenceUnknown('could not evaluate: detached worktree ownership')
+        from spendguard.platform.home_reclaim_capture_ownership import verify_reclaim_captured_owners
+        if evidence.location:
+            verify_reclaim_captured_owners(home, pending, original, evidence, registration, now)
+        elif evidence.category == 'state_snapshots':
+            from spendguard.platform.home_reclaim_scan import reclaim_expired_state_snapshots
+            expired = reclaim_expired_state_snapshots(home, policy['state_snapshots'], refusal_type,
+                                                       pending, evidence.snapshot_name)
+            if pending not in expired:
+                return ReclaimReferenceRefusal('snapshot is now within the retention rank')
         else:
             inspect_reclaim_candidate(home, evidence.category, pending, now)
         reason = reclaim_worktree_retention_reason(pending, home, set())

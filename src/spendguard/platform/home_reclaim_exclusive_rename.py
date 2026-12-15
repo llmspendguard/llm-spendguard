@@ -29,7 +29,7 @@ def reclaim_restore_blocked_entries(journal):
     from pathlib import Path
     from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED
 
-    protected, failures = set(), []
+    protected, failures, restored = set(), [], []
     for entry in list(journal.entries):
         if entry.get('state') != RECLAIM_RESTORE_BLOCKED:
             continue
@@ -41,4 +41,5 @@ def reclaim_restore_blocked_entries(journal):
             failures.append({'path': str(original), 'reason': f'restore blocked: {original}; pending: {pending}: {error}'})
         else:
             journal.finish(pending)
-    return protected, failures
+            restored.append({'path': str(original), 'reason': 'restored after blocked restore'})
+    return protected, failures, restored

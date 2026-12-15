@@ -1,9 +1,32 @@
 """Scan and account for home reclamation candidates."""
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
+import re
 
 from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusal_detail
 from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
+
+
+def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, snapshot_name=None):
+    """Find snapshots outside their configured retention rank."""
+    if not policy["enabled"]:
+        return []
+    grammar = re.compile(str(policy["pattern"]))
+    by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
+    for path in home.iterdir():
+        if not path.is_file():
+            continue
+        match = grammar.fullmatch(snapshot_name if path == pending else path.name)
+        if match is None:
+            continue
+        stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(tzinfo=timezone.utc)
+        by_module[match.group("module")].append((stamp, path))
+    keep = int(policy["keep_per_module"])
+    if keep < 0:
+        raise refusal_type("state snapshot keep count must be non-negative")
+    return [path for snapshots in by_module.values()
+            for _stamp, path in sorted(snapshots, key=lambda item: item[0], reverse=True)[keep:]]
 
 
 def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _contained_tree_size,
@@ -54,5 +77,4 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
     }
 
     return accepted, summary, refusals
-
 

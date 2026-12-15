@@ -103,6 +103,7 @@ def journal_state_blocked_proof():
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value={pending}):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         assert original.joinpath('leaf').read_text() == 'old' and not pending.exists(), report
+        assert any(item['path'] == str(original) and 'restored' in item['reason'] for item in report['refusals']), report
         assert not independent.exists(), report
 
 

@@ -152,7 +152,7 @@ def _lsof_owner_output(path: Path, executable: str) -> str:
 
 
 def _state_snapshot_candidates(home: Path, policy: dict[str, Any]) -> list[Path]:
-    from spendguard.platform.home_reclaim_processing import reclaim_expired_state_snapshots
+    from spendguard.platform.home_reclaim_scan import reclaim_expired_state_snapshots
 
     return reclaim_expired_state_snapshots(home, policy, HomeReclaimRefusal)
 
@@ -239,7 +239,7 @@ def reclaim_home_artifacts(
         policy["_reclaim_journal"].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
         policy["_reclaim_journal"].finish_missing()
         from spendguard.platform.home_reclaim_exclusive_rename import reclaim_restore_blocked_entries
-        protected, restore_failures = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
+        protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
         pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
                                  if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
         policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
@@ -259,7 +259,7 @@ def reclaim_home_artifacts(
                     for category, paths in selected.items()}
         report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
                                            _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
-        report["refusals"].extend(recovered_refusals)
+        report["refusals"].extend((*restored, *recovered_refusals))
         report["failures"].extend((*restore_failures, *recovered_failures))
         from spendguard.platform.home_reclaim_registration_recovery import reclaim_finish_pending_registrations
         reclaim_finish_pending_registrations(policy["_reclaim_journal"], pending_registrations, report, apply)

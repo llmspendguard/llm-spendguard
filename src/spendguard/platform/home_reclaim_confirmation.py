@@ -13,7 +13,7 @@ def reclaim_confirm_detached(pending, original, journal, context):
         return
     try:
         capture = ReclaimCaptureEvidence(**entry['capture'])
-        refusal = verify_reclaim_capture(pending, original, capture, *context)
+        refusal = verify_reclaim_capture(pending, original, capture, *context, registration=entry.get("registration"))
     except (KeyError, TypeError, ValueError) as error:
         refusal = ReclaimReferenceUnknown(f'could not evaluate: missing capture record: {error}')
     if refusal is not None:
