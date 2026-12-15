@@ -7,6 +7,7 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 ### Fixed
 
 - A labelled batch keeps its batch id when its cost-and-intent record cannot be written after the provider accepts it. The failure is reported as a capture gap, and that batch is not counted toward its cap.
+- A capped call on an image, speech, transcription or tool-fee model with no unit price is refused, and an unknown unit price is never recorded as $0 in the call ledger.
 
 - A per-intent cap no longer refuses calls on an install that has never written a call record. Recording an estimate, running a batch-1 test, registering a batch or getting an HTTP 400 left other bookkeeping rows behind, and every capped call was then refused. If the `calls` table is missing and the ledger has no record of creating it, prior spend for the intent now reads as zero. If the ledger records that the table was created and it is missing, or the ledger is damaged or unreadable, the call is still refused with the real reason. Two limits: spend made before this version with recording off was never recorded and is not counted toward a cap; and a ledger that lost both the `calls` table and its creation record also reads as zero. This replaces the rule from #515 that refused a ledger holding spend but no call records.
 

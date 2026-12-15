@@ -966,6 +966,26 @@ def _warn_ungated_fan_once(intent, n):
             pass
 
 
+def _calls_cap_applies(intent, cap=None, families=None):
+    from ... import config
+    if cap is None:
+        cap = config.intent_cap(intent)
+    if families is None:
+        families = config.matching_intent_family_caps(intent) if intent else {}
+    return cap is not None or bool(families)
+
+
+def _refuse_unknown_unit_price(kind, model, variant=None):
+    try:
+        pricing.unit_price(kind, model, variant)
+    except KeyError as error:
+        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "")
+        if isinstance(intent, str) and intent and not _allow() and _calls_cap_applies(intent):
+            raise SpendGateRefused(
+                f"Cap cannot be enforced because the {kind} unit price for {model!r} is unknown"
+            ) from error
+
+
 def _intent_door_gate(intent, est, provider, model):
     """Guardrail D at the door for a WORKLOAD intent: (1) flag a raw high-velocity same-intent fan (telemetry, never
     raises); (2) enforce the per-intent running cap — sum this intent's ACTUAL windowed spend and REFUSE (a typed
@@ -990,7 +1010,7 @@ def _intent_door_gate(intent, est, provider, model):
     from ... import config
     families = config.matching_intent_family_caps(intent) if intent else {}
     cap = config.intent_cap(intent)
-    if (cap is None and not families) or _allow():
+    if not _calls_cap_applies(intent, cap, families) or _allow():
         return
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     from .budget import require_finite_budget_value
@@ -1697,6 +1717,9 @@ def _rt_precheck_guard(est_fn, kw):
         except Exception:
             pass                                              # autotune must never affect the call
         m, i, o = est_fn(kw)
+        for tool in kw.get("tools") or ():
+            if isinstance(tool, dict) and tool.get("type") in ("web_search", "web_search_preview", "web_search_20250305"):
+                _refuse_unknown_unit_price("web_search_call", m)
         _rt_precheck(None, m, i, o)
         _inject_usage(kw, est_fn)
     except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
@@ -2136,6 +2159,13 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
     def _unit_pre(self, a, kw):
         try:
             m, usd = est_usd_fn(kw)
+            if est_usd_fn is _est_usd_images:
+                variant = f"{kw.get('size') or ''}:{kw.get('quality') or ''}".strip(":")
+                _refuse_unknown_unit_price("image", m, variant or None)
+            elif est_usd_fn is _est_usd_speech:
+                _refuse_unknown_unit_price("tts_char", m)
+            elif est_usd_fn is _est_usd_transcription:
+                _refuse_unknown_unit_price("audio_second", m)
             _rt_precheck_usd(None, m, usd)
         except SpendGateRefused:                        # a DELIBERATE refusal blocks the spend — never fail-open
             raise

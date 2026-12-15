@@ -126,7 +126,7 @@ def _rt_record(provider, model, cost, in_tok=0, out_tok=0, cached=0, basis=None,
 
 def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, finish=None, cost=None,
                provider=None, basis=None, per_item_max=None, cache_creation=0, reasoning_tokens=None,
-               cache_read_tok=None, cache_write_tok=None):
+               cache_read_tok=None, cache_write_tok=None, unpriced_unit=False):
     """Record ONE realtime call's usage → cost · cross-process ledger · max_tokens truncation telemetry · call log.
     Shared by _rt_account (non-stream), the streaming proxy (ACTUAL usage as the stream is consumed), and the
     provider-breadth adapters (LiteLLM / Bedrock / Vertex). `cost` lets a caller supply an authoritative price (e.g.
@@ -219,6 +219,8 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
     _content = dict(prompt=_prompt_text(kw), output=output) if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() else {}
     if _meta_intent():                            # meta call → meta ledger only (not workload realtime)
         _admission_accessors.resolve_budget_record_meta(prov, model, cost)
+        if unpriced_unit:
+            return
         _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
                       **_content, finish=finish, effort=_effort, executor="api",
                       cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok)
@@ -235,6 +237,8 @@ def _record_rt(model, kw, in_tok, out_tok, cached=0, latency=None, output=None, 
                                    visible_tokens=max(0, out_tok - reasoning_tokens) if reasoning_tokens is not None else None)
     except Exception:
         pass
+    if unpriced_unit:
+        return
     _admission_accessors.resolve_record_metered_success_for_intent_caps(prov, model, "realtime", cost, in_tok=call_input, out_tok=out_tok, latency=latency,
                       **_content, finish=finish, effort=_effort,
                       cache_read_tok=cache_read_tok, cache_write_tok=cache_write_tok,
@@ -310,12 +314,14 @@ def _record_tool_fees(model, kw, result, record_rt=None):
         return
     if n == 0:
         return
+    unpriced_unit = False
     try:
         fee = n * pricing.unit_price("web_search_call", model)
     except KeyError:
         _warn_unpriced_unit("web_search_call", model)
         fee = 0.0
-    (record_rt or _record_rt)(model, kw, 0, 0, cost=fee)
+        unpriced_unit = True
+    (record_rt or _record_rt)(model, kw, 0, 0, cost=fee, unpriced_unit=unpriced_unit)
 
 
 def _pull_usage(chunk, acc):
@@ -431,12 +437,14 @@ def _act_images(kw, result, record_rt=None):
     model = kw.get("model") or ""
     n = len(getattr(result, "data", None) or []) or int(kw.get("n") or 1)
     variant = f"{kw.get('size') or ''}:{kw.get('quality') or ''}".strip(":")
+    unpriced_unit = False
     try:
         cost = n * pricing.unit_price("image", model, variant or None)
     except KeyError:
         _warn_unpriced_unit("image", model)
         cost = 0.0
-    (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai")
+        unpriced_unit = True
+    (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai", unpriced_unit=unpriced_unit)
 
 
 def _act_transcription(kw, result, record_rt=None):
@@ -448,27 +456,31 @@ def _act_transcription(kw, result, record_rt=None):
         return
     dur = getattr(result, "duration", None)          # whisper verbose_json reports seconds
     if dur:
+        unpriced_unit = False
         try:
             cost = float(dur) * pricing.unit_price("audio_second", model)
         except KeyError:
             _warn_unpriced_unit("audio_second", model)
             cost = 0.0
-        (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai")
+            unpriced_unit = True
+        (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai", unpriced_unit=unpriced_unit)
         return
     print(f"[spend_gate] WARN transcription on '{model}' returned neither usage nor duration — recorded "
           f"at $0 (request response_format=verbose_json so seconds are billable-visible)", file=sys.stderr)
-    (record_rt or _record_rt)(model, kw, 0, 0, cost=0.0, provider="openai")
+    (record_rt or _record_rt)(model, kw, 0, 0, cost=0.0, provider="openai", unpriced_unit=True)
 
 
 def _act_speech(kw, result, record_rt=None):
     model = kw.get("model") or ""
     chars = len(kw.get("input") or "")               # deterministic: TTS bills the input characters
+    unpriced_unit = False
     try:
         cost = chars * pricing.unit_price("tts_char", model)
     except KeyError:
         _warn_unpriced_unit("tts_char", model)
         cost = 0.0
-    (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai")
+        unpriced_unit = True
+    (record_rt or _record_rt)(model, kw, 0, 0, cost=cost, provider="openai", unpriced_unit=unpriced_unit)
 
 
 def _act_finetune(kw, result):
