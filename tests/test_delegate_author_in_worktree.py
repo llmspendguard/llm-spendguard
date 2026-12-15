@@ -6,6 +6,10 @@ Pins the four DONE-MEANS points:
 (b) the sandbox/git/hook constraints are baked into the prompt codex actually receives (+ workspace-write + cwd);
 (c) delegate hands back the CHANGED-FILE SET (only the agent's edits, pre-existing dirt subtracted);
 (d) a not-READY codex lane REFUSES and names ready alternatives — never falls open to the capped Claude plan."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-author-in-worktree-")
 import os
 import subprocess
 import sys

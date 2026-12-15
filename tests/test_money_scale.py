@@ -1,5 +1,9 @@
 """Offline script regression checks for the nano-USD arithmetic foundation."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-money-scale-")
+
 from contextlib import contextmanager
 from decimal import MAX_EMAX, Decimal, Inexact, Rounded, localcontext
 

@@ -11,6 +11,10 @@ passing. Version-independent: builds the legacy table by removing column-definit
 needs sqlite >= 3.35), so it runs the same on any sqlite.
 
 Offline, isolated home, zero spend (direct charge record; no LLM)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-additive-columns-migrate-existing-ledger-")
 import os
 import re
 import sqlite3

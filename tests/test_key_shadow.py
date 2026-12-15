@@ -4,6 +4,10 @@ The warden bug: lmm/.env held the OLD OpenAI key after keys.env was rotated; a r
 warden 401'd on an INVISIBLE stale shadow. This surfaces it: config.key_shadow_report / provider_key_status flag an
 external value that DIFFERS from keys.env, while a DECLARED per-repo profile (`<VAR>__<profile>`, the sanctioned way
 to run a repo on a different key) is NOT a shadow. Offline + hermetic: a temp keys.env under SPENDGUARD_HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-key-shadow-")
 import os
 import sys
 import tempfile

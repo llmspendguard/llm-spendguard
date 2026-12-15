@@ -1,4 +1,8 @@
 """Exercise actual pipe ownership and scoped reaping on the host platform."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reaper-real-platform-stdio-trio-", enabled=__name__ == "__main__")
 import errno
 import json
 import os

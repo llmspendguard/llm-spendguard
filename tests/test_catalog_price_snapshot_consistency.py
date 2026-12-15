@@ -1,4 +1,8 @@
 """Catalog lookups use one fresh record for both rates and provider."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-catalog-price-snapshot-consistency-")
 from unittest.mock import patch
 
 from spendguard import model_catalog, pricing

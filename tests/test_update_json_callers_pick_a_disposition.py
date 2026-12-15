@@ -15,6 +15,10 @@ _ALLOW_BARE with the reason, so the exemption is adjudicated, not silent.
 
 Structural ($0, AST — parsing, not a judgement of meaning). No import of spendguard needed; reads source only.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-update-json-callers-pick-a-disposition-")
 import sys, ast, pathlib
 
 _SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "spendguard"

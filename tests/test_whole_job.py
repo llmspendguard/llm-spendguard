@@ -6,6 +6,10 @@ recorded (never a silent realtime reroute); a handle without a batch_id is repor
 propagates. Assertions read STRUCTURED state (refused_code, batch_failures, handle kind, executed?), never a substring
 of an error message. Offline: route_report, bulk_delegate, submit_chat_tasks, provider_for, collect_chat_tasks stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-whole-job-")
 import os
 import sys
 import tempfile

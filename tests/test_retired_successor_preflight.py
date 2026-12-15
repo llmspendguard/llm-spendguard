@@ -1,4 +1,8 @@
 """Retired-model preflight reports the sourced successor and both price cards offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-retired-successor-preflight-')
 import sys
 
 from _script_checks import record_script_check

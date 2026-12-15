@@ -8,6 +8,10 @@ Anthropic thinking is a token BUDGET (not an effort ordinal) and CONFLICTS with 
   · zai_exec lane: a fact → a thinking block on the Anthropic-shape body; if the enriched call fails it retries
     ONCE without thinking (no error-prose classification) so the lane never breaks.
 Offline: the SDK + HTTP are stubbed — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-thinking-")
 import os, sys, tempfile, types, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

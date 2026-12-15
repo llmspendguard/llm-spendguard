@@ -31,12 +31,13 @@ def install_governance_admit_mutation(mutation):
         target = dispatch.admit
         closed = ('return _Admission(False, False, False, vendor, model, False,\n'
                   '                          error=f"dispatch.admit: governor unavailable for {vendor}/{model} "\n'
-                  '                                f"({type(_ge).__name__}: {_ge})")')
+                  '                                f"({type(_ge).__name__}: {_ge})",\n'
+                  '                          refusal_kind=_execution_accessors.GOVERNOR_UNAVAILABLE)')
         opened = "return _Admission(True, False, False, vendor, model, False)"
     elif mutation == "sqlite_reserve_open":
         target = xp_rate_window.reserve
-        closed = ('raise RateDeadline(f"xp_rate_window.reserve: \'{key}\' shared rate store failed "\n'
-                  '                               f"({type(error).__name__}: {error})") from error')
+        closed = ('raise RateWindowStoreFailure(f"xp_rate_window.reserve: \'{key}\' shared rate store failed "\n'
+                  '                                         f"({type(error).__name__}: {error})") from error')
         opened = "return clock() - t0"
     else:
         assert mutation == "intact", mutation

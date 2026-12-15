@@ -10,6 +10,10 @@ Isolation: SPENDGUARD_HOME is redirected to a throwaway tempfile.mkdtemp BEFORE 
 test accepts this in place of the execv re-exec; chunked_suite runs each test in its own fresh subprocess, so nothing
 imports spendguard before this line).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-class-aware-retry-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-retry-")   # isolate BEFORE importing spendguard

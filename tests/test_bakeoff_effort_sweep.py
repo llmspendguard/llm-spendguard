@@ -9,6 +9,10 @@ canned good verdict for the judge. Pins:
   · the learning is READABLE by best_value straight after (the loop closes end-to-end)
   · effort=None (no ladder) keeps the prior one-arm-per-model behaviour
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bakeoff-effort-sweep-")
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

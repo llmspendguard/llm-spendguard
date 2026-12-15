@@ -1,4 +1,8 @@
 """The deploy gate runs in the checkout being promoted, regardless of caller cwd."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-deploy-gate-child-working-directory-')
 import contextlib
 import os
 from pathlib import Path

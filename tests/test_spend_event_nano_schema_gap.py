@@ -1,4 +1,8 @@
 """Offline guards for calls-open migration and pre-migration spend readers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sqlite3
 import socket
 import time
@@ -7,9 +11,8 @@ from unittest.mock import patch
 
 import pytest
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import calls, config, ledger, ledger_read
 from spendguard.money_scale import nano_usd_to_usd, real_usd_to_nano_usd, usd_to_nano_usd

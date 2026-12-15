@@ -1,4 +1,8 @@
 """The provider inventory, rather than matching dollars, decides batch completeness."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-batch-verdict-surface-agreement-')
 import contextlib
 import datetime
 import io

@@ -1,4 +1,8 @@
 """Regression coverage for the shared Codex MCP configuration boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-mcp-shared-discovery-")
 import ast
 import os
 from pathlib import Path

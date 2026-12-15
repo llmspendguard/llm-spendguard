@@ -9,6 +9,10 @@ is catalog-derived (not a bare literal), a CHAT reachability probe never picks a
 surfaced), and — behaviourally — the smoke harness DERIVES its embed targets from the resolver (swap the resolver, the
 cells follow; a hardcoded id would not move).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embedding-model-catalog-")
 import os
 import sys
 import tempfile

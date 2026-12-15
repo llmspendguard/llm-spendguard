@@ -9,6 +9,10 @@ Requirements are the ones from the spec, each traced to the measured failure tha
   A one entry point · B typed result · C total deadline · D probe · E measured caps · F model discovery
   G schema enforcement (request + value) · H pricing · I persistence + no false consensus · J lock · K the gate
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-vendor-call-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

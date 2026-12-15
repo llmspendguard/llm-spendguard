@@ -3,6 +3,10 @@ collect window must surface as TYPED BACKPRESSURE at the collect deadline, NEVER
 thread. Realtime rides the real governed path (xp_rate-paced); the batch executor here deliberately hangs so the
 overflow cannot complete in time. Offline ($0): realtime via the FakeProvider wall; the hung batch is a gated Event.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-submit-")
 import os
 import sys
 import tempfile

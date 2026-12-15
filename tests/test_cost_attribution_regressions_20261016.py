@@ -1,4 +1,8 @@
 """Offline guards for the corrected Flash rate class, one-row bakeoff attribution, and ISO timestamp window."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cost-attribution-regressions-20261016-")
 import datetime
 import os
 import sqlite3

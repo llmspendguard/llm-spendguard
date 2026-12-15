@@ -10,6 +10,10 @@ therefore full-SCANned the table.
 Invariant (axis-4 ABSENCE): after _ensure_schema, spend_events carries a single-column index on EVERY declared
 column — decided by what is actually indexed ON spend_events (table-scoped PRAGMA), never by index name.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-indexes-live-table-")
 import os, sys, tempfile, sqlite3
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

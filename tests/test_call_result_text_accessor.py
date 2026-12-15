@@ -8,6 +8,10 @@ returns the text; an unknown attribute raises AttributeError (never a silent Non
 
 Offline: _call_once + served_substitute stubbed; isolated SPENDGUARD_HOME; queue + dispatch off. Zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-call-result-text-accessor-")
 import os
 import sys
 import tempfile

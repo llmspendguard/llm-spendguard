@@ -1,4 +1,8 @@
 """Offline ledger regression: text money, overflow families, and unattributed value all count."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-estvalue-counts-text-and-overflow-")
 import os
 import sys
 import tempfile

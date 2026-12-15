@@ -30,6 +30,10 @@
 Other routes, including exec, ctypes, C extensions, importlib-loaded aliases,
 cross-module aliases and other reflection, are outside this invariant's sight.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-process-global-stream-mutation-invariant-", enabled=__name__ == "__main__")
 import ast
 from collections import Counter
 from pathlib import Path

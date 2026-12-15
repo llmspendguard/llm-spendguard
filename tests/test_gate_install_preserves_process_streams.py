@@ -1,4 +1,8 @@
 """Exercise overlapping gate registration without a provider or a real ledger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-install-preserves-process-streams-")
 import concurrent.futures
 import atexit
 import ast

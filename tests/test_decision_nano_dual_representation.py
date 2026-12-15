@@ -1,12 +1,15 @@
 """Offline proof of decisions REAL/nano storage across the FK rebuild."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import sqlite3
 from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 from spendguard import routing_audit, guard, config
 from spendguard.money_scale import real_usd_to_nano_usd, nano_usd_to_usd, assert_nano_total_matches

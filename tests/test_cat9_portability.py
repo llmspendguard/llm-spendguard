@@ -7,6 +7,10 @@
 (chat._decrypt_cookies now also copies the -wal/-shm sidecars so a WAL-mode Cookies snapshot is complete; that
 path is macOS-only + Keychain-bound, so it is compile-checked in the suite rather than executed here.)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cat9-portability-")
 import os
 import sys
 import tempfile

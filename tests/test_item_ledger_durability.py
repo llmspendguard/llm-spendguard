@@ -1,4 +1,8 @@
 """Fault guards for durable settlements, named damage, and retry epochs (no model calls)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-item-ledger-durability-")
 import os
 import tempfile
 from pathlib import Path

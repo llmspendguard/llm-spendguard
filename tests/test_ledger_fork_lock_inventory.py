@@ -1,4 +1,8 @@
 """Discover process-owned ledger locks and prove fork replaces every one."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
 import importlib
 import multiprocessing
 import os
@@ -6,9 +10,8 @@ import sys
 import threading
 import types
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 
-align_test_startup_home(prefix=__name__)
 
 LEDGER_FORK_INVENTORY_MODULES = (
     "config", "ledger_writer", "ledger_deadletter", "ledger_read", "ledger_request_cursor",

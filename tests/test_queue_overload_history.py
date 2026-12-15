@@ -1,5 +1,9 @@
 """An overload pause is durable and is not a manager failure."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-overload-history-")
+
 from unittest.mock import patch
 
 from spendguard.manage.token_operations import lane_queue

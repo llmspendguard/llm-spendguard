@@ -1,4 +1,8 @@
 """Regression proofs for receipt reconciliation provenance."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-provenance-regressions-")
 import os
 import runpy
 import sys

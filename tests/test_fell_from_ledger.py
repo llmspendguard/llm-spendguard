@@ -5,6 +5,10 @@ for the FAILURE recorder; thread-local context for the SUCCESS recorder gate._re
 rollup, that a NORMAL call carries NULL (never polluting the rollup), and that fell_from_context nests without erasing
 an outer scope. Offline + isolated home: we drive calls.record_call directly and read the ledger back — no live call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fell-from-ledger-")
 import os
 import sys
 import sqlite3

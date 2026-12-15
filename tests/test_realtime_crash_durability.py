@@ -1,4 +1,8 @@
 """Realtime records survive abrupt process death and concurrent writers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-realtime-crash-durability-")
 import json
 import os
 import signal

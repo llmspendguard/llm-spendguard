@@ -1,4 +1,8 @@
 """Offline recorded-judge proofs for all semantic readiness properties."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-semantic-claim-readiness-proofs-")
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch

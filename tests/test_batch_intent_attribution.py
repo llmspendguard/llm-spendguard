@@ -3,6 +3,10 @@ job — not '(none)', exactly like an untagged realtime call did before (warden 
 batch CLI is the human-run half of a Batch job; before this, it had no way to tag intent (only the programmatic
 spendguard.context did), so every gated batch submit warned '...NO intent → would attribute to (none)'. Offline: the
 submit/fetch internals are stubbed; no network, no model call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-intent-attribution-")
 import os
 import sys
 import tempfile

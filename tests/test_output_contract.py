@@ -19,6 +19,10 @@ Invariants:
   • a changed contract, or a test on different data, expires the authorization;
   • the block message says WHICH of those failed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-output-contract-")
 import os, sys, tempfile
 
 # Set UNCONDITIONALLY, before any spendguard import: under test_runner.py the isolation flag is already set, so
