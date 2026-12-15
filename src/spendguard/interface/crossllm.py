@@ -235,7 +235,7 @@ class AskResult:
     @property
     def by_vendor(self):
         """{vendor: kind} across every vendor asked — the coverage map. A caller reads this to see WHO failed
-        and WHY (ok/truncated/empty/refused/transport_error/deadline_exceeded/schema_violation/unfunded)."""
+        and WHY (ok/truncated/empty/refused/transport_error/deadline_exceeded/governor_unavailable/schema_violation/unfunded)."""
         return {r.vendor: r.kind for r in self._fan["results"]}
 
     @property

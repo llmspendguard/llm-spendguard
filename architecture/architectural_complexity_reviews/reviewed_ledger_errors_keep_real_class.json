@@ -1,0 +1,26 @@
+{
+  "justification": "Reviewed with the owner's approval of 2026-12-14 for these two files: ledger errors that are not timeouts keep their own class. The contracts module gained the shared transient-SQLite predicate and LedgerReadCorruptDatabaseError; the rate window gained RateWindowStoreFailure and a helper that separates an expired request from any other ledger failure.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/xp_rate_window.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 61.7377198681424
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 60.19557666256689
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_contracts.py": {
+      "old": {
+        "max_cc": 3,
+        "mi": 46.60810136635653
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 42.04500488668415
+      }
+    }
+  }
+}
