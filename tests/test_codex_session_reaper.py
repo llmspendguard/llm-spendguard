@@ -1,4 +1,8 @@
 """Offline completion-driven Codex retention contracts; never run a real CLI."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-session-reaper-")
 import datetime
 import json
 import os

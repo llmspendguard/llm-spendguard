@@ -5,6 +5,10 @@ name, and {error} on ANY mismatch so the caller falls back. Offline (stubbed sub
 not be installed — these stubs encode agy's verified `--output-format json` contract, and the fallback path is
 what guarantees safety against interface drift.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-antigravity-exec-")
 import os, sys, tempfile
 from unittest.mock import patch
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

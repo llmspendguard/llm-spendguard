@@ -4,6 +4,10 @@ cooling arms skipped, exponential-forgetting DECAY (relearn as models drift), an
 <2 live arms→never). Offline: isolated db, seeded RNG, idle/cost tilts stubbed so the exploit ranking is pure
 win-rate.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-bandit-")
 import os
 import sys
 import tempfile

@@ -9,6 +9,10 @@ proper fix:
   • advisor.shed_lanes: PROACTIVE shed-from (any provider) — a listed lane is at-risk even when not capped.
   • plan_admission.availability_fallback=off restores the old proven-only posture.
 Pinned/measurement calls never reach decide() (the not-caller-pinned gate lives in adapters.call). Offline, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-shed-availability-routing-")
 import os
 import sys
 import tempfile

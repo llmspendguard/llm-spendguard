@@ -1,4 +1,8 @@
 """Normal user imports must retain eager public API initialization."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cli-bootstrap-import-context-")
 import os
 from pathlib import Path
 import subprocess

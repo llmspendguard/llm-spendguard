@@ -1,5 +1,9 @@
 """Exercise atomic billed reservations without reaching a provider."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-ceiling-scope-state-")
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Thread
 from unittest.mock import patch

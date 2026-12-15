@@ -13,6 +13,10 @@ NO-REPLY on large replies):
      as completed.
 
 Offline, isolated HOME, no network, no real LLM — storm_route.route and calls.record_call are monkeypatched."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-coalescer-timeout-and-failure-")
 import os
 import sys
 import tempfile

@@ -3,6 +3,10 @@
 Verifies a true-duplicate prompt is served from cache (the call fn is NOT invoked the second time),
 which is the zero-risk cost saver.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-semcache-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -39,7 +43,10 @@ semcache.put("classify aspirin", "*", "cached-out")     # pre-cache one prompt (
 lines = [{"custom_id": "a", "body": {"messages": [{"role": "user", "content": "classify aspirin"}]}},   # cache hit
          {"custom_id": "b", "body": {"messages": [{"role": "user", "content": "classify metformin"}]}},  # new
          {"custom_id": "c", "body": {"messages": [{"role": "user", "content": "classify metformin"}]}}]   # within-batch dup
-inp = tempfile.mktemp(suffix=".jsonl"); out = tempfile.mktemp(suffix=".jsonl")
+inp_fd, inp = tempfile.mkstemp(suffix=".jsonl")
+out_fd, out = tempfile.mkstemp(suffix=".jsonl")
+os.close(inp_fd)
+os.close(out_fd)
 open(inp, "w").write("\n".join(json.dumps(x) for x in lines))
 r = semcache.dedup_jsonl(inp, out, model="*")
 print(f"  [{'OK' if r['kept'] == 1 else 'FAIL'}] only 1 unique-new request kept (metformin once)")

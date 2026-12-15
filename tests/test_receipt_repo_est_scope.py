@@ -3,6 +3,10 @@ PROJECT is that repo), not the GLOBAL plan total. Before this, a per-repo receip
 beside the whole plan value, and `_sum_repos` added the global total once PER repo (an N× over-count). Offline: seeds
 a deterministic est cache, no LLM, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-repo-est-scope-")
 import os
 import pathlib
 import sys

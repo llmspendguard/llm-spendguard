@@ -4,6 +4,10 @@ CONCURRENT run shares the intent. That concurrency collision is exactly what mad
 (two jobs of one intent summed together). Here two same-intent runs with distinct chains stay separable.
 
 Offline, isolated SPENDGUARD_HOME, zero spend (direct charge records; no LLM)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-job-attribution-by-chain-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Eval ceilings exercise the real adapter and SDK reservation door offline."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-eval-ceiling-real-adapter-")
 import json
 import math
 import os

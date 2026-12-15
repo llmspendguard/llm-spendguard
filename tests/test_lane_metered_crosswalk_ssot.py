@@ -1,4 +1,8 @@
 """Offline guard: every declared lane model and its static metered crosswalk live in the model catalog."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-metered-crosswalk-ssot-")
 import os
 from pathlib import Path
 import sys

@@ -1,4 +1,8 @@
 """All processes targeting one user site share its transaction lock."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-user-site-shared-lock-v9c-")
 import multiprocessing
 from pathlib import Path
 import tempfile

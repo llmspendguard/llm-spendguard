@@ -1,4 +1,8 @@
 """Regression guards for the shared chaos tier and clean interpreter check."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-prepush-ci-parity-gate-")
 from pathlib import Path
 import json
 import os

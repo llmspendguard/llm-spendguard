@@ -1,4 +1,8 @@
 """Unreviewed redirector aliases must be detected as stream mutations."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stream-redirector-alias-invariant-")
 import importlib.util
 import tempfile
 from pathlib import Path

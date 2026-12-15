@@ -19,6 +19,10 @@ THE INVARIANT, which recurred six times in one session: **absence is unknown —
 different field that happens to be nearby.** (unpriced ≠ $0 · empty ≠ no-findings · truncated ≠ clean ·
 absent-cap ≠ free-output · context-window ≠ output-ceiling.)
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-expected-output-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

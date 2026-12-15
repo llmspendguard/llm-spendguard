@@ -1,5 +1,9 @@
 """Reference-data seam keeps every moved callable reachable and its leaves dependency-free."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reference-data-home-reexports-every-moved-symbol-")
+
 import ast
 import importlib
 from pathlib import Path

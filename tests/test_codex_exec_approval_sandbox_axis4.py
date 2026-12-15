@@ -1,4 +1,8 @@
 """Axis-4 guard: no Codex exec argv may combine agentic approval with an explicit sandbox."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-exec-approval-sandbox-axis4-")
 import ast
 import tempfile
 from pathlib import Path

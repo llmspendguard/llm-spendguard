@@ -1,6 +1,10 @@
 """The event message envelope (emit.envelope) — every emitted event is a versioned, typed, id'd, timestamped
 message { v, type, id, ts, ...payload }. Pure + tolerant: fills missing envelope fields, preserves the payload,
 never raises. Offline, isolated home. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-emit-envelope-")
 import os, sys, tempfile, re
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

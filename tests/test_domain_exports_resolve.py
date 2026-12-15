@@ -1,5 +1,9 @@
 """Phase 2c legacy-shim and published-export resolution proofs."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-domain-exports-resolve-")
+
 import importlib
 import json
 from pathlib import Path

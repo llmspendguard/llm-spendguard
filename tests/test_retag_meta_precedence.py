@@ -1,4 +1,8 @@
 """Offline checks for deterministic retag ordering and unresolved-sentinel handling."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-retag-meta-precedence-")
 import os
 import sys
 import tempfile

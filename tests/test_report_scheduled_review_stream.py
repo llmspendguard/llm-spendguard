@@ -1,4 +1,8 @@
 """Scheduled review diagnostics follow the report stream, including failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-report-scheduled-review-stream-")
 import io
 from unittest.mock import patch
 

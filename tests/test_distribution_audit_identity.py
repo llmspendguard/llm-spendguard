@@ -1,4 +1,8 @@
 """Audit interpreters retain their filesystem identity and structural kind."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-audit-identity-")
 import os
 import tempfile
 from pathlib import Path

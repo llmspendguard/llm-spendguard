@@ -31,6 +31,10 @@ infer provider='?' — and both have MEASURED reasoning facts written by an A/B,
 request shape. Routing adapters through the shared helper without passing an explicit dialect would have
 dropped exactly the facts the A/B was paid to establish, while looking like a cleanup.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-one-place-decides-per-model-params-")
 import inspect
 import sys
 import types

@@ -9,6 +9,10 @@ that RODE A LANE (served_by_metered_api False) does NOT mark the key verified, a
 success verifies it; (4) a 401 does not; (5) metered_key_ok() exposes the cached verdict — True / False / None.
 
 Hermetic: adapters.call + lanes.probe + plan/sweep_estimate stubbed; no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-key-liveness-")
 import os
 import sys
 import tempfile

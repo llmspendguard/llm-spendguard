@@ -11,6 +11,10 @@ properties that the pilot MALFUNCTION (a ~1100-call fan-out) and the API-spend p
   4. arms DERIVED from recorded data (lowest vs highest mean output); _pick parses A/B/TIE.
 
 Nothing spends: adapters.call, lane_bandit._run_arm, the norms, and the review-task source are stubbed."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-measure-value-judge-run-")
 import importlib.util
 import os
 import sys

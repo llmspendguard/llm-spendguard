@@ -459,7 +459,7 @@ def own_spend_ledger_read_scope(method):
     @bind_ledger_query_deadline
     @functools.wraps(method)
     def invoke_scoped_spend_ledger_read(self, *args, **kwargs):
-        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadError, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete
+        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, LedgerReadTimeout, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete
         from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
         from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
         deadline_s = (kwargs.get("deadline_s", deadline_parameter.default)
@@ -491,7 +491,7 @@ def own_spend_ledger_read_scope(method):
                 return method(facade, *args, **kwargs)
         except (LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete):
             raise
-        except LedgerReadError as query_timeout:
+        except LedgerReadTimeout as query_timeout:
             raise LedgerQueryDeadline(time_budget) from query_timeout
     return invoke_scoped_spend_ledger_read
 
@@ -1152,14 +1152,10 @@ class SpendLedger:
         the legacy unbounded read. Plain pending writes use a separate committed
         snapshot; expiry raises LedgerQueryDeadline, never an incomplete aggregate."""
         if self._conn is None:
-            from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
-            try:
-                self._restore_spend_aggregate_connection()
-            except Exception as recovery_error:
-                raise LedgerQueryDeadline(deadline_s) from recovery_error
+            self._restore_spend_aggregate_connection()
         if deadline_s is None:
             return self._cat_dec(LLM_USD_COLS, self._COUNTABLE, since=since, until=until, where=where, **filters)
-        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+        from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline, ledger_sqlite_error_is_transient
         from .ledger_writer import ledger_connection_commit_deferred, require_ledger_writer_request_live
         if ledger_connection_commit_deferred(self._conn):
             # Never interrupt or dispose the reserved transaction to enforce a
@@ -1189,7 +1185,7 @@ class SpendLedger:
                 raise LedgerQueryDeadline(deadline_s)
             return result
         except sqlite3.OperationalError as error:
-            if expired or time.monotonic() >= expires:
+            if ledger_sqlite_error_is_transient(error) and (expired or time.monotonic() >= expires):
                 expired = True
                 raise LedgerQueryDeadline(deadline_s) from error
             raise
@@ -1207,10 +1203,7 @@ class SpendLedger:
                 connection.close()
                 self._conn = None
                 self._total_memo = None
-                try:
-                    self._restore_spend_aggregate_connection()
-                except Exception as recovery_error:
-                    raise LedgerQueryDeadline(deadline_s) from recovery_error
+                self._restore_spend_aggregate_connection()
 
     def _freshness_token(self):
         """A cheap O(1) token that changes whenever spend_events could have changed — so a value memoized against

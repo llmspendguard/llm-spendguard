@@ -1,4 +1,8 @@
 """Offline reproduction of bounded delegate-job writer contention and diagnostics."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home("sg-job-contention-")
 import os
 import sqlite3
 import sys
@@ -6,10 +10,9 @@ import threading
 import time
 from unittest.mock import patch
 
-from _pytest_fixture_bridge import align_test_startup_home, run_pytest_style
+from _pytest_fixture_bridge import run_pytest_style
 from _runner_budget_calibration import effective_runner_budget_scale
 
-align_test_startup_home("sg-job-contention-")
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 from spendguard import delegate_jobs  # noqa: E402
 from spendguard.execution_journal import DurableExecutionPersistenceError  # noqa: E402

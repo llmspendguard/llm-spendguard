@@ -8,6 +8,10 @@ top_p). The fix: generation_support SUBTRACTS knobs a MEASURED fact records as u
   • unaffected knobs/models still report their default support,
   • seed stays OpenAI-only.
 A measured fact (the vendor's own 400, recorded) drives it — never regex over error prose. Offline, isolated HOME."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-generation-support-measured-")
 import os
 import sys
 import tempfile

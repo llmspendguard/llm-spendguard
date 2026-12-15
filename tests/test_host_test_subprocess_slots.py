@@ -1,4 +1,8 @@
 """Cross-process proofs for the host-wide test subprocess budget."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-host-test-subprocess-slots-')
 import fcntl
 import json
 import os

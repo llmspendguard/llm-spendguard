@@ -1,4 +1,8 @@
 """The generated file surfaces consume embedding rows once without materializing them."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-batch-surface-streaming-")
 import json
 import os
 import subprocess

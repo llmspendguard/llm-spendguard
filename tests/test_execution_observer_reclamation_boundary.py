@@ -1,4 +1,8 @@
 """Force the archive CI failure: an observer polls inside rmtree's deletion boundary."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-execution-observer-reclamation-boundary-")
 import contextlib
 import os
 from pathlib import Path

@@ -3,6 +3,10 @@ visible answer under-counts them badly (measured: a per_out=160 estimate came in
 bulkgate.maxtokens(sig, model=...) therefore seeds an UNMEASURED reasoning model's output estimate with a
 reasoning-inclusive floor (not None/naive-low) + a loud warn; a non-reasoning model / no model is unchanged; once real
 calls are measured, the DATA replaces the seed. Env/config override honored. Hermetic: isolated home, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reasoning-estimate-seed-")
 import os
 import sys
 import tempfile

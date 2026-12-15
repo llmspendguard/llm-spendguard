@@ -6,6 +6,10 @@ must min-ratchet, gate on a proven-good watermark that NEVER expires, EXPIRE the
 a one-off failure can't bypass a lane forever — the poison that starved gemini), PERSIST within that window, and
 be INDEPENDENT of the cooldown axis on the same resource.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-resource-state-")
 import os
 import sys
 import time

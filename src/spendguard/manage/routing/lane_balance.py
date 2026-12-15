@@ -1039,7 +1039,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
             except _STOP_TYPES:
                 raise                                       # a genuine SPEND REFUSAL halts the fan (refusal-containment)
             except Exception as e:
-                return i, {**_b, "reason": "dispatch", "error": f"dispatch: {str(e)[:60]}"}   # a NON-deliberate governor error
+                return i, {**_b, "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}   # a NON-deliberate governor error
             if _waited is None:                             # queue-slot TIMEOUT within the remaining budget → THIS task's MISS
                 return i, {**_b, "reason": "dispatch_saturated", "error": f"queue full: no slot within {_remaining:.0f}s"}
             _raised = None
@@ -1123,7 +1123,7 @@ def bulk_delegate(tasks, intent, system=None, reasoning=None, max_workers=None,
         except Exception as e:
             # reason='dispatch' — a NON-deliberate governor error, structurally separable from a shape/empty/quota miss.
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
-                       "reason": "dispatch", "error": f"dispatch: {str(e)[:60]}"}
+                       "reason": "dispatch", "error": f"dispatch: {type(e).__name__}: {e}"}
         if _waited is None:                                  # queue-slot TIMEOUT → THIS task's MISS (batched/queued/retried),
             return i, {"text": None, "lane": lane, "use_name": use_name, "model": model, "billed": False,
                        "reason": "dispatch_saturated", "error": f"queue full: no lane slot within {deadline_s:.0f}s"}

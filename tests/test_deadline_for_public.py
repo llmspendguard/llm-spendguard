@@ -4,6 +4,10 @@ Q7 of warden's audit found the measured deadline sizing (vendor_call.time_budget
 told callers to reach into the internal. This wraps it on the public adapters surface: pass a model (bare or
 'provider:model'), a job intent, and the input size; the vendor + call-class are derived here. Read-only, $0.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deadline-for-public-")
 import os
 import sys
 import tempfile

@@ -10,6 +10,10 @@ model (honestreview dropped its 5th reviewer every run). This guards the fix:
   • vendor_call.served_check() honours the lane namespace, so an agy id is 'served', never a false 'stale'.
 Offline: agy + metered fetch are stubbed; no subprocess, no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-agy-served-set-")
 import os
 import sys
 import tempfile

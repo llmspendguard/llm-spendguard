@@ -1,6 +1,10 @@
 """workdone caged summarizer — the pure prompt builder + the ESTIMATE-FIRST path (zero spend, no network). The
 actual caged generation (run=True) makes gated LLM calls under caps.meta and isn't exercised here. Offline,
 isolated home. Script-style."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-work-summary-")
 import os, sys, tempfile, json
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

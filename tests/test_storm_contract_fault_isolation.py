@@ -1,4 +1,8 @@
 """Offline raw-storm chaos: whole contracts survive, elapsed deadlines refuse, poison stays named."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-storm-contract-fault-isolation-")
 import concurrent.futures
 import queue
 import threading

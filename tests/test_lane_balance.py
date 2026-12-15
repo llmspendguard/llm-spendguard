@@ -3,6 +3,10 @@ The numbers reuse the receipt's OWN per-source cache + re-windowing, so they mat
 classification, the fee split, the absent-source=idle case, and the least-utilised-first ordering the router relies
 on. Offline: a stubbed est-value cache, no receipt recompute, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-balance-")
 import os
 import sys
 import json

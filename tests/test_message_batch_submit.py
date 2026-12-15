@@ -14,6 +14,10 @@ Pins:
   · submit=True → create called once with requests=the built list, batch_id returned;
   · a deliberate stop (SpendGateRefused) from create PROPAGATES (never swallowed into {error} / degraded to realtime).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-message-batch-submit-")
 import os
 import sys
 import tempfile

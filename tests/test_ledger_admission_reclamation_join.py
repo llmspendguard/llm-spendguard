@@ -1,4 +1,8 @@
 """Concurrent admission waits for connection releases and respects request deadlines."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-admission-reclamation-join-")
 import os
 from pathlib import Path
 import tempfile

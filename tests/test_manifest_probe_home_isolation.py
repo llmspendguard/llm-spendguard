@@ -1,4 +1,8 @@
 """The manifest metadata probe must not register its target in the caller's fleet."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-manifest-probe-home-isolation-")
 import os
 from pathlib import Path
 import sqlite3

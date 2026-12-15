@@ -7,6 +7,10 @@
 
 Offline, isolated home; _embed is stubbed (no network).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cat8-cache-correctness-")
 import os
 import sys
 import tempfile

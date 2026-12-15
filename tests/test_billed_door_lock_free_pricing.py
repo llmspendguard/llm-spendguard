@@ -1,5 +1,9 @@
 """Pricing cannot hold the billed registry lock across SDK admission."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-door-lock-free-pricing-")
+
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from threading import Event
 from types import SimpleNamespace

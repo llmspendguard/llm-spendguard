@@ -14,6 +14,10 @@ dependency), zero spend. Pricing is stubbed so the check does not depend on whic
 synced price table of the home it runs in — an isolated/CI home has no sync, so relying on real pricing for a
 sync-only id (gpt-5.6-sol, gemini-3.7-flash) made this go red there while passing on a synced dev box. If a future
 lane model becomes unpriced or a suffix stops being split, a check here goes red."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-metered-fallback-equivalence-")
 import sys
 
 from _script_checks import record_script_check

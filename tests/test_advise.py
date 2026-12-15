@@ -5,6 +5,10 @@ NO network, NO LLM. advise() is the DETERMINISTIC evidence layer: it reads the l
 $/good-result). The caged reasoning advisor (Layer 2) is a SEPARATE module and is never touched here.
 We pass as_of/plan args + a seeded corpus so everything stays on the deterministic path.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-advise-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

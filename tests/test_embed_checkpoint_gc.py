@@ -4,6 +4,10 @@ multi-chunk run and nothing ever pruned. This test FAILS if the bound stops hold
 files kept; oldest-first eviction once survivors exceed max_total_gb; keep_path never pruned; embed_batch_*.jsonl never
 pruned (a submitted batch's request envelope); dry-run deletes nothing; a stat/unlink failure counted in `skipped`, not
 masked as a clean sweep. Offline: files are stamped with os.utime; no embeddings client, no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-checkpoint-gc-")
 import os
 import sys
 import tempfile

@@ -1,4 +1,8 @@
 """Metered readiness uses spendguard's real routing/key seams and never probes; offline/$0."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metered-call-readiness-")
 import os
 import sys
 import tempfile

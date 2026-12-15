@@ -4,6 +4,10 @@ The inventory is the grounded set of monetary read roots, not a keyword
 classifier. Newly decorated roots join the denominator automatically; a newly
 reachable unwrapped ledger aggregate is reported as UNREVIEWED.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-budget-projection-seam-guard-")
 import ast
 from pathlib import Path
 

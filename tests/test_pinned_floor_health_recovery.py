@@ -2,6 +2,10 @@
 
 Public adapters.call and its real recovery ladder run against fake transports and cached facts; no network.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-pinned-floor-health-recovery-")
 import os
 import sys
 import tempfile

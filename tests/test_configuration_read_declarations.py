@@ -4,6 +4,10 @@ Regeneration refuses new settings, sites, modules, and dynamic reads. Intentiona
 new debt requires a reviewed hand edit of the fixture.
 """
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-configuration-read-declarations-')
+
 import ast
 import json
 import sys
