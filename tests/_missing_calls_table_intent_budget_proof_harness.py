@@ -284,9 +284,9 @@ def missing_calls_run(state, backend, recording=False, cap=None):
         return results[0]
 
 
-def missing_calls_main(group, selected_backend):
+def missing_calls_main(group, selected_backend, selected_states=None):
     print('SOURCE ' + str(MISSING_CALLS_SOURCE), flush=True)
-    cases = [(state, selected_backend) for state in MISSING_CALLS_STATES if ('S' if state in ('marker', 'corrupt', 'cap', 'present') else 'L' if state == 'legacy' else 'R') == group]
+    cases = [(state, selected_backend) for state in MISSING_CALLS_STATES if ('S' if state in ('marker', 'corrupt', 'cap', 'present') else 'L' if state == 'legacy' else 'R') == group and (selected_states is None or state in selected_states)]
     caps, references, controls = {}, {}, {}
     try:
         for backend in (selected_backend,):
