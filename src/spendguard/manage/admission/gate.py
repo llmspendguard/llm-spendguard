@@ -986,7 +986,7 @@ def _refuse_unknown_unit_price(kind, model, variant=None):
             ) from error
 
 
-def _refuse_opted_out_capped_intent(intent):
+def refuse_opted_out_capped_intent(intent):
     """Refuse an applicable calls-reading cap when its ledger is disabled."""
     if (intent and _calls_cap_applies(intent) and not _allow()
             and _call_corpus_accessors.resolve_calls_ledger_rows_opted_out()):
@@ -1019,7 +1019,7 @@ def _intent_door_gate(intent, est, provider, model):
     from ... import config
     families = config.matching_intent_family_caps(intent) if intent else {}
     cap = config.intent_cap(intent)
-    _refuse_opted_out_capped_intent(intent)
+    refuse_opted_out_capped_intent(intent)
     if not _calls_cap_applies(intent, cap, families) or _allow():
         return
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
@@ -3235,7 +3235,7 @@ from ...store.reference_data import reference_data_accessors as _reference_data_
 _reference_data_accessors.set_deliberate_stop_resolver(lambda *a, **k: is_deliberate_stop(*a, **k))
 
 _admission_accessors.set_governed_bulk_resolver(lambda: governed_bulk)
-_admission_accessors.set_refuse_opted_out_capped_intent_resolver(_refuse_opted_out_capped_intent)
+_admission_accessors.set_refuse_opted_out_capped_intent_resolver(refuse_opted_out_capped_intent)
 _admission_accessors.set__any_patched_resolver(lambda *a, **k: _any_patched(*a, **k))
 _admission_accessors.set__cap_resolver(lambda *a, **k: _cap(*a, **k))
 _admission_accessors.set__content_tokens_resolver(lambda *a, **k: _content_tokens(*a, **k))

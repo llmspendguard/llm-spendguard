@@ -195,7 +195,7 @@ def proof_child(scenario):
     assert cap_raise_lines, 'cap comparison raise not found'
     doors = []
     opt_out_refusals = []
-    original_opt_out_refusal = getattr(gate, '_refuse_opted_out_capped_intent', None)
+    original_opt_out_refusal = getattr(gate, 'refuse_opted_out_capped_intent', None)
     if original_opt_out_refusal is not None:
         def observe_opt_out_refusal(*args, **kwargs):
             try:
@@ -207,7 +207,7 @@ def proof_child(scenario):
                         and pathlib.Path(raised.filename).resolve() == pathlib.Path(inspect.getsourcefile(original_opt_out_refusal)).resolve()):
                     opt_out_refusals.append({'exception_id': id(exc), 'chain': proof_exception_chain(exc)})
                 raise
-        gate._refuse_opted_out_capped_intent = observe_opt_out_refusal
+        gate.refuse_opted_out_capped_intent = observe_opt_out_refusal
     def observe_door(intent, estimate, provider, model):
         item = {'intent': intent, 'estimate': estimate}
         doors.append(item)
