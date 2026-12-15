@@ -194,6 +194,20 @@ def proof_child(scenario):
                        and node.exc.func.id == 'SpendGateRefused'}
     assert cap_raise_lines, 'cap comparison raise not found'
     doors = []
+    opt_out_refusals = []
+    original_opt_out_refusal = getattr(gate, '_refuse_opted_out_capped_intent', None)
+    if original_opt_out_refusal is not None:
+        def observe_opt_out_refusal(*args, **kwargs):
+            try:
+                return original_opt_out_refusal(*args, **kwargs)
+            except gate.SpendGateRefused as exc:
+                frames = traceback.extract_tb(exc.__traceback__)
+                raised = frames[-1] if frames else None
+                if (raised and raised.name == original_opt_out_refusal.__name__
+                        and pathlib.Path(raised.filename).resolve() == pathlib.Path(inspect.getsourcefile(original_opt_out_refusal)).resolve()):
+                    opt_out_refusals.append({'exception_id': id(exc), 'chain': proof_exception_chain(exc)})
+                raise
+        gate._refuse_opted_out_capped_intent = observe_opt_out_refusal
     def observe_door(intent, estimate, provider, model):
         item = {'intent': intent, 'estimate': estimate}
         doors.append(item)
@@ -323,6 +337,7 @@ def proof_child(scenario):
                 config.save_config(configure_deferred_cap, reason='offline proof')
             first_door = len(doors)
             first_request = len(requests)
+            first_opt_out_refusal = len(opt_out_refusals)
             started = time.monotonic()
             exception_chain = []
             refusal_result = None
@@ -419,9 +434,12 @@ def proof_child(scenario):
             except Exception as exc:
                 exception_chain = proof_exception_chain(exc)
                 hit = next((d for d in reversed(doors[first_door:]) if d.get('exception_id') == id(exc)), None)
+                helper_hit = opt_out_refusals[first_opt_out_refusal:]
+                if helper_hit:
+                    exception_chain = helper_hit[-1]['chain']
                 if hit is None and isinstance(exc, AssertionError):
                     hit = next((d for d in reversed(doors[first_door:]) if d.get('kind')), None)
-                outcome = hit['kind'] if hit else 'other:' + type(exc).__name__ + ':' + str(exc)
+                outcome = 'opt_out_cap' if helper_hit else hit['kind'] if hit else 'other:' + type(exc).__name__ + ':' + str(exc)
             finally:
                 warning_window.close()
                 for warning in warning_records:
@@ -544,9 +562,9 @@ def proof_report_deadlines(name, result):
 
 
 def proof_case_jobs(group, backend, partition=None):
-    selected_paths = PATHS if partition is None else PATHS[partition::2]
-    selected_sequences = SEQUENCES if partition is None else dict(list(SEQUENCES.items())[partition::2])
-    sizing_paths = selected_paths if group == 'A' else (PATHS if group in ('B', 'CD', 'G') else (('realtime_sdk',) if group == 'X' else ()))
+    selected_paths = (partition,) if group == 'G' and partition is not None else PATHS if partition is None else PATHS[partition::2]
+    selected_sequences = SEQUENCES if partition is None or group == 'G' else dict(list(SEQUENCES.items())[partition::2])
+    sizing_paths = selected_paths if group in ('A', 'G') else (PATHS if group in ('B', 'CD') else (('realtime_sdk',) if group == 'X' else ()))
     sizing_jobs = [{'sequence': [(path, INTENT)], 'backend': 'default', 'recording': True} for path in sizing_paths]
     with ThreadPoolExecutor(max_workers=PROOF_WORKER_LIMIT) as pool:
         sizes = list(pool.map(proof_run_scenario, sizing_jobs))
@@ -584,11 +602,18 @@ def proof_case_jobs(group, backend, partition=None):
                      'unlabelled': True, 'warning_mode': 'observation', 'observation': True})
     if group == 'G':
         cap = max(estimate + LARGE_CAP_MULTIPLIER * amount for estimate, amount in sizing.values())
-        for label, intent in (('labelled', INTENT), ('unlabelled', None)):
+        for label, intent in ((('labelled', INTENT), ('unlabelled', None)) if 'realtime_sdk' in selected_paths else ()):
             cases.append(('G_no_ledger_opt_out_' + label + '_' + backend, 'G', len(jobs)))
             jobs.append({'sequence': [('realtime_sdk', intent)], 'backend': backend, 'recording': False,
                          'cap': cap if intent else None, 'cap_source': 'config', 'unlabelled': intent is None,
                          'warning_mode': 'default', 'no_ledger': True})
+        for path in selected_paths:
+            for variant in ('intent', 'no_cap', 'family', 'scoped', 'counted'):
+                cases.append(('G_matrix_' + path + '_' + variant + '_' + backend, 'G', len(jobs)))
+                jobs.append({'sequence': [(path, INTENT)], 'backend': backend, 'recording': False,
+                             'cap': None if variant == 'no_cap' else cap,
+                             'cap_source': 'scoped' if variant == 'scoped' else 'family' if variant == 'family' else 'config',
+                             'no_ledger': variant != 'counted'})
     if group == 'X':
         for path in ('realtime_sdk', 'nonstring_batch'):
             for label, intent in (('int', 17), ('list', [17])):
@@ -640,6 +665,25 @@ def proof_check_case(kind, reference, actual):
         return
     if kind in ('E', 'G'):
         outcomes = actual['outcomes']
+        name = actual['case_name']
+        if kind == 'G' and (name.startswith('G_matrix_') or name.startswith('G_no_ledger_opt_out_labelled_')):
+            outcome = outcomes[0]
+            refusal = name.startswith('G_no_ledger_opt_out_labelled_') or any('_' + variant + '_' in name for variant in ('intent', 'family', 'scoped'))
+            if refusal:
+                if outcome['outcome'] != 'opt_out_cap' or outcome['request_count']:
+                    raise AssertionError('product: expected opt-out cap refusal before transport ' + repr(outcome))
+                message = outcome['chain'][0]['message']
+                expected_message = 'SPENDGUARD_NO_LEDGER disables the ledger needed by the applicable intent cap; unset SPENDGUARD_NO_LEDGER or remove the cap.'
+                if message != expected_message:
+                    raise AssertionError('product: incorrect opt-out refusal message: ' + message)
+                if actual['table_present'] or actual['rows']:
+                    raise AssertionError('product: ledger created under opt-out')
+            elif '_counted_' in name:
+                if outcome['outcome'] != 'admitted' or not isinstance(outcome['spend'], int) or outcome['spend'] <= 0:
+                    raise AssertionError('product: capped call was not counted ' + repr(outcome))
+            elif outcome['outcome'] != 'admitted' or actual['table_present'] or actual['rows']:
+                raise AssertionError('product: uncapped opt-out call changed ' + repr(outcome))
+            return
         exceptions = [item['chain'] for item in outcomes if item['outcome'] != 'admitted']
         unlabelled_rows = [row for row in actual['rows'] if not row[0]]
         summary = {'responses': sum(item['outcome'] == 'admitted' for item in outcomes), 'exceptions': exceptions, 'warnings': actual['warnings'], 'stderr': actual['stderr'], 'calls_table_present': actual['table_present'], 'calls_rows': actual['rows'] if kind == 'G' else unlabelled_rows}
@@ -720,7 +764,9 @@ def proof_expected_case_names(group, backend, partition):
         return ['C_privacy_' + backend, 'D_both_off_' + backend]
     if group == 'E':
         return ['E_unlabelled_' + path + '_' + mode + '_' + backend for path in ('realtime_sdk', 'anthropic_realtime', 'openai_batch_default_caller', 'anthropic_batch_default_caller', 'adapters_call_public') for mode in ('default', 'error', 'require')] + ['E_unlabelled_recording_on_' + backend]
-    return ['G_no_ledger_opt_out_' + label + '_' + backend for label in ('labelled', 'unlabelled')]
+    paths = PATHS if partition is None else (partition,)
+    legacy = ['G_no_ledger_opt_out_' + label + '_' + backend for label in ('labelled', 'unlabelled')] if 'realtime_sdk' in paths else []
+    return legacy + ['G_matrix_' + path + '_' + variant + '_' + backend for path in paths for variant in ('intent', 'no_cap', 'family', 'scoped', 'counted')]
 
 
 def proof_run_group(group, backend, partition=None):

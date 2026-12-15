@@ -686,6 +686,11 @@ def serialize_call_observation_mutation(function=None, *, capture_application_ca
     return invoke_call_observation_mutation
 
 
+def ledger_rows_opted_out():
+    """Whether the explicit opt-out disables call ledger rows."""
+    return config.is_explicit_true(os.getenv("SPENDGUARD_NO_LEDGER"))
+
+
 @serialize_call_observation_mutation(capture_application_caller=True)
 def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            prompt=None, output=None, finish=None, intent=None, chain=None, who=None,
@@ -734,7 +739,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
     # project) BEFORE call_recording_consent_enabled()/try, so record_call and insert can never drift on it (the record-call-outcome DRIFT).
     intent, chain, proj, call_class, origin_session = _resolve_attribution(
         model, cost, intent, chain, project, call_class, origin_session)
-    if config.is_explicit_true(os.getenv("SPENDGUARD_NO_LEDGER")):
+    if ledger_rows_opted_out():
         return None                                      # explicit total opt-out (rare) — otherwise ALWAYS record
     # The OUTCOME row is recorded ALWAYS (forensic mandate); `call_recording_consent_enabled()` + store_prompts now gate ONLY the private
     # CONTENT snippets, never whether the call is on the ledger. A failure with the opt-in off MUST still land.
@@ -1158,6 +1163,7 @@ _call_corpus_accessors.set_calls_fell_from_context_resolver(lambda *a, **k: fell
 _call_corpus_accessors.set_calls_finalize_bakeoff_measurement_resolver(lambda *a, **k: finalize_bakeoff_measurement(*a, **k))
 _call_corpus_accessors.set_calls_flow_agg_resolver(lambda *a, **k: flow_agg(*a, **k))
 _call_corpus_accessors.set_calls_gate_internal_resolver(lambda *a, **k: gate_internal(*a, **k))
+_call_corpus_accessors.set_calls_ledger_rows_opted_out_resolver(ledger_rows_opted_out)
 _call_corpus_accessors.set_calls_intent_spend_resolver(lambda *a, **k: intent_spend(*a, **k))
 _call_corpus_accessors.set_calls_lane_model_outcomes_resolver(lambda *a, **k: lane_model_outcomes(*a, **k))
 _call_corpus_accessors.set_calls_mean_out_by_executor_model_resolver(lambda *a, **k: mean_out_by_executor_model(*a, **k))

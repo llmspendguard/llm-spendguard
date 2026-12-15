@@ -611,6 +611,9 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
     # discovery probes, the gate's provisional batch row, and the http_capture control-plane events. Restored in the
     # finally so the intent never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+    if submit and intent and not config.disabled():
+        from ...manage.admission import admission_accessors as _g
+        _g.resolve_refuse_opted_out_capped_intent(intent)
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
     estimate_result = {}
     _call_corpus_accessors._local.ctx = {**_prev_ctx, "batch_estimate_result": estimate_result}

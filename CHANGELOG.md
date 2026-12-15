@@ -6,6 +6,8 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- With `SPENDGUARD_NO_LEDGER=1`, calls covered by a per-intent, family, or scoped cap are refused because the cap cannot see spend while ledger rows are off. Unset the opt-out or remove the cap. Calls without such a cap are unchanged.
+
 - A labelled batch keeps its batch id when its cost-and-intent record cannot be written after the provider accepts it. The failure is reported as a capture gap, and that batch is not counted toward its cap.
 - A capped call on an image, speech, transcription or tool-fee model with no unit price is refused, and an unknown unit price is never recorded as $0 in the call ledger.
 
