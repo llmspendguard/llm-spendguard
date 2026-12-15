@@ -25,7 +25,7 @@ def lock_true_down_restore_transaction(ledger):
     if not ledger._conn.in_transaction:
         ledger._conn.execute("BEGIN IMMEDIATE")
     # Upgrade an existing deferred transaction and mark it as a write for managed cursor cleanup.
-    ledger._conn.execute("UPDATE spend_events SET id=id WHERE 0")
+    ledger._conn.execute("UPDATE spend_events SET id=id WHERE id=?", (None,))
 
 
 def capture_true_down_rows(ledger, since, providers):
