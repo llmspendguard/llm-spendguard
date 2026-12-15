@@ -2142,7 +2142,7 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 
 ### C283: Preview or apply fail-closed reclamation of configured home artifacts with per-store accounting and reasons
 
-Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates.
+Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates. Originals that vanish before capture are counted and named as already removed by their owner, without removal credit or failure; missing pending paths remain failures.
 
 Takes no parameters.
 
@@ -6656,7 +6656,7 @@ Returns: `Any`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-Return per-store held, eligible and refused bytes, refusal reason counts, unevaluated counts, deletion failures, allocated bytes of removed files, pruned registrations, observed filesystem free-space change and a configured-tolerance discrepancy indicator. Apply defaults false and revalidates each accepted candidate before deletion.
+Return per-store held, eligible and refused bytes, refusal reason counts, unevaluated counts, deletion failures, allocated bytes of removed files, pruned registrations, observed filesystem free-space change and a configured-tolerance discrepancy indicator. Apply defaults false and revalidates each accepted candidate before deletion. The already_removed list and already_removed_count separately report originals that vanished before capture.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -6672,7 +6672,7 @@ Returns: `dict`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-The first line reports removed items and allocated bytes, refusals by reason, and unevaluated candidates. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. Eligible bytes are estimates; observed free-space change is reported separately.
+The first line reports removed items and allocated bytes, refusals by reason, and unevaluated candidates. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. Eligible bytes are estimates; observed free-space change is reported separately. Originals already removed by their owner are counted and named separately without failing apply.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |

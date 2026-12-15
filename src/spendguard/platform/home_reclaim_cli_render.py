@@ -1,5 +1,5 @@
 """Render the home reclamation command report."""
-from collections import defaultdict
+from collections import Counter
 
 
 def render_reclaim_cli_report(report, apply, json_output, verbose):
@@ -12,13 +12,13 @@ def render_reclaim_cli_report(report, apply, json_output, verbose):
     else:
         categories = report["categories"].values()
         removed = sum(item["deleted"] for item in categories)
-        reasons: dict[str, int] = defaultdict(int)
+        reasons: Counter[str] = Counter()
         for item in categories:
-            for reason, count in item["reasons"].items():
-                reasons[reason] += count
+            reasons.update(item["reasons"])
         unknown = sum(item["could_not_evaluate"] for item in categories)
         print(f"removed {removed} item(s), allocated bytes of removed files {report['allocated_bytes_of_removed_files']}; "
-              f"refused {sum(reasons.values())} {dict(reasons)}; could not evaluate {unknown}")
+              f"refused {sum(reasons.values())} {dict(reasons)}; could not evaluate {unknown}; "
+              f"already removed by its owner {len(report.get('already_removed', []))}")
         mode = "APPLY" if apply else "DRY-RUN"
         print(f"spendguard reclaim {mode} (home artifacts only; ledger VACUUM is scripts/ops/ledger_reclaim.py)")
         for category, result in report["categories"].items():
@@ -35,5 +35,7 @@ def render_reclaim_cli_report(report, apply, json_output, verbose):
             print(f"registration pruned: {path}")
         for refusal in report["refusals"]:
             print(f"REFUSED {refusal['path']}: {refusal['reason']}")
+        for item in report.get('already_removed', []):
+            print(f"ALREADY REMOVED {item['path']}: {item['reason']}")
     for failure in report["failures"]:
         print(f"FAILED {failure['path']}: {failure['reason']}", file=sys.stderr)
