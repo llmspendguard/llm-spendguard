@@ -155,8 +155,9 @@ def _receipt_est_records():
     records = {}
     try:
         records = json.loads(_receipt_aggregate_cache_path().read_text()).get("est_value_by_source") or {}
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as error:
+        if error.filename != str(_receipt_aggregate_cache_path()):
+            return ReceiptSectionUnavailable(error)
     except Exception as error:
         return ReceiptSectionUnavailable(error)
     # A cache-only installation has no ledger yet. Preserve its source records
@@ -636,7 +637,9 @@ def _remote_tally():
         d = json.loads(_receipt_aggregate_cache_path().read_text()).get("remote")
         if isinstance(d, dict) and "month" in d:
             return d
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if error.filename != str(_receipt_aggregate_cache_path()):
+            return ReceiptSectionUnavailable(error)
         return None
     except Exception as error:
         return ReceiptSectionUnavailable(error)

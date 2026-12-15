@@ -35,7 +35,7 @@ def test_intent_json_refresh_failure_uses_explicit_output():
         output.write(json.dumps({'calls': 0}))
         return 0
     with patch.object(receipt_cli, '_receipt_lane_refresh', return_value=ReceiptSectionUnavailable(OSError('refresh failed'))), \
-         patch.object(receipt_cli, '_by_intent_report', side_effect=render_report), \
+         patch.object(receipt_cli, '_by_intent_report_to_stream', side_effect=render_report), \
          patch('builtins.print') as printed:
         assert receipt_cli.cli(['--by-intent', '--json']) == 0
     result = json.loads(printed.call_args.args[0])

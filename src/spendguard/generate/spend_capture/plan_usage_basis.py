@@ -86,16 +86,15 @@ def capture_claudecode_plan_basis(st, projects_dir, read_session_digests):
 def receipt_plan_values_with_gaps(project, gaps, tally_estimate, allocation_refused):
     """Read scoped and global plan values, preserving allocation failures and capture gaps."""
     from ...store.spend_search.ledger_read_contracts import LedgerReadError, LedgerReadTimeout
+    from ...egress import receipt_error_display
     try:
         est_value = tally_estimate(repo=project) if project else tally_estimate()
         global_value = tally_estimate() if project else est_value
     except LedgerReadError as error:
-        detail = (f"ledger read timed out after {error.budget}s" if isinstance(error, LedgerReadTimeout)
-                  else f"ledger read unavailable: {error}")
+        detail = (f"ledger read timed out after {error.budget}s: {receipt_error_display(error)}"
+                  if isinstance(error, LedgerReadTimeout) else f"ledger read unavailable: {receipt_error_display(error)}")
         if project:
             raise allocation_refused(detail) from error
-        from ...egress import receipt_error_display
-        detail = f"ledger read unavailable: {receipt_error_display(error)}"
         gaps.append(detail)
         return None, None
     if est_value:

@@ -108,8 +108,9 @@ def emit_flow(intent, chain, start, contract=None) -> None:
         try:
             import spendguard.manage.admission.admission_accessors as budget
             proj = budget.resolve__project() or None
-        except Exception:
-            pass
+        except Exception as error:
+            _out(f"{_PREFIX}project scope unavailable: {ReceiptSectionUnavailable(error).reason}")
+            return
         _out(render_flow(flow, lvl, tally(project=proj)))
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
@@ -156,8 +157,9 @@ def _cached_tally_line():
     try:                                          # cache MISS → refresh the ledger-valued lanes, then recompute + store
         from ... import lane_value
         lane_value.refresh_lane_value_if_stale()
-    except Exception:
-        pass
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        return f"{_PREFIX}receipt incomplete: lane value refresh unavailable: {ReceiptSectionUnavailable(error).reason}"
     line = render_line(tally())
     _write_statusline_cache(line)
     return line

@@ -91,13 +91,15 @@ def test_receipt_remote_read_failure_is_excluded_from_totals():
     assert 'remote (unavailable)' in next(line for line in lines if line.startswith('TOTAL'))
     with patch.object(Path, 'read_text', return_value='{}'):
         assert tally._remote_tally() is None
-    with patch.object(Path, 'read_text', side_effect=FileNotFoundError('cache absent')):
+    with TemporaryDirectory() as directory, \
+         patch.object(tally, '_receipt_aggregate_cache_path', return_value=Path(directory) / TEST_AGGREGATE_CACHE_NAME):
         assert tally._remote_tally() is None
 
 
 def test_receipt_estimate_cache_missing_is_empty_and_corrupt_is_unavailable():
-    with patch.object(Path, 'exists', return_value=False), \
-         patch.object(Path, 'read_text', side_effect=FileNotFoundError('estimate cache absent')):
+    with TemporaryDirectory() as directory, \
+         patch.object(tally, '_receipt_aggregate_cache_path', return_value=Path(directory) / TEST_AGGREGATE_CACHE_NAME), \
+         patch.object(tally.config, 'db_path', return_value=Path(directory) / 'absent-ledger'):
         records = tally._receipt_est_records()
     assert records == {}
     with patch.object(Path, 'read_text', side_effect=ValueError('corrupt estimate cache')):
@@ -309,7 +311,22 @@ def test_receipt_tally_catches_cannot_return_empty_standins():
                                     or isinstance(statement.value, ast.Constant) and statement.value.value is None), node.name
 
 
+
+def test_receipt_cache_nested_missing_files_are_unavailable():
+    with TemporaryDirectory() as directory:
+        cache = Path(directory) / TEST_AGGREGATE_CACHE_NAME
+        cache.write_text('{}')
+        missing = Path(directory) / 'nested'
+        error = FileNotFoundError(2, 'nested read failed', str(missing))
+        with patch.object(tally, '_receipt_aggregate_cache_path', return_value=cache), \
+             patch.object(Path, 'read_text', side_effect=error):
+            for reader in (tally._receipt_est_records, tally._remote_tally):
+                result = reader()
+                assert isinstance(result, output.ReceiptSectionUnavailable)
+                assert 'nested read failed' in result.reason
+
 if __name__ == '__main__':
+    test_receipt_cache_nested_missing_files_are_unavailable()
     test_remote_stamp_creates_missing_aggregate_cache()
     test_estimate_nested_missing_file_is_unavailable()
     test_receipt_cache_stamp_failures_propagate()

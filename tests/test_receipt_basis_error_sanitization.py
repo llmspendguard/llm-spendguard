@@ -14,6 +14,20 @@ def test_receipt_basis_error_is_safe():
     assert len(gaps[0]) <= len('ledger read unavailable: ') + RECEIPT_ERROR_DISPLAY_LENGTH
 
 
+
+def test_scoped_receipt_basis_error_is_safe():
+    def failed_read(**_kwargs):
+        raise LedgerReadError('first\n' + 'x' * (RECEIPT_ERROR_DISPLAY_LENGTH * 2))
+    try:
+        receipt_plan_values_with_gaps('scope', [], failed_read, RuntimeError)
+    except RuntimeError as error:
+        assert '\n' not in str(error)
+        assert len(str(error)) <= len('ledger read unavailable: ') + RECEIPT_ERROR_DISPLAY_LENGTH
+    else:
+        raise AssertionError('allocation should be refused')
+
+
 if __name__ == '__main__':
+    test_scoped_receipt_basis_error_is_safe()
     test_receipt_basis_error_is_safe()
     print('PASS: receipt basis error sanitization')
