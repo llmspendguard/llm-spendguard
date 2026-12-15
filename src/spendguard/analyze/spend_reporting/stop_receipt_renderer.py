@@ -15,14 +15,12 @@ STOP_RECEIPT_FRESHNESS_SECONDS = 120
 def render_stop_receipt_cached():
     home = Path(os.environ.get("SPENDGUARD_HOME") or Path.home() / ".spendguard")
     try:
-        payload = sys.stdin.read()
-        info = json.loads(payload or "{}")
+        info = json.loads((payload := sys.stdin.read()) or "{}")
     except (ValueError, OSError):
         payload, info = "{}", {}
     sid = info.get("session_id") or info.get("sessionId") or ""
     try:
-        cache = json.loads((home / STOP_RECEIPT_CACHE).read_text())
-        entry = cache["sessions"][sid]
+        entry = json.loads((home / STOP_RECEIPT_CACHE).read_text())["sessions"][sid]
         output = entry["output"]
         # This measures the age of a stamp persisted by another process.
         age = max(0, int(time.time() - entry["updated_at"]))
@@ -47,7 +45,10 @@ def render_stop_receipt_cached():
         child.stdin.close()
         lock.close()
     except (OSError, ValueError) as exc:
-        print(f"Receipt refresh could not start: {exc}", file=sys.stderr)
+        import site
+        site.addsitedir(site.getsitepackages([str(Path(sys.executable).parent.parent)])[0])
+        from spendguard.analyze.spend_reporting.receipt_section_output import ReceiptSectionUnavailable
+        print(f"Receipt refresh could not start: {ReceiptSectionUnavailable(exc).reason}", file=sys.stderr)
 
 
 if __name__ == "__main__":

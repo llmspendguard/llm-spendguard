@@ -1,0 +1,16 @@
+{
+  "justification": "Measure the extracted receipt scope discovery module after reporting read failures.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_scope_discovery.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 63.54082262562952
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 59.20699496336293
+      }
+    }
+  }
+}

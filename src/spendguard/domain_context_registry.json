@@ -177,6 +177,7 @@
       "published_names": [
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "receipt_ledger_scope_matches",
         "run_ledger_write"
       ]
     },
@@ -297,6 +298,7 @@
         "batch_vendor_errors",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
+        "receipt_flow_call_aggregate",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
         "resolve_call_timestamp_contract",
@@ -400,6 +402,8 @@
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "receipt_flow_project",
+        "receipt_flow_spent_total",
         "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
@@ -459,7 +463,9 @@
       "package": "spendguard.analyze.treasury",
       "surface_module": "spendguard.analyze.treasury",
       "layer": "L1-L2",
-      "published_names": []
+      "published_names": [
+        "refresh_receipt_lane_value"
+      ]
     },
     {
       "id": "measurement",
@@ -520,6 +526,10 @@
         "month_window",
         "openai_by_day",
         "produce_periodic_spend_report",
+        "read_flow_aggregate",
+        "read_flow_project_scope",
+        "read_flow_spend",
+        "refresh_flow_lane_value",
         "render_flow",
         "render_intent_spend_receipt",
         "render_line",
@@ -550,7 +560,12 @@
       "package": "spendguard.egress",
       "surface_module": "spendguard.egress",
       "layer": "L3",
-      "published_names": []
+      "published_names": [
+        "RECEIPT_ERROR_DISPLAY_LENGTH",
+        "ReceiptSectionUnavailable",
+        "receipt_error_display",
+        "redact"
+      ]
     },
     {
       "id": "platform",
