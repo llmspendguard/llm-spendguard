@@ -358,6 +358,27 @@ def check_generated_billed_audit(seed_count):
 
 
 
+def run_generated_audit_contract(mutation):
+    try:
+        check_billed_audit_interrupt_propagation()
+        check_billed_audit_builtin_slots()
+        check_generated_billed_audit(int(os.environ.get(AUDIT_GENERATOR_SWEEP_ENV, len(AUDIT_GENERATOR_SEEDS))))
+    except (AssertionError, ValueError, sqlite3.Error, OSError, RuntimeError, UnicodeError) as error:
+        if mutation:
+            raise AssertionError(AUDIT_MUTATION_INVARIANTS[mutation]) from error
+        raise
+
+
+def assert_generated_audit_typeerror_propagates():
+    with patch(__name__ + ".check_billed_audit_interrupt_propagation", side_effect=TypeError("injected crash")):
+        try:
+            run_generated_audit_contract(next(iter(AUDIT_MUTATION_INVARIANTS)))
+        except TypeError:
+            pass
+        else:
+            raise AssertionError("generated audit accepted a TypeError as mutation proof")
+
+
 def verify_generated_audit_mutations():
     """Require each installed mutation to fail its intended invariant in a fresh home."""
     for mutation, invariant in AUDIT_MUTATION_INVARIANTS.items():
@@ -372,17 +393,11 @@ def verify_generated_audit_mutations():
 
 
 if __name__ == "__main__":
+    assert_generated_audit_typeerror_propagates()
     mutation = sys.argv[1] if len(sys.argv) > 1 else None
     if mutation == AUDIT_VERIFY_MUTATIONS_ARGUMENT:
         verify_generated_audit_mutations()
     else:
         if mutation:
             install_generated_audit_mutation(mutation)
-        try:
-            check_billed_audit_interrupt_propagation()
-            check_billed_audit_builtin_slots()
-            check_generated_billed_audit(int(os.environ.get(AUDIT_GENERATOR_SWEEP_ENV, len(AUDIT_GENERATOR_SEEDS))))
-        except (AssertionError, ValueError, sqlite3.Error, OSError, TypeError, RuntimeError, UnicodeError) as error:
-            if mutation:
-                raise AssertionError(AUDIT_MUTATION_INVARIANTS[mutation]) from error
-            raise
+        run_generated_audit_contract(mutation)

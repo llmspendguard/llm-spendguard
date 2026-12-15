@@ -34,15 +34,24 @@ def run_never_lose_work_chaos_contract():
         WorkIntegrityProof.assert_work_partition = lambda *a: None
     if mutation == "rebuy_expired_hold":
         real_settle = lane_queue.settle
+        real_lease = lane_queue.lease
+        expired_holds = []
 
-        def reopen_expired_hold(rid, result):
-            if result.get("_free_hold"):
-                # Remove both terminal signals: the owner-finished flag now independently
-                # prevents a retry even when the outcome is absent.
-                result = {**result, "outcome": None, "_free_hold_owner_finished": False}
-            return real_settle(rid, result)
+        def record_expired_hold_settlement(rid, result, *, worker=None, lease_until=None):
+            settled = real_settle(rid, result, worker=worker, lease_until=lease_until)
+            if result.get("_free_hold", {}).get("deadline_exhausted"):
+                expired_holds.append(rid)
+            return settled
 
-        lane_queue.settle = reopen_expired_hold
+        def lease_expired_holds(*args, **kwargs):
+            # Simulate a drainer reopening expired holds after their terminal write.
+            with lane_queue._queue_op() as connection:
+                connection.executemany("UPDATE lane_queue SET state='pending', deadline_ts=NULL WHERE id=?",
+                                       [(rid,) for rid in expired_holds])
+            return real_lease(*args, **kwargs)
+
+        lane_queue.settle = record_expired_hold_settlement
+        lane_queue.lease = lease_expired_holds
     jobs = [{"id": f"paid-{n}", "prompt": f"prompt-{n}", "intent": "chaos:paid"} for n in range(3)]
     fixture = runpy.run_path(str(pathlib.Path(__file__).parents[1] / "test_batch_offload_exactly_once.py"))
     import openai
