@@ -86,9 +86,9 @@ def test_receipt_gate_timeout_exposes_unknown_count():
 
 def test_receipt_parked_ungated_rows_counted_once():
     connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE lane_queue (intent TEXT, gate_sig TEXT, state TEXT, created_ts TEXT, defer_until TEXT)")
+    lane_queue._ensure_queue_schema(connection)
     now = lane_queue._utcnow()
-    connection.executemany("INSERT INTO lane_queue VALUES (?, ?, ?, ?, ?)", [
+    connection.executemany("INSERT INTO lane_queue (intent, gate_sig, state, created_ts, defer_until) VALUES (?, ?, ?, ?, ?)", [
         ("blocked", None, "pending", lane_queue._iso(now), lane_queue._iso(now + timedelta(days=1))),
         ("ready", "fresh", "pending", lane_queue._iso(now), None),
     ])
