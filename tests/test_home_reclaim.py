@@ -68,6 +68,15 @@ def main() -> int:
             older = _write(reclaim_home / "router_state.20261116T000000Z.worker-state.json")
             live_state = _write(reclaim_home / "router_state.json")
             backup_state = _write(reclaim_home / "router_state.json~")
+            old_overage = _write(reclaim_home / "overage_events_cache.json")
+            old_corrupt = _write(reclaim_home / "overage_events_cache.json.corrupt.old")
+            recent_corrupt = _write(reclaim_home / "overage_events_cache.json.corrupt.recent")
+            overage_cutoff = NOW - timedelta(days=home_reclaim.RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES[
+                "legacy_overage_cache"]["max_age_days"])
+            _age(old_overage, overage_cutoff - timedelta(seconds=1))
+            _age(old_corrupt, overage_cutoff - timedelta(seconds=1))
+            _age(recent_corrupt, overage_cutoff + timedelta(seconds=1))
+            assert home_reclaim.RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES["legacy_overage_cache"]["max_age_days"] == 7
 
             dry = home_reclaim.reclaim_home_artifacts(home=str(reclaim_home), now_utc=NOW.isoformat())
             record_script_check(failures, "dry-run selects and counts bytes without deleting",
@@ -75,7 +84,7 @@ def main() -> int:
                                 old_execution.parent.exists() and cache_item.exists() and rotated.exists())
             expected_counts = {"delegate_worktrees": 1,
                                "distribution_checkouts": 1, "distribution_wheels": 1,
-                               "rotated_logs": 1, "state_snapshots": 1}
+                               "rotated_logs": 0, "state_snapshots": 1, "legacy_overage_cache": 2}
             record_script_check(failures, "positive and negative selectors are exact",
                                 all(dry["categories"][key]["count"] == value
                                     for key, value in expected_counts.items()) and
@@ -92,7 +101,8 @@ def main() -> int:
                                 read_delegate_record_bytes(old_execution.parent, old_execution.name) == b"payload" and
                                 applied["categories"]["delegate_executions"]["compacted"] == 2 and
                                 not old_worktree.parent.exists() and
-                                not cache_item.exists() and not wheel_item.exists() and not rotated.exists() and
+                                not cache_item.exists() and not wheel_item.exists() and rotated.exists() and
+                                not old_overage.exists() and not old_corrupt.exists() and recent_corrupt.exists() and
                                 not older.exists() and recent_execution.exists() and live_log.exists() and
                                 newest.exists() and live_state.exists() and backup_state.exists())
 

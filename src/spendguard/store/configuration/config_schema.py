@@ -617,9 +617,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "bounded range scan."),
     dict(section="advisor", key="queue_archive_max_mb", store="config.json:advisor.queue_archive_max_mb",
          default=64.0, kind="float", secret=False,
-         desc="Cap for lane_queue_archive.jsonl. It is append-only; past this size purge rotates it to "
-              "lane_queue_archive.jsonl.1 (one generation kept) so it cannot grow unbounded (it had reached 820MB, "
-              "2026-10-08). 0 disables rotation."),
+         desc="Size at which purge rotates the live queue archive into a retained compressed numbered segment. "
+              "0 disables rotation."),
     dict(section="advisor", key="queue_dedup_interval_s", store="config.json:advisor.queue_dedup_interval_s",
          default=60.0, kind="float", secret=False,
          desc="Minimum seconds between the drain's consumer-side content-addressed dedup passes "

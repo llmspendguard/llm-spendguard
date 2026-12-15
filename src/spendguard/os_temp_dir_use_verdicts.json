@@ -1,5 +1,19 @@
 [
   {
+    "module": "spendguard.manage.token_operations.lane_queue",
+    "qualname": "_bound_archive",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of the queue archive is verified and durably published; the source remains until publication."
+  },
+  {
+    "module": "spendguard.platform.home_reclaim_scan",
+    "qualname": "compact_gate_audit_log",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of a gate segment is verified and durably published; the source remains until publication."
+  },
+  {
     "module": "spendguard.analyze.assurance.architectural_fitness",
     "qualname": "run_architectural_fitness_gate",
     "callee": "tempfile.TemporaryDirectory",

@@ -177,6 +177,23 @@ def test_queue_row_status_distinguishes_unreadable_archive_from_clean_absence(tm
     assert lane_queue.queue_row_status(clean_absent_id, str(archive))["disposition"] == "not_found"
 
 
+def test_queue_archive_rotation_preserves_all_segments_and_legacy(tmp_path):
+    import gzip
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    legacy = archive.with_name(archive.name + ".1")
+    legacy.write_text(json.dumps({"id": 101, "state": "done"}) + "\n", encoding="utf-8")
+    for row_id in (102, 103):
+        archive.write_text(json.dumps({"id": row_id, "state": "failed"}) + "\n", encoding="utf-8")
+        lane_queue._bound_archive(str(archive), max_mb=0.000001)
+    archive.write_text(json.dumps({"id": 104, "state": "done"}) + "\n", encoding="utf-8")
+    assert json.loads(legacy.read_text(encoding="utf-8"))["id"] == 101
+    for number, row_id in ((2, 102), (3, 103)):
+        with gzip.open(str(archive) + f".{number}.gz", "rt", encoding="utf-8") as segment:
+            assert json.load(segment)["id"] == row_id
+    assert [lane_queue.queue_row_status(row_id, str(archive))["disposition"] for row_id in (101, 102, 103, 104)] == [
+        "done", "failed", "failed", "done"]
+
+
 def test_manager_bounded_processing_gates(monkeypatch):
     calls = []
 

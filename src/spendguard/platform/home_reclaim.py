@@ -25,13 +25,15 @@ from spendguard.store.configuration import active_spendguard_home
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
     "delegate_executions": {"dirname": "delegate-executions", "max_age_days": 7, "enabled": True},
     "delegate_worktrees": {"dirname": "delegate-worktrees", "max_age_days": 2, "enabled": True},
+    "legacy_overage_cache": {"dirname": ".", "max_age_days": 7, "enabled": True,
+                             "file_pattern": r"^overage_events_cache\.json(?:\.corrupt\..+)?$"},
 }
 RECLAIM_DEFAULT_CACHE_DIRECTORIES = {
     "distribution_checkouts": {"dirname": "distribution-checkouts", "enabled": True},
     "distribution_wheels": {"dirname": "distribution-wheels", "enabled": True},
 }
 RECLAIM_DEFAULT_ROTATED_LOGS = {
-    "enabled": True,
+    "enabled": False,
     "pattern": r"^lane_queue_archive\.jsonl\.[1-9][0-9]*$",
 }
 RECLAIM_DEFAULT_STATE_SNAPSHOTS = {
@@ -165,20 +167,16 @@ def _selected_reclaim_units(home: Path, policy: dict[str, Any], now: datetime) -
         parent = home / str(declaration["dirname"])
         if not parent.exists():
             continue
-        selected[category].extend(
-            child for child in parent.iterdir() if child.is_dir() and not child.is_symlink()
-        )
+        pattern = declaration.get("file_pattern")
+        selected[category].extend(child for child in parent.iterdir()
+                                  if not child.is_symlink() and
+                                  (child.is_file() and re.fullmatch(pattern, child.name)
+                                   if pattern else child.is_dir()))
     for category, declaration in policy["caches"].items():
         if declaration["enabled"]:
             parent = home / str(declaration["dirname"])
             if parent.exists():
                 selected[category].extend(parent.iterdir())
-    rotated = policy["rotated_logs"]
-    if rotated["enabled"]:
-        grammar = re.compile(str(rotated["pattern"]))
-        selected["rotated_logs"].extend(
-            path for path in home.iterdir() if path.is_file() and grammar.fullmatch(path.name)
-        )
     selected["state_snapshots"].extend(_state_snapshot_candidates(home, policy["state_snapshots"]))
     return dict(selected)
 
@@ -198,7 +196,8 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
     if not reclaim_pending_block_state(path, policy["_reclaim_journal"]):
         check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
 
-    snapshot_pattern = str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots" else None
+    snapshot_pattern = (str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots"
+                        else policy["ephemeral"].get(category, {}).get("file_pattern"))
     size = _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
                                 protect_nested=category in policy["caches"])
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
@@ -228,6 +227,11 @@ def reclaim_home_artifacts(
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
+        if apply:
+            from spendguard.platform.home_reclaim_scan import compact_gate_audit_log, migrate_legacy_submission_audits
+            from spendguard.store.configuration.config_store import LOG
+            compact_gate_audit_log(reclaim_home / LOG.name)
+            migrate_legacy_submission_audits(reclaim_home)
         policy = _resolved_reclaim_policy(reclaim_home)
         from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
         policy['_reclaim_mount_points'] = capture_reclaim_mount_points()
@@ -251,7 +255,7 @@ def reclaim_home_artifacts(
         for entry in policy["_reclaim_journal"].entries:
             category = entry.get("category")
             pending = Path(entry["pending"])
-            if category in (*policy["ephemeral"], *policy["caches"], "rotated_logs", "state_snapshots"):
+            if category in (*policy["ephemeral"], *policy["caches"], "state_snapshots"):
                 units = selected.setdefault(category, [])
                 if pending not in units and (pending.exists() or pending.is_symlink()):
                     units.append(pending)
@@ -268,6 +272,8 @@ def reclaim_home_artifacts(
                                         for entry in policy["_reclaim_journal"].entries)
         from spendguard.platform.home_reclaim_confirmation import report_unfinished_reclaim_intents
         report_unfinished_reclaim_intents(policy["_reclaim_journal"], report)
+        from spendguard.platform.home_reclaim_scan import scan_reclaim_unreviewed_caches
+        report['unreviewed'] = scan_reclaim_unreviewed_caches(reclaim_home)
         return report
 
 
