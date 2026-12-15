@@ -214,9 +214,18 @@ def submit_storm(tasks, intent, model, execute_batch=None, deadline_s=30.0, syst
     from .lane_queue_collection import QUEUE_HANDOFF_CLAIM_FIELD, collect_queue_manifest_results
     claims = [item[QUEUE_HANDOFF_CLAIM_FIELD] for item in out
               if isinstance(item, dict) and QUEUE_HANDOFF_CLAIM_FIELD in item]
-    result = [{key: value for key, value in item.items() if key != QUEUE_HANDOFF_CLAIM_FIELD}
-              if isinstance(item, dict) else item for item in out]
     if claims:
         from ... import lane_queue
-        collect_queue_manifest_results(lane_queue, claims)
+        snapshots = collect_queue_manifest_results(lane_queue, claims)
+    else:
+        snapshots = {}
+    result = []
+    for item in out:
+        claim = item.get(QUEUE_HANDOFF_CLAIM_FIELD) if isinstance(item, dict) else None
+        if claim:
+            snapshot = snapshots.get(claim["id"])
+            result.append(snapshot["result"] if snapshot else
+                          {"error": "queue result no longer terminal", "served_via": "batch_pending"})
+        else:
+            result.append(item)
     return result

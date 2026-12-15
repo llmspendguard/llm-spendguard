@@ -243,7 +243,7 @@ Each absence below carries the registry's reviewed reason.
 | C217 | Estimate a confined bulk fan and most-expensive-arm fallback cost | lanes | spendguard.lane_balance.estimate_fan(tasks, intent, system=None, lanes=None, tier=None, out_est=None) | capability_lanes__20_lane_balance_estimate_fan | [spendguard.lane_balance:estimate_fan](#core-3ef84fd65013aac7caa70bc75e435d895b158bb30362778f25cca47a77fd4145) |
 | C218 | Durably enqueue subscription-lane tasks | lanes | spendguard.lane_queue.enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None, sla_class='batch', deadline_ts=None, dedup=True) | capability_lanes__21_lane_queue_enqueue_many | [spendguard.lane_queue:enqueue_many](#core-54e5561dce65f9d44ec8f456e9519013568678fbd6fc48be7c6a03a5b1b86fe2) |
 | C219 | Drain durable tasks onto idle subscription lanes | lanes | spendguard.lane_queue.drain(worker=None, batch=None, lease_s=None, idle_rounds=None, idle_sleep=None, load_ceiling=None, forever=False, max_iters=None) | ABSENT (DELIBERATE): Draining the durable queue owns host worker process lifecycle. | [spendguard.lane_queue:drain](#core-cfc85a9600677ff20dfe9c0a25629293e8eca80e9ca7bf0e92dd2f7a780e0aed) |
-| C220 | Read durable subscription-lane queue depth and retained-history counters: claim joins in flight or finished are counted in retained history; resubmissions, joins and total counts are lower bounds when history is purged (at least N; plain joins of an already-shared row are not recorded) | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
+| C220 | Read queue depth and retained outcome history: re-executions after collection count identical tasks enqueued as new rows after an earlier identical row was collected, exact within the outcome-record retention window; older outcomes are purged. Claim joins in flight and claim joins of finished uncollected rows are lower bounds for total joins because plain joins of an already-shared row are not recorded. | lanes | spendguard.lane_queue.queue_depth() | capability_lanes__23_lane_queue_queue_depth | [spendguard.lane_queue:queue_depth](#core-e3f6a9901b2e0b4ba8cd452283f226371fa1c46dad81658632613a578397ad83) |
 | C221 | Archive and purge old terminal lane-queue records | lanes | spendguard.lane_queue.purge(retain_days=None, archive_path=None, chunk=None, stale_days=None) | ABSENT (DELIBERATE): Archiving terminal queue records belongs to host storage maintenance. | [spendguard.lane_queue:purge](#core-59ad89c22f339a54b6fa4eae408944fbba3f0e9180c93e6638215082ce8c73af) |
 | C222 | Migrate lane-queue storage out of the spend ledger | lanes | spendguard.lane_queue.migrate_from_ledger() | ABSENT (DELIBERATE): Queue database migration belongs to host storage lifecycle maintenance. | [spendguard.lane_queue:migrate_from_ledger](#core-394d72c86f387eaae6bd5e2d2cafac6c280e38cb78e220d53b33568fc3cc84b9) |
 | C223 | Read exact rolling admission saturation counts, telemetry errors, holders, hold times and execution queue state; report collected row outcomes or indeterminate when unreadable | dispatch | spendguard.dispatch.admission_state(); spendguard.lane_queue.queue_row_status(row_id, archive_path=None) | spendguard_dispatch_state(id) | [spendguard.dispatch:admission_state](#core-ca799ffcbf23d86f2e0e5171395b3d2252b3dce0e8e23ba688b8eb3064f69f32); [spendguard.lane_queue:queue_row_status](#core-227ce4e2f1a86c6683cfcafec5ac3eae3fd6fbe34a6170d06407c63b8fbaac95) |
@@ -1723,7 +1723,7 @@ Callable variants preserve each exact existing source signature, annotation (Any
 
 Takes no parameters.
 
-### C220: Read durable subscription-lane queue depth and retained-history counters: claim joins in flight or finished are counted in retained history; resubmissions, joins and total counts are lower bounds when history is purged (at least N; plain joins of an already-shared row are not recorded)
+### C220: Read queue depth and retained outcome history: re-executions after collection count identical tasks enqueued as new rows after an earlier identical row was collected, exact within the outcome-record retention window; older outcomes are purged. Claim joins in flight and claim joins of finished uncollected rows are lower bounds for total joins because plain joins of an already-shared row are not recorded.
 
 Callable variants preserve each exact existing source signature, annotation (Any when absent), unevaluated default expression and full docstring. Source declarations are not inferred cross-surface semantic conversions. Audited CLI invocation: spendguard lanes --queue; governing flags: see command inventory `lanes`.
 
@@ -5664,6 +5664,8 @@ Source: `src/spendguard/lane_queue.py:1102`
 dispatch.queue_state). `parked` is the SUBSET of pending currently DEFERRED for capacity (defer_until in the
 future) — visible backpressure (Step 4), not a separate state. A spend refusal / ledger LOCK propagates; any
 other hiccup returns {} (a status read never crashes a caller).
+
+All returned counts are numeric.
 
 Takes no parameters.
 

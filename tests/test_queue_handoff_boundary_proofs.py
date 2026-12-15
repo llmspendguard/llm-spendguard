@@ -27,6 +27,35 @@ def prove_sync_acknowledgement_is_last():
     assert getattr(body[-2].value.func, "id", None) == "acknowledge_collected_results"
 
 
+def prove_bookkeeping_cannot_settle_unrelated_pending_task():
+    intent, task = "bookkeeping-system-isolation", "task"
+    pending = lane_queue.enqueue_queue_claims(intent, [task], system=None)[0]
+    row_id = lane_queue.record_open(intent, task)
+    assert row_id != pending["id"]
+    assert lane_queue.settle(row_id, {"text": "bookkeeping result"})
+    assert lane_queue.row_results([pending["id"]])[pending["id"]]["state"] == "pending"
+
+
+def prove_handoff_reads_the_acknowledged_retry_result():
+    claim = lane_queue.enqueue_queue_claims("handoff-retry-race", ["task"], max_attempts=1)[0]
+    row_id = claim["id"]
+    assert lane_queue.lease(1, row_ids=[row_id])
+    assert lane_queue.settle(row_id, {"error": "offload failure"})
+    original = lane_queue.acknowledge_collected_results
+    def retry_before_ack(handles, **kwargs):
+        with lane_queue._queue_op() as connection:
+            connection.execute("UPDATE lane_queue SET state='leased' WHERE id=?", (row_id,))
+            connection.commit()
+        assert lane_queue.settle(row_id, {"text": "retry succeeded"})
+        return original(handles, **kwargs)
+    lane_queue.acknowledge_collected_results = retry_before_ack
+    try:
+        result = lane_queue_collection.collect_queue_manifest_results(lane_queue, [claim])
+        assert result[row_id]["result"].get("text") == "retry succeeded", result
+    finally:
+        lane_queue.acknowledge_collected_results = original
+
+
 def prove_sync_lease_uses_queue_default():
     for submitter in (lane_queue_collection.submit_coalesced_queue_results,
                       lane_queue_collection.run_coalesced_storm_batch):
@@ -142,7 +171,7 @@ def prove_storm_outer_timeout_retains_late_completion():
 
 if __name__ == "__main__":
     import sys
-    proofs = sys.argv[1:] or ["prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
+    proofs = sys.argv[1:] or ["prove_handoff_reads_the_acknowledged_retry_result", "prove_bookkeeping_cannot_settle_unrelated_pending_task", "prove_sync_acknowledgement_is_last", "prove_sync_lease_uses_queue_default",
                               "prove_storm_outer_timeout_retains_late_completion",
                               "prove_sync_unsettled_claims_are_not_acknowledged"]
     for proof in proofs:

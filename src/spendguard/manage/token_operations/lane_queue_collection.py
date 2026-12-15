@@ -64,7 +64,22 @@ def collected_queue_claim_status(connection, row_id, token):
     return "acknowledged" if token in tokens else "foreign_claim_token"
 
 
-def acknowledge_queue_result_claims(lane_queue, handles):
+def validate_queue_collection_claim(connection, row_id, token, row):
+    """Validate a claim against the row read under the collection lock."""
+    import json
+    if not row:
+        return None, collected_queue_claim_status(connection, row_id, token)
+    if row[1] is None:
+        return None, "legacy_claims_unknown"
+    storage = json.loads(row[1])
+    if storage["legacy"]:
+        return None, "legacy_claims_unknown"
+    if token not in storage["tokens"]:
+        return None, "foreign_claim_token"
+    return storage, None
+
+
+def acknowledge_queue_result_claims(lane_queue, handles, include_results=False):
     """Acknowledge individual claims and atomically collect the last finished claim."""
     import json
     # Claims are durable and independent even when several callers share one row.
@@ -80,23 +95,19 @@ def acknowledge_queue_result_claims(lane_queue, handles):
             if token is None:
                 results.append({"id": row_id, "reason": "claim_token_required"})
                 continue
-            row = connection.execute("SELECT state,claim_tokens,has_plain_submitter FROM lane_queue WHERE id=?", (row_id,)).fetchone()
-            if not row:
-                results.append({"id": row_id, "reason": collected_queue_claim_status(connection, row_id, token)})
-                continue
-            if row[1] is None:
-                results.append({"id": row_id, "reason": "legacy_claims_unknown"})
-                continue
-            claim_storage = json.loads(row[1])
-            if claim_storage["legacy"]:
-                results.append({"id": row_id, "reason": "legacy_claims_unknown"})
+            row = connection.execute("SELECT state,claim_tokens,has_plain_submitter,result,task,system,result_payload,result_gap FROM lane_queue WHERE id=?", (row_id,)).fetchone()
+            claim_storage, reason = validate_queue_collection_claim(connection, row_id, token, row)
+            if reason:
+                results.append({"id": row_id, "reason": reason})
                 continue
             claims = claim_storage["tokens"]
-            if token not in claims:
-                results.append({"id": row_id, "reason": "foreign_claim_token"})
-                continue
             if row[0] not in ("done", "failed"):
                 results.append({"id": row_id, "reason": "row_not_finished"})
+                continue
+            snapshot = {"state": row[0], "result": lane_queue._read_queue_result(row_id, row[3], row[6], row[7]),
+                        "task": row[4], "system": row[5]}
+            if include_results and snapshot["result"].get("_gap"):
+                results.append({"id": row_id, "reason": "result_gap", "snapshot": snapshot})
                 continue
             claims[token] = True
             connection.execute("UPDATE lane_queue SET claim_tokens=? WHERE id=?", (json.dumps(claim_storage), row_id))
@@ -110,7 +121,10 @@ def acknowledge_queue_result_claims(lane_queue, handles):
                         COALESCE(terminal_ts,updated_ts),?,?,NULL,claim_tokens FROM lane_queue WHERE id=?""",
                     (lane_queue._utcnow().isoformat(), len(claims), row_id))
                 connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
-            results.append({"id": row_id, "reason": "acknowledged"})
+            response = {"id": row_id, "reason": "acknowledged"}
+            if include_results:
+                response["snapshot"] = snapshot
+            results.append(response)
         connection.commit()
     return results
 
@@ -214,13 +228,12 @@ def find_collected_queue_outcome_ids(expected, recorded, status_reader):
 def collect_queue_manifest_results(lane_queue, manifest):
     """Read a whole manifest and acknowledge only terminal entries carrying claims."""
     entries = list(manifest)
-    ids = [entry["id"] if isinstance(entry, dict) else entry for entry in entries]
+    ids = [entry for entry in entries if not isinstance(entry, dict)]
     results = lane_queue.row_results(ids)
-    claims = [entry for entry in entries if isinstance(entry, dict)
-              and entry["id"] in results and results[entry["id"]]["state"] in ("done", "failed")
-              and not results[entry["id"]]["result"].get("_gap")]
-    if claims:
-        lane_queue.acknowledge_collected_results(claims)
+    claims = [entry for entry in entries if isinstance(entry, dict)]
+    for response in lane_queue.acknowledge_collected_results(claims, include_results=True):
+        if "snapshot" in response:
+            results[response["id"]] = response["snapshot"]
     return results
 
 
@@ -231,7 +244,7 @@ def run_coalesced_storm_batch(lane_queue, items, intent, model, poll_interval, m
     items = list(items)
     if not items:
         return {}
-    claims = lane_queue.enqueue_queue_claims(intent, [task for _, task in items], sla_class="batch")
+    claims = lane_queue.enqueue_queue_claims(intent, [task for _, task in items], sla_class="batch", _dedup_model=model)
     ids = [claim["id"] for claim in claims]
     if len(ids) != len(items):
         print("[spendguard] durable batch queue unavailable; refusing duplicate execution", file=sys.stderr)

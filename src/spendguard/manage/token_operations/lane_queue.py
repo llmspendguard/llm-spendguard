@@ -489,7 +489,8 @@ def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_att
 
 
 def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
-                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False):
+                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False,
+                         _dedup_model=None):
     """Append many tasks of ONE intent in a single transaction (a 6k-item backfill is one commit). `sla_class`
     ('realtime' | 'batch') and `deadline_ts` (absolute ISO SLA deadline, or None) are stamped on every row so the
     scheduler/drain can serve tight-deadline realtime work first within capacity. Returns the row ids in order; empty
@@ -511,6 +512,8 @@ def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0,
             seen_fp = {}                              # fingerprint -> id already inserted/matched in THIS call (intra-batch dedup)
             for t in tasks:
                 fp = _fingerprint(intent, t, system, reasoning)
+                if _dedup_model is not None:
+                    fp = _fingerprint(fp, _dedup_model)
                 from .lane_queue_collection import append_queue_claim
                 if dedup:
                     row = seen_fp.get(fp)
@@ -1113,7 +1116,9 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
             cur = c.cursor()
             ids = []
             for t in tasks:
-                fingerprint = _fingerprint(intent, t, system, reasoning)
+                # Bookkeeping lacks the actual call's system instruction, so it
+                # cannot safely share a content fingerprint with queued work.
+                fingerprint = uuid.uuid4().hex if bookkeeping else _fingerprint(intent, t, system, reasoning)
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
                             "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig,fingerprint) "
                             "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?)",
@@ -1267,12 +1272,10 @@ def queue_depth():
         out = {"pending": 0, "leased": 0, "queued_batch": 0, "done": 0, "failed": 0, "retired": 0}
         for st, n in rows:
             out[st] = n
-        from ...interface.capability_registry import CAPABILITIES
-        note = next(cap.description for cap in CAPABILITIES if cap.id == "C220")
         out.update({"total_enqueues": metrics[0] + metrics[1] + metrics[2],
                     "coalesced_enqueues": metrics[1] + metrics[2],
                     "claim_inflight_joins": metrics[1], "claim_finished_joins": metrics[2],
-                    "resubmitted_enqueues": metrics[3], "join_count_note": note.replace("at least N", f"at least {metrics[1] + metrics[2]}")})
+                    "resubmitted_enqueues": metrics[3]})
         out["parked"] = int(parked[0]) if parked else 0
         return out
     except Exception as _e:
@@ -1967,14 +1970,14 @@ def queue_overload_warning_lines() -> list:
             f"last {history['last_ts']} · load ceiling {history['ceiling']}"]
 
 
-def acknowledge_collected_results(row_ids, claim_token=None):
+def acknowledge_collected_results(row_ids, claim_token=None, *, include_results=False):
     """Record a hand-off using a claim handle, or a row id and its token."""
     from .lane_queue_collection import acknowledge_queue_result_claims
     if claim_token is not None:
         row_ids = [{"id": row_ids, "claim_token": claim_token}]
     elif isinstance(row_ids, (dict, int)):
         row_ids = [row_ids]
-    return acknowledge_queue_result_claims(sys.modules[__name__], row_ids)
+    return acknowledge_queue_result_claims(sys.modules[__name__], row_ids, include_results=include_results)
 
 def collected_queue_outcome_ids(expected, recorded):
     from .lane_queue_collection import find_collected_queue_outcome_ids

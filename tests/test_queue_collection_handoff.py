@@ -60,7 +60,7 @@ def prove_storm_coalesced_claims():
     from spendguard import batch_tracker
     from spendguard.manage.token_operations import storm_submit
 
-    original_claim = queue.enqueue_queue_claims("storm-coalescence", ["shared prompt"])[0]
+    original_claim = queue.enqueue_queue_claims("storm-coalescence", ["shared prompt"], _dedup_model="offline")[0]
     rid = original_claim["id"]
     assert [row["id"] for row in queue.lease(1)] == [rid]
     assert queue.settle(rid, {"text": "shared result"})

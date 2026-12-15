@@ -31,7 +31,21 @@ def prove_queue_enqueue_counter_separation():
     assert status["claim_inflight_joins"] == 2, status
     assert status["claim_finished_joins"] == 1, status
     assert status["resubmitted_enqueues"] == 2, status
-    assert "at least 3; plain joins of an already-shared row are not recorded" in status["join_count_note"]
+    assert all(isinstance(value, int) for value in status.values()), status
+    from spendguard.interface.capability_cli_parsing import registered_cli_option_token
+    from spendguard.interface.capability_registry import CAPABILITIES
+    from spendguard.interface.capability_surface_generation import capability_contract_documentation
+    from spendguard.interface.capability_cli_help_generation import build_capability_cli_help_root
+    capability = next(cap for cap in CAPABILITIES if cap.id == "C220")
+    description = registered_cli_option_token("lanes/--queue", "help")
+    assert description == capability.description
+    assert "outcome-record retention window" in description and "older outcomes are purged" in description
+    assert "lower bounds" in description and "plain joins" in description
+    assert description in capability_contract_documentation(capability, capability.variants[0])
+    parser = build_capability_cli_help_root()
+    lanes_parser = next(action for action in parser._actions if hasattr(action, "choices") and action.choices).choices["lanes"]
+    queue_action = next(action for action in lanes_parser._actions if "--queue" in action.option_strings)
+    assert queue_action.help == description
 
 
 

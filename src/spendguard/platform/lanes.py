@@ -1038,6 +1038,10 @@ def main(argv=None):
         d = lane_queue.queue_depth()
         print(f"lane queue: {d.get('pending', 0)} pending · {d.get('leased', 0)} leased · "
               f"{d.get('done', 0)} done · {d.get('failed', 0)} failed")
+        print(f"re-executions after collection: {d.get('resubmitted_enqueues', 0)} · "
+              f"claim joins in flight: {d.get('claim_inflight_joins', 0)} · "
+              f"claim joins of finished uncollected rows: {d.get('claim_finished_joins', 0)}")
+        print(registered_cli_option_token("lanes/--queue", "help"))
     if registered_cli_option_token('lanes/--purge') in argv:                                 # archive+remove OLD terminal rows so the queue stays bounded
         from .. import lane_queue
         pg = lane_queue.purge()

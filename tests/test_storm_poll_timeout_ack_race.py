@@ -13,6 +13,18 @@ from spendguard.manage.token_operations import lane_queue, lane_queue_collection
 install_queue_fixture_gates(lane_queue)
 
 
+def prove_storm_models_do_not_share_inflight_work():
+    offloads = []
+    def submit_batch(intent, rows, model):
+        offloads.append((model, rows[0]["id"]))
+        return {"batch_id": model}
+    for model in ("model-a", "model-b"):
+        lane_queue_collection.run_coalesced_storm_batch(
+            lane_queue, [("request", "task")], "storm-model-isolation", model, 0, 0,
+            submit_batch, lambda unused: None)
+    assert len(offloads) == 2 and offloads[0][1] != offloads[1][1], offloads
+
+
 def prove_storm_timeout_keeps_late_result():
     original_poll = lane_queue_collection.poll_coalesced_storm_rows
     row_ids = []
@@ -43,4 +55,5 @@ def prove_storm_timeout_keeps_late_result():
 
 
 if __name__ == "__main__":
+    prove_storm_models_do_not_share_inflight_work()
     prove_storm_timeout_keeps_late_result()
