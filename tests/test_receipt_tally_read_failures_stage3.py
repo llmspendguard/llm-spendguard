@@ -3,6 +3,7 @@ import ast
 import contextlib
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from unittest.mock import Mock
 
@@ -10,6 +11,23 @@ from spendguard.analyze.spend_reporting import receipt_render
 
 from spendguard.analyze.spend_reporting import receipt_tally as tally
 from spendguard.analyze.spend_reporting import receipt_section_output as output
+
+TEST_AGGREGATE_CACHE_NAME = 'aggregate.json'
+
+
+def test_remote_stamp_creates_missing_aggregate_cache():
+    with TemporaryDirectory() as directory:
+        cache = Path(directory) / TEST_AGGREGATE_CACHE_NAME
+        with patch.object(tally, '_receipt_aggregate_cache_path', return_value=cache):
+            tally.stamp_remote([])
+        assert 'remote' in json.loads(cache.read_text())
+
+
+def test_estimate_nested_missing_file_is_unavailable():
+    with patch.object(tally, '_receipt_est_records', side_effect=FileNotFoundError('nested read failed')):
+        result = tally._est_tally()
+    assert isinstance(result, output.ReceiptSectionUnavailable)
+    assert 'nested read failed' in result.reason
 
 
 def test_receipt_cache_stamp_failures_propagate():
@@ -86,8 +104,9 @@ def test_receipt_estimate_cache_missing_is_empty_and_corrupt_is_unavailable():
         records = tally._receipt_est_records()
     assert isinstance(records, output.ReceiptSectionUnavailable)
     assert 'corrupt estimate cache' in records.reason
-    with patch.object(tally, '_receipt_est_records', return_value={}), \
-         patch.object(Path, 'read_text', side_effect=FileNotFoundError('legacy cache absent')):
+    with TemporaryDirectory() as directory, \
+         patch.object(tally, '_receipt_est_records', return_value={}), \
+         patch.object(tally, '_receipt_aggregate_cache_path', return_value=Path(directory) / TEST_AGGREGATE_CACHE_NAME):
         estimate = tally._est_tally()
     assert estimate is None
     with patch.object(tally, '_receipt_est_records', return_value={}), \
@@ -291,6 +310,8 @@ def test_receipt_tally_catches_cannot_return_empty_standins():
 
 
 if __name__ == '__main__':
+    test_remote_stamp_creates_missing_aggregate_cache()
+    test_estimate_nested_missing_file_is_unavailable()
     test_receipt_cache_stamp_failures_propagate()
     test_receipt_remote_stamp_does_not_replace_unreadable_cache()
     test_receipt_input_cache_failure_is_not_empty_data()

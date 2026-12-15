@@ -216,6 +216,7 @@ def _est_tally(org=None, team=None, project=None, repo=None):
     GLOBAL plan value, so every repo line showed the whole plan total (and `_sum_repos` added it once PER repo — an
     N× over-count). No filter = global. None if never stamped."""
     from .receipt_section_output import ReceiptSectionUnavailable
+    from ...store.spend_search.ledger_read_contracts import LedgerReadError
     try:
         srcs = _receipt_est_records()
         if isinstance(srcs, ReceiptSectionUnavailable):
@@ -252,12 +253,20 @@ def _est_tally(org=None, team=None, project=None, repo=None):
                     agg[k] += c.get(k, 0)
             agg.update(asof=asof, stale=stale, stale_sources=names, no_writer=no_writer)
             return agg
-        data = json.loads(_receipt_aggregate_cache_path().read_text())
+        cache = _receipt_aggregate_cache_path()
+        try:
+            data = json.loads(cache.read_text())
+        except FileNotFoundError as error:
+            if error.filename != str(cache):
+                raise
+            return None
         d = data.get("est_value")                     # back-compat: older single-blob stamp (global only)
         if org is None and team is None and project is None and repo is None and isinstance(d, dict) and "today" in d:
             return d
-    except FileNotFoundError:
-        return None
+    except (ReceiptPlanAllocationRefused, LedgerReadError):
+        raise
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     return None
 
 
@@ -610,8 +619,10 @@ def stamp_remote(rows) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         try:
             data = json.loads(p.read_text())
-        except Exception:
-            raise
+        except FileNotFoundError as error:
+            if error.filename != str(p):
+                raise
+            data = {}
         data["remote"] = acc
         config.update_json(p, lambda _d: data)
     except Exception:

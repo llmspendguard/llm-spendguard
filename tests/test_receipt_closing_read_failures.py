@@ -25,6 +25,23 @@ def test_intent_refresh_failure_is_reported():
     assert 'Lane value refresh unavailable:' in output.getvalue()
 
 
+def test_intent_json_refresh_failure_uses_explicit_output():
+    import json
+    import sys
+    output = io.StringIO()
+    original = sys.stdout
+    def render_report(_args, output=None):
+        assert sys.stdout is original
+        output.write(json.dumps({'calls': 0}))
+        return 0
+    with patch.object(receipt_cli, '_receipt_lane_refresh', return_value=ReceiptSectionUnavailable(OSError('refresh failed'))), \
+         patch.object(receipt_cli, '_by_intent_report', side_effect=render_report), \
+         patch('builtins.print') as printed:
+        assert receipt_cli.cli(['--by-intent', '--json']) == 0
+    result = json.loads(printed.call_args.args[0])
+    assert result['incomplete'] and result['calls'] == 0
+
+
 def test_flow_read_failures_emit_notice():
     with patch.object(receipt_emit, 'level', return_value='flow'), \
          patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
@@ -35,8 +52,35 @@ def test_flow_read_failures_emit_notice():
     assert 'unavailable' in ' '.join(str(call) for call in output.call_args_list)
 
 
+def test_flow_project_resolution_failure_never_uses_global_tally():
+    with patch.object(receipt_emit, 'level', return_value='flow'), \
+         patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
+         patch('spendguard.store.call_corpus.call_corpus_accessors.resolve_calls_flow_agg', return_value={'n': 1}), \
+         patch('spendguard.manage.admission.admission_accessors.resolve_spent_all_time', return_value=0), \
+         patch('spendguard.manage.admission.admission_accessors.resolve__project', side_effect=OSError('scope failed')), \
+         patch.object(receipt_emit, 'tally') as tally, patch.object(receipt_emit, '_out') as output:
+        receipt_emit.emit_flow('intent', [], None)
+    tally.assert_not_called()
+    assert 'project scope unavailable' in ' '.join(str(call) for call in output.call_args_list).lower()
+
+
+def test_statusline_refresh_failure_is_visible():
+    with patch.object(receipt_emit, '_statusline_cache_path') as cache, \
+         patch('spendguard.lane_value.refresh_lane_value_if_stale', side_effect=OSError('refresh failed')), \
+         patch.object(receipt_emit, 'tally', return_value={}), \
+         patch.object(receipt_emit, 'render_line', return_value='tally'), \
+         patch.object(receipt_emit, '_write_statusline_cache'):
+        cache.return_value.stat.side_effect = FileNotFoundError()
+        line = receipt_emit._cached_tally_line()
+    assert 'refresh unavailable' in line.lower()
+    assert 'receipt incomplete' in line.lower()
+
+
 if __name__ == '__main__':
     test_api_exclusion_on_total_and_line()
     test_intent_refresh_failure_is_reported()
+    test_intent_json_refresh_failure_uses_explicit_output()
     test_flow_read_failures_emit_notice()
+    test_statusline_refresh_failure_is_visible()
+    test_flow_project_resolution_failure_never_uses_global_tally()
     print('PASS: receipt closing read failures')

@@ -1935,19 +1935,23 @@ def queue_receipt_segment() -> str:
         return f"lane queue unavailable: {unavailable.reason} (count unknown)"
 
 
-def queue_gate_warning_lines(*, groups=None) -> list:
+def queue_gate_warning_lines() -> list:
     """Report blocked queue cohorts and the available producer-side gate workflow."""
-    import shlex
-    import sys
-    from datetime import datetime, timezone
-
     try:
-        if groups is None:
-            groups = queue_gate_blocked_summary()
+        groups = queue_gate_blocked_summary()
     except Exception as error:
         from ...egress import ReceiptSectionUnavailable
         unavailable = ReceiptSectionUnavailable(error)
         return [f"🔴 lane queue gate diagnostics unavailable: {unavailable.reason} (count unknown)"]
+    return _queue_gate_warning_lines_for_groups(groups)
+
+
+def _queue_gate_warning_lines_for_groups(groups) -> list:
+    """Format already-read gate cohorts without another queue read."""
+    import shlex
+    import sys
+    from datetime import datetime, timezone
+
     lines = []
     for group in groups:
         oldest = group.get("oldest_ts")
@@ -1997,16 +2001,11 @@ def _queue_receipt_visibility_lines(failures=None):
     if depth:
         bits = [f"{depth[k]} {k}" for k in ("pending", "leased", "failed") if depth.get(k)]
         if bits:
-            out.append("lane queue: " + " · ".join(bits))
-        if depth.get("failed"):
-            out.append("failed queue rows: inspect with spendguard lanes --queue")
+            out.append("lane queue: " + " · ".join(bits)
+                       + "  (drain onto idle lanes: spendguard lanes --drain)")
     try:
         blocked = queue_gate_blocked_summary()
-        out += queue_gate_warning_lines(groups=blocked)
-        blocked_pending = sum(group.get("pending", 0) for group in blocked)
-        parked_blocked = sum(group.get("parked_pending", 0) for group in blocked)
-        if depth and depth.get("pending", 0) > blocked_pending + depth.get("parked", 0) - parked_blocked:
-            out.append("drain onto idle lanes: spendguard lanes --drain")
+        out += _queue_gate_warning_lines_for_groups(blocked)
     except Exception as error:
         from ...egress import ReceiptSectionUnavailable
         unavailable = ReceiptSectionUnavailable(error)

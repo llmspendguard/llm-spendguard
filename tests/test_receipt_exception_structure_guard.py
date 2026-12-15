@@ -8,14 +8,16 @@ MODULES = ('receipt_cli.py', 'receipt_render.py', 'receipt_scope_discovery.py', 
 QUEUE_PATH = ROOT / 'src' / 'spendguard' / 'manage' / 'token_operations' / 'lane_queue.py'
 QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth', 'queue_receipt_segment',
                              '_queue_receipt_visibility_lines', 'queue_gate_blocked_summary',
-                             'queue_gate_warning_lines', 'queue_overload_warning_lines', 'read_overload_skip',
+                             'queue_gate_warning_lines', '_queue_gate_warning_lines_for_groups', 'queue_overload_warning_lines', 'read_overload_skip',
                              '_decode_queue_audit', '_queue_bound_intents_for_signature'))
 # Keys are (file, enclosing function, exception type, occurrence); values explain the exception.
 JUSTIFIED_HANDLERS = {
     ('receipt_tally.py', '_receipt_est_records', 'FileNotFoundError', 1):
         'A cache that has never been built is absent; ledger records remain available.',
     ('receipt_tally.py', '_est_tally', 'FileNotFoundError', 1):
-        'No legacy estimate cache means no prior stamp.',
+        'Only the legacy aggregate cache itself being absent means no prior stamp; other failures propagate.',
+    ('receipt_tally.py', 'stamp_remote', 'FileNotFoundError', 1):
+        'Only the aggregate cache itself being absent permits first-use creation; other failures propagate.',
     ('receipt_tally.py', '_routed_lane_value', 'FileNotFoundError', 1):
         'A cache that has never been built has no routed records.',
     ('receipt_tally.py', '_remote_tally', 'FileNotFoundError', 1):
@@ -24,7 +26,7 @@ JUSTIFIED_HANDLERS = {
         'An unknown price is counted and explicitly excluded from the total.',
     ('lane_queue.py', 'queue_depth', 'Exception', 1):
         'Receipt callers enable strict mode; other queue clients retain their compatibility fallback.',
-    ('lane_queue.py', 'queue_gate_warning_lines', '(AttributeError, TypeError, ValueError)', 1):
+    ('lane_queue.py', '_queue_gate_warning_lines_for_groups', '(AttributeError, TypeError, ValueError)', 1):
         'A malformed timestamp is explicitly shown as an unknown age while the queue group remains visible.',
     ('lane_queue.py', '_decode_queue_audit', '(ValueError, TypeError)', 1):
         'Corrupt historical queue evidence is retained as a named, counted audit gap.',

@@ -262,11 +262,10 @@ def test_queue_signature_reads_are_shared_across_deferrals():
     assert status.call_count == 1 and binding.call_count == 1
 
 
-def test_queue_warning_groups_parameter_is_keyword_only():
+def test_queue_warning_signature_matches_reference():
     import inspect
     from spendguard.manage.token_operations import lane_queue
-    parameter = inspect.signature(lane_queue.queue_gate_warning_lines).parameters['groups']
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is None
+    assert not inspect.signature(lane_queue.queue_gate_warning_lines).parameters
 
 
 if __name__ == '__main__':
@@ -285,5 +284,5 @@ if __name__ == '__main__':
     test_receipt_refresh_and_stop_hook_preserve_refusal()
     test_complete_receipt_bytes_match_merge_base_cli()
     test_queue_signature_reads_are_shared_across_deferrals()
-    test_queue_warning_groups_parameter_is_keyword_only()
+    test_queue_warning_signature_matches_reference()
     print('receipt section failures: passed')

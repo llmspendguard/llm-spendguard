@@ -22,7 +22,7 @@ def test_receipt_project_omission_count():
     assert "2 projects omitted" in output
 
 
-def test_receipt_queue_failure_not_drainable():
+def test_receipt_failed_queue_keeps_reference_line():
     with patch.object(lane_queue, "queue_depth", return_value={"failed": 4}), \
          patch.object(lane_queue, "queue_gate_blocked_summary", return_value=[]), \
          patch.object(lane_queue, "read_overload_skip", return_value=None), \
@@ -34,8 +34,7 @@ def test_receipt_queue_failure_not_drainable():
          patch.object(receipt_render, "_truncated_lines", return_value=[]), \
          patch.object(receipt_render, "_quarantine_lines", return_value=[]):
         output = "\n".join(receipt_render._two_axis_table({}))
-    assert "failed" in output and "spendguard lanes --queue" in output
-    assert "drain onto idle lanes" not in output
+    assert "lane queue: 4 failed  (drain onto idle lanes: spendguard lanes --drain)" in output
 
 
 def test_receipt_queue_advice_by_state():
@@ -55,7 +54,7 @@ def test_receipt_queue_advice_by_state():
         ({"pending": 4, "failed": 1}, [{"intent": "fixture", "count": 3, "pending": 3,
                                         "oldest_ts": "2020-01-01T00:00:00+00:00"}], True, True, True),
     ]
-    for depth, blocked, drains, failed, gated in cases:
+    for depth, blocked, _drains, _failed, gated in cases:
         with patch.object(lane_queue, "queue_depth", return_value=depth), \
              patch.object(lane_queue, "queue_gate_blocked_summary", return_value=blocked), \
              patch.object(lane_queue, "read_overload_skip", return_value=None), \
@@ -67,8 +66,8 @@ def test_receipt_queue_advice_by_state():
              patch.object(receipt_render, "_truncated_lines", return_value=[]), \
              patch.object(receipt_render, "_quarantine_lines", return_value=[]):
             output = "\n".join(receipt_render._two_axis_table({}))
-        assert ("drain onto idle lanes" in output) == drains
-        assert ("spendguard lanes --queue" in output) == failed
+        assert "drain onto idle lanes: spendguard lanes --drain)" in output
+        assert ("spendguard lanes --queue" in output) is False
         assert ("gated_batch" in output) == gated
 
 
@@ -78,7 +77,7 @@ def test_receipt_gate_timeout_exposes_unknown_count():
          patch.object(lane_queue, "queue_gate_blocked_summary", side_effect=TimeoutError("budget")):
         output = "\n".join(lane_queue._queue_receipt_visibility_lines(failures))
     assert "gate diagnostics unavailable" in output and "count unknown" in output
-    assert "drain onto idle lanes" not in output and failures
+    assert "drain onto idle lanes" in output and failures
 
 
 def test_receipt_parked_ungated_rows_counted_once():
@@ -100,6 +99,15 @@ def test_receipt_parked_ungated_rows_counted_once():
         output = "\n".join(lane_queue._queue_receipt_visibility_lines([]))
     connection.close()
     assert "drain onto idle lanes" in output and "ungated" in output
+
+
+def test_receipt_queue_line_matches_frozen_reference_layout():
+    depth = {"pending": 2, "leased": 1, "failed": 1, "parked": 1}
+    with patch.object(lane_queue, "queue_depth", return_value=depth), \
+         patch.object(lane_queue, "queue_gate_blocked_summary", return_value=[]):
+        lines = lane_queue._queue_receipt_visibility_lines([])
+    assert lines == ["lane queue: 2 pending · 1 leased · 1 failed  "
+                     "(drain onto idle lanes: spendguard lanes --drain)"]
 
 
 def test_receipt_queue_depth_error_reason():
@@ -130,11 +138,12 @@ def test_receipt_plan_complete_format_stays_unchanged():
 
 
 if __name__ == "__main__":
+    test_receipt_queue_line_matches_frozen_reference_layout()
     test_receipt_lane_complete_format_stays_unchanged()
     test_receipt_breakdown_complete_format_stays_unchanged()
     test_receipt_plan_complete_format_stays_unchanged()
     test_receipt_project_omission_count()
-    test_receipt_queue_failure_not_drainable()
+    test_receipt_failed_queue_keeps_reference_line()
     test_receipt_queue_advice_by_state()
     test_receipt_gate_timeout_exposes_unknown_count()
     test_receipt_queue_depth_error_reason()

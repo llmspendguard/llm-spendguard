@@ -8,7 +8,7 @@
 
 Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence are unknown, with the gap named.
 
-Owner decision, 2026-12-14: a receipt section shows its content or a visible unavailable line with a scrubbed, bounded reason; affected totals identify exclusions. A source never created is an ordinary empty answer. Machine-readable modes remain valid, deliberate refusals propagate, and a complete receipt preserves the merge-base output byte for byte, including keys, order, dollar figures and exit status. No render-time reads, writes or subprocesses are added. Nonzero exit status for incomplete receipts, the residency contributor cap, and render-cost proof at the snapshot stage are deferred.
+Owner decision, 2026-12-14: a receipt section shows its content or a visible unavailable line with a scrubbed, bounded reason; affected totals identify exclusions. A source never created is an ordinary empty answer. Machine-readable modes remain valid, deliberate refusals propagate, and a complete receipt preserves the merge-base output byte for byte, including keys, order, dollar figures and exit status. A receipt never truncates silently: display-capped lists name their omitted count, and queue advice counts each pending row once (Owner decision, 2026-12-14). No render-time reads, writes or subprocesses are added. Nonzero exit status for incomplete receipts, the residency contributor cap, and render-cost proof at the snapshot stage are deferred.
 
 ## Functional Requirements
 
@@ -26,7 +26,7 @@ Owner decision, 2026-12-14: a receipt section shows its content or a visible una
 - **TRUTH-005-FR-09** Queue advice identifies runnable, failed and gate-blocked rows accurately, including overlapping states.
 - **TRUTH-005-FR-10** Cached leak, residency and batch completeness evidence reports its age when stale; visibility changes add no render-time reads, writes or subprocesses.
 - **TRUTH-005-FR-11** A receipt section supplies its real content or a visible unavailable line with a scrubbed, single-line, bounded reason. Totals name unavailable exclusions; machine-readable output remains valid; deliberate refusals propagate.
-- **TRUTH-005-FR-12** A complete receipt preserves merge-base bytes and exit status in text, line, JSON and stop-hook modes. Additional fields or lines appear only when something is unavailable (Owner decision, 2026-12-14).
+- **TRUTH-005-FR-12** A complete receipt preserves merge-base bytes and exit status in text, line, JSON and stop-hook modes. The exceptions are the omitted count on a capped list and the corrected queue count (Owner decision, 2026-12-14).
 
 ## Acceptance Scenarios
 
@@ -111,7 +111,7 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
   - Then: every run preserves the successful run's section set, identifies the failed section, and identifies itself as incomplete (exit status remains zero).
   - Oracle: section set and incomplete notice match the stated contract.
   - Entry point: `spendguard receipt`
-  - Proving tests: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`, `tests/test_receipt_section_failures_stage1.py::test_receipt_lane_reader_errors_are_visible`; PARTIAL pending every-reader proof
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py::test_receipt_render_failure_keeps_later_sections`, `tests/test_receipt_section_failures_stage1.py::test_receipt_lane_reader_errors_are_visible`; PARTIAL (the listed tests cover render and lane-reader failures).
 - **TRUTH-005-AS-15**
   - Given: a team has more projects than the display limit.
   - When: Render the receipt tree.
@@ -122,24 +122,24 @@ Each fixture has independently supplied numbers; all scenarios are **UNPROVEN**.
 - **TRUTH-005-AS-16**
   - Given: failed, gate-blocked, runnable, parked, leased and overlapping queue rows.
   - When: Render queue receipt diagnostics.
-  - Then: drain advice appears only for runnable work and failed and gate-blocked work each have their own applicable diagnostic.
-  - Oracle: advice matches the actual row states.
+  - Then: queue rows are counted once and the queue line retains the reference layout.
+  - Oracle: the row count and complete queue line match the fixture.
   - Entry point: `lane_queue._queue_receipt_visibility_lines`
-  - Proving tests: `tests/test_receipt_visibility_stage1.py::test_receipt_queue_advice_by_state` and `tests/test_receipt_visibility_stage1.py::test_receipt_parked_ungated_rows_counted_once`; PROVED at queue and rendering seams
+  - Proving tests: `tests/test_receipt_visibility_stage1.py::test_receipt_queue_advice_by_state` and `tests/test_receipt_visibility_stage1.py::test_receipt_parked_ungated_rows_counted_once`, `tests/test_receipt_visibility_stage1.py::test_receipt_queue_line_matches_frozen_reference_layout` and `tests/test_receipt_section_failures_stage1.py::test_queue_warning_signature_matches_reference`.
 - **TRUTH-005-AS-17**
   - Given: an exception in a receipt reader or renderer and independent sections that succeed.
   - When: Run `spendguard receipt`, including its machine-readable modes.
   - Then: the failed section is named with a scrubbed, bounded reason; other sections remain, exclusions are named and machine-readable output remains valid. Deliberate refusals propagate.
   - Oracle: visible unavailable section, named exclusions and valid output without suppressing independent sections or refusals.
   - Entry point: `spendguard receipt`
-  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_exception_structure_guard.py`; PARTIAL, structural guard currently fails on existing handlers.
+  - Proving tests: `tests/test_receipt_section_failures_stage1.py`, `tests/test_receipt_component_independence_stage2.py`, `tests/test_receipt_tally_read_failures_stage3.py`, `tests/test_receipt_queue_collector_stage4.py`, `tests/test_receipt_reporting_read_failures_stage5.py`, `tests/test_receipt_exception_structure_guard.py`; includes the structural guard.
 - **TRUTH-005-AS-18**
   - Given: a complete receipt with every source available or never created.
   - When: Render text, line, JSON and stop-hook output.
   - Then: bytes, keys, order, dollar figures and exit status match the frozen merge-base reference.
   - Oracle: exact output and exit-status equality.
   - Entry point: `spendguard receipt`
-  - Proving tests: `tests/test_receipt_provenance_regressions.py`, `tests/test_receipt_section_failures_stage1.py`; PARTIAL pending complete coverage of every mode (Owner decision, 2026-12-14).
+  - Proving tests: `tests/test_receipt_provenance_regressions.py`, `tests/test_receipt_section_failures_stage1.py`; PARTIAL (not all modes have reference equality tests; Owner decision, 2026-12-14).
 
 ## Known Gaps
 

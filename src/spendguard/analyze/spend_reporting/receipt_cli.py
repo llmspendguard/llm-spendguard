@@ -135,15 +135,25 @@ def _by_intent_report(args) -> int:
     the forensic intent label, sorted by cost. The caller had to query spend.db by hand to see this; now it is a
     command. The Σ over intents reconciles EXACTLY with the receipt's real-$ API line for the same window (budget.
     by_intent reuses spent_since's countable filter). Default window: month-to-date (the headline window)."""
+    return _by_intent_report_to_stream(args)
+
+
+def _by_intent_report_to_stream(args, output=None):
     since = args[args.index(registered_cli_option_token('receipt/--since')) + 1] if registered_cli_option_token('receipt/--since') in args and args.index(registered_cli_option_token('receipt/--since')) + 1 < len(args) else None
-    return render_intent_spend_receipt(today_only=registered_cli_option_token('receipt/--today') in args, week_only=registered_cli_option_token('receipt/--week') in args,
-                                       all_time=registered_cli_option_token('receipt/--all') in args, since_override=since, as_json=registered_cli_option_token('receipt/--json') in args)
+    return _render_intent_receipt_to_stream(today_only=registered_cli_option_token('receipt/--today') in args, week_only=registered_cli_option_token('receipt/--week') in args,
+                                       all_time=registered_cli_option_token('receipt/--all') in args, since_override=since, as_json=registered_cli_option_token('receipt/--json') in args, output=output)
 
 
 def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = False,
-                                all_time: bool = False, since_override: str | None = None,
-                                as_json: bool = False) -> int:
+                                all_time: bool = False, since_override: str | None = None, as_json: bool = False) -> int:
     """Render the existing intent totals using the exact countable receipt filter."""
+    return _render_intent_receipt_to_stream(today_only=today_only, week_only=week_only, all_time=all_time,
+                                            since_override=since_override, as_json=as_json)
+
+
+def _render_intent_receipt_to_stream(*, today_only=False, week_only=False, all_time=False,
+                                     since_override=None, as_json=False, output=None):
+    """Render intent totals, with an explicit destination for JSON output."""
     import spendguard.manage.admission.admission_accessors as budget
     today, week, month = _windows()
     since, wlabel = month, "month-to-date"
@@ -162,7 +172,7 @@ def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = F
     calls = sum(v["calls"] for _, v in items)
     if as_json:
         print(json.dumps({"window": wlabel, "since": since, "total_usd": total, "calls": calls,
-                          "by_intent": dict(items)}, indent=2))
+                          "by_intent": dict(items)}, indent=2), file=output)
         return 0
     print(f"billed LLM $ by intent · {wlabel}  (Σ reconciles with the receipt's API line)")
     if not items:
@@ -290,11 +300,9 @@ def cli(args) -> int:
     if registered_cli_option_token('receipt/--by-intent') in args:        # a MANUAL breakdown — handled BEFORE the hook-safe try (a real error should
         if refresh_failure is not None:
             if registered_cli_option_token('receipt/--json') in args:
-                import contextlib
                 import io
                 captured = io.StringIO()
-                with contextlib.redirect_stdout(captured):
-                    result = _by_intent_report(args)
+                result = _by_intent_report_to_stream(args, output=captured)
                 report = json.loads(captured.getvalue())
                 report.update(incomplete=True, lane_value_refresh=refresh_failure)
                 print(json.dumps(report, indent=2))
