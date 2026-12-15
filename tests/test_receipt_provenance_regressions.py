@@ -3,6 +3,7 @@ import os
 import runpy
 import sys
 import importlib.util
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,9 +46,9 @@ def test_gate_and_empty_receipt_omit_provenance():
     main_tally, main_render = modules
     for project in (None, PROOF_PROJECT):
         data = receipt.tally(project=project)
-        assert "api_provenance" not in data
         reference = main_tally.tally(project=project)
-        assert data.keys() == reference.keys()
+        assert "api_provenance" not in data
+        assert data.keys() == reference.keys(), (data, reference)
         assert receipt.render_tally(data) == main_render.render_tally(reference)
     budget.record_charge(PROOF_PROVIDER, "proof-model", "batch", PROOF_PROVIDER_AMOUNT, project=PROOF_PROJECT)
     data = receipt.tally(project=PROOF_PROJECT)
@@ -55,6 +56,9 @@ def test_gate_and_empty_receipt_omit_provenance():
     reference = main_tally.tally(project=PROOF_PROJECT)
     assert data.keys() == reference.keys()
     assert receipt.render_tally(data) == main_render.render_tally(reference)
+    assert json.dumps(data) == json.dumps(reference), (data, reference)
+    with patch('spendguard.reliability.launchd_receipt_health', return_value='health'):
+        assert receipt.render_line(data) == main_render.render_line(reference)
 
 
 def test_reconciliation_requires_each_window_bound():

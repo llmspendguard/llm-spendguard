@@ -14,6 +14,12 @@ from ...money_scale import NANO_USD_PER_USD
 from ...sources import CLAUDE_CODE_SOURCE, CLAUDE_CHAT_SOURCE, CODEX_SOURCE
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 
+
+class ReceiptPlanAllocationRefused(ValueError):
+    """A contextual real-dollar total has no trustworthy plan-usage allocation basis."""
+
+    receipt_allocation_refused = True
+
 LEVELS = ("off", "footer", "flow", "verbose")
 _CACHE = "receipt_cache.json"          # under SPENDGUARD_HOME — est-value windows stamped by cc/chat/sync
 
@@ -94,7 +100,7 @@ def _rewindow(rec):
 def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> None:
     """Persist this SOURCE's est-value (billed=False) windows so the footer can show them without a heavy recompute.
     `rows` are day_totals-shaped dicts (day + spend_micros + billed). Stored per-source so claude-code and claude.ai
-    sum instead of clobbering each other. Best-effort unless strict=True. Pass the FULL (unfiltered)
+    sum instead of clobbering each other. Failures propagate. Pass the FULL (unfiltered)
     history so the month window is complete regardless of any report's day filter."""
     try:
         today, week, month = _windows()
@@ -130,8 +136,7 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> 
         _c.update_json(p, lambda d: d.setdefault("est_value_by_source", {}).update({source: acc}),
                        reason="est-value")
     except Exception:
-        if strict:
-            raise
+        raise
 
 
 def _receipt_est_records():
@@ -145,16 +150,22 @@ def _receipt_est_records():
     from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility
     from ...sources import receipt_source_family
     from ...ledger import SpendLedger
+    from .receipt_section_output import ReceiptSectionUnavailable
 
     records = {}
     try:
         records = json.loads(_receipt_aggregate_cache_path().read_text()).get("est_value_by_source") or {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         pass
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     # A cache-only installation has no ledger yet. Preserve its source records
     # (including attribution and as-of dates) without creating a database merely
     # to display a receipt. Existing ledgers still use the bounded reader below.
-    if not pathlib.Path(config.db_path()).exists():
+    from .receipt_section_output import _record_receipt_ledger_absence
+    ledger_absent = not pathlib.Path(config.db_path()).exists()
+    _record_receipt_ledger_absence(ledger_absent)
+    if ledger_absent:
         return records
     ledger_records = {}
     today, week, month = _windows()
@@ -185,16 +196,15 @@ def _receipt_est_records():
 def _est_cells():
     """All est-value cells across sources: [{org, team, project, today, week, month}]. The flat store the tree is
     built from."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    records = _receipt_est_records()
+    if isinstance(records, ReceiptSectionUnavailable):
+        return records
     out = []
-    try:
-        for s in _receipt_est_records().values():
-            for c in (s.get("cells") or {}).values():
-                w, _fresh = _rewindow(c)               # today's windows, not the ones frozen at stamp time
-                out.append(dict(c, **w))
-    except LedgerReadError:
-        raise
-    except Exception:
-        pass
+    for s in records.values():
+        for c in (s.get("cells") or {}).values():
+            w, _fresh = _rewindow(c)
+            out.append(dict(c, **w))
     return out
 
 
@@ -205,8 +215,11 @@ def _est_tally(org=None, team=None, project=None, repo=None):
     That is the scope a per-repo receipt needs: without it, `tally(project=repo)` scoped the API-$ but returned the
     GLOBAL plan value, so every repo line showed the whole plan total (and `_sum_repos` added it once PER repo — an
     N× over-count). No filter = global. None if never stamped."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         srcs = _receipt_est_records()
+        if isinstance(srcs, ReceiptSectionUnavailable):
+            return srcs
         if srcs:
             rew = [(k, s, _rewindow(s)) for k, s in srcs.items()]
             from ...generate.spend_capture.plan_usage_basis import classify_receipt_basis_freshness
@@ -221,7 +234,10 @@ def _est_tally(org=None, team=None, project=None, repo=None):
             pl = None if project is None else project.strip().lower()
             rl = None if repo is None else repo.strip().lower()
             agg = {"today": 0.0, "week": 0.0, "month": 0.0}
-            for c in _est_cells():
+            cells = _est_cells()
+            if isinstance(cells, ReceiptSectionUnavailable):
+                return cells
+            for c in cells:
                 if rl is not None:                     # REPO scope: the cell counts if its team OR its project is the
                     if c.get("team") != rl and c.get("project") != rl:   # repo — the SAME mapping _est_breakdown
                         continue                        # uses, so a repo's line and its project breakdown agree
@@ -240,10 +256,8 @@ def _est_tally(org=None, team=None, project=None, repo=None):
         d = data.get("est_value")                     # back-compat: older single-blob stamp (global only)
         if org is None and team is None and project is None and repo is None and isinstance(d, dict) and "today" in d:
             return d
-    except LedgerReadError:
-        raise
-    except Exception:
-        pass
+    except FileNotFoundError:
+        return None
     return None
 
 
@@ -251,13 +265,14 @@ def _est_by_source():
     """Per-SOURCE (per-lane) est-value windows {source: {today, week, month}}, re-bucketed to today's windows — the
     breakdown BEHIND the summed `_est_tally`. Lets the receipt show WHICH plan/lane delivered the value, instead of a
     single collapsed number. None of the sources are summed here; the caller decides."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    records = _receipt_est_records()
+    if isinstance(records, ReceiptSectionUnavailable):
+        return records
     out = {}
-    try:
-        for k, s in _receipt_est_records().items():
-            w, _fresh = _rewindow(s)
-            out[k] = w
-    except Exception:
-        pass
+    for k, s in records.items():
+        w, _fresh = _rewindow(s)
+        out[k] = w
     return out
 
 
@@ -267,6 +282,7 @@ def _routed_lane_value():
     Values are floats when every in-window call was priced and None when any such call was unpriceable. The separate
     cache namespace is intentional: transcript miners continue to own `est_value_by_source` and the footer total.
     """
+    from .receipt_section_output import ReceiptSectionUnavailable
     out = {}
     try:
         data = json.loads(_receipt_aggregate_cache_path().read_text()).get("routed_lane_value") or {}
@@ -280,8 +296,10 @@ def _routed_lane_value():
             unpriced = sum(n for day, n in (rec.get("unpriced_by_day") or {}).items() if day >= month)
             out[lane] = None if unpriced else sum(
                 usd for day, usd in (rec.get("by_day") or {}).items() if day >= month)
-    except Exception:
-        pass
+    except FileNotFoundError:
+        return out
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     return out
 
 
@@ -289,15 +307,16 @@ def _lane_activity(since=None):
     """Which SUBSCRIPTION LANE actually served spendguard's own work, from the calls ledger since `since` (default
     month start): {executor: {calls, in_tok, out_tok}}. This is the thing the user asked to see inline — a plan
     served these prompts ($0 billed), and now the receipt can name it instead of it being invisible. Cheap indexed
-    read; {} on any error or on an older db written before the executor column existed (guarded, never raises)."""
+    read; failures propagate so the receipt can identify unavailable activity."""
     from spendguard.store.spend_search.ledger_read_accessors import resolve_normalize_ledger_bound_or_default as normalize_ledger_bound_or_default
-    since = normalize_ledger_bound_or_default(since, "since", lambda: _windows()[2])
     from spendguard.store.spend_search.ledger_read_accessors import resolve_read_receipt_lane_activity as read_receipt_lane_activity
+    from .receipt_section_output import ReceiptSectionUnavailable
+    since = normalize_ledger_bound_or_default(since, "since", lambda: _windows()[2])
     try:
         rows = read_receipt_lane_activity(since)
-        return {r[0]: {"calls": r[1], "in_tok": r[2], "out_tok": r[3]} for r in rows if r[0]}
-    except Exception:
-        return {}
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
+    return {r[0]: {"calls": r[1], "in_tok": r[2], "out_tok": r[3]} for r in rows if r[0]}
 
 
 # Optional commands that broaden a lane's ledger-derived floor with all host CLI usage. This is not an exclusion
@@ -310,11 +329,12 @@ def _basis_line():
     """What KIND of number the Actual-$ column is. A total that mixes a provider bill with a max_tokens
     ceiling is not wrong, but reading it as money already spent IS — and nothing on the receipt used to say
     which was which. Unlabelled legacy rows are shown as unlabelled, never quietly counted as billed."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         import spendguard.manage.admission.admission_accessors as budget
         b = budget.resolve_by_basis(_windows()[2])
-    except Exception:
-        return []
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     tot = sum(v["cost"] for v in b.values())
     if tot <= 0:
         return []
@@ -332,13 +352,14 @@ def _unpriced_lines():
     """Calls we could not price. The MIRROR of quarantine: that holds money that cannot be real, this holds
     real usage whose price is unknown. Both stay out of the total; both must be visible, because a silent $0
     is a claim that the work was free — and that is the one thing we know it wasn't."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         from ... import model_catalog, pricing
         import spendguard.manage.admission.admission_accessors as budget
         rows = [row for row in budget.resolve_unpriced_since(_windows()[2])
                 if not model_catalog.billing_exempt(row["model"])]
-    except Exception:
-        return []
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     if not rows:
         return []
     unknown_rows, pending_rows = [], []
@@ -375,12 +396,13 @@ def _truncated_lines():
     max_tokens billed for the whole input and a partial body, and an incomplete JSON object reads downstream
     as 'no findings' rather than 'no answer' — so it is worse than a visible failure. It was invisible here
     because it sits inside a legitimate-looking total."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
         with _ledger_read_connection() as c:
             return _truncation_rows(c)
-    except Exception:
-        return []
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
 
 
 #: What a truncation can actually be DONE about, keyed by the cap it truncated at. Not cosmetic: each
@@ -411,14 +433,10 @@ def truncation_remedy(c, model):
 
     Inputs: an open connection to the spend db (`calls` and `gate_calls` share one file) and a model name.
     Output: `(label, advice, command)` — `command` is built from a sig taken from this model's OWN rows, so
-    what gets printed is runnable. Failure: returns a bare fallback rather than raising, because a receipt
-    that crashes hides the whole tally to report one hint.
+    what gets printed is runnable. Read failures propagate to the truncation section's unavailable handler.
     """
-    try:
-        from ... import pricing
-        ceiling = int(pricing.max_output_tokens(model) or 0)
-    except Exception:
-        ceiling = 0
+    from ... import pricing
+    ceiling = int(pricing.max_output_tokens(model) or 0)
     # THE TWO TABLES DO NOT SPELL A MODEL THE SAME WAY, and joining on equality silently lost the largest
     # class there is. `calls.model` holds a bare name (`gemini-3.8-flash`); `gate_calls.model` may hold it
     # PROVIDER-PREFIXED (`gemini:gemini-3.8-flash`), because the recorder is handed whatever the adapter
@@ -427,13 +445,10 @@ def truncation_remedy(c, model):
     # which is the opposite of the truth and the exact wrong-direction answer this whole function exists to
     # stop. Both sides are normalised to the bare name, and the prefixed spelling is matched explicitly.
     bare = str(model).rsplit(":", 1)[-1]
-    try:
-        caps = c.execute(
-            "SELECT COALESCE(max_tokens, 0), COUNT(*), sig FROM gate_calls "
-            "WHERE truncated = 1 AND (model = ? OR model = ? OR model LIKE '%:' || ?) "
-            "GROUP BY 1, 3 ORDER BY 2 DESC", (model, bare, bare)).fetchall()
-    except Exception:
-        caps = []
+    caps = c.execute(
+        "SELECT COALESCE(max_tokens, 0), COUNT(*), sig FROM gate_calls "
+        "WHERE truncated = 1 AND (model = ? OR model = ? OR model LIKE '%:' || ?) "
+        "GROUP BY 1, 3 ORDER BY 2 DESC", (model, bare, bare)).fetchall()
     if not caps:
         # Truncations recorded in `calls` with no matching `gate_calls` row: the class was never observed
         # through the gate's response recorder, so nothing here knows its cap. Say so instead of guessing.
@@ -460,12 +475,13 @@ def truncation_remedy(c, model):
 def _truncation_rows(c):
     from spendguard.store.spend_search.ledger_read_contracts import LEDGER_CALLS_TABLE
     from spendguard.store.spend_search.ledger_read_accessors import resolve_read_filtered_ledger_count as read_filtered_ledger_count, resolve_read_receipt_truncation_groups as read_receipt_truncation_groups
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         since = _windows()[2]
         rows = read_receipt_truncation_groups(since)
         allrows = (read_filtered_ledger_count(table=LEDGER_CALLS_TABLE, since=since),)
-    except Exception:
-        return []
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     rows = [r for r in rows if r[1]]
     if not rows:
         return []
@@ -497,11 +513,12 @@ def _truncation_rows(c):
 def _quarantine_lines():
     """Impossible estimates the gate caught, shown BELOW the total they are excluded from. Silence here would
     be its own dishonesty: the row exists, it was almost counted as money, and the reader should know both."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         import spendguard.manage.admission.admission_accessors as budget
         rows = budget.resolve_quarantined_since(_windows()[2])
-    except Exception:
-        return []
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     if not rows:
         return []
     tot = sum(r["cost"] for r in rows)
@@ -519,6 +536,7 @@ def _asof_label(ev):
     """How to caption the est-value axis. A record with per-day detail is re-bucketed on read, so it is CURRENT
     and just says when it was last refreshed. A frozen pre-0.8.3 record is not this month's number at all — say
     STALE, say how old, and name the command that refreshes it. Never print a stale window as if it were today's."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     a = (ev or {}).get("asof")
     if not a:
         return ""
@@ -527,16 +545,16 @@ def _asof_label(ev):
     try:
         age = (_utc_today() - _dt.date.fromisoformat(a)).days
         age_s = f", {age}d old" if age > 0 else ""
-    except Exception:
-        age_s = ""
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     # A session-mined source names its own refresh command; a LEDGER-valued lane (gemini/zai — no miner) refreshes via
     # `spendguard lanevalue`. A source that is NEITHER (a typo, a retired source) gets NO invented command — a
     # plausible-but-wrong remedy the reader runs and sees unchanged is worse than none. dict.fromkeys de-dups in order.
     try:
         from ... import lane_value
         _valued = lane_value.ledger_valued_lanes()
-    except Exception:
-        _valued = set()
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
 
     def _refresh_cmd(s):
         if s in _SOURCE_REFRESH:
@@ -550,9 +568,13 @@ def _asof_label(ev):
 def _est_tree(scope_org=None, repo=None):
     """Nested ORG → TEAM → PROJECT plan-value tree (month) from the cells, optionally one org.
     {org: {month, teams: {team: {month, projects: {project: month}}}}}."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    cells = _est_cells()
+    if isinstance(cells, ReceiptSectionUnavailable):
+        return cells
     tree = {}
     sl = None if scope_org is None else str(scope_org).strip().lower()
-    for c in _est_cells():
+    for c in cells:
         if repo is not None and c.get("team") != repo.strip().lower() and c.get("project") != repo.strip().lower():
             continue
         if sl is not None and c.get("org") != sl:
@@ -572,7 +594,7 @@ def _est_tree(scope_org=None, repo=None):
 def stamp_remote(rows) -> None:
     """Persist BILLED remote-compute (GPU/vast.ai) windows so the receipt can show the Remote component without
     re-hitting the provider. `rows` are day_totals-shaped (day + spend_micros + billed); only billed remote rows
-    count. Best-effort; never raises. Mirrors stamp_est_value (which holds the NON-billed est-value axis)."""
+    count. Failures propagate. Mirrors stamp_est_value (which holds the NON-billed est-value axis)."""
     try:
         today, week, month = _windows()
         acc = {"today": 0.0, "week": 0.0, "month": 0.0, "asof": today}
@@ -589,21 +611,24 @@ def stamp_remote(rows) -> None:
         try:
             data = json.loads(p.read_text())
         except Exception:
-            data = {}
+            raise
         data["remote"] = acc
         config.update_json(p, lambda _d: data)
     except Exception:
-        pass
+        raise
 
 
 def _remote_tally():
     """Billed remote-compute windows {today, week, month, asof}, or None if resources.sync never stamped it."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         d = json.loads(_receipt_aggregate_cache_path().read_text()).get("remote")
         if isinstance(d, dict) and "month" in d:
             return d
-    except Exception:
-        pass
+    except FileNotFoundError:
+        return None
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
     return None
 
 
@@ -611,7 +636,8 @@ def _external_tally():
     """Billed EXTERNAL cost (MCP/tool + external paid APIs) windows {today, week, month} from the ledger's `external`
     axis — a GLOBAL real-$ component like subscription and remote (both already global in real_month). Unlike remote
     (stamped async by resources.sync into the cache), external cost is recorded straight to the ledger, so this reads
-    it live. None on any error (never break the receipt over a bookkeeping read)."""
+    it live. A failed read returns a named unavailable value; empty usage returns None."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     try:
         import spendguard.manage.admission.admission_accessors as budget
         today, week, month = _windows()
@@ -619,12 +645,8 @@ def _external_tally():
         for k, since in (("today", today), ("week", week), ("month", month)):
             w[k] = round(sum(budget.resolve_by_day(kind="external", since=since).values()), 6)
         return w if any(w.values()) else None          # None when there's no external spend → receipt stays clean
-    except Exception:
-        return None
-
-
-class ReceiptPlanAllocationRefused(ValueError):
-    """A contextual real-dollar total has no trustworthy plan-usage allocation basis."""
+    except Exception as error:
+        return ReceiptSectionUnavailable(error)
 
 
 # ── the running tally — REAL $ (API + Subscription + Remote) and est-value, NEVER summed ─────────
@@ -637,6 +659,9 @@ def tally(project=None, conv=None) -> dict:
     `real_month` = api.month + subscription + remote.month + external.month. `actual` is an alias of `api`.
     With `project`, global real-dollar components use its proportional plan-usage share (per window;
     subscription uses month). Missing/stale usage refuses allocation rather than inventing a share."""
+    from .receipt_section_output import (ReceiptSectionUnavailable, _record_receipt_ledger_absence,
+                                         _receipt_ledger_is_absent, _receipt_scoped_global_components)
+    _record_receipt_ledger_absence(False)
     today, week, month = _windows()
     api = {"today": None, "week": None, "month": None}
     gaps = []
@@ -653,7 +678,8 @@ def tally(project=None, conv=None) -> dict:
         provenance = budget.resolve_receipt_reconciliation(
             {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
     except Exception as error:
-        gaps.append(f"CAPTURE GAP: ledger read unavailable: {error!r}")
+        unavailable = ReceiptSectionUnavailable(error)
+        gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements as read_incomplete_call_settlements
         pending_settlements = read_incomplete_call_settlements(month, project=project)
@@ -662,34 +688,16 @@ def tally(project=None, conv=None) -> dict:
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
                         "total cost remains unknown (excluded from settled totals)")
     except Exception as error:
-        gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {error!r}")
+        unavailable = ReceiptSectionUnavailable(error)
+        gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {unavailable.reason}")
     remote = _remote_tally()                       # billed GPU/remote compute (None until resources.sync stamps it)
     external = _external_tally()                    # billed MCP/tool + external-API cost (None when there's none)
     sub, sub_assumed = _plan_usd()                 # flat monthly subscription fee — a REAL cost (out the door)
     from ...generate.spend_capture.plan_usage_basis import receipt_plan_values_with_gaps
     est_value, global_value = receipt_plan_values_with_gaps(project, gaps, _est_tally, ReceiptPlanAllocationRefused)
     if project:
-        # These costs are installation-wide, unlike the directly attributed API ledger. Allocate each
-        # window by the same window's measured plan usage; the flat monthly fee uses month usage.
-        shares = {}
-        for window in api:
-            global_usage = (global_value or {}).get(window) or 0
-            scoped_usage = (est_value or {}).get(window) or 0
-            # An assumed fallback fee is not a known installation charge. Without usage it
-            # contributes no scoped share, while configured fees and actual charges still refuse.
-            allocatable = ((sub or 0) if window == "month" and not sub_assumed else 0) + sum(
-                (component or {}).get(window) or 0 for component in (remote, external))
-            if allocatable and (global_usage <= 0 or not est_value
-                                or global_value.get("stale") or est_value.get("stale")):
-                raise ReceiptPlanAllocationRefused(f"Cannot allocate global real-dollar costs to {project!r}: "
-                                 f"missing or stale plan-usage basis for {window}; "
-                                 f"global={global_value!r}, scoped={est_value!r}")
-            shares[window] = scoped_usage / global_usage if global_usage else 0.0
-        sub *= shares["month"]
-        remote, external = (
-            {**component, **{window: component.get(window) * shares[window]
-                            if component.get(window) is not None else None for window in shares}}
-            if component is not None else None for component in (remote, external))
+        remote, external, sub = _receipt_scoped_global_components(
+            project, api, remote, external, sub, sub_assumed, est_value, global_value, ReceiptPlanAllocationRefused)
     # est-value scoped to the SAME repo as the API-$ when this is a per-repo tally — else a repo line shows its own
     # billed spend beside the GLOBAL plan value (and _sum_repos over-counts it once per repo). Global tally = global.
     out = {"api": api, "actual": api, "remote": remote, "external": external, "subscription": sub,
@@ -703,14 +711,21 @@ def tally(project=None, conv=None) -> dict:
         if pending:
             gaps.append("CAPTURE GAP: unposted spend queued for retry: " + ", ".join(pending))
     except Exception as error:
-        gaps.append(f"CAPTURE GAP: retry-marker inspection unavailable: {error!r}")
+        unavailable = ReceiptSectionUnavailable(error)
+        gaps.append(f"CAPTURE GAP: retry-marker inspection unavailable: {unavailable.reason}")
     out["gaps"] = gaps
     try:
         out["input_cache"] = budget.resolve_input_cache_split(month, project=project, conv=conv)
-    except Exception:
-        out["input_cache"] = None
+    except Exception as error:
+        out["input_cache"] = ReceiptSectionUnavailable(error)
     out["real_month"] = ((api.get("month") or 0) + (sub or 0) + ((remote or {}).get("month") or 0)
-                         + ((external or {}).get("month") or 0))
+                         + (0 if isinstance(external, ReceiptSectionUnavailable) else ((external or {}).get("month") or 0)))
+    excluded = [f"{name} (unavailable)" for name, value in (("remote", remote), ("external", external))
+                if isinstance(value, ReceiptSectionUnavailable)]
+    if api.get("month") is None:
+        excluded.insert(0, "API (unavailable)")
+    if excluded:
+        out["real_month_excludes"] = excluded
     ev = out["est_value"]
     if ev and (ev.get("month") or 0) > 0 and sub:
         out["plan_usd"] = sub
@@ -718,11 +733,11 @@ def tally(project=None, conv=None) -> dict:
         out["plan_mult"] = (ev.get("month") or 0) / sub      # est-value as a multiple of the subscription FEE (ROI)
     if project is None:                            # GLOBAL "which plan served spendguard's own work" — not per-repo,
         try:                                        # so it rides only the unscoped tally (the stop-hook line / summary)
-            la = _lane_activity()
+            la = {} if _receipt_ledger_is_absent() else _lane_activity()
             if la:
                 out["lanes"] = la
-        except Exception:
-            pass
+        except Exception as error:
+            out["lanes"] = ReceiptSectionUnavailable(error)
     return out
 
 
@@ -738,16 +753,10 @@ def _plan_usd():
     OpenAI Pro, $400; assumed=True so the UI can say so, like the server does — never silently wrong)."""
     v = os.getenv("SPENDGUARD_PLAN_USD") or config._cfg_get("subscription", "plan_usd", None)
     if v:
-        try:
-            return float(v), False
-        except (TypeError, ValueError):
-            pass
+        return float(v), False
     plans = config._cfg_get("subscription", "plans", None)
     if isinstance(plans, list) and plans:
-        try:
-            return float(sum(float(p.get("usd", 0)) for p in plans)), False
-        except Exception:
-            pass
+        return float(sum(float(p.get("usd", 0)) for p in plans)), False
     return float(sum(u for _, u in _DEFAULT_PLANS)), True
 
 

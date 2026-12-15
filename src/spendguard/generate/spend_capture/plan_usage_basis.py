@@ -94,6 +94,8 @@ def receipt_plan_values_with_gaps(project, gaps, tally_estimate, allocation_refu
                   else f"ledger read unavailable: {error}")
         if project:
             raise allocation_refused(detail) from error
+        from ...egress import receipt_error_display
+        detail = f"ledger read unavailable: {receipt_error_display(error)}"
         gaps.append(detail)
         return None, None
     if est_value:

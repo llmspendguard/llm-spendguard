@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import pathlib
 from typing import Optional
 
 from .receipt_tally import (
@@ -45,22 +44,24 @@ def _gate_blocks_line():
         c = {"blocked": 0, "would-block": 0, "override": 0}
         with open(path) as _f:                        # `with`, not a bare open(): the receipt runs every turn, so a
             for ln in _f:                             # leaked handle here accumulates against the file each session
-                try:
-                    o = json.loads(ln)
-                except Exception:
-                    continue
+                o = json.loads(ln)
                 if (o.get("ts") or 0) >= mstart and o.get("decision") in c:
                     c[o["decision"]] += 1
         return (("test-first gate (mo): %d blocked · %d would-block · %d overridden"
                  % (c["blocked"], c["would-block"], c["override"])) if any(c.values()) else None)
-    except Exception:
-        return None
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return f"test-first gate unavailable: {unavailable.reason} (count unknown)"
 
 
 def _lane_seg(t: dict) -> str:
     """Compact 'which plan served the work' segment: 'codex 12× · gemini 3×' — the subscription lanes that actually
     ran spendguard's own prompts this month ($0 billed). '' when none (or only pre-migration unknown-lane rows)."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     la = t.get("lanes") or {}
+    if isinstance(la, ReceiptSectionUnavailable):
+        return f"unavailable: {la.reason}"
     act = sorted(((ln, d) for ln, d in la.items() if ln and ln != "?"), key=lambda kv: -kv[1].get("calls", 0))
     return " · ".join(f"{ln} {d['calls']}×" for ln, d in act[:4])
 
@@ -71,15 +72,25 @@ def _queue_seg():
     return lane_queue.queue_receipt_segment()
 
 
+def _receipt_external_unavailable_lines(external):
+    from .receipt_section_output import ReceiptSectionUnavailable
+    if isinstance(external, ReceiptSectionUnavailable):
+        return [f"External unavailable: {external.reason}"]
+    return []
+
+
 def _tally_lines(t: dict) -> list:
     """The running-tally line(s). HARD RULE: REAL $ (money out the door) is shown as NAMED components — API
     (per-token) + Subscription (flat plan fee) + Remote (GPU/compute) + External (MCP/tool + external APIs, only when
     present) — then est-value (plan usage, NOT billed) on a SEPARATE line after '::'. The two axes are never combined
     into one number (that mixed total is the confusion this exists to prevent)."""
     from .receipt_display_components import _receipt_reconciliation_lines
+    from .receipt_unavailable_components import _receipt_current_caption_value, _receipt_estimate_is_available
+    from .receipt_section_output import ReceiptSectionUnavailable
     api = t.get("api") or t.get("actual") or {}
     rem = t.get("remote") or {}
-    ext = t.get("external") or {}
+    external = t.get("external")
+    ext = {} if isinstance(external, ReceiptSectionUnavailable) else (external or {})
     sub = t.get("subscription") or 0
     am, rm, xm = api.get("month"), rem.get("month"), ext.get("month")
     real = (am or 0) + (sub or 0) + (rm or 0) + (xm or 0)
@@ -90,15 +101,21 @@ def _tally_lines(t: dict) -> list:
     if xm:                                             # external (MCP/tool/API) — shown only when there IS such spend
         parts.append(f"external {_money(xm)}")
     extra = "" if (am is None) else f"  (billed; API today {_money(api.get('today'))} · 7d {_money(api.get('week'))})"
-    lines = [f"real $ this month: {_money(real)}  =  " + "  +  ".join(parts) + extra]
+    from .receipt_unavailable_components import _receipt_component_unavailable_suffix
+    exclusion = _receipt_component_unavailable_suffix(t)
+    lines = [f"real $ this month: {_money(real)}  =  " + "  +  ".join(parts) + extra + exclusion]
+    from .receipt_unavailable_components import _receipt_current_component_lines
+    lines += _receipt_current_component_lines(t)
     lines += _receipt_reconciliation_lines(t)
     ev = t.get("est_value")
-    if ev:
-        asof = _asof_label(ev)
+    if _receipt_estimate_is_available(ev):
+        asof, caption_errors = _receipt_current_caption_value(lambda: _asof_label(ev))
+        lines += caption_errors
         mult = f"  →  {t['plan_mult']:.0f}× the subscription" if t.get("plan_mult") else ""
         lines.append(f":: est sub value (plan usage, NOT billed){asof}: month {_money(ev.get('month'))}"
                      f" · today {_money(ev.get('today'))} · 7d {_money(ev.get('week'))}{mult}")
-    lines.append(_cache_split_line(t))
+    cache_line, cache_errors = _receipt_current_caption_value(lambda: _cache_split_line(t), "Input cache split")
+    lines += [cache_line] if cache_line else cache_errors
     seg = _lane_seg(t)
     if seg:                                        # WHICH plan served spendguard's own work — the inline lane visibility
         lines.append(f":: lanes serving your work (mo): {seg}  ($0 billed — a plan served these, not the metered API)")
@@ -109,8 +126,9 @@ def _tally_lines(t: dict) -> list:
             pct = r.get("remaining_pct")
             why = "PAID OVERAGE" if r.get("paid_overage") else (f"{pct}% remaining" if pct is not None else "remaining unknown")
             lines.append(f":: PLAN RISK 🔴 {r['lane']} {why} — discretionary calls reroute or refuse")
-    except Exception:
-        lines.append(":: PLAN RISK ⚪ UNKNOWN — admission state unavailable")
+    except Exception as error:
+        unavailable = ReceiptSectionUnavailable(error)
+        lines.append(f":: PLAN RISK ⚪ UNKNOWN — admission state unavailable: {unavailable.reason}")
     gb = _gate_blocks_line()
     if gb:
         lines.append(gb)
@@ -124,7 +142,10 @@ def _tally_lines(t: dict) -> list:
 
 def _cache_split_line(t: dict) -> str:
     """The monthly input-cache axes, kept named and separate; absence is stated instead of invented as 0%/0%."""
+    from .receipt_section_output import ReceiptSectionUnavailable
     cache = t.get("input_cache") or {}
+    if isinstance(cache, ReceiptSectionUnavailable):
+        return cache
     if not (cache.get("cache_read_tok") or cache.get("cache_write_tok")):
         return ":: input cache split (mo): no measured token data for this scope"
     return ":: input cache split (mo): read %s (%.1f%%) · write %s (%.1f%%) · total input %s" % (
@@ -140,8 +161,10 @@ def _lane_health_alert():
     try:
         from ... import reliability
         return reliability.health_alert()
-    except Exception:
-        return None
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return f"lane health unavailable: {unavailable.reason} (count unknown)"
 
 
 def render_tally(t: Optional[dict] = None) -> str:
@@ -151,19 +174,8 @@ def render_tally(t: Optional[dict] = None) -> str:
 
 
 def _project_for_cwd(cwd):
-    """Derive the project (repo) tag for a cwd the SAME way the gate tags charges: repo-local .spendguard.json
-    `project` → git-root basename → cwd basename. So the scoped tally matches what the ledger recorded."""
-    if not cwd:
-        return None
-    try:
-        p = pathlib.Path(cwd) / ".spendguard.json"
-        if p.exists():
-            proj = (json.loads(p.read_text()).get("project") or "").strip().lower()
-            if proj:
-                return proj                       # the repo's own configured project name wins
-    except Exception:
-        pass
-    return config.git_root_project(cwd) or (os.path.basename(str(cwd).rstrip("/")) or "").lower() or None
+    from .receipt_scope_discovery import _receipt_discover_cwd_project
+    return _receipt_discover_cwd_project(cwd, config)
 
 
 def _k(x: Optional[float]) -> str:
@@ -175,10 +187,13 @@ def _k(x: Optional[float]) -> str:
 def render_line(t: Optional[dict] = None) -> str:
     """One compact status-bar line — REAL $ (API + subs + remote + external) then est-value, SEPARATE, never summed."""
     from .receipt_display_components import _receipt_reconciliation_line
+    from .receipt_section_output import ReceiptSectionUnavailable
+    from .receipt_unavailable_components import _receipt_component_unavailable_suffix, _receipt_estimate_line_suffix, _receipt_input_cache_failure_suffix
     t = t or tally()
     api = t.get("api") or t.get("actual") or {}
     rem = t.get("remote") or {}
-    ext = t.get("external") or {}
+    external = t.get("external")
+    ext = {} if isinstance(external, ReceiptSectionUnavailable) else (external or {})
     sub = t.get("subscription") or 0
     real = (api.get("month") or 0) + (sub or 0) + ((rem.get("month")) or 0) + ((ext.get("month")) or 0)
     scope = f"[{t['scope']}] " if t.get("scope") else ""
@@ -193,10 +208,11 @@ def render_line(t: Optional[dict] = None) -> str:
     if ext.get("month"):                            # external (MCP/tool/API) — only when there IS such spend
         bits.append(f"external {_k(ext.get('month'))}")
     s = f"◈ {scope}real {_k(real)}/mo = " + " + ".join(bits)
+    s += _receipt_component_unavailable_suffix(t)
     ev = t.get("est_value")
-    if ev:
-        s += f"  ::  est value {_k(ev.get('month'))}/mo"
+    s += _receipt_estimate_line_suffix(ev, _k)
     cache = t.get("input_cache") or {}
+    s += _receipt_input_cache_failure_suffix(cache)
     if cache.get("input_tok"):
         s += "  ::  cache read %.1f%% · write %.1f%%" % (100 * cache.get("cache_read_share", 0),
                                                            100 * cache.get("cache_write_share", 0))
@@ -210,41 +226,19 @@ def render_line(t: Optional[dict] = None) -> str:
     return s
 
 
+def _receipt_scope_admission_accessors():
+    import spendguard.manage.admission.admission_accessors as budget
+    return budget
+
+
 def _conv_repos(conv=None, cwd=None):
-    """The repo(s) THIS conversation is relevant to (collapsed view): the cwd repo + any the conversation touched."""
-    repos = set()
-    try:
-        import spendguard.manage.admission.admission_accessors as budget
-        repos |= set(budget.resolve_projects_for_conv(conv or budget.resolve__conv()))
-        cp = _project_for_cwd(cwd) if cwd else (budget.resolve__project() or None)
-        if cp:
-            repos.add(cp)
-    except Exception:
-        pass
-    return sorted(r for r in repos if r)
+    from .receipt_scope_discovery import _receipt_discover_conversation_repos
+    return _receipt_discover_conversation_repos(conv, cwd, _project_for_cwd, _receipt_scope_admission_accessors)
 
 
 def _all_repos():
-    """Every repo with billed charges OR plan-value (expanded view)."""
-    repos = set()
-    try:
-        import spendguard.manage.admission.admission_accessors as budget
-        repos |= set(budget.resolve_all_projects())
-    except Exception:
-        pass
-    try:
-        for srec in _receipt_est_records().values():
-            # stamp_est_value writes "cells" (keyed org|team|project), NEVER a "repos" key — so the old
-            # srec.get("repos") was always empty and every repo tracked ONLY via plan value silently vanished from
-            # the --all rollups. A repo is a cell's TEAM or PROJECT (same axis convention as _est_tally(repo=)).
-            for cell in (srec.get("cells") or {}).values():
-                for _axis in ("team", "project"):
-                    _v = (cell.get(_axis) or "").strip().lower()
-                    if _v:
-                        repos.add(_v)
-    except Exception:
-        pass
-    return sorted(r for r in repos if r)
+    from .receipt_scope_discovery import _receipt_discover_all_repos
+    return _receipt_discover_all_repos(_receipt_est_records, _receipt_scope_admission_accessors)
 
 
 def _sum_repos(repos):
@@ -264,31 +258,28 @@ def _est_breakdown(repo):
     """{project: {"month": m}} — est-value cells under `repo` (matched as a team OR project name), aggregated by
     project. The per-project detail `_breakdown_line` renders; empty (→ no breakdown line) when there's no finer
     split (e.g. `repo` already IS the leaf project, or an actual-$-only repo with no est-value cells)."""
-    rl = (repo or "").strip().lower()
-    bd = {}
-    for c in _est_cells():
-        if rl and c.get("team") != rl and c.get("project") != rl:
-            continue
-        p = c.get("project") or ""
-        bd.setdefault(p, {"month": 0.0})["month"] += c.get("month", 0) or 0
-    return bd
+    from .receipt_unavailable_components import _receipt_project_est_breakdown
+    return _receipt_project_est_breakdown(repo, _est_cells)
 
 
-def _breakdown_line(repo, top=4):
+def receipt_project_breakdown(repo, top, read_breakdown, indent, format_value):
     """One indented line of a repo's top classified PROJECTS by month plan-value — the agentic breakdown under the
     repo rollup. Empty when the repo has no project detail (e.g. an actual-$-only repo)."""
-    bd = _est_breakdown(repo)
+    bd = read_breakdown(repo)
     items = sorted(((p, w.get("month") or 0) for p, w in bd.items() if p and p != repo), key=lambda x: -x[1])
     items = [(p, m) for p, m in items if m > 0][:top]
     if not items:
         return None
-    return _INDENT + "  └ " + " · ".join(f"{p} {_k(m)}" for p, m in items)
+    return indent + "  └ " + " · ".join(f"{p} {format_value(m)}" for p, m in items)
 
+def _breakdown_line(repo, top=4):
+    return receipt_project_breakdown(repo, top, _est_breakdown, _INDENT, _k)
 
 def _render_scope(scope_all=False, conv=None, cwd=None, line=False, top=12, breakdown=True):
     """Contextual receipt, REPO > PROJECT: COLLAPSED (default) = this conversation's repo(s); EXPANDED (--all) =
     every repo RANKED by month spend (top `top` + tail summarized). Each repo is a rollup line; underneath, its
     classified-project breakdown (the agentic detail) — unless `line`/breakdown is off."""
+    from .receipt_scope_discovery import _receipt_scope_unavailable_line
     render = render_line if line else render_tally
 
     def block(repo):
@@ -300,7 +291,11 @@ def _render_scope(scope_all=False, conv=None, cwd=None, line=False, top=12, brea
         return out
 
     if scope_all:
-        ranked = sorted(((r, tally(project=r)) for r in _all_repos()), key=lambda rt: -_month_total(rt[1]))
+        repos = _all_repos()
+        failure = _receipt_scope_unavailable_line(repos)
+        if failure:
+            return render(tally()) + "\n" + failure
+        ranked = sorted(((r, tally(project=r)) for r in repos), key=lambda rt: -_month_total(rt[1]))
         ranked = [rt for rt in ranked if _month_total(rt[1]) > 0]            # drop $0 buckets
         parts = []
         for r, _t in ranked[:top]:
@@ -314,12 +309,19 @@ def _render_scope(scope_all=False, conv=None, cwd=None, line=False, top=12, brea
         return "\n".join(parts)
     # collapsed: this conversation's repo(s) + the rest summarized
     shown = _conv_repos(conv, cwd)
+    failure = _receipt_scope_unavailable_line(shown)
+    if failure:
+        return render(tally()) + "\n" + failure
     if not shown:
         return render(tally())
     parts = []
     for r in shown:
         parts += block(r)
-    hidden = [r for r in _all_repos() if r not in set(shown)]
+    repos = _all_repos()
+    failure = _receipt_scope_unavailable_line(repos)
+    if failure:
+        return "\n".join(parts + [failure])
+    hidden = [r for r in repos if r not in set(shown)]
     if hidden:
         h = _sum_repos(hidden)
         parts.append(f"{_INDENT}▸ + {len(hidden)} more repos: billed {_k(h['actual_month'])}/mo · "
@@ -332,42 +334,34 @@ def _conv_org():
     try:
         from ...egress import saas_accessors
         return (saas_accessors.resolve_saas_connection().get("org") or "").strip().lower() or None
-    except Exception:
-        return None
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        return ReceiptSectionUnavailable(error)
 
 
-def _two_axis_table(t: dict) -> list:
+def _two_axis_table(t: dict, failures=None) -> list:
     """The two axes as a TABLE — `Actual $` and `Est value $` in SEPARATE columns. Each row sits in ONE column (the
     other shows —); the columns total INDEPENDENTLY and are NEVER added into one number. This is the hard rule: an
     est-value row is $0 in the Actual column, so the two can never be silently mixed."""
     from .receipt_display_components import _receipt_reconciliation_lines
-    api = (t.get("api") or {}).get("month")
-    rem = (t.get("remote") or {}).get("month")
-    ext = (t.get("external") or {}).get("month")   # non-token external (MCP/tool/API) — a 4th REAL-$ component
-    sub = t.get("subscription") or 0
-    ev = t.get("est_value") or {}
-    evm = ev.get("month")
-    asof = _asof_label(ev)
-    cell = lambda x: (_money(x) if x is not None else "—")
-    LW = 34
-    # An ASSUMED plan fee is not an "Actual $" — it's a default nobody confirmed. The tally already carries
-    # `subscription_assumed`; this renderer used to DROP it and print $400 as fact under the Actual column (and
-    # label it "Max + Pro" even for a single $20 plan). Mark it, footnote it, and taint the TOTAL the same way.
-    assumed = bool(t.get("subscription_assumed")) and (sub or 0) > 0
-    star = "*" if assumed else ""
-    rows = [("API (batch + realtime)", api, None),
-            ("Remote compute (vast.ai)", rem, None)]
-    if ext:                                        # only when there IS external spend — keeps the common table clean
-        rows.append(("External (MCP · tool · APIs)", ext, None))
-    rows += [(_plan_label() + star, (sub or None), None),
-             ("Plan usage (Claude Code·Codex·ai)", None, evm)]
-    out = [f"{'':<{LW}}{'Actual $':>12}{'Est value $':>14}    ← two axes, never added"]
-    for label, a, e in rows:
-        out.append(f"{label:<{LW}}{cell(a):>12}{cell(e):>14}")
-    out.append("─" * (LW + 26))
-    total = f"{_money((api or 0) + (rem or 0) + (sub or 0) + (ext or 0))}{star}"
-    out.append(f"{'TOTAL':<{LW}}{total:>12}{cell(evm):>14}")
-    out += _receipt_reconciliation_lines(t)
+    from .receipt_section_output import _receipt_axis_header, _receipt_section_value, _receipt_tail_components
+    from .receipt_unavailable_components import _receipt_axis_exclusions
+    failures = failures if failures is not None else []
+    from ... import lane_queue
+    tail_result, tail_errors = _receipt_section_value(
+        "Receipt details", lambda: _receipt_tail_components(
+            lane_queue, failures, (_basis_line, _unpriced_lines, _truncated_lines, _quarantine_lines)),
+        failures, ([], []))
+    tail, exclusions = tail_result
+    caption, caption_errors = _receipt_section_value(
+        "Plan usage caption", lambda: _asof_label(t.get("est_value") or {}), failures, "")
+    header, errors = _receipt_section_value(
+        "Spend table", lambda: _receipt_axis_header({**t, "receipt_exclusions": exclusions},
+                                                    lambda _ev: caption, _money, _plan_label, _receipt_axis_exclusions), failures, None)
+    out, asof, assumed, sub = header if header is not None else (errors, None, False, None)
+    out += caption_errors
+    lines, errors = _receipt_section_value("Reconciliation", lambda: _receipt_reconciliation_lines(t), failures, [])
+    out += lines + errors
     # The as-of / STALE caption belongs to the EST-VALUE column only. Actual $ is read live from the ledger on
     # every render; hanging a staleness marker off TOTAL would smear the est-value cache's age onto numbers that
     # are current, which is its own kind of lie.
@@ -377,71 +371,87 @@ def _two_axis_table(t: dict) -> list:
         out.append(f"* subscription is an ASSUMED default ({_money(sub)}), not a measured charge — set yours with "
                    f"`spendguard config set subscription.plan_usd <amount>`")
     # Full est-value per lane, followed by WHICH lanes served spendguard's own routed work this month.
-    activity = _lane_activity()
-    by_lane = _routed_lane_value()
+    _activity, errors = _receipt_section_value("Lane activity", _lane_activity, failures, {})
+    out += errors
+    by_lane, errors = _receipt_section_value("Routed lane value", _routed_lane_value, failures, {})
+    out += errors
     # Routed calls are only the work spendguard dispatched, not the host lane's full ledger value.
     # The est-value source family total owns this display, including the explicit other bucket.
-    for source, windows in _est_by_source().items():
+    sources, errors = _receipt_section_value("Source lane value", _est_by_source, failures, {})
+    out += errors
+    lane_lines, errors = _receipt_section_value(
+        "Lane values", lambda: _receipt_lane_value_lines(by_lane, sources), failures, [])
+    out += lane_lines + errors
+    segment, errors = _receipt_section_value("Serving lanes", lambda: _lane_seg(t), failures, "")
+    out += errors
+    if segment:
+        out.append(f"lanes serving spendguard's work (mo): {segment}  ($0 billed — plan-served, not the metered API)")
+    from .receipt_unavailable_components import _receipt_component_unavailable_lines
+    out += _receipt_component_unavailable_lines(t, failures)
+    out += tail + tail_errors
+    return out
+
+
+
+def _receipt_lane_value_lines(by_lane, sources):
+    """Render lane values separately from the table and later sections."""
+    out = []
+    for source, windows in sources.items():
         if source not in by_lane or by_lane[source] is not None:
             by_lane[source] = windows["month"]
     lanes_ev = sorted(by_lane.items(), key=lambda x: (x[1] is None, -(x[1] or 0), x[0]))
     if lanes_ev:
         out.append("Plan value by lane (mo): " + " · ".join(
             f"{s} {_money(m)}" if m is not None else f"{s} unknown" for s, m in lanes_ev))
-    seg = _lane_seg(t)
-    if seg:
-        out.append(f"lanes serving spendguard's work (mo): {seg}  ($0 billed — plan-served, not the metered API)")
-    from ... import lane_queue
-    out += lane_queue._queue_receipt_visibility_lines()
-    out += lane_queue.queue_overload_warning_lines()
-    out += _basis_line()
-    out += _unpriced_lines()
-    out += _truncated_lines()
-    out += _quarantine_lines()
     return out
 
-
 def _saved_lines(t: dict) -> list:
-    try:
-        from ... import guard
-    except Exception:
-        return []
+    from ... import guard
     from .receipt_display_components import _receipt_guarded_savings_lines
     return _receipt_guarded_savings_lines(t, guard)
 
 
-def render_tree(scope_org=None, project=None) -> str:
+def _render_tree_with_failures(scope_org=None, project=None, failures=None) -> str:
     """The receipt: the two-axis Actual$ | Est-value$ TABLE, then the ORG → TEAM → PROJECT est-value tree (the
     attribution, matching the server). `scope_org` limits to one org (None = all orgs)."""
-    t = tally(project=project)
+    from .receipt_section_output import _receipt_section_value
+    failures = failures if failures is not None else []
+    t, tally_errors = _receipt_section_value("Spend tally", lambda: tally(project=project), failures, None)
     scope_label = f" [{project}]" if project else ""
     parts = [_PREFIX + "spend this month" + scope_label]
-    parts += [_INDENT + ln for ln in _two_axis_table(t)]
-    parts += [_INDENT + gap for gap in t.get("gaps") or []]
-    cache_line = _cache_split_line(t)
+    parts += [_INDENT + ln for ln in tally_errors]
+    if t is not None:
+        table, errors = _receipt_section_value("Spend table", lambda: _two_axis_table(t, failures), failures, [])
+        parts += [_INDENT + ln for ln in table + errors]
+    t = t or {}
+    gaps, errors = _receipt_section_value("Gaps", lambda: list(t.get("gaps") or []), failures, [])
+    parts += [_INDENT + gap for gap in gaps + errors]
+    cache_line, errors = _receipt_section_value("Cache split", lambda: _cache_split_line(t), failures, None)
+    if tally_errors:
+        cache_line = ":: input cache split (mo): cache split could not be read"
     if cache_line:
         parts.append(_INDENT + cache_line)
-    parts += [_INDENT + ln for ln in _saved_lines(t)]      # 3rd axis: guarded savings (avoided $) — never summed in
+    parts += [_INDENT + line for line in errors]
+    savings, errors = _receipt_section_value("Savings", lambda: _saved_lines(t), failures, [])
+    parts += [_INDENT + ln for ln in savings + errors]      # 3rd axis: guarded savings (avoided $) — never summed in
     from spendguard.manage.admission import intent_family_budget_lines
-    try:
-        parts.extend(intent_family_budget_lines())
-    except Exception as family_error:
-        parts.append(f"Intent family caps unavailable: {family_error}")
-    tree = _est_tree(scope_org, repo=project)
+    family_lines, family_errors = _receipt_section_value("Intent family caps", intent_family_budget_lines, failures, [])
+    parts += family_lines + family_errors
+    tree, errors = _receipt_section_value("Est value tree", lambda: _est_tree(scope_org, repo=project), failures, {})
+    parts += errors
     if not tree:
         return "\n".join(parts)
-    parts.append(_INDENT + "Est value $ by org → team → project (plan usage — NOT billed):")
-    for org in sorted(tree, key=lambda o: -tree[o]["month"]):
-        o = tree[org]
-        parts.append(f"  ▸ {(org or '(unclassified)'):<24}{_k(o['month']):>9}/mo")
-        for team in sorted(o["teams"], key=lambda x: -o["teams"][x]["month"]):
-            tm = o["teams"][team]
-            parts.append(f"      {(team or 'other'):<22}{_k(tm['month']):>9}")
-            for proj, pm in sorted(tm["projects"].items(), key=lambda x: -x[1])[:_PROJECTS_PER_TEAM]:
-                parts.append(f"         {(proj or '(untagged)'):<24}{_k(pm):>9}")
-            if len(tm["projects"]) > _PROJECTS_PER_TEAM:
-                parts.append(f"         {len(tm['projects']) - _PROJECTS_PER_TEAM} projects omitted")
+    from .receipt_section_output import _receipt_tree_attribution
+    attribution, errors = _receipt_section_value(
+        "Attribution tree", lambda: _receipt_tree_attribution(tree, _INDENT, _k, _PROJECTS_PER_TEAM), failures, [])
+    parts += attribution + errors
     return "\n".join(parts)
+
+
+def render_tree(scope_org=None, project=None) -> str:
+    """Render the receipt tree for API callers."""
+    from .receipt_section_output import _RECEIPT_SECTION_FAILURES
+    return _render_tree_with_failures(scope_org, project, _RECEIPT_SECTION_FAILURES.get())
 
 
 def render_flow(flow: dict, lvl: str, t: Optional[dict] = None) -> str:
@@ -467,19 +477,27 @@ def render_flow(flow: dict, lvl: str, t: Optional[dict] = None) -> str:
     if lvl == "verbose":
         tip = _learned_tip(intent)
         if tip:
-            parts.append(_INDENT + f"tip: {tip}")
+            from .receipt_section_output import ReceiptSectionUnavailable, _RECEIPT_SECTION_FAILURES
+            if isinstance(tip, ReceiptSectionUnavailable):
+                failures = _RECEIPT_SECTION_FAILURES.get()
+                if failures is not None:
+                    failures.append(tip)
+                parts.append(_INDENT + f"tip unavailable: {tip.reason} (count unknown)")
+            else:
+                parts.append(_INDENT + f"tip: {tip}")
         if flow.get("caller"):
             parts.append(_INDENT + f"↳ {flow['caller']}")
     return "\n".join(parts)
 
 
-def _learned_tip(intent: Optional[str]) -> Optional[str]:
+def _learned_tip(intent: Optional[str]):
     """A relevant learned insight for this intent, if the advisor has one cheaply. Best-effort; None otherwise."""
     try:
         from ... import learn
         fn = getattr(learn, "quick_tip", None)
         if fn:
             return fn(intent)
-    except Exception:
-        pass
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        return ReceiptSectionUnavailable(error)
     return None

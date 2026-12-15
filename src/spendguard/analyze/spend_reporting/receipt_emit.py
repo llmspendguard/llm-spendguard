@@ -57,30 +57,37 @@ def emit_flow(intent, chain, start, contract=None) -> None:
     `contract` is the flow's realtime output tally (see _call_corpus_accessors.resolve_calls_context). A flow whose outputs stopped matching
     their declared shape is reported UNCONDITIONALLY — a spend receipt that stays quiet while every response is
     unparseable is the same DONE-not-CORRECT failure the batch gate was fixed for."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    refresh_failure = None
     try:
         try:                                      # a flow may have just delegated to a ledger-valued lane; freshen it
             from ... import lane_value
             lane_value.refresh_lane_value_if_stale()
-        except Exception:
-            pass
+        except Exception as error:
+            unavailable = ReceiptSectionUnavailable(error)
+            refresh_failure = unavailable
         lvl = level()
         if contract and contract.get("failed"):        # a broken contract is news at ANY verbosity
             _emit_contract_line(intent, contract)
         if lvl not in ("flow", "verbose"):
             return
+        if refresh_failure is not None:
+            _out(f"{_PREFIX}lane value refresh unavailable: {refresh_failure.reason} (amount unknown)")
         start_rid, start_usd = (start or (0, 0.0))
         agg = None
         try:
             from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
             agg = _call_corpus_accessors.resolve_calls_flow_agg(start_rid, chain)
-        except Exception:
-            pass
+        except Exception as error:
+            unavailable = ReceiptSectionUnavailable(error)
+            _out(f"{_PREFIX}flow aggregation unavailable: {unavailable.reason} (count unknown)")
         actual = None
         try:
             import spendguard.manage.admission.admission_accessors as budget
             actual = max(0.0, budget.resolve_spent_all_time() - (start_usd or 0.0))   # memoized baseline (matches the flow-enter snapshot)
-        except Exception:
-            pass
+        except Exception as error:
+            unavailable = ReceiptSectionUnavailable(error)
+            _out(f"{_PREFIX}flow spend unavailable: {unavailable.reason} (amount unknown)")
         n = (agg or {}).get("n") or 0
         # if the flow did nothing measurable, stay quiet (don't spam empty receipts)
         if not n and not actual and not (agg or {}).get("incomplete_count"):
@@ -104,8 +111,9 @@ def emit_flow(intent, chain, start, contract=None) -> None:
         except Exception:
             pass
         _out(render_flow(flow, lvl, tally(project=proj)))
-    except Exception:
-        pass
+    except Exception as error:
+        unavailable = ReceiptSectionUnavailable(error)
+        _out(f"{_PREFIX}flow receipt unavailable: {unavailable.reason} (count unknown)")
 
 
 _STATUSLINE_CACHE_S = 10        # the status line renders often; recompute the (ledger-reading) tally at most once per

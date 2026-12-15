@@ -540,7 +540,7 @@
       "package": "spendguard.egress",
       "surface_module": "spendguard.egress",
       "layer": "L3",
-      "published_names": []
+      "published_names": ["RECEIPT_ERROR_DISPLAY_LENGTH", "ReceiptSectionUnavailable", "receipt_error_display", "redact"]
     },
     {
       "id": "platform",

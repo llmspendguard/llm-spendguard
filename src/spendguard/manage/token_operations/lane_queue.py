@@ -30,6 +30,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from spendguard.manage.routing import routing_accessors
 import datetime
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -38,6 +39,8 @@ import sqlite3
 import time
 
 from ... import config
+
+_RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
 
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
 MAX_ATTEMPTS_DEFAULT = 10       # DURABLE retry budget: re-enqueue a RETRYABLE (transient) failure up to this many times
@@ -165,7 +168,9 @@ def _ensure_queue_schema(c):
         try:
             c.execute(f"ALTER TABLE lane_queue ADD COLUMN {_col} {_decl}")
         except sqlite3.OperationalError:
-            pass                                  # already present (or a concurrent racer just added it) — goal holds
+            if _col in {row[1] for row in c.execute("PRAGMA table_info(lane_queue)")}:
+                continue
+            raise
     # index the lease hot-path (pick highest-priority oldest pending) so a deep backlog stays cheap to poll.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue(state, priority DESC, id)")
     # index the PURGE path (terminal rows older than a cutoff). Without this, purge narrowed by state then SCANNED
@@ -400,6 +405,13 @@ def queue_intent_gate_bound(intent, gate_sig):
                                   (intent, gate_sig)).fetchone() is not None
 
 
+def _queue_bound_intents_for_signature(gate_sig):
+    """Read all intent bindings for a signature together for one receipt render."""
+    with _queue_op() as connection:
+        rows = connection.execute("SELECT intent FROM gate_queue_intent_binding WHERE sig=?", (gate_sig,))
+        return {row[0] for row in rows.fetchall()}
+
+
 def _queue_gate_exception():
     from ..admission import admission_accessors
     return admission_accessors.resolve_GateBlocked()
@@ -430,17 +442,26 @@ def queue_gate_blocked_summary():
     """Return ungated live and quarantined work grouped by intent and oldest timestamp."""
     from ..admission import admission_accessors as bulkgate
     with _queue_op() as connection:
-        rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts) FROM lane_queue "
+        rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts), defer_until FROM lane_queue "
                                   "WHERE state IN ('pending','leased','gate_blocked') "
-                                  "GROUP BY intent,gate_sig,state").fetchall()
+                                  "GROUP BY intent,gate_sig,state,defer_until").fetchall()
     grouped = {}
-    for intent, signature, state, count, oldest in rows:
-        if (state != "gate_blocked" and signature and bulkgate.resolve_gate_status(signature)["fresh"]
-                and queue_intent_gate_bound(intent, signature)):
+    status_by_signature = {}
+    bindings = {}
+    now = _iso(_utcnow())
+    for intent, signature, state, count, oldest, defer_until in rows:
+        if state != "gate_blocked" and signature:
+            if signature not in status_by_signature:
+                status_by_signature[signature] = bulkgate.resolve_gate_status(signature)["fresh"]
+            if status_by_signature[signature] and signature not in bindings:
+                bindings[signature] = _queue_bound_intents_for_signature(signature)
+        if (state != "gate_blocked" and signature and status_by_signature[signature]
+                and intent in bindings[signature]):
             continue
         entry = grouped.setdefault(intent, {"intent": intent, "count": 0, "oldest_ts": oldest})
         entry["count"] += count
         entry[state] = entry.get(state, 0) + count
+        entry["parked_pending"] = entry.get("parked_pending", 0) + (count if state == "pending" and defer_until and defer_until > now else 0)
         if oldest and (not entry["oldest_ts"] or oldest < entry["oldest_ts"]):
             entry["oldest_ts"] = oldest
     return list(grouped.values())
@@ -1258,10 +1279,7 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s):
 
 
 def queue_depth():
-    """{pending, leased, done, failed, retired, parked} counts — the 'is anything queued' view (parallel to
-    dispatch.queue_state). `parked` is the SUBSET of pending currently DEFERRED for capacity (defer_until in the
-    future) — visible backpressure (Step 4), not a separate state. A spend refusal / ledger LOCK propagates; any
-    other hiccup returns {} (a status read never crashes a caller)."""
+    """Return queue counts; receipt rendering preserves ordinary read errors."""
     try:
         now = _iso(_utcnow())
         with _queue_op() as c:
@@ -1273,10 +1291,10 @@ def queue_depth():
             out[st] = n
         out["parked"] = int(parked[0]) if parked else 0
         return out
-    except Exception as _e:
-        from ... import provider_tokens as _pt          # the CANONICAL stop-or-locked predicate (same as _enqueue_leased)
-        if _pt._stop_or_locked(_e):
-            raise                                      # spend refusal / ledger LOCK PROPAGATES — never masked as empty
+    except Exception as error:
+        from ... import provider_tokens as _pt
+        if _RECEIPT_QUEUE_READ_STRICT.get() or _pt._stop_or_locked(error):
+            raise
         return {}
 
 
@@ -1904,14 +1922,20 @@ def queue_receipt_segment() -> str:
     """Durable lane-queue backlog for the receipt: 'N pending · M leased' when work is waiting to drain onto idle
     lanes, else '' (nothing queued). Guarded — a queue read never breaks the receipt."""
     try:
-        d = queue_depth() or {}
+        token = _RECEIPT_QUEUE_READ_STRICT.set(True)
+        try:
+            d = queue_depth()
+        finally:
+            _RECEIPT_QUEUE_READ_STRICT.reset(token)
         bits = [f"{d[k]} {k}" for k in ("pending", "leased", "failed") if d.get(k)]
         return " · ".join(bits)
-    except Exception:
-        return ""
+    except Exception as error:
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return f"lane queue unavailable: {unavailable.reason} (count unknown)"
 
 
-def queue_gate_warning_lines(groups=None) -> list:
+def queue_gate_warning_lines(*, groups=None) -> list:
     """Report blocked queue cohorts and the available producer-side gate workflow."""
     import shlex
     import sys
@@ -1921,7 +1945,9 @@ def queue_gate_warning_lines(groups=None) -> list:
         if groups is None:
             groups = queue_gate_blocked_summary()
     except Exception as error:
-        return [f"🔴 lane queue gate diagnostics unavailable: {error} (count unknown)"]
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return [f"🔴 lane queue gate diagnostics unavailable: {unavailable.reason} (count unknown)"]
     lines = []
     for group in groups:
         oldest = group.get("oldest_ts")
@@ -1951,16 +1977,24 @@ def _queue_receipt_visibility_lines(failures=None):
     """Show queue depth and state-specific advice from the existing diagnostics."""
     out = []
     try:
-        depth = queue_depth()
+        token = _RECEIPT_QUEUE_READ_STRICT.set(True)
+        try:
+            depth = queue_depth()
+        finally:
+            _RECEIPT_QUEUE_READ_STRICT.reset(token)
     except Exception as error:
         depth = None
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        out.append(f"lane queue unavailable: {unavailable.reason} (count unknown)")
         if failures is not None:
-            failures.append(error)
-    if not depth:
-        out.append("lane queue unavailable (count unknown)")
+            failures.append(unavailable)
+    if depth == {}:
+        from ...egress import receipt_error_display as _receipt_error_display
+        out.append(f"lane queue unavailable: {_receipt_error_display(ValueError('empty depth result'))} (count unknown)")
         if failures is not None:
             failures.append("lane queue unavailable")
-    else:
+    if depth:
         bits = [f"{depth[k]} {k}" for k in ("pending", "leased", "failed") if depth.get(k)]
         if bits:
             out.append("lane queue: " + " · ".join(bits))
@@ -1968,14 +2002,17 @@ def _queue_receipt_visibility_lines(failures=None):
             out.append("failed queue rows: inspect with spendguard lanes --queue")
     try:
         blocked = queue_gate_blocked_summary()
-        out += queue_gate_warning_lines(blocked)
+        out += queue_gate_warning_lines(groups=blocked)
         blocked_pending = sum(group.get("pending", 0) for group in blocked)
-        if depth and depth.get("pending", 0) > blocked_pending + depth.get("parked", 0):
+        parked_blocked = sum(group.get("parked_pending", 0) for group in blocked)
+        if depth and depth.get("pending", 0) > blocked_pending + depth.get("parked", 0) - parked_blocked:
             out.append("drain onto idle lanes: spendguard lanes --drain")
     except Exception as error:
-        out.append(f"lane queue gate diagnostics unavailable: {error} (count unknown)")
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        out.append(f"lane queue gate diagnostics unavailable: {unavailable.reason} (count unknown)")
         if failures is not None:
-            failures.append(error)
+            failures.append(unavailable)
     return out
 
 def queue_overload_warning_lines() -> list:
@@ -1983,7 +2020,8 @@ def queue_overload_warning_lines() -> list:
     try:
         history = read_overload_skip()
     except Exception as error:
-        return [f"🔴 lane queue overload history unavailable: {error}"]
+        from ...egress import ReceiptSectionUnavailable
+        return ReceiptSectionUnavailable(error)
     if not history:
         return []
     return [f"🔴 lane queue overload skips: {history['count']} · first {history['first_ts']} · "
