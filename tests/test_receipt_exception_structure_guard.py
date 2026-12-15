@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_DIR = ROOT / 'src' / 'spendguard' / 'analyze' / 'spend_reporting'
-MODULES = ('receipt_cli.py', 'receipt_render.py', 'receipt_scope_discovery.py', 'receipt_tally.py', 'receipt_section_output.py', 'receipt_emit.py')
+MODULES = ('receipt_cli.py', 'receipt_render.py', 'receipt_scope_discovery.py', 'receipt_tally.py', 'receipt_section_output.py', 'receipt_emit.py', 'receipt_flow_reads.py', 'receipt_cli_availability.py', 'receipt_statusline_cache.py')
 QUEUE_PATH = ROOT / 'src' / 'spendguard' / 'manage' / 'token_operations' / 'lane_queue.py'
 QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth', 'queue_receipt_segment',
                              '_queue_receipt_visibility_lines', 'queue_gate_blocked_summary',
@@ -40,7 +40,7 @@ JUSTIFIED_HANDLERS = {
         'A missing installer host argument is command-line plumbing and cannot change receipt figures, counts or sections.',
     ('receipt_cli.py', 'cli', 'Exception', 2):
         'Delegates to the bounded unavailable renderer for the selected output format.',
-    ('receipt_emit.py', '_cached_tally_line', 'Exception', 1):
+    ('receipt_statusline_cache.py', '_render_cached_statusline', 'Exception', 1):
         'Retries a failed cache read by calculating a fresh tally.',
     ('receipt_emit.py', '_out', 'Exception', 1):
         'A stream write failure cannot change the already-rendered receipt text.',
@@ -83,7 +83,7 @@ def receipt_handler_records_unavailable(handler):
     for node in ast.walk(handler):
         if isinstance(node, ast.Return):
             output = node.value
-        elif isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == 'print'
+        elif isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id in ('print', '_out')
                                            or isinstance(node.func, ast.Attribute) and node.func.attr == 'append'):
             output = node
         else:
@@ -153,8 +153,10 @@ def test_receipt_tally_exception_reprs_are_not_rendered():
 def test_receipt_guard_rejects_discarded_unavailable_value():
     discarded = ast.parse('try:\n pass\nexcept Exception as e:\n ReceiptSectionUnavailable(e)')
     returned = ast.parse('try:\n pass\nexcept Exception as e:\n return ReceiptSectionUnavailable(e)')
+    emitted = ast.parse('try:\n pass\nexcept Exception as e:\n _out(f"{ReceiptSectionUnavailable(e).reason}")')
     assert not receipt_handler_records_unavailable(discarded.body[0].handlers[0])
     assert receipt_handler_records_unavailable(returned.body[0].handlers[0])
+    assert receipt_handler_records_unavailable(emitted.body[0].handlers[0])
 
 
 def test_receipt_optional_diagnostics_report_failures():

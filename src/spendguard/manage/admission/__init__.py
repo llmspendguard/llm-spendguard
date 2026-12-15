@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "receipt_flow_spent_total": "spendguard.manage.admission.receipt_admission_access:receipt_flow_spent_total",
+    "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",
     "route_shed_lanes": "spendguard.manage.admission.plan_admission:_shed_set",
     "route_headroom_threshold": "spendguard.manage.admission.plan_admission:_threshold",
     "BUDGET_AUXILIARY_POOL_KEY": "spendguard.manage.admission.admission_accessors:BUDGET_AUXILIARY_POOL_KEY",

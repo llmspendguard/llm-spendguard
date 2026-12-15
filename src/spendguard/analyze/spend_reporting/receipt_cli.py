@@ -190,21 +190,12 @@ def _receipt_residency_lines(command):
     return claudecode.residency_summary_lines(command)
 
 
-def _receipt_lane_refresh():
-    from .receipt_section_output import ReceiptSectionUnavailable
-    try:
-        from ... import lane_value
-        lane_value.refresh_lane_value_if_stale()
-    except Exception as error:
-        return ReceiptSectionUnavailable(error)
-    return None
 
 
-def _receipt_refresh_notice(unavailable):
-    return f"Lane value refresh unavailable: {unavailable.reason} (amount unknown)"
 
 
 def _receipt_tree_with_refresh(unavailable, **kwargs):
+    from .receipt_cli_availability import _receipt_refresh_notice
     from .receipt_section_output import _RECEIPT_SECTION_FAILURES
     rendered = render_tree(**kwargs)
     if unavailable is not None:
@@ -213,17 +204,10 @@ def _receipt_tree_with_refresh(unavailable, **kwargs):
     return rendered
 
 
-def _receipt_hook_input():
-    if sys.stdin.isatty():
-        return {}, None
-    try:
-        return json.loads(sys.stdin.read() or "{}"), None
-    except Exception as error:
-        from .receipt_section_output import ReceiptSectionUnavailable
-        return {}, ReceiptSectionUnavailable(error)
 
 
 def _receipt_stop_hook(refresh_failure):
+    from .receipt_cli_availability import _receipt_hook_input
     # Claude Code Stop hook: `systemMessage` is the ONLY hook output the user sees — the global tally line,
     # PLUS, when the CURRENT session is bloated, the ready-to-paste EFFECTIVE /compact prompt to run.
     info, _input_failure = _receipt_hook_input()
@@ -278,11 +262,17 @@ def _receipt_stop_hook(refresh_failure):
     return 0
 
 
+def _receipt_lane_refresh():
+    from .receipt_cli_availability import _load_receipt_lane_refresh
+    return _load_receipt_lane_refresh()
+
+
 def cli(args) -> int:
     """`spendguard receipt [--footer|--flow|--json|--by-intent]` → prints the running tally to STDOUT (default
     --footer). This is what the Claude Code Stop hook runs to surface the tally in-chat; also handy to check the tally
     any time. `--by-intent` instead breaks billed LLM $ down by the forensic intent label.
     Incomplete receipts identify unavailable sections in their body."""
+    from .receipt_cli_availability import _receipt_hook_input, _receipt_refresh_notice
     args = list(args or [])
     refresh_failure = None if registered_cli_option_token('receipt/--statusline') in args else _receipt_lane_refresh()
 
