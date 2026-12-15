@@ -15,6 +15,11 @@ TEST_PADDING_BYTES = 8192
 TEST_INTENT = "expiry-proof"
 TEST_OFFSET_HOURS = 12
 TEST_BOUNDARY_MARGIN_HOURS = 1
+TEST_EXPIRY_CHUNK = 10
+TEST_CLAIM_TOKEN = "claim"
+TEST_SIGNATURE = "signature"
+TEST_PROMPT_BODY = "body"
+TEST_LEASE_SECONDS = 1
 
 
 def _expiry_proof_insert(state, days):
@@ -139,6 +144,67 @@ def test_blocked_expiry_compares_instants_across_offsets():
     lane_queue._expire_blocked_queue_prompts(10)
     assert lane_queue.row_results([old])[old]["state"] == "prompt_expired"
     assert lane_queue.row_results([fresh])[fresh]["state"] == "gate_blocked"
+
+
+def test_expired_release_reports_resubmission_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    with patch.object(lane_queue, "_require_queue_gate"):
+        try:
+            lane_queue.reauthorize_queue_intent(TEST_INTENT, TEST_SIGNATURE)
+        except ValueError as error:
+            assert lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE in str(error)
+        else:
+            raise AssertionError("expired release did not report resubmission")
+    assert lane_queue.row_results([row_id])[row_id]["state"] == "prompt_expired"
+
+
+def test_expired_live_claim_reports_resubmission_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    claim = {"id": row_id, "claim_token": TEST_CLAIM_TOKEN}
+    assert lane_queue.acknowledge_collected_results([claim])[0]["reason"] == lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE
+
+
+def test_expired_outcome_claim_reports_resubmission_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    with lane_queue._queue_op() as connection:
+        lane_queue_collection.retain_expired_queue_outcomes(connection, [row_id], lane_queue._iso(lane_queue._utcnow()))
+        connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
+    claim = {"id": row_id, "claim_token": TEST_CLAIM_TOKEN}
+    assert lane_queue.acknowledge_collected_results([claim])[0]["reason"] == lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE
+
+
+def test_expired_outcome_row_results_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    with lane_queue._queue_op() as connection:
+        lane_queue_collection.retain_expired_queue_outcomes(connection, [row_id], lane_queue._iso(lane_queue._utcnow()))
+        connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
+    assert lane_queue.row_results([row_id])[row_id]["result"] == {"error": lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE}
+
+
+def test_expired_outcome_status_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    with lane_queue._queue_op() as connection:
+        lane_queue_collection.retain_expired_queue_outcomes(connection, [row_id], lane_queue._iso(lane_queue._utcnow()))
+        connection.execute("DELETE FROM lane_queue WHERE id=?", (row_id,))
+    assert lane_queue.queue_row_status(row_id)["reason"] == lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE
+
+
+def test_expired_live_status_independently():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    assert lane_queue.queue_row_status(row_id)["reason"] == lane_queue.QUEUE_PROMPT_EXPIRED_MESSAGE
+
+
+def test_expired_coalesced_claim_cannot_lease():
+    row_id = _expiry_proof_insert("gate_blocked", TEST_OLD_DAYS)
+    lane_queue._expire_blocked_queue_prompts(TEST_EXPIRY_CHUNK)
+    assert lane_queue_collection.claim_coalesced_queue_rows(
+        lane_queue, [row_id], [TEST_PROMPT_BODY], TEST_LEASE_SECONDS) == []
 
 
 if __name__ == "__main__":
