@@ -2,26 +2,15 @@
 import json
 
 
-def verify_detached_execution_ownership(home, original, pending, owner_locations):
+
+
+def verify_detached_execution_ownership(home, original, pending, owner_locations, candidate, now):
     """Check the original database key and the detached execution state."""
-    from spendguard.manage.token_operations import (
-        DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES,
-        EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES,
-    )
-    from spendguard.platform.home_reclaim_references import (
-        ReclaimReferenceRefusal, ReclaimReferenceUnknown, _reclaim_job_states,
-    )
+    from spendguard.platform import home_reclaim_references as reclaim_refs
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandoned_worktree_owner_reference
     database, _ = owner_locations(home)
-    for state in _reclaim_job_states(database, original.name):
-        if state == DELEGATE_JOB_LOST_STATE:
-            raise ReclaimReferenceUnknown('delegate job owner was lost')
-        if state not in DELEGATE_JOB_TERMINAL_STATES:
-            raise ReclaimReferenceRefusal(f'unsettled delegate job: {state}')
-    state = json.loads((pending / EXECUTION_STATE_FILENAME).read_text(encoding='utf-8'))['state']
-    if state == DELEGATE_JOB_LOST_STATE:
-        raise ReclaimReferenceUnknown('execution owner was lost')
-    if state not in EXECUTION_TERMINAL_STATES:
-        raise ReclaimReferenceRefusal(f'unsettled execution: {state}')
+    return reclaim_abandoned_worktree_owner_reference(database, pending, reclaim_refs, candidate=(home, candidate),
+                                                      now=now)
 
 
 def capture_reclaim_owner_ids(home, path, location):
@@ -44,7 +33,7 @@ def capture_reclaim_owner_ids(home, path, location):
     return tuple(owners)
 
 
-def verify_reclaim_captured_registration(pending, original, registration):
+def verify_reclaim_captured_registration(pending, original, registration, allow_dirty=False):
     """Check the captured administrative directory and detached Git worktree."""
     from pathlib import Path
     from spendguard.platform.home_reclaim_references import (
@@ -68,12 +57,10 @@ def verify_reclaim_captured_registration(pending, original, registration):
         raise ReclaimReferenceUnknown('worktree registration marker changed')
     if (admin / 'locked').exists():
         raise ReclaimReferenceRefusal('registered worktree is locked')
-    for args in (('ls-files', '--others', '--exclude-standard', '-z'),
-                 ('ls-files', '--others', '--ignored', '--exclude-standard', '-z'),
-                 ('status', '--porcelain', '--untracked-files=all'),
-                 ('rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes')):
-        if _reclaim_git_output(pending, *args):
-            raise ReclaimReferenceRefusal('registered worktree has uncommitted, untracked, ignored or unpatched work')
+    if not (allow_dirty and registration.get('reclaim_archive')):
+        verify_reclaim_captured_cleanliness(pending, _reclaim_git_output, ReclaimReferenceRefusal)
+
+
 
 
 def verify_reclaim_captured_owners(home, pending, original, evidence, registration, now):
@@ -89,9 +76,10 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
     if not evidence.owner_ids:
         raise ReclaimReferenceUnknown('captured owner identifiers missing')
     if evidence.location == 'delegate_executions':
-        verify_detached_execution_ownership(home, Path(evidence.owner_ids[0]), pending, _reclaim_owner_locations)
+        from spendguard.platform.home_reclaim_references import _reclaim_execution_reference
+        _reclaim_execution_reference(database, pending, owner_id=evidence.owner_ids[0], detached=True)
         return
-    verify_reclaim_captured_registration(pending, original, registration)
+    abandoned = False
     for owner_id in evidence.owner_ids:
         execution = journal / owner_id
         if execution.parent != journal or execution.name != owner_id:
@@ -100,8 +88,11 @@ def verify_reclaim_captured_owners(home, pending, original, evidence, registrati
         metadata = json.loads(sidecar.read_text(encoding='utf-8'))
         if Path(metadata['path']).expanduser() != original:
             raise ReclaimReferenceUnknown('worktree owner record changed')
-        verify_detached_execution_ownership(home, Path(owner_id), execution, _reclaim_owner_locations)
-        verify_reclaim_captured_retention(metadata, now)
+        lost = verify_detached_execution_ownership(home, Path(owner_id), execution, _reclaim_owner_locations, pending, now)
+        abandoned |= lost
+        if not lost:
+            verify_reclaim_captured_retention(metadata, now)
+    verify_reclaim_captured_registration(pending, original, registration, allow_dirty=abandoned)
 
 
 def verify_reclaim_captured_retention(metadata, now):
@@ -119,3 +110,13 @@ def verify_reclaim_captured_retention(metadata, now):
             raise ReclaimReferenceRefusal('worktree retention deadline not reached')
     if metadata.get('retained') and metadata.get('patch') is None:
         raise ReclaimReferenceRefusal('worktree patch has not been captured')
+
+
+def verify_reclaim_captured_cleanliness(pending, git_output, refusal_type):
+    """Recheck the detached worktree for changes that have not been archived."""
+    for args in (('ls-files', '--others', '--exclude-standard', '-z'),
+                 ('ls-files', '--others', '--ignored', '--exclude-standard', '-z'),
+                 ('status', '--porcelain', '--untracked-files=all'),
+                 ('rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes')):
+        if git_output(pending, *args):
+            raise refusal_type('registered worktree has uncommitted, untracked, ignored or unpatched work')
