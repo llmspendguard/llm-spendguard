@@ -200,7 +200,7 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
             response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
             if "snapshot" in response:
                 results[index] = response["snapshot"]["result"]
-        else:
+        elif not lane_queue.queue_claim_still_owned(claim):
             results[index] = {"error": "queue lost lease", "served_via": "queue_pending"}
     return ids, results, True, []
 

@@ -86,6 +86,9 @@ QUEUE_PROMPT_EXPIRED_MESSAGE = "prompt expired; resubmit"
 QUEUE_MILLISECONDS_PER_SECOND = 1000
 QUEUE_UPDATED_INSTANT_COLUMN = ("INTEGER GENERATED ALWAYS AS "
     "(unixepoch(updated_ts) * 1000 + CAST(substr(strftime('%f', updated_ts), 4, 3) AS INTEGER)) VIRTUAL")
+QUEUE_LEASE_INSTANT_COLUMN = ("INTEGER GENERATED ALWAYS AS "
+    "(unixepoch(lease_until) * 1000 + CAST(substr(strftime('%f', lease_until), 4, 3) AS INTEGER)) VIRTUAL")
+QUEUE_BOUND_INSTANT_SQL = "(unixepoch(?) * 1000 + CAST(substr(strftime('%f', ?), 4, 3) AS INTEGER))"
 QUEUE_RECLAIM_BUSY_TIMEOUT_MS = 100
 QUEUE_RECLAIM_TIMEOUT_S_DEFAULT = 30.0
 QUEUE_RECLAIM_PROGRESS_OPS = 1000
@@ -173,7 +176,8 @@ def _ensure_queue_schema(c):
                         ("result_payload", "TEXT"), ("result_gap", "TEXT"), ("terminal_reason", "TEXT"),
                         ("terminal_ts", "TEXT"), ("gate_sig", "TEXT"),
                         ("result_migrated", "INTEGER DEFAULT 0"),
-                        ("updated_utc_ms", QUEUE_UPDATED_INSTANT_COLUMN)):
+                        ("updated_utc_ms", QUEUE_UPDATED_INSTANT_COLUMN),
+                        ("lease_utc_ms", QUEUE_LEASE_INSTANT_COLUMN)):
         if _col in queue_existing_columns:
             continue
         try:
@@ -456,21 +460,32 @@ def report_queue_lease_loss(row_id):
     print("[spendguard] queue lost lease for row %s" % row_id, file=sys.stderr, flush=True)
 
 
+def queue_claim_still_owned(claim):
+    """Distinguish a failed settlement from a lease transferred to another worker."""
+    deadline = claim.get("lease_until")
+    with _queue_op() as connection:
+        row = connection.execute("SELECT worker,lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL
+                                 + " FROM lane_queue WHERE id=? AND state='leased'",
+                                 (deadline, deadline, claim["id"])).fetchone()
+    return bool(row and claim.get("worker") is not None and row[0] == claim["worker"] and row[1])
+
+
 def recheck_queue_offload_rows(intent, rows):
     """Read queue-backed requests afresh; leave independent requests untouched."""
     accepted, refused = [], []
     with _queue_op() as connection:
         for request in rows:
-            row = connection.execute("SELECT state,intent,task,system,worker,lease_until FROM lane_queue WHERE id=?",
-                                     (request["id"],)).fetchone()
+            lease_bound = request.get("lease_until")
+            row = connection.execute("SELECT state,intent,task,system,worker,lease_utc_ms="
+                                     + QUEUE_BOUND_INSTANT_SQL + " FROM lane_queue WHERE id=?",
+                                     (lease_bound, lease_bound, request["id"])).fetchone()
             if row is None:
                 accepted.append(request)
             elif row[0] not in ("leased", "queued_batch"):
                 refused.append({"id": request["id"], "reason": row[0]})
             elif row[1] != intent:
                 refused.append({"id": request["id"], "reason": "intent_mismatch"})
-            elif row[0] == "leased" and request.get("worker") is not None and (
-                    (request.get("worker"), request.get("lease_until")) != (row[4], row[5])):
+            elif request.get("worker") is None or request.get("worker") != row[4] or not row[5]:
                 refused.append({"id": request["id"], "reason": "lost_lease"})
             elif not row[2]:
                 refused.append({"id": request["id"], "reason": "empty_body"})
@@ -506,8 +521,8 @@ def _record_blocked_queue_rows(rows):
     with _queue_op() as connection:
         for row in rows:
             cursor = connection.execute("UPDATE lane_queue SET state='gate_blocked', terminal_reason='gate_blocked', "
-                "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=? AND state='leased' AND worker=? AND lease_until=?",
-                (now, row["id"], row.get("worker"), row.get("lease_until")))
+                "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=? AND state='leased' AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                (now, row["id"], row.get("worker"), row.get("lease_until"), row.get("lease_until")))
             changed += cursor.rowcount
             if not cursor.rowcount:
                 report_queue_lease_loss(row["id"])
@@ -918,11 +933,11 @@ def settle(row_id, result, *, worker=None, lease_until=None):
             # settled. Without the guard a late collect_batched result could overwrite a row realtime already settled
             # `done` (or vice-versa) — a cross-path double-settle/double-deliver. rowcount==0 means another path already
             # settled it: do NOT overwrite and do NOT let a caller count it again.
-            cur = c.execute("UPDATE lane_queue SET state=?, result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane=?, billed=?, lease_until=NULL, defer_until=?, "
-                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_until=?) OR (state='queued_batch' AND ? IS NULL))",
+            cur = c.execute("UPDATE lane_queue SET state=?, result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane=?, billed=?, lease_until=CASE WHEN ?='queued_batch' THEN lease_until ELSE NULL END, defer_until=?, "
+                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL + ") OR (state='queued_batch' AND ? IS NULL))",
                             (state, audit, full_payload, batch_handle, batch_model, result.get("lane"),
-                             1 if result.get("billed") else 0, defer_until, new_attempts, new_parks,
-                             terminal_reason, terminal_reason, now, now, row_id, worker, lease_until, worker))
+                             1 if result.get("billed") else 0, state, defer_until, new_attempts, new_parks,
+                             terminal_reason, terminal_reason, now, now, row_id, worker, lease_until, lease_until, worker))
             settled = cur.rowcount > 0                   # True only if THIS call settled it (not an already-settled row)
             if not settled and (worker is not None or row[5] == "leased"):
                 report_queue_lease_loss(row_id)
@@ -985,7 +1000,7 @@ def row_results(row_ids):
 def mark_batched(row_ids, batch_id, batch_model=None, *, lease_rows=None):
     """Move leased rows to the 'queued_batch' state, recording the batch handle (batch_id + model) so collect_batched
     can settle them later BY custom_id (== row id). Called by the drain OFFLOAD path right after submit_chat_tasks
-    returns a batch_id. Stores the handle in dedicated uncapped columns plus the audit JSON, clears the lease, and does NOT count a
+    returns a batch_id. Stores the handle in dedicated uncapped columns plus the audit JSON, retains the owner for re-offer, and does NOT count a
     failure-attempt (the work is not failing — it moved to the async path). Returns the count marked. Uses the same
     stop-or-locked propagation as settle (a ledger LOCK on a DB write must propagate, which is_deliberate_stop alone
     would not catch)."""
@@ -1007,8 +1022,8 @@ def mark_batched(row_ids, batch_id, batch_model=None, *, lease_rows=None):
                 # crash mid-loop leaves the already-marked rows DURABLE (never a whole-mark rollback); count the rows
                 # ACTUALLY changed (a row in any other state is skipped) — never over-report by returning len(ids).
                 cur = c.execute("UPDATE lane_queue SET state='queued_batch', result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane='batch', "
-                                "lease_until=NULL, updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_until=?) OR (state='queued_batch' AND ? IS NULL))",
-                                (handle, full_payload, batch_id, batch_model, now, rid, owner.get("worker"), owner.get("lease_until"), owner.get("worker")))
+                                "updated_ts=? WHERE id=? AND state IN ('leased','queued_batch') AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                                (handle, full_payload, batch_id, batch_model, now, rid, owner.get("worker"), owner.get("lease_until"), owner.get("lease_until")))
                 if not cur.rowcount:
                     current = c.execute("SELECT state FROM lane_queue WHERE id=?", (rid,)).fetchone()
                     if owner.get("worker") is not None or (current and current[0] == "leased"):

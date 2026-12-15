@@ -42,9 +42,10 @@ def _exercise_drain_throttle_clock(monkeypatch, wall_step, elapsed_step, iterati
     }.get(name, default))
     monkeypatch.setattr(lane_queue, "_overloaded", lambda ceiling: False)
     monkeypatch.setattr(lane_queue, "dedup_pending_against_done", lambda: counts.__setitem__("dedup", counts["dedup"] + 1) or {})
-    monkeypatch.setattr(lane_queue, "lease", lambda *args, **kwargs: [dict(_DRAIN_ROW)])
+    monkeypatch.setattr(lane_queue, "lease", lambda *args, **kwargs: [
+        dict(_DRAIN_ROW, worker=kwargs["worker"], lease_until=lane_queue._iso(lane_queue._utcnow()))])
     monkeypatch.setattr(lane_queue, "_require_queue_gate", lambda *args: None)
-    monkeypatch.setattr(lane_queue, "settle", lambda *args: None)
+    monkeypatch.setattr(lane_queue, "settle", lambda *args, **kwargs: True)
     monkeypatch.setattr(lane_queue, "optimize_queue_db", lambda: None)
     monkeypatch.setattr(lane_queue, "queue_depth", lambda: {"pending": 0, "leased": 0, "queued_batch": 0})
     monkeypatch.setattr(lane_queue._execution_accessors, "resolve_poll", lambda: counts.__setitem__("poll", counts["poll"] + 1))

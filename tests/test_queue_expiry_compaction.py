@@ -228,9 +228,12 @@ def test_batch_offload_reads_queue_body_and_preserves_independent_requests():
     from spendguard import batch_tracker, submit
     from spendguard.generate.execution import execution_accessors
 
-    row_id = _expiry_proof_insert("queued_batch", TEST_OLD_DAYS)
+    row_id = _expiry_proof_insert("pending", TEST_OLD_DAYS)
+    claim = lane_queue.lease(1, row_ids=[row_id])[0]
+    assert lane_queue.mark_batched([row_id], TEST_SIGNATURE, lease_rows=[claim]) == 1
     independent_id = "independent-request"
-    requests = [{"id": row_id, "task": TEST_SIGNATURE},
+    requests = [{"id": row_id, "task": TEST_SIGNATURE,
+                 "worker": claim["worker"], "lease_until": claim["lease_until"]},
                 {"id": independent_id, "task": TEST_SIGNATURE}]
     with patch.object(execution_accessors, "resolve_provider_for", return_value="openai"), \
          patch.object(batch_tracker, "_existing_offload_batch", return_value=None), \
