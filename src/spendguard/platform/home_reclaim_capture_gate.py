@@ -43,7 +43,7 @@ class ReclaimCaptureEvidence:
     filesystem_clock: bool = False
 
 
-def capture_reclaim_eligibility(path, category, policy, now, home=None):
+def capture_reclaim_eligibility(path, category, policy, now, home=None, abandonment=None):
     """Record the checked object's identity and applicable retention instant."""
     from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
@@ -63,6 +63,13 @@ def capture_reclaim_eligibility(path, category, policy, now, home=None):
         from spendguard.platform.home_reclaim_references import classify_reclaim_delegate_location
         from spendguard.platform.home_reclaim_capture_ownership import capture_reclaim_owner_ids
         location = classify_reclaim_delegate_location(home, path)
+        if abandonment:
+            from spendguard.platform.home_reclaim_abandoned_delegate_jobs import RECLAIM_SECONDS_PER_HOUR
+            from spendguard.platform.home_reclaim_references import reclaim_home_config_value
+            from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
+            hours = float(reclaim_home_config_value(home, 'safety', 'reclaim.delegate_abandonment_age_hours',
+                                                    RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT))
+            threshold = now.timestamp() - hours * RECLAIM_SECONDS_PER_HOUR
         try:
             owner_ids = capture_reclaim_owner_ids(home, path, location)
             if location:
@@ -136,3 +143,21 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
     except (OSError, ValueError, KeyError, TypeError, ReclaimReferenceUnknown) as error:
         return ReclaimReferenceUnknown(f'could not evaluate: {error}')
     return None
+
+
+def verify_abandoned_reclaim_archive(record, home, unknown_type):
+    """Verify both complete saved objects remain in the private archive."""
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import (
+        RECLAIM_ARCHIVE_DIRECTORY, RECLAIM_ARCHIVE_TREE, RECLAIM_ARCHIVE_BUNDLE, reclaim_archive_digest,
+    )
+    try:
+        directory = Path(record['directory'])
+        root = home / RECLAIM_ARCHIVE_DIRECTORY
+        if root.is_symlink() or directory.is_symlink() or directory.parent != root:
+            raise ValueError('archive location changed')
+        for name, key in ((RECLAIM_ARCHIVE_TREE, 'tree_sha256'), (RECLAIM_ARCHIVE_BUNDLE, 'bundle_sha256')):
+            saved = directory / name
+            if saved.is_symlink() or reclaim_archive_digest(saved) != record[key]:
+                raise ValueError(f'archive verification failed: {name}')
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise unknown_type(f'could not evaluate worktree archive: {error}') from error

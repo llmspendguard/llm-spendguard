@@ -50,7 +50,7 @@ The product home is private to its user. Concurrent actors in scope are that use
 ## Known Gaps
 
 - **SAFE-006-GAP-02**: The delegate writer should write its terminal record last: `src/spendguard/manage/token_operations/delegate_router.py:140` records terminal state before subsequent result and worktree writes.
-- **SAFE-006-GAP-03**: Aged owner-lost records that are not terminal, and linked Codex lost records that may still be promoted, remain protected from compaction until safe recovery and capture are proved.
+- Owner decisions, 2026-12-15: unfinished owner-lost work older than the configured abandonment age (default 24 hours) moves on; its record remains and is compacted. Younger lost-owner items wait for that age. Open files and live locks still protect an item. A worktree containing uncommitted, untracked or unpushed work must be archived recoverably before removal; a clean worktree may be removed. The same checks apply after capture and rename.
 
 ## Open Questions
 

@@ -14,6 +14,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import (
     reclaim_filter_retained_executions, reclaim_unlink_pending_tree,
     reclaim_worktree_retention_reason,
 )
+from spendguard.platform.home_reclaim_abandoned_delegate_jobs import archive_abandoned_reclaim_worktree
 from spendguard.platform.home_reclaim_references import (
     RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown,
 )
@@ -22,17 +23,31 @@ DELEGATE_WORKTREE_CATEGORY = "delegate_worktrees"
 DELEGATE_EXECUTION_CATEGORY = "delegate_executions"
 
 
+def reclaim_worktree_needs_archive(path):
+    """Identify Git content whose only remaining copy may be this worktree."""
+    from spendguard.platform.home_reclaim_references import _reclaim_git_output
+    commands = (('ls-files', '--others', '--exclude-standard', '-z'),
+                ('ls-files', '--others', '--ignored', '--exclude-standard', '-z'),
+                ('status', '--porcelain', '--untracked-files=all'),
+                ('rev-list', 'HEAD', '--not', '--remotes'))
+    return any(_reclaim_git_output(path, *args) for args in commands)
+
+
 class ReclaimRegistrationRemovalError(RuntimeError):
     """Files were removed but their worktree registration could not be removed."""
 
 
-def delete_reclaim_candidate(category, path, journal, executable):
-    """Atomically detach delegate directories before deleting their contents."""
-    pending = path if path.name.startswith(RECLAIM_PENDING_PREFIX) else journal.pending_path(path)
+def reclaim_detach_candidate(path, pending, category, journal):
+    """Persist the intent and detach the original candidate."""
     if pending != path:
         if pending.exists() or pending.is_symlink():
             raise ReclaimReferenceUnknown(f"reclaim pending path already exists: {pending}")
         journal.record_reclaim_intent(path, pending, category)
+        archive = getattr(journal, 'reclaim_archive', None)
+        if archive is not None:
+            entry = next(item for item in journal.entries if item['pending'] == str(pending))
+            entry['archive'] = archive
+            journal.persist()
         try:
             path.rename(pending)
         except FileNotFoundError:
@@ -45,6 +60,12 @@ def delete_reclaim_candidate(category, path, journal, executable):
             raise
     else:
         journal.verify_pending(pending)
+
+
+def delete_reclaim_candidate(category, path, journal, executable):
+    """Atomically detach delegate directories before deleting their contents."""
+    pending = path if path.name.startswith(RECLAIM_PENDING_PREFIX) else journal.pending_path(path)
+    reclaim_detach_candidate(path, pending, category, journal)
     from spendguard.platform.home_reclaim_restore import enforce_reclaim_detached_gate
     entry = next(item for item in journal.entries if item["pending"] == str(pending))
     original = journal.original_path(pending)
@@ -130,6 +151,39 @@ def reclaim_record_apply_refusal(summary, refusals, path, size, error):
 
 
 
+def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal_type, check):
+    """Recheck eligibility and save any worktree content before detaching it."""
+    from spendguard.platform import home_reclaim_references as reclaim_refs
+    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
+    from spendguard.platform.home_reclaim_references import (
+        classify_reclaim_delegate_location,
+    )
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
+    check(path, category, home, policy, now)
+    abandonment = reclaim_delegate_abandonment(home, path, now, reclaim_refs)
+    capture = capture_reclaim_eligibility(path, category, policy, now, home, abandonment)
+    check(path, category, home, policy, now)
+    reason = reclaim_worktree_retention_reason(path, home, set())
+    if reason:
+        raise refusal_type(reason)
+    location = classify_reclaim_delegate_location(home, path)
+    if location == DELEGATE_EXECUTION_CATEGORY and not path.name.startswith(RECLAIM_PENDING_PREFIX):
+        from spendguard.manage.token_operations import delegate_record_archive_path, ensure_verified_delegate_record_archive
+        from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
+        try:
+            ensure_verified_delegate_record_archive(
+                path, delegate_record_archive_path(path), rename_without_replacement=reclaim_rename_without_replacement)
+        except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
+            raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
+    journal = policy['_reclaim_journal']
+    journal.capture_evidence = capture
+    journal.capture_gate_context = (home, policy, now, refusal_type)
+    journal.reclaim_archive = None
+    if (classify_reclaim_delegate_location(home, path) == DELEGATE_WORKTREE_CATEGORY
+            and reclaim_delegate_abandonment(home, path, now, reclaim_refs) and reclaim_worktree_needs_archive(path)):
+        journal.reclaim_archive = archive_abandoned_reclaim_worktree(path, home, reclaim_refs)
+
+
 def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_category, report_categories,
                                       refusals, failures, HomeReclaimRefusal, _check_reclaim_candidate,
                                       already_removed=None):
@@ -149,25 +203,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
     candidates.sort(key=lambda item: classify_reclaim_delegate_location(reclaim_home, item[1]) != DELEGATE_WORKTREE_CATEGORY)
     for category, path, size in candidates:
         try:
-            from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
-            capture = capture_reclaim_eligibility(path, category, policy, now, reclaim_home)
-            _check_reclaim_candidate(path, category, reclaim_home, policy, now)
-            reason = reclaim_worktree_retention_reason(path, reclaim_home, set())
-            if reason:
-                raise HomeReclaimRefusal(reason)
-            location = classify_reclaim_delegate_location(reclaim_home, path)
-            if location == DELEGATE_EXECUTION_CATEGORY and not path.name.startswith(RECLAIM_PENDING_PREFIX):
-                from spendguard.manage.token_operations import (
-                    delegate_record_archive_path, ensure_verified_delegate_record_archive,
-                )
-                from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
-                try:
-                    ensure_verified_delegate_record_archive(
-                        path, delegate_record_archive_path(path), rename_without_replacement=reclaim_rename_without_replacement)
-                except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
-                    raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
-            policy['_reclaim_journal'].capture_evidence = capture
-            policy['_reclaim_journal'].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
+            reclaim_prepare_candidate_capture(path, category, reclaim_home, policy, now,
+                                              HomeReclaimRefusal, _check_reclaim_candidate)
             original = (policy['_reclaim_journal'].original_path(path)
                         if path.name.startswith(RECLAIM_PENDING_PREFIX) else path)
             credited, error, pruned = delete_reclaim_candidate(

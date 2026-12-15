@@ -1,11 +1,13 @@
 """Persist and enforce authorization for detached reclaim entries."""
 
-from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 
+from spendguard.platform.home_reclaim_intent_journal import report_unfinished_reclaim_intents as report_unfinished_reclaim_intents
+from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
 
 def reclaim_confirm_detached(pending, original, journal, context):
     """Verify the recorded capture again, then durably authorize deletion."""
     from spendguard.platform.home_reclaim_capture_gate import ReclaimCaptureEvidence, verify_reclaim_capture
+    from spendguard.platform.home_reclaim_capture_gate import verify_abandoned_reclaim_archive
     from spendguard.platform.home_reclaim_restore import restore_refused_reclaim_capture
 
     entry = next(item for item in journal.entries if item['pending'] == str(pending))
@@ -20,21 +22,20 @@ def reclaim_confirm_detached(pending, original, journal, context):
         return
     try:
         capture = ReclaimCaptureEvidence(**entry['capture'])
-        refusal = verify_reclaim_capture(pending, original, capture, *context, registration=entry.get("registration"))
+        registration = entry.get('registration')
+        archive = entry.get('archive')
+        if archive is not None:
+            verify_abandoned_reclaim_archive(archive, context[0], ReclaimReferenceUnknown)
+            if registration is None:
+                raise ValueError('archive requires a worktree registration')
+            registration = {**registration, 'reclaim_archive': archive}
+        refusal = verify_reclaim_capture(pending, original, capture, *context, registration=registration)
     except (KeyError, TypeError, ValueError) as error:
         refusal = ReclaimReferenceUnknown(f'could not evaluate: missing capture record: {error}')
     if refusal is not None:
         restore_refused_reclaim_capture(pending, journal, refusal)
     entry['confirmed'] = True
     journal.persist()
-
-
-def report_unfinished_reclaim_intents(journal, report):
-    """Make every remaining intent visible when no earlier report names it."""
-    reported = {item['path'] for item in (*report['refusals'], *report['failures'])}
-    for entry in journal.entries:
-        if entry['original'] not in reported and entry['pending'] not in reported:
-            report['failures'].append({'path': entry['pending'], 'reason': 'journaled reclaim remains pending'})
 
 
 def recover_unconfirmed_reclaim_entries(journal, context, apply, privacy_error):

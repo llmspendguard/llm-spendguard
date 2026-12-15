@@ -80,10 +80,10 @@ class ReclaimIntentJournal:
         from spendguard.platform.home_reclaim_allocation_ownership import verify_reclaim_pending_tree
         verify_reclaim_pending_tree(self.entries, pending)
 
-    def verify_registration(self, original: Path):
+    def verify_registration(self, original: Path, *, allow_dirty=False):
         from spendguard.platform.home_reclaim_references import _reclaim_registered_worktree
         from spendguard.platform.home_reclaim_registration import reclaim_registration_identity
-        primary = _reclaim_registered_worktree(original)
+        primary = _reclaim_registered_worktree(original, allow_dirty=allow_dirty)
         return reclaim_registration_identity(original, primary) if primary is not None else None
 
     def remove_registration(self, identity, original):
@@ -99,7 +99,8 @@ class ReclaimIntentJournal:
                              "device": info.st_dev, "inode": info.st_ino,
                              "birthtime": getattr(info, "st_birthtime", None), "category": category, "state": RECLAIM_RENAMED}
         if category == 'delegate_worktrees':
-            entry['registration'] = self.verify_registration(original)
+            entry['registration'] = self.verify_registration(
+                original, allow_dirty=getattr(self, 'reclaim_archive', None) is not None)
         from spendguard.platform.home_reclaim_records import reclaim_store_capture_record
         reclaim_store_capture_record(entry, getattr(self, "capture_evidence", None))
         self.entries.append(entry)
@@ -131,3 +132,15 @@ class ReclaimIntentJournal:
             return f'registration left in place: {error}', False
         self.finish(pending)
         return None, True
+
+
+def report_unfinished_reclaim_intents(journal, report):
+    """Make every remaining intent visible when no earlier report names it."""
+    reported = {item['path'] for item in (*report['refusals'], *report['failures'])}
+    for entry in journal.entries:
+        if entry['original'] not in reported and entry['pending'] not in reported:
+            report['failures'].append({'path': entry['pending'], 'reason': 'journaled reclaim remains pending'})
+
+
+
+

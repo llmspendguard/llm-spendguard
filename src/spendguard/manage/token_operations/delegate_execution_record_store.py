@@ -5,6 +5,8 @@ represented by names in the manifest, not by empty tar members. Lock files are
 transient coordination artifacts and are not part of an archived record.
 """
 import io
+import filecmp
+import gzip
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -16,6 +18,7 @@ DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
 DELEGATE_RECORD_EMPTY_FILES_KEY = "empty_files"
 DELEGATE_RECORD_LOCK_SUFFIX = ".lock"
 DELEGATE_RECORD_VERIFY_CHUNK_BYTES = 1024 * 1024
+DELEGATE_RECORD_GZIP_MTIME = 0
 
 
 def delegate_record_archive_path(directory):
@@ -150,7 +153,8 @@ def _delegate_record_source_files(source_directory):
 def _write_delegate_record_archive(source_files, destination):
     empty_files = sorted(name for name, path in source_files.items() if not path.is_symlink() and path.stat().st_size == 0)
     manifest = json.dumps({DELEGATE_RECORD_EMPTY_FILES_KEY: empty_files}).encode("utf-8")
-    with tarfile.open(fileobj=destination, mode="w:gz") as archive:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=DELEGATE_RECORD_GZIP_MTIME) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as archive:
         for name, path in sorted(source_files.items()):
             if path.is_symlink():
                 info = tarfile.TarInfo(name)
@@ -245,7 +249,7 @@ def ensure_verified_delegate_record_archive(source_directory, archive_path, *, r
     archive_path = Path(archive_path)
     if archive_path.is_symlink():
         raise ValueError(f"delegate record archive is a symlink: {archive_path}")
-    if not archive_path.exists():
+    if not allow_missing_source or not archive_path.exists():
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(dir=archive_path.parent, prefix=archive_path.name, delete=False) as output:
@@ -256,7 +260,8 @@ def ensure_verified_delegate_record_archive(source_directory, archive_path, *, r
             try:
                 rename_without_replacement(temporary, archive_path)
             except FileExistsError:
-                pass
+                if not filecmp.cmp(temporary, archive_path, shallow=False):
+                    raise ValueError(f"delegate record archive conflict: {archive_path}")
             descriptor = os.open(archive_path.parent, os.O_RDONLY)
             try:
                 os.fsync(descriptor)
