@@ -77,12 +77,23 @@ def _reclaim_job_states(database, execution_id):
                 "SELECT state FROM delegate_jobs WHERE execution_id = ?", (execution_id,))]
     except sqlite3.Error as error:
         raise ReclaimReferenceUnknown(f"delegate job store unavailable: {error}") from error
+def _reclaim_execution_reference(database, execution_dir, *, owner_id=None, detached=False):
+    from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES
+    from spendguard.manage.token_operations import EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES
 
-
-
-
-
-
+    for state in _reclaim_job_states(database, owner_id or execution_dir.name):
+        if state == DELEGATE_JOB_LOST_STATE:
+            raise ReclaimReferenceUnknown("delegate job owner was lost")
+        if state not in DELEGATE_JOB_TERMINAL_STATES:
+            raise ReclaimReferenceRefusal(f"unsettled delegate job: {state}")
+    state_path = execution_dir / EXECUTION_STATE_FILENAME
+    if not detached and not state_path.exists():
+        raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
+    record = json.loads(state_path.read_text(encoding="utf-8"))
+    if record["state"] == DELEGATE_JOB_LOST_STATE:
+        raise ReclaimReferenceUnknown("execution owner was lost")
+    if record["state"] not in EXECUTION_TERMINAL_STATES:
+        raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
 
 
 
@@ -135,7 +146,7 @@ def _reclaim_registered_worktree(path, *, allow_dirty=False):
 
 def _reclaim_worktree_reference(home, database, journal, path, now):
     from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
-    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import _reclaim_execution_reference, reclaim_worktree_retention_reference
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandoned_worktree_owner_reference, reclaim_worktree_retention_reference
 
     if not journal.exists():
         _reclaim_registered_worktree(path)
@@ -146,7 +157,7 @@ def _reclaim_worktree_reference(home, database, journal, path, now):
         if Path(metadata["path"]).expanduser().resolve() != path.resolve():
             continue
         matched = True
-        abandoned = _reclaim_execution_reference(database, sidecar.parent, sys.modules[__name__], candidate=(home, path), now=now)
+        abandoned = reclaim_abandoned_worktree_owner_reference(database, sidecar.parent, sys.modules[__name__], candidate=(home, path), now=now)
         _reclaim_registered_worktree(path, allow_dirty=abandoned)
         if abandoned:
             continue
@@ -178,17 +189,21 @@ def classify_reclaim_delegate_location(home, path):
 
 def inspect_reclaim_candidate(home, category, path, now):
     """Refuse known references and report unreadable reference evidence separately."""
-    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import _reclaim_execution_reference
     try:
         database, journal = _reclaim_owner_locations(Path(home).resolve())
         location = classify_reclaim_delegate_location(home, path)
         if location == "delegate_executions":
-            _reclaim_execution_reference(database, path, sys.modules[__name__], candidate=(Path(home), path), now=now)
-            raise ReclaimReferenceRefusal("delegate execution record must be retained")
+            try:
+                _reclaim_execution_reference(database, path)
+            except ReclaimReferenceUnknown as error:
+                from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_execution_waiting_reason
+                waiting = reclaim_execution_waiting_reason(home, path, now, database, sys.modules[__name__])
+                if waiting:
+                    raise ReclaimReferenceRefusal(waiting) from error
+                raise
         elif location == "delegate_worktrees":
             _reclaim_worktree_reference(Path(home), database, journal, path, now)
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown):
         raise
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ReclaimReferenceUnknown(f"delegate reference evidence unavailable: {error}") from error
-

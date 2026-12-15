@@ -143,3 +143,21 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
     except (OSError, ValueError, KeyError, TypeError, ReclaimReferenceUnknown) as error:
         return ReclaimReferenceUnknown(f'could not evaluate: {error}')
     return None
+
+
+def verify_abandoned_reclaim_archive(record, home, unknown_type):
+    """Verify both complete saved objects remain in the private archive."""
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import (
+        RECLAIM_ARCHIVE_DIRECTORY, RECLAIM_ARCHIVE_TREE, RECLAIM_ARCHIVE_BUNDLE, reclaim_archive_digest,
+    )
+    try:
+        directory = Path(record['directory'])
+        root = home / RECLAIM_ARCHIVE_DIRECTORY
+        if root.is_symlink() or directory.is_symlink() or directory.parent != root:
+            raise ValueError('archive location changed')
+        for name, key in ((RECLAIM_ARCHIVE_TREE, 'tree_sha256'), (RECLAIM_ARCHIVE_BUNDLE, 'bundle_sha256')):
+            saved = directory / name
+            if saved.is_symlink() or reclaim_archive_digest(saved) != record[key]:
+                raise ValueError(f'archive verification failed: {name}')
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise unknown_type(f'could not evaluate worktree archive: {error}') from error

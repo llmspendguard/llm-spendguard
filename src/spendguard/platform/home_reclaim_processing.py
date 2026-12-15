@@ -62,9 +62,6 @@ def reclaim_detach_candidate(path, pending, category, journal):
 
 def delete_reclaim_candidate(category, path, journal, executable):
     """Atomically detach delegate directories before deleting their contents."""
-    if category == "delegate_executions":
-        from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
-        raise ReclaimReferenceRefusal("delegate execution record must be retained")
     pending = path if path.name.startswith(RECLAIM_PENDING_PREFIX) else journal.pending_path(path)
     reclaim_detach_candidate(path, pending, category, journal)
     from spendguard.platform.home_reclaim_restore import enforce_reclaim_detached_gate

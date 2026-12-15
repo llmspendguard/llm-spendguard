@@ -4,6 +4,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-abandoned-owner-")
 
 from datetime import datetime, timedelta, timezone
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,14 +15,12 @@ import tempfile
 from unittest.mock import patch
 
 from spendguard.platform import home_reclaim
-from spendguard.platform.home_reclaim_processing import delete_reclaim_candidate
-from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
 from spendguard.store.configuration import CONFIG_JSON
 
 OLD_AGE_HOURS = 48
 YOUNG_AGE_HOURS = 12
-LARGER_CUTOFF_HOURS = 72
-SMALLER_CUTOFF_HOURS = 6
+CUSTOM_CUTOFF_HOURS = 72
+DEFAULT_WAITING_REASON = "owner lost; waiting for 24 h"
 ARCHIVE_FIXTURE_DIRECTORY = '.reclaim-archive'
 ARCHIVE_FIXTURE_MANIFEST = 'manifest.json'
 ARCHIVE_FIXTURE_BUNDLE = 'commits.bundle'
@@ -59,40 +59,6 @@ def apply_abandoned_fixture(home, open_paths=frozenset()):
         return home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
 
 
-def prove_abandoned_execution_age_and_open_file():
-    with tempfile.TemporaryDirectory() as directory:
-        home = Path(directory).resolve()
-        write_abandoned_fixture_settings(home)
-        old = create_abandoned_execution(home, "old", OLD_AGE_HOURS)
-        young = create_abandoned_execution(home, "young", YOUNG_AGE_HOURS)
-        held = create_abandoned_execution(home, "held", OLD_AGE_HOURS)
-        finished = create_abandoned_execution(home, "finished", OLD_AGE_HOURS)
-        (finished / "state.json").write_text(json.dumps({"state": "success"}))
-        set_abandoned_fixture_age(finished, OLD_AGE_HOURS)
-        report = apply_abandoned_fixture(home, {(held / "state.json").resolve()})
-        summary = report["categories"]["delegate_executions"]
-        assert old.exists() and finished.exists(), report
-        assert young.exists() and held.exists(), report
-        assert summary["could_not_evaluate"] == 0, report
-        assert any(item["path"] == str(old) and "record must be retained" in item["reason"]
-                   for item in report["refusals"]), report
-        assert any(item["path"] == str(young) and "waiting" in item["reason"]
-                   for item in report["refusals"]), report
-        assert any(item["path"] == str(held) and "open file" in item["reason"] for item in report["refusals"]), report
-    with tempfile.TemporaryDirectory() as directory:
-        home = Path(directory).resolve()
-        write_abandoned_fixture_settings(home, LARGER_CUTOFF_HOURS)
-        old = create_abandoned_execution(home, "cutoff", OLD_AGE_HOURS)
-        report = apply_abandoned_fixture(home)
-        assert old.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
-    with tempfile.TemporaryDirectory() as directory:
-        home = Path(directory).resolve()
-        write_abandoned_fixture_settings(home, SMALLER_CUTOFF_HOURS)
-        young = create_abandoned_execution(home, "lower-cutoff", YOUNG_AGE_HOURS)
-        report = apply_abandoned_fixture(home)
-        assert young.exists() and report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
-
-
 def prove_young_lost_owner_waits_without_unknown_evidence():
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory).resolve()
@@ -101,16 +67,18 @@ def prove_young_lost_owner_waits_without_unknown_evidence():
         report = apply_abandoned_fixture(home)
         assert young.exists(), report
         assert report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
-        assert any(item["path"] == str(young) and "waiting" in item["reason"]
+        assert any(item["path"] == str(young) and item["reason"] == DEFAULT_WAITING_REASON
                    for item in report["refusals"]), report
-
-
-def prove_pending_execution_remains_protected():
-    try:
-        delete_reclaim_candidate("delegate_executions", Path(".reclaim-pending-fixture"), None, None)
-    except ReclaimReferenceRefusal:
-        return
-    raise AssertionError("pending execution deletion was not refused")
+        with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=frozenset()), redirect_stdout(StringIO()):
+            assert home_reclaim.run_home_reclaim_cli(apply=True, home=str(home)) == 0
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        write_abandoned_fixture_settings(home, CUSTOM_CUTOFF_HOURS)
+        young = create_abandoned_execution(home, "custom-wait", OLD_AGE_HOURS)
+        report = apply_abandoned_fixture(home)
+        assert report["categories"]["delegate_executions"]["could_not_evaluate"] == 0, report
+        assert any(item["path"] == str(young) and item["reason"] ==
+                   f"owner lost; waiting for {CUSTOM_CUTOFF_HOURS} h" for item in report["refusals"]), report
 
 
 def prove_abandoned_clean_worktree_removed():
@@ -133,9 +101,31 @@ def prove_abandoned_clean_worktree_removed():
         (execution / "worktree.json").write_text(json.dumps({"path": str(worktree)}))
         set_abandoned_fixture_age(execution, OLD_AGE_HOURS)
         set_abandoned_fixture_age(worktree, OLD_AGE_HOURS)
+        locked = home / "delegate-worktrees" / "locked"
+        held = home / "delegate-worktrees" / "held"
+        for target in (locked, held):
+            fixture_git("worktree", "add", "--detach", str(target))
+            owner = create_abandoned_execution(home, target.name, OLD_AGE_HOURS)
+            (owner / "worktree.json").write_text(json.dumps({"path": str(target)}))
+            set_abandoned_fixture_age(owner, OLD_AGE_HOURS)
+            set_abandoned_fixture_age(target, OLD_AGE_HOURS)
+        fixture_git("worktree", "lock", str(locked))
+        waiting = home / "delegate-worktrees" / "waiting"
+        fixture_git("worktree", "add", "--detach", str(waiting))
+        owner = create_abandoned_execution(home, "waiting-owner", YOUNG_AGE_HOURS)
+        (owner / "worktree.json").write_text(json.dumps({"path": str(waiting)}))
+        set_abandoned_fixture_age(owner, YOUNG_AGE_HOURS)
+        set_abandoned_fixture_age(waiting, YOUNG_AGE_HOURS)
         write_abandoned_fixture_settings(home)
-        report = apply_abandoned_fixture(home)
+        report = apply_abandoned_fixture(home, {(held / "tracked").resolve()})
         assert not worktree.exists(), report
+        assert locked.exists() and held.exists() and waiting.exists(), report
+        assert any(item["path"] == str(waiting) and item["reason"] == DEFAULT_WAITING_REASON
+                   for item in report["refusals"]), report
+        assert any(item["path"] == str(locked) and "locked" in item["reason"]
+                   for item in report["refusals"]), report
+        assert any(item["path"] == str(held) and "open file" in item["reason"]
+                   for item in report["refusals"]), report
         assert os.fsencode(str(worktree)) not in fixture_git("worktree", "list", "--porcelain", "-z"), report
         assert report["categories"]["delegate_worktrees"]["abandoned"] == 1, report
 
@@ -191,9 +181,7 @@ def prove_abandoned_dirty_worktree_archive_restores():
 
 
 if __name__ == "__main__":
-    prove_abandoned_execution_age_and_open_file()
-    prove_pending_execution_remains_protected()
     prove_young_lost_owner_waits_without_unknown_evidence()
     prove_abandoned_clean_worktree_removed()
     prove_abandoned_dirty_worktree_archive_restores()
-    print("OK abandoned execution age, open file, configurable cutoff, and clean worktree")
+    print("OK lost-owner waiting and abandoned worktree archival and removal")
