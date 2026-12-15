@@ -29,6 +29,7 @@ def test_claudecode_rotation_preserves_inode_and_avoids_copies():
 
 def test_claudecode_staging_failure_leaves_previous_content_readable():
     path = config.state_path("claudecode")
+    assert claudecode._save_claudecode_state({"sequence": 2})
     original = path.read_bytes()
     with patch("os.fsync", side_effect=OSError("injected staging failure")):
         assert not claudecode._save_claudecode_state({"sequence": 3})
@@ -37,6 +38,11 @@ def test_claudecode_staging_failure_leaves_previous_content_readable():
 
 
 if __name__ == "__main__":
-    test_claudecode_rotation_preserves_inode_and_avoids_copies()
-    test_claudecode_staging_failure_leaves_previous_content_readable()
+    import sys
+
+    checks = (test_claudecode_rotation_preserves_inode_and_avoids_copies,
+              test_claudecode_staging_failure_leaves_previous_content_readable)
+    for check in checks:
+        if len(sys.argv) == 1 or check.__name__ in sys.argv[1:]:
+            check()
     print("OK test_claudecode_state_atomic_rotation")

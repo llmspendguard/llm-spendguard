@@ -16,6 +16,8 @@ Owner decision, 2026-12-15 at 14:47: reduce repeated full-file writes. A true-do
 
 The product home is private to its user. Concurrent actors in scope are that user's own processes and the user, acting at any moment, including by accident. Privacy is checked before deletion.
 
+Owner decisions, 2026-12-15 at 12:45 and 15:06: rebuildable caches may be pruned, and migrations belong in bounded, resumable batches owned by reclaim. Once the rotated previous Claude Code state exists, reclaim removes redundant timestamped generations in bounded batches; without it, ordinary snapshot retention applies.
+
 ## Functional Requirements
 
 - **SAFE-006-FR-01**: Evaluate configured candidates against age, owner and external references; protect known home live-state paths and operator-made backups. A delegate directory requires a readable terminal owner record and no recently modified entry. Apply owner rules by resolved location even under another category name.
@@ -49,6 +51,8 @@ The product home is private to its user. Concurrent actors in scope are that use
 
 - **SAFE-006-AS-11** (FR-10): Proofs **s2-1** (`proof_reclaim_s2_recreated_destination`) and **s2-2** (`proof_reclaim_s2_modified_blocked`) in `tests/test_home_reclaim_s2_restore.py` verify that a recreated destination survives and that modified blocked data is returned.
 - **SAFE-006-AS-12** (FR-11): Proof **s2-3** (`proof_reclaim_s2_mount_filter`) in `tests/test_home_reclaim_s2_mounts.py` verifies mount refusal before walking and unevaluable unreadable mount tables.
+
+- **SAFE-006-AS-13**: Given a rotated Claude Code state backup and an older timestamped generation, reclaim removes the redundant generation and preserves the live state, backup and unrelated snapshots. Entry point: `reclaim_home_artifacts`. Proof: `test_claudecode_history_reclaim_keeps_rotated_backup` and `test_claudecode_history_batches_and_preserves_a_generation_without_backup` in `tests/test_claudecode_history_reclaim.py`.
 
 ## Known Gaps
 
