@@ -1,6 +1,10 @@
 """Regression: an unsafe candidate must not suppress other accepted deletions."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-apply-regression-")
+
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path

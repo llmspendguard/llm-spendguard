@@ -1,4 +1,9 @@
 """Exercise owner identifiers and snapshot rank after reclaim detaches an item."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-identifier-proof-")
+
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path

@@ -1,6 +1,10 @@
 """Reclaim never consults a previously cached home when given another home."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-isolated-config-")
+
 from datetime import datetime, timezone
 import builtins
 import contextlib

@@ -1,6 +1,10 @@
 """Regressions for closed artifact units, protection, reporting and apply errors."""
 from __future__ import annotations
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-closed-units-")
+
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io

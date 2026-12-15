@@ -1,4 +1,9 @@
 """A mount-table refusal precedes any candidate walk."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-s2-mounts-")
+
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch

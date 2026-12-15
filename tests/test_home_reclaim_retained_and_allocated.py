@@ -1,4 +1,9 @@
 """Regressions for retained worktree ownership and allocated-byte reporting."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-retained-and-allocated-")
+
 import json
 import os
 import stat

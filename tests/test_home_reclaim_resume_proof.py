@@ -1,4 +1,9 @@
 """Recovery must re-prove a journaled tree before deleting it."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-resume-proof-")
+
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile

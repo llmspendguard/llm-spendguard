@@ -1,4 +1,9 @@
 """Safety proofs for delegate ownership and process-held descendants."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-reference-regressions-")
+
 from datetime import datetime, timedelta, timezone
 import json
 import os

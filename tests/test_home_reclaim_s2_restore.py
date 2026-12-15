@@ -1,4 +1,9 @@
 """Restore must preserve recreated destinations and return modified pending data."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-s2-restore-")
+
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory

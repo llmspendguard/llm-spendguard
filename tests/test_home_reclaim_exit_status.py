@@ -1,4 +1,9 @@
 """CLI status reflects decided refusals, unknowns, and blocked recovery."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-home-reclaim-exit-status-")
+
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
