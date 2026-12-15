@@ -306,7 +306,7 @@ Each absence below carries the registry's reviewed reason.
 | C280 | Measure or check nightly ledger hot-path performance against a same-runner committed baseline | bench | ledger_performance_benchmark_ledger_performance_benchmark_run_ledger_performance_benchmark | ledger_performance_benchmark_ledger_performance_benchmark_run_ledger_performance_benchmark | [spendguard.ledger_performance_benchmark:run_ledger_performance_benchmark](#core-f67b31ebb2ff87950b46bd6abb6b2ce5534113fae77503d7eccd3d78893f69b6) |
 | C281 | Read the catalog and configured embedding input limits enforced by the embed guard | ABSENT (DELIBERATE): Embedding boundaries are an in-process pre-splitting contract; no standalone operator workflow is required. | capability_embedding_input_limits_spendguard_store_reference_data_model_catalog_embedding_input_limits | ABSENT (DELIBERATE): MCP agents do not locally split inputs before spendguard's embedding execution path. | [spendguard.store.reference_data.model_catalog:embedding_input_limits](#core-6c6b2218af3a699d533d98b68e9ca821a54406c3180c55c90c7c687adf5f80be) |
 | C282 | Check at zero cost and without a probe whether a model's routed metered provider credential is resolvable | metered-ready | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | capability_metered_call_readiness_spendguard_manage_admission_model_preflight_metered_call_readiness; capability_metered_call_readiness_spendguard_manage_admission_model_preflight_run_metered_call_readiness | [spendguard.manage.admission.model_preflight:metered_call_readiness](#core-b970d6145983071160d2eb35ca0d96ca39ad918dcfad5ee79f64476e25645745); [spendguard.manage.admission.model_preflight:run_metered_call_readiness](#core-8e5c841684a0f05f9ee6766f617a8326de389ae2ef24d11cbae288fb7c4040e7) |
-| C283 | Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
+| C283 | Preview or apply fail-closed reclamation of configured home artifacts with per-store accounting and reasons | reclaim | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | capability_home_artifact_reclamation_spendguard_platform_home_reclaim_reclaim_home_artifacts; capability_home_artifact_reclamation_spendguard_platform_home_reclaim_run_home_reclaim_cli | [spendguard.platform.home_reclaim:reclaim_home_artifacts](#core-d800b01f4619ec553a287970b4aa8ca79033a8b4ed5e93dde04a253f09da4e2f); [spendguard.platform.home_reclaim:run_home_reclaim_cli](#core-e92184c6b8501e53ac7d395a4cd96db8d0eb4c8c2f3f8d7ee8b573a93d6dfd3d) |
 | C284 | Acquire a shared admission slot with a bounded wait; telemetry failures are visible and do not change admission | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | spendguard.dispatch.try_admit(pool, limit, wait_s) | ABSENT (DELIBERATE): Admission returns a process-local releasable lock handle, which cannot be transported by this surface. | [spendguard.dispatch:try_admit](#core-79fd0f2f21e163a2d5357a5c5c0345eba860f5ecbd8bea2f43ce79616a9a5164) |
 | C285 | Read warm Codex pool workers, leases and lifecycle events Reports startup and current configured and effective sizes, all binding limits and their sources, and whether the pool owner needs a restart. | codex-pool-status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | capability_codex_pool_status_spendguard_manage_token_operations_codex_daemon_read_codex_pool_status | [spendguard.manage.token_operations.codex_daemon:read_codex_pool_status](#core-f743454938da104ac2c1d5a3eef16af19d2a1eeff3efa516cb6e9e5ab9f460cb) |
 | C286 | Estimate and replay retained request shapes, or execute a separately estimated provider reliability measurement. | usage-bank | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | capability_usage_bank_analyze_measurement_usage_bank_usage_bank_measurement | [spendguard.analyze.measurement.usage_bank:usage_bank_measurement](#core-c788b26cdc55d6dd966b9da91769d626755483d336048e50b22379cb896d4b78) |
@@ -2140,9 +2140,9 @@ Both report and fail-closed CLI use the same no-network core; provider and crede
 | model | str | no | None | Catalog model id; spendguard resolves its provider and credential identity. |
 | intent | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional attribution intent; credential routing remains model-owned. |
 
-### C283: Dry-run or apply fail-closed reclamation of configured stale, ephemeral, rotated, and regenerated artifacts in the spendguard home
+### C283: Preview or apply fail-closed reclamation of configured home artifacts with per-store accounting and reasons
 
-Selection is deterministic parsing of configured layout, age and filename grammar, not semantic judgement, so no LLM participates. The command is a distinct home-files operation; ledger freelist VACUUM remains scripts/ops/ledger_reclaim.py and is named in help/output.
+Selection uses configured layout, age, owner records, and external references. Live home state and operator backups remain protected. Home artifact removal is distinct from ledger VACUUM. Reclaim serializes runs, journals pending removals, credits allocated blocks at the last unlink, removes only the reclaimed worktree registration, and reports observed free-space change separately with a configured discrepancy tolerance. Eligible byte counts are estimates.
 
 Takes no parameters.
 
@@ -6656,7 +6656,7 @@ Returns: `Any`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-Return per-category item and byte counts, grand totals, freed bytes, and deliberate refusals. Apply defaults false. Every candidate is protected/contained before counting and again immediately before deletion; ephemeral units additionally require an output-clean owning-side lsof check.
+Return per-store held, eligible and refused bytes, refusal reason counts, unevaluated counts, deletion failures, allocated bytes of removed files, pruned registrations, observed filesystem free-space change and a configured-tolerance discrepancy indicator. Apply defaults false and revalidates each accepted candidate before deletion.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
@@ -6672,13 +6672,14 @@ Returns: `dict`
 
 Source: `src/spendguard/platform/home_reclaim.py`
 
-Print per-category counts and bytes plus totals/freed bytes. The help and heading explicitly distinguish home artifact removal from ledger VACUUM. Any refusal makes the command nonzero.
+The first line reports removed items and allocated bytes, refusals by reason, and unevaluated candidates. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. Eligible bytes are estimates; observed free-space change is reported separately.
 
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
-| apply | bool | no | False | Actually delete accepted artifacts; omission is a non-mutating dry run. |
+| apply | bool | no | False | Delete accepted artifacts. Apply exits 0 for removals and decided refusals, 2 for unevaluated candidates, removal or restore failures, or blocked restores; preview exits 0. |
 | json_output | bool | no | False | Emit the complete machine-readable report as JSON instead of the human category/byte summary. |
 | home | str \| None {"alternatives": [{"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "null"}], "enum": [], "items": null, "properties": [], "python_annotation": "str \| None", "type": "string"} | no | None | Optional spendguard home override; defaults to the configured active home. |
+| verbose | bool | no | False | Show individual refused candidate paths and reasons. |
 
 Returns: `int`
 

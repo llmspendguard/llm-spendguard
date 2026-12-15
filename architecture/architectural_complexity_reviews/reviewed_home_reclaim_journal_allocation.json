@@ -1,0 +1,20 @@
+{
+  "justification": "Measure the new reclaim journal and allocation modules, split to preserve existing complexity ratchets.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_allocation_ownership.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 24.35190096668999
+      }
+    },
+    "src/spendguard/platform/home_reclaim_intent_journal.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 38.642932231107224
+      }
+    }
+  }
+}

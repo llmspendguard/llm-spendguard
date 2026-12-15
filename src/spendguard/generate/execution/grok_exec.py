@@ -186,7 +186,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     command += [GROK_REASONING_FLAG, _grok_effort(reasoning)]   # _grok_effort always yields an effort (low default)
     from ... import config
     environment = config.lane_exec_env(executable)
-    started_at = time.time()
+    started_at = time.monotonic()
     completion_context = None
     run_directory = cwd
     if not agentic:
@@ -211,6 +211,6 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         if not response_text:
             return {"error": "grok produced no response"}
         return {"text": response_text, "in_tok": len(full_prompt) // 4,
-                "out_tok": len(response_text) // 4, "latency": time.time() - started_at, "error": None}
+                "out_tok": len(response_text) // 4, "latency": time.monotonic() - started_at, "error": None}
     finally:
         _finish_grok_completion(completion_context)

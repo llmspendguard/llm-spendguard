@@ -1,0 +1,291 @@
+"""Protect owned worktrees and establish filesystem evidence for reclaim.
+
+Open-file evidence is taken again after a candidate is detached.  A failed
+listing cannot authorize deletion: the pending path must instead be restored
+or retained in the durable journal.  Inode identities supplement paths so a
+process holding a hard link is still observed.  The pending-tree check protects
+resumption from replacement or modification after the original rename.
+"""
+import json
+import os
+from pathlib import Path
+import stat
+
+from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
+
+RECLAIM_STAT_BLOCK_BYTES = 512
+RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
+RECLAIM_OTHER_USER_TRAVERSE_BITS = stat.S_IXGRP | stat.S_IXOTH
+
+
+def verify_reclaim_private_roots(home):
+    """Require a private component in each existing root's resolved path."""
+    from spendguard.manage.token_operations import DELEGATE_WORKTREE_DIRECTORY
+    from spendguard.platform.home_reclaim_references import (
+        _reclaim_local_config_path, _reclaim_owner_locations, reclaim_home_config_value,
+    )
+
+    _, executions = _reclaim_owner_locations(home)
+    worktrees = _reclaim_local_config_path(
+        home, reclaim_home_config_value(home, "delegate", "worktree_root", None),
+        DELEGATE_WORKTREE_DIRECTORY, relative_to_home=False,
+    )
+    for root in (home, executions, worktrees):
+        try:
+            resolved = root.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        components = (resolved, *resolved.parents)
+        modes = [component.stat().st_mode for component in components]
+        if all(mode & RECLAIM_OTHER_USER_TRAVERSE_BITS for mode in modes):
+            raise ReclaimReferenceUnknown(f"could not evaluate: home is accessible to other users: {root}")
+
+
+
+def reclaim_unlink_pending_tree(pending, journal=None):
+    """Remove bottom-up and return credited blocks and any interruption."""
+    from spendguard.platform.home_reclaim_handle_walk import reclaim_handle_tree
+    from spendguard.platform.home_reclaim_records import reclaim_require_confirmation
+    reclaim_require_confirmation(next((entry for entry in journal.entries if entry["pending"] == str(pending)), None) if journal is not None else None)
+    try:
+        return reclaim_handle_tree(pending, True, RECLAIM_STAT_BLOCK_BYTES, journal)
+    except (OSError, ReclaimReferenceUnknown) as error:
+        return 0, error
+
+
+def reclaim_owned_worktree(execution, home):
+    """Resolve an execution's associated worktree from its ownership sidecar."""
+    from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
+    from spendguard.platform.home_reclaim_references import _reclaim_owner_locations
+
+    _, journal = _reclaim_owner_locations(home)
+    if execution.parent.resolve() != journal.resolve():
+        return None
+    sidecar = execution / DELEGATE_WORKTREE_METADATA_FILENAME
+    if not sidecar.exists():
+        return None
+    try:
+        worktree = Path(json.loads(sidecar.read_text())["path"]).expanduser().resolve()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ReclaimReferenceUnknown(f"worktree owner record unavailable: {error}") from error
+    return worktree
+
+
+
+def reclaim_worktree_retention_reason(path, home, accepted_worktrees):
+    worktree = reclaim_owned_worktree(path, home)
+    if worktree is not None and worktree not in accepted_worktrees and (
+        worktree.exists() or any(p.name.endswith("-" + worktree.name)
+                                 for p in worktree.parent.glob(RECLAIM_PENDING_PREFIX + "*"))
+    ):
+        return "its worktree is retained"
+    return None
+
+
+def reclaim_filter_retained_executions(accepted_by_category, report_categories, reclaim_home, accepted_worktrees):
+    refusals = []
+    total_bytes = 0
+    for category, items in accepted_by_category.items():
+        for path, size in list(items):
+            try:
+                reason = reclaim_worktree_retention_reason(path, reclaim_home, accepted_worktrees)
+            except ReclaimReferenceUnknown as error:
+                reason = str(error)
+                report_categories[category]["could_not_evaluate"] += 1
+            if reason:
+                items.remove((path, size))
+                summary = report_categories[category]
+                summary["count"] -= 1
+                summary["bytes"] -= size
+                summary["eligible_bytes"] -= size
+                summary["refused_bytes"] += size
+                summary["items"].remove(str(path))
+                summary["reasons"][reason] = summary["reasons"].get(reason, 0) + 1
+                total_bytes -= size
+                refusals.append({"path": str(path), "reason": reason})
+    return total_bytes, refusals
+
+
+
+def reclaim_refusal_detail(error):
+    if isinstance(error, OSError):
+        return f"could not evaluate filesystem entries: {error}"
+    return str(error)
+
+
+def capture_reclaim_open_paths(executable):
+    """Capture this user's open paths once; a failed listing makes every check unknown."""
+    import subprocess
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    try:
+        completed = subprocess.run(
+            [executable, "-n", "-P", "-F0ntDi", "-u", str(os.getuid())],
+            capture_output=True, check=False,
+        )
+        if completed.returncode or completed.stderr or not completed.stdout:
+            return ReclaimReferenceUnknown(f"open-file listing failed or unreadable: exit {completed.returncode}; "
+                                           f"{os.fsdecode(completed.stderr)}")
+        return parse_reclaim_lsof_fields(completed.stdout)
+    except (OSError, UnicodeError, TypeError, AttributeError, ValueError) as error:
+        return ReclaimReferenceUnknown(f"open-file listing unavailable: {error}")
+
+
+
+def parse_reclaim_lsof_fields(output):
+    """Parse complete lsof fields including device and inode identities."""
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    fields = output.split(b"\0")
+    paths = set()
+    device = inode = file_type = None
+    for field in fields:
+        field = field.lstrip(b"\n")
+        if field.startswith(b"f"):
+            device = inode = file_type = None
+        elif field.startswith(b"t"):
+            file_type = field[1:]
+        elif field.startswith(b"D"):
+            device = int(field[1:], 0)
+        elif field.startswith(b"i"):
+            inode = int(field[1:])
+        elif field.startswith(b"n"):
+            name = os.fsdecode(field[1:])
+            if os.path.isabs(name):
+                if file_type in (b"REG", b"DIR") and (device is None or inode is None):
+                    return ReclaimReferenceUnknown("open-file listing lacks file identity")
+                paths.add(Path(os.path.normpath(name)))
+                if device is not None and inode is not None:
+                    paths.add((device, inode))
+    if not paths:
+        return ReclaimReferenceUnknown("open-file listing has no readable absolute paths")
+    return paths
+
+def check_reclaim_open_paths(path, snapshot):
+    """Protect a candidate when any captured open path is inside it."""
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
+    if isinstance(snapshot, ReclaimReferenceUnknown):
+        raise snapshot
+    candidate = path.resolve()
+    for opened in snapshot:
+        if isinstance(opened, Path) and (opened == candidate or opened.is_relative_to(candidate)):
+            raise ReclaimReferenceRefusal(f"open file within candidate: {opened}")
+    def raise_reclaim_open_walk_error(error):
+        raise error
+    entries = [path]
+    if path.is_dir() and not path.is_symlink():
+        for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_open_walk_error):
+            entries.extend(Path(root) / name for name in (*directories, *files))
+    for entry in entries:
+        info = entry.lstat()
+        if (info.st_dev, info.st_ino) in snapshot:
+            raise ReclaimReferenceRefusal(f"open file within candidate: {entry}")
+
+def reclaim_lsof_owner_output(path, executable, refusal_type):
+    """Refuse an artifact when lsof reports ownership or an unclean check."""
+    import subprocess
+
+    try:
+        completed = subprocess.run([executable, str(path)], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise refusal_type(f"owner check unavailable for {path}: {error}") from error
+    output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part.strip())
+    if output:
+        raise refusal_type(f"live owner or unclean owner check for {path}: {output}")
+    return output
+
+
+def reclaim_tree_under_age(path, cutoff):
+    """Check every entry without following symlinks, including dangling links."""
+    def raise_reclaim_age_walk_error(error):
+        raise error
+
+    if path.lstat().st_mtime >= cutoff:
+        return True
+    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_age_walk_error):
+        if any((Path(root) / name).lstat().st_mtime >= cutoff for name in (*directories, *files)):
+            return True
+    return False
+
+
+def check_reclaim_owner_and_age(path, category, home, policy, now, refusal_type):
+    """Check the configured age and ownership evidence for ephemeral units."""
+    if category not in policy["ephemeral"]:
+        return
+    seconds_per_day = 24 * 60 * 60
+    cutoff = now.timestamp() - float(policy["ephemeral"][category]["max_age_days"]) * seconds_per_day
+    if reclaim_tree_under_age(path, cutoff):
+        raise refusal_type("under age bound")
+
+
+
+
+def reclaim_pending_tree_entries(pending):
+    """List descendants of the detached object without following links."""
+    def walk_error(error):
+        raise error
+    paths = []
+    if pending.is_dir():
+        for root, directories, files in os.walk(pending, followlinks=False, onerror=walk_error):
+            paths.extend(Path(root) / name for name in (*directories, *files))
+    return paths
+
+
+def verify_reclaim_pending_tree(entries, pending: Path):
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    entry = next((item for item in entries if item["pending"] == str(pending)), None)
+    if entry is None:
+        raise ReclaimReferenceUnknown("could not evaluate unjournaled pending directory")
+    info = pending.lstat()
+    birth = getattr(info, "st_birthtime", None)
+    if ((info.st_dev, info.st_ino, birth) != (entry["device"], entry["inode"], entry.get("birthtime"))
+            or "rename_time_ns" not in entry or not (pending.is_dir() or pending.is_file()) or pending.is_symlink()):
+        raise ReclaimReferenceUnknown("could not evaluate: pending removal changed since it was journaled")
+
+
+
+
+
+def reclaim_pending_block_state(path, journal):
+    """Protect the recreated original and identify pending restore retries."""
+    from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED, ReclaimReferenceUnknown
+    for entry in journal.entries:
+        if entry.get("state") == RECLAIM_RESTORE_BLOCKED:
+            if entry["original"] == str(path):
+                raise ReclaimReferenceUnknown(f"restore blocked: original path exists: {path}")
+            if entry["pending"] == str(path):
+                return True
+    return False
+
+
+def reclaim_pending_path_missing(path):
+    """Only an explicit absence can finish an unfinished removal."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+def reclaim_verify_detached_open_paths(pending, journal, executable):
+    """Restore a detached candidate whenever current evidence cannot authorize removal."""
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
+    try:
+        check_reclaim_open_paths(pending, capture_reclaim_open_paths(executable))
+    except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
+        unknown = not isinstance(error, ReclaimReferenceRefusal)
+        reason = "open-file evidence unavailable" if unknown else "in use"
+        original = journal.original_path(pending)
+        from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED
+        try:
+            from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
+            reclaim_rename_without_replacement(pending, original)
+        except OSError as restore_error:
+            journal.set_reclaim_state(pending, RECLAIM_RESTORE_BLOCKED)
+            raise ReclaimReferenceUnknown(
+                f"restore blocked: original path exists or rename failed: {original}; pending: {pending}: {restore_error}"
+            ) from restore_error
+        next(entry for entry in journal.entries if entry["pending"] == str(pending))["outcome"] = f"restored: {reason}"
+        journal.persist()
+        journal.finish(pending)
+        exception = ReclaimReferenceUnknown if unknown else ReclaimReferenceRefusal
+        raise exception(reason) from error

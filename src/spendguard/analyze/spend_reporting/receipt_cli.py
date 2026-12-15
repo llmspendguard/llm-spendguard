@@ -251,6 +251,7 @@ def cli(args) -> int:
                 _session = info.get("session_id") or info.get("sessionId") or ""
                 def _store_stop_receipt_cache(data):
                     sessions = data.get("sessions", {})
+                    # This receipt-cache stamp is persisted.
                     sessions[_session] = {"updated_at": time.time(), "output": _output}
                     ordered = sorted(sessions, key=lambda key: sessions[key].get("updated_at", 0), reverse=True)
                     return {"sessions": {key: sessions[key] for key in ordered[:STOP_RECEIPT_SESSION_RETENTION]}}

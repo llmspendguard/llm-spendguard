@@ -141,6 +141,7 @@ def _cached_tally_line():
         return render_line(tally())
     cache = _statusline_cache_path()
     try:
+        # This measures age from a file modification time.
         if (time.time() - cache.stat().st_mtime) < float(_STATUSLINE_CACHE_S):
             return cache.read_text()
     except Exception:
@@ -164,6 +165,7 @@ def _compaction_hint():
     pending_compaction_scope = ledger_bulk_scope_matches(config.db_path())
     hp = config.HOME / "compaction_hint.json"
     try:
+        # This measures age from a file modification time.
         if not pending_compaction_scope and (time.time() - hp.stat().st_mtime) < 3600:
             return json.loads(hp.read_text())
     except Exception:

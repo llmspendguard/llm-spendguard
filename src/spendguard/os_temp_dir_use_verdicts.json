@@ -334,5 +334,12 @@
     "callee": "tempfile.NamedTemporaryFile",
     "verdict": "ephemeral_by_design",
     "reason": "Temporary sibling is atomically replaced into the explicit catalog destination."
+  },
+  {
+    "module": "spendguard.platform.home_reclaim_capture_gate",
+    "qualname": "capture_reclaim_eligibility",
+    "callee": "tempfile.TemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Anonymous probe file created in the candidate's own directory (not the OS temp directory) only to read the filesystem's timestamp clock; it is unlinked on close and records nothing."
   }
 ]

@@ -104,6 +104,7 @@ class Result:
         self.error, self.prompt_sha, self.purpose, self.payload = error, prompt_sha, purpose, payload
         self.http_status, self.provider_error, self.attempts = http_status, provider_error, int(attempts or 1)
         self.text_head = (text_head if text_head is not None else (text or ""))[:200]
+        # This result timestamp is recorded for later readers.
         self.run_id, self.ts = run_id(), time.time()
 
     @property
@@ -144,6 +145,7 @@ def run_id():
     if _execution_result_run_id is None:
         with _execution_result_run_id_lock:
             if _execution_result_run_id is None:
+                # This is the wall-clock label in the run ID.
                 _execution_result_run_id = "run-%d-%s" % (int(time.time()), os.urandom(3).hex())
     return _execution_result_run_id
 
