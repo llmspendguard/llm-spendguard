@@ -4,6 +4,10 @@ Locks two bug-prone bits: (1) sharing must scrub identity ($ amounts, intent nam
 generalizable rule; (2) model matching must be token-bounded so 'gpt-5' doesn't match inside 'gpt-5.5'
 (that bug falsely superseded every insight).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-learn-")
 from spendguard import share, validate
 
 

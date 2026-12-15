@@ -7,6 +7,10 @@ re-running is idempotent; a missing dir is a true empty (examined=0, error=None)
 
 Offline + hermetic: a temp CODEX_HOME with hand-aged files; no codex CLI, no network. Cleans up.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-gc-")
 import os
 import sys
 import time

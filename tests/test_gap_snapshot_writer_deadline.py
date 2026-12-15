@@ -11,6 +11,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S"] = "0.1"
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gap-snapshot-writer-deadline-")
+
 from spendguard import budget, config
 from spendguard.reconcile_gap_ownership import migrate_reconcile_gap_provider_ownership
 

@@ -1,5 +1,9 @@
 """Monthly close, client view (close.py) — month windowing, provider totals from truth rows, CSV,
 and CLI wiring. Offline (truth.rows monkeypatched), zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-close-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

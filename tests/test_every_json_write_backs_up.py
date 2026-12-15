@@ -12,6 +12,10 @@ Two things are checked, and the second is the one that actually protects the use
 
 The allowlist is deliberately small and each entry says why. It must SHRINK.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-every-json-write-backs-up-")
 import ast
 import json
 import os

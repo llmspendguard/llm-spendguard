@@ -9,6 +9,10 @@ source instead of piling up hundreds of waiting processes (the 2026-09-01 leak).
 
 Cross-process by flock, so this holds ACROSS processes; here it's exercised in one process (separate open
 descriptions still contend), which is enough to prove the slot accounting. Zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-try-admit-")
 import os
 import sys
 

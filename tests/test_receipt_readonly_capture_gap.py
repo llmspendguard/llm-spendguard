@@ -1,4 +1,8 @@
 """Receipt reads a readonly ledger without tuning it and names every unavailable capture axis."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-readonly-capture-gap-")
 import datetime
 import contextlib
 import os

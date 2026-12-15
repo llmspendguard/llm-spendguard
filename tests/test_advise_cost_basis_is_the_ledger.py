@@ -8,6 +8,10 @@ plan-draw (out_tok x lane_eff) for a $0-lane arm; the corpus stays the QUALITY +
 Proved by seeding a DELIBERATE divergence: the corpus cost is set far from the ledger, and ranked must follow the
 LEDGER. Offline, isolated SPENDGUARD_HOME, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-advise-cost-basis-is-the-ledger-")
 import os
 import sys
 import tempfile

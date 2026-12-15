@@ -11,6 +11,10 @@ STRUCTURALLY unable to land on the Opus/claude-code lane. Pins the confinement s
 
 Hermetic: config + adapters.call + the bandit/cooling state are monkeypatched, so the ALLOW-LIST is the only gate and
 the test is robust to real bandit history. Zero spend, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-tier-never-rides-strong-")
 import sys
 
 from _script_checks import record_script_check  # noqa: E402

@@ -1,4 +1,8 @@
 """Offline CLI dispatch checks for HTTP daemon installation and migration."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-http-cli-")
 import contextlib
 import io
 import json

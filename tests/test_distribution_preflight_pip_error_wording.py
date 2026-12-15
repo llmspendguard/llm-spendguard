@@ -1,4 +1,8 @@
 """Captured pip resolver diagnostics retain the missing transitive requirement."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-preflight-pip-error-wording-")
 from subprocess import CompletedProcess
 from unittest.mock import patch
 

@@ -1,5 +1,9 @@
 """Prove independent context facts compose and malformed facts fail closed."""
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-context-assignment-independent-composition-")
+
 import json
 from pathlib import Path
 import shutil

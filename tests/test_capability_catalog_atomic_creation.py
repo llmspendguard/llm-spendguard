@@ -1,4 +1,8 @@
 """Concurrent checkout catalog creation is atomic and stays outside the tree."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-capability-catalog-atomic-creation-")
 import os
 from pathlib import Path
 import sqlite3

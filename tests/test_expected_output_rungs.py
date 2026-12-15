@@ -10,6 +10,10 @@ The rungs are ordered measured-before-ceiling on purpose:
     learned (this class x model)  ->  model-history (this model, all classes)  ->  caller-cap  ->  model-max
 A ceiling is a BOUND. An expectation is a MEASUREMENT. Two numbers, two jobs.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-expected-output-rungs-")
 import sqlite3
 from contextlib import contextmanager
 from unittest.mock import patch

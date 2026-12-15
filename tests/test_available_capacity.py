@@ -1,4 +1,8 @@
 """Offline capacity admission proofs: cached reads and isolated flock slots only."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-available-capacity-")
 import os
 import tempfile
 from contextlib import ExitStack

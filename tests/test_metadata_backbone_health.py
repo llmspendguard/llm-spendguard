@@ -10,6 +10,10 @@ BOTH, while correctly NOT flagging a brand-new model that only has a measured ca
 The auditor is mechanical (freshness dates + integer compares on a fixed shape), so this test drives it with
 controlled inputs offline — it verifies the DETECTION logic, independent of whatever the real cache holds.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-metadata-backbone-health-")
 import os
 import sys
 import tempfile

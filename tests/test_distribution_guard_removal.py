@@ -1,4 +1,8 @@
 """Each capstone guard rejects its own fixture, and its removal kills that assertion."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-guard-removal-", enabled=__name__ == "__main__")
 import contextlib
 import copy
 import inspect

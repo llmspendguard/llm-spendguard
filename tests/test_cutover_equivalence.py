@@ -18,6 +18,10 @@ Three things, each of which broke money or a cap when it was wrong once:
 
 Offline, isolated home, zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cutover-equivalence-")
 import os, sys, tempfile
 from decimal import Decimal
 

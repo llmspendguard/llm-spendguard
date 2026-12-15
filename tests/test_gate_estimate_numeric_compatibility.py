@@ -1,4 +1,8 @@
 """Estimate storage accepts float-compatible amounts and preserves unknown costs."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-estimate-numeric-compatibility-")
 from decimal import Decimal
 from fractions import Fraction
 

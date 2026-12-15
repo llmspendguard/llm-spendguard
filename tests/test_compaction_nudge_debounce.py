@@ -9,6 +9,10 @@ identical cost. Three invariants, enforced here so they cannot silently return:
   3. the terse nudge carries NO "cheaper" savings claim at all (whatever the measured k×).
 The passive status line (once=False) is not an interrupt and still shows the notice whenever over threshold.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-compaction-nudge-debounce-")
 import os
 import sys
 import json

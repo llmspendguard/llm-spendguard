@@ -6,6 +6,10 @@ not about dollars. bulk_delegate now applies the SAME enforce-mode gate the SDK 
 (>= preview_max) whose intent was not gated (estimate→test→eval, verified via gate_sig) is refused under
 SPENDGUARD_ENFORCE=block, logged 'would-block' under warn, allowed under off. Offline: adapters.call/dispatch stubbed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-gate-reach-")
 import os
 import sys
 import tempfile

@@ -12,6 +12,10 @@ means genuinely priced; a numeric threshold would wrongly fail a legitimate free
 
 Offline, isolated home.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-medium-closure-batchD-")
 import os
 import sys
 import tempfile

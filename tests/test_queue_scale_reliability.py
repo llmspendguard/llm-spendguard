@@ -22,6 +22,10 @@ NUMBERS are labelled as modelled; the NO-LOSS, class-aware, and throughput prope
 Isolation: SPENDGUARD_HOME → tempfile.mkdtemp BEFORE importing spendguard (chunked_suite runs each test in its own
 fresh subprocess).
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-queue-scale-reliability-")
 import json
 import os
 import random

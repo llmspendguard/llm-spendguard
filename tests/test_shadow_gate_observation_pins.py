@@ -1,4 +1,8 @@
 """Pins for shadow isolation, ancestry, retention, and recording refusal."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-shadow-gate-observation-pins-', enabled=__name__ == "__main__")
 from contextlib import redirect_stdout
 import io
 import json
@@ -210,6 +214,7 @@ def verify_shadow_unavailable_interpreter_reports_failure_pin():
         script = (
             'import runpy, sys\n'
             'from pathlib import Path\n'
+            'sys.path.insert(0, str(Path(sys.argv[2]).parent))\n'
             'from scripts.test import prepush_ci_parity_gate as gate\n'
             'gate.PREPUSH_NORMAL_PYTHON = Path(sys.executable)\n'
             'gate.PREPUSH_STAMP = Path(sys.argv[1]) / "missing-stamp"\n'

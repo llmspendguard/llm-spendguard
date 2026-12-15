@@ -1,4 +1,8 @@
 """Offline real-SDK proofs for first-request batch preflight."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-preflight-accepts-long-output-request-")
 import json
 from importlib.resources import files
 import os
@@ -6,7 +10,6 @@ import tempfile
 import uuid
 from unittest.mock import patch
 
-os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp(prefix="preflight-proof-"))
 os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"
 os.environ["ANTHROPIC_API_KEY"] = uuid.uuid4().hex
 

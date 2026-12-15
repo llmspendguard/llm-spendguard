@@ -11,6 +11,10 @@ model (`review_axes.py name --run`, verdicts frozen in docs/NAME_REGISTRY.json).
 UNJUDGED collision appears: finding that two definitions share a name is pure identity, fixed by the AST, so
 code is the right tool for exactly that part and no further.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-names-stay-unique-")
 import collections, json, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent

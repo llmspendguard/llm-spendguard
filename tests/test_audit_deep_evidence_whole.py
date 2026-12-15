@@ -4,6 +4,10 @@ for a model past the first 0.9% read as clean (a NEVER-TRUNCATE-the-evidence vio
 chunked only to fit the window, and lets the JUDGE resolve which models a file references. This test FAILS if the
 evidence handed to the deep auditor is a proper prefix of the canonical table, or if any entry is dropped.
 Offline: adapters.call + pricing/window are stubbed; no model call, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-audit-deep-evidence-whole-")
 import ast
 import os
 import sys

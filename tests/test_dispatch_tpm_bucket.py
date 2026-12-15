@@ -7,6 +7,10 @@ back on a TPM timeout, and that Governor.acquire threads est_tokens + queue_stat
 TPM causation is proved STRUCTURALLY by a CONTROLLED CONTRAST, never by matching the error message: the same acquire()
 at the same deadline with concurrency provably free differs only in est_tokens — the big call times out, the est_tokens=0
 call succeeds, so the timeout can only be the token bucket. Pure timing, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-dispatch-tpm-bucket-")
 import os
 import sys
 import tempfile

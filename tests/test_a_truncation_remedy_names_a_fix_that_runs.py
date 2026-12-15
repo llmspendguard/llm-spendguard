@@ -26,6 +26,10 @@ text sitting next to it. A wrong command is better than this only because a wron
 So this guard asserts the two things prose cannot: the LABEL matches the cap the class truncated at, and the
 COMMAND actually executes without a usage error.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-a-truncation-remedy-names-a-fix-that-runs-")
 import os, sys, tempfile
 
 # ISOLATED HOME, re-exec'd before spendguard is imported — this test SEEDS observations, and synthetic

@@ -1,4 +1,8 @@
 """Offline fault injection: a missing execution result can never look successful."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-execution-result-guard-")
 import contextlib
 import io
 import json

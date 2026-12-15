@@ -1,4 +1,8 @@
 """Check every release workflow repository Python import without site hooks."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-release-workflow-script-imports-")
 import os
 from pathlib import Path
 import re

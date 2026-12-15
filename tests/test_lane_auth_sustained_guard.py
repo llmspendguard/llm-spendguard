@@ -1,4 +1,8 @@
 """F2 guard: an auth-status refresh-race blip is recorded but only a sustained unresolved logout notifies."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-auth-sustained-guard-")
 import os
 import sys
 import tempfile

@@ -2,6 +2,10 @@
 Each check uses a DISTINCT key (rows persist in the shared db within the process). The multi-PROCESS aggregate proof
 is tests/test_xp_rate_window_multiprocess.py — only a real second process can prove cross-process conservation.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-xp-rate-window-")
 import os
 import sys
 import tempfile

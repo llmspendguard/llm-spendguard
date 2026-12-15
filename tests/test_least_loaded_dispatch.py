@@ -8,6 +8,10 @@ so ties still spread. Pins:
   · a cooling arm is skipped; every arm cooling → the round-robin pick (safe fallback);
   · dispatch.lane_free is a pure read: an idle lane reports its full cap.
 Offline: free/cooling are injected — no network, no spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-least-loaded-dispatch-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

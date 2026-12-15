@@ -1,6 +1,10 @@
 """conv.py + claudecode.py pure transforms — already separated from the file I/O (_scan_new_lines / _events_in do
 the reads), but previously untested: project attribution from text/cwd, the cost-from-usage math (incl. cache
 tokens), and the score-ranked dedup. Offline, isolated home. Script-style. (Module 3 of the decoupling follow-up.)"""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-transcript-pure-")
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

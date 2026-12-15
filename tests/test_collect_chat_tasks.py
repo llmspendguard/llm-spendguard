@@ -10,6 +10,10 @@ guarded_collect stubbed — no network):
     so a caller can settle what landed and re-poll the rest);
   · record_io flows through to guarded_collect;
   · a string batch_id is normalised to a list; empty ids → a zeroed no-op."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-collect-chat-tasks-")
 import os
 import sys
 import tempfile

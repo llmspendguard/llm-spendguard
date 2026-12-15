@@ -1,4 +1,8 @@
 """Offline preflight uses the host resolver against each consumer interpreter."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-preflight-review-")
 from pathlib import Path
 from unittest.mock import patch
 import subprocess

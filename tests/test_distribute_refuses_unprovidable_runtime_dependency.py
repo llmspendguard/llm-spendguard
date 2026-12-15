@@ -1,4 +1,8 @@
 """Distribution must resolve all runtime dependencies before changing consumers."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribute-refuses-unprovidable-runtime-dependency-")
 import contextlib
 import json
 import os

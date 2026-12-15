@@ -1,4 +1,8 @@
 """The receipt exposes blocked durable lane work and honest remediation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-queue-gate-diagnostics-")
 from unittest.mock import patch
 
 from spendguard import lane_queue

@@ -3,6 +3,10 @@ on EVERY successful response (not only the 429), so reading it off a success tea
 a vendor is paced BEFORE it ever 429s. The parsed completion must be returned UNCHANGED (with_raw_response → .parse()),
 so there is no usage/cost regression; a client/endpoint WITHOUT with_raw_response transparently falls back to plain
 create and simply learns nothing. Offline: a fake OpenAI client whose with_raw_response.create returns a raw wrapper."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-success-header-learning-")
 import os
 import sys
 import tempfile

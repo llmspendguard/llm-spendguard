@@ -7,6 +7,10 @@ Locked here: every fan-wide refusal returns one row per task carrying a `reason`
 config gap (tier_undeclared / no_viable_lane — refuses every run) from a transient condition (all_lanes_cooling /
 all_lanes_reserved — retry later). Offline: the lane catalog / cooling / arms / reservation are stubbed — no fan runs.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-refusal-reasons-")
 import os
 import sys
 import tempfile

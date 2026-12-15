@@ -1,4 +1,8 @@
 """Regression checks for SDK-native HTTP timeout construction."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-http-timeout-sdk-class-")
 import os
 import sys
 import tempfile

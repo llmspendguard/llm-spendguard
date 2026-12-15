@@ -1011,7 +1011,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             return {"provider": _gprov, "model": model, "text": None, "parsed": None, "in_tok": 0, "out_tok": 0,
                     "cost": None, "latency": 0.0, "finish_reason": None, "truncated": None, "executor": None,
                     "max_tokens_used": None, "substituted_from": None,
-                    "error": f"dispatch deadline_exceeded ({'governed' if _governed else 'managed'}): {_adm.error}"}
+                    "error": f"dispatch {_adm.refusal_kind} ({'governed' if _governed else 'managed'}): {_adm.error}"}
         if _adm.shed:
             _shed_lane = _LANES.get(_gprov, (None, None))[0]
             try:
