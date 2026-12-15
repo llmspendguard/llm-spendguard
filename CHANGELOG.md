@@ -117,6 +117,16 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.66] — 2026-12-15
+
+### Fixed
+
+- `spendguard reclaim --apply` frees aged home artifacts again. Each removal is captured by renaming the item to a per-run pending name, then verified after the rename (identity, age, unchanged since the eligibility check by the filesystem's own clock, owner and finished-job state, snapshot rank, mount, open files) before anything is deleted; anything that fails a check is restored without replacing what is there. An interrupted run is resumed from its journal, entries without a capture record are restored, and every item not removed is printed with its reason. The exit status is non-zero when an item could not be evaluated or a restore failed.
+- Elapsed time and deadlines are measured on the monotonic clock across the package, so a wall-clock step can no longer end a deadline early, empty the realtime burst window, or distort a recorded latency. Values shared between processes stay on the wall clock.
+- A ledger error that is not a deadline (a missing table, a schema error, an abandoned request, a corrupt file) is reported as itself instead of as "exceeded wall-clock budget" or a rate deadline.
+- Scheduled jobs: `spendguard saas sync --if-due` exits 0 when the sync is simply not due yet, and the reconcile ownership step takes its full-ledger safety copy before the writer's time budget starts, so the hourly jobs no longer report false failures in `spendguard doctor`.
+- A detached delegate worker recorded before journal ownership was tracked is matched to its running execution journal, so the orphan reaper no longer stops it; if the store cannot be read, nothing is stopped.
+
 ## [0.16.65] — 2026-12-14
 
 ### Fixed
