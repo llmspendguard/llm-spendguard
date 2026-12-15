@@ -117,6 +117,15 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.67] — 2026-12-15
+
+### Fixed
+
+- `spendguard distribute` holds back only the runtimes that share an unproven runtime's install target. A runtime whose spendguard import fails now still reports its site-packages, so one broken environment no longer holds every other runtime; when the target truly cannot be determined, the held rows say so.
+- `spendguard reclaim --apply` reports a candidate that its own owner deleted between listing and removal as "already removed by its owner": printed with its path, counted separately, credited no bytes, and no longer a failure (exit 0). Any other missing file is still a failure.
+- The lane queue deletes a finished entry once its result has been handed to its submitter and its outcome recorded, so finished work no longer accumulates.
+- The receipt never drops a section silently: each section shows its content or a visible "unavailable" line, and totals name what they exclude.
+
 ## [0.16.66] — 2026-12-15
 
 ### Fixed
