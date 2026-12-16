@@ -30,7 +30,7 @@ def check_moved_gate_audit_lookup():
         assert [path.name for path in lookup_moved_submission_audits(home, batch_id="batch-test")] == [audit.name]
         catalog.unlink()
         with patch("spendguard.manage.token_operations.record_background_maintenance_outcome") as status, \
-                patch("spendguard.platform.home_reclaim_scan._submission_audit_catalog_record",
+                patch("spendguard.platform.submission_audit_catalog._submission_audit_catalog_record",
                       side_effect=OSError("injected rebuild read failure")):
             try:
                 lookup_moved_submission_audits(home, batch_id="batch-test")

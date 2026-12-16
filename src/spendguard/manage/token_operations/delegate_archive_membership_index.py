@@ -1,0 +1,132 @@
+"""Maintain and validate the membership index for delegate record archives."""
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import tarfile
+import tempfile
+import time
+
+DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
+DELEGATE_RECORD_EMPTY_FILES_KEY = "empty_files"
+DELEGATE_RECORD_INDEX_SUFFIX = ".index.json"
+DELEGATE_RECORD_INDEX_LOG = logging.getLogger(__name__)
+
+
+def _delegate_record_member_name(filename):
+    name = PurePosixPath(filename)
+    if (name.is_absolute() or not name.parts or any(part in (".", "..") for part in name.parts)
+            or str(name) == DELEGATE_RECORD_MANIFEST_MEMBER):
+        raise ValueError(f"invalid delegate record member: {filename!r}")
+    return str(name)
+
+
+def _delegate_archive_index_path(archive_path):
+    return archive_path.with_name(archive_path.name + DELEGATE_RECORD_INDEX_SUFFIX)
+
+
+def _rebuild_delegate_archive_index(archive_path):
+    """Rebuild missing or damaged membership evidence beside its archive."""
+    from .lane_queue import record_background_maintenance_outcome
+
+    started = time.monotonic()
+    DELEGATE_RECORD_INDEX_LOG.warning("delegate archive index rebuild: %s", archive_path)
+    with tarfile.open(archive_path, "r:gz") as archive:
+        names, empty = _delegate_archive_membership(archive, archive_path)
+        links = {name: archive.getmember(name).linkname for name in names if archive.getmember(name).issym()}
+    stat = archive_path.stat()
+    index = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+             "members": sorted(names), "empty": sorted(empty), "links": links}
+    index["digest"] = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
+    index_path = _delegate_archive_index_path(archive_path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=archive_path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(index, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, index_path)
+        descriptor = os.open(archive_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    record_background_maintenance_outcome("delegate_archive_index_rebuild", {"archive": str(archive_path)},
+                                          time.monotonic() - started)
+    return index
+
+
+def _read_delegate_archive_index(archive_path):
+    stat = archive_path.stat()
+    try:
+        index = json.loads(_delegate_archive_index_path(archive_path).read_text())
+        digest = index.pop("digest")
+        if (index["size"] != stat.st_size or index["mtime_ns"] != stat.st_mtime_ns
+                or digest != hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
+                or not isinstance(index["members"], list) or not isinstance(index["empty"], list)
+                or not isinstance(index["links"], dict)
+                or not all(isinstance(name, str) for name in index["members"] + index["empty"])
+                or not all(isinstance(k, str) and isinstance(v, str) for k, v in index["links"].items())):
+            raise ValueError("invalid delegate archive index")
+        return index
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        started = time.monotonic()
+        try:
+            return _rebuild_delegate_archive_index(archive_path)
+        except (OSError, ValueError, KeyError, EOFError, tarfile.TarError) as error:
+            from .lane_queue import record_background_maintenance_outcome
+            record_background_maintenance_outcome("delegate_archive_index_rebuild", {"archive": str(archive_path)},
+                                                  time.monotonic() - started, error)
+            raise
+
+
+def _resolve_indexed_delegate_member(directory, name, links):
+    visited = set()
+    while name not in visited:
+        visited.add(name)
+        parts = PurePosixPath(name).parts
+        for position in range(len(parts)):
+            prefix = "/".join(parts[:position + 1])
+            if prefix not in links:
+                continue
+            target = Path(os.path.abspath(directory / PurePosixPath(prefix).parent / links[prefix]))
+            target = target.joinpath(*parts[position + 1:])
+            try:
+                name = target.relative_to(Path(os.path.abspath(directory))).as_posix()
+            except ValueError:
+                return None, target
+            break
+        else:
+            return name, None
+    raise OSError(f"delegate record symlink cycle: {name}")
+
+
+def _delegate_archive_membership(archive, archive_path):
+    members = archive.getmembers()
+    names = [member.name for member in members]
+    if len(names) != len(set(names)) or any(not (member.isfile() or member.issym()) for member in members):
+        raise ValueError(f"invalid delegate record archive members: {archive_path}")
+    manifest_member = archive.getmember(DELEGATE_RECORD_MANIFEST_MEMBER)
+    if not manifest_member.isfile():
+        raise ValueError(f"invalid delegate record manifest: {archive_path}")
+    stream = archive.extractfile(manifest_member)
+    if stream is None:
+        raise ValueError(f"missing delegate record manifest: {archive_path}")
+    empty_files = json.load(stream)[DELEGATE_RECORD_EMPTY_FILES_KEY]
+    if not isinstance(empty_files, list) or any(not isinstance(name, str) for name in empty_files):
+        raise ValueError(f"invalid delegate record manifest: {archive_path}")
+    if len(empty_files) != len(set(empty_files)):
+        raise ValueError(f"duplicate delegate record empty file: {archive_path}")
+    archived_names = set(names) - {DELEGATE_RECORD_MANIFEST_MEMBER}
+    if any(_delegate_record_member_name(name) != name for name in archived_names | set(empty_files)):
+        raise ValueError(f"invalid delegate record member name: {archive_path}")
+    if archived_names & set(empty_files):
+        raise ValueError(f"duplicate delegate record content: {archive_path}")
+    return archived_names, set(empty_files)
+
+

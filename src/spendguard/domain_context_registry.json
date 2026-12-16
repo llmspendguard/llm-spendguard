@@ -614,6 +614,7 @@
         "read_live_mcp_release_status",
         "release_version",
         "restart_and_verify_live_mcp",
+        "retain_verified_full_snapshots",
         "route_lane_cli_presence",
         "route_lane_headroom",
         "route_probe_cache_path",

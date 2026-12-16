@@ -255,7 +255,7 @@ def reconcile_money_batch_estimate(provider, model, intent, in_tok, out_tok, cos
 def __getattr__(name):
     """Load background snapshot retention only when the owner requests it."""
     if name == "retain_verified_full_snapshots":
-        from spendguard.platform.home_reclaim_processing import retain_verified_full_snapshots
+        from spendguard.platform import retain_verified_full_snapshots
         return retain_verified_full_snapshots
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
