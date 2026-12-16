@@ -270,17 +270,15 @@ def capability_prune_catalog_signatures(key, directory):
 def prune_cold_capability_catalogs(home, max_age_days, now=None):
     """Prune noncurrent, cold catalog data within the selected home only."""
     from .capability_ast_source_extraction import capability_catalog_source_key
-    from spendguard.store.configuration import (
-        active_spendguard_home, configured_capability_catalog_directory, resolved_capability_catalog_directory,
+    from spendguard.store.configuration.capability_catalog_settings import (
+        configured_capability_catalog_directory, reclaim_owned_capability_catalog_directory,
     )
 
     configured = configured_capability_catalog_directory()
-    directory = resolved_capability_catalog_directory()
-    if configured is None:
-        directory = home / directory.relative_to(active_spendguard_home().resolve())
-    auxiliary = directory if configured is not None else directory.parent
-    if not directory.is_relative_to(home) or not directory.is_dir():
+    directory = reclaim_owned_capability_catalog_directory(home)
+    if directory is None or directory.is_symlink() or not directory.is_dir():
         return 0
+    auxiliary = directory if configured is not None else directory.parent
     current_key = capability_catalog_source_key()
     cutoff = (time.time() if now is None else now) - float(max_age_days) * CAPABILITY_CATALOG_SECONDS_PER_DAY
     removed = 0

@@ -9,25 +9,34 @@ from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusa
 RECLAIM_CAPABILITY_SQLITE_SUFFIX = '.sqlite3'
 
 
+def report_reclaim_unreviewed_caches(report, home):
+    """Account for cache locations outside the selected home's authority."""
+    from spendguard.store.configuration.capability_catalog_settings import reclaim_owned_capability_catalog_directory
+    report['unreviewed'] = scan_reclaim_unreviewed_caches(home)
+    if reclaim_owned_capability_catalog_directory(home) is None:
+        report['unreviewed_reasons'] = {'capability_catalog': 'outside_reclaimed_home_or_symlink'}
+
+
 def scan_reclaim_unreviewed_caches(home):
     """Count cache entries whose consumers cannot be proven from deployment records."""
     from spendguard.platform.distribution_user_site import USER_SITE_RUNTIME_SETTING
     from spendguard.platform.home_reclaim_references import reclaim_home_config_value
     from spendguard.store.configuration import (
-        CONFIG_JSON, active_spendguard_home, configured_capability_catalog_directory,
-        resolved_capability_catalog_directory, sections,
+        CONFIG_JSON, sections,
     )
+    from spendguard.store.configuration.capability_catalog_settings import reclaim_owned_capability_catalog_directory
 
     declaration = next(item for item in sections()['distribute'] if item['key'] == USER_SITE_RUNTIME_SETTING)
     runtime_default = home / Path(declaration['default']).relative_to(CONFIG_JSON.parent)
     runtime_root = Path(reclaim_home_config_value(home, 'distribute', USER_SITE_RUNTIME_SETTING,
                                                   runtime_default)).expanduser()
-    catalog_root = configured_capability_catalog_directory()
-    if catalog_root is None:
-        catalog_root = home / resolved_capability_catalog_directory().relative_to(active_spendguard_home().resolve())
-    roots = {'capability_catalog': Path(catalog_root), 'user_runtimes': runtime_root}
+    catalog_root = reclaim_owned_capability_catalog_directory(home)
+    roots = {'capability_catalog': catalog_root, 'user_runtimes': runtime_root}
     counts = {}
     for label, root in roots.items():
+        if root is None:
+            counts[label] = None
+            continue
         try:
             root.lstat()
         except FileNotFoundError:

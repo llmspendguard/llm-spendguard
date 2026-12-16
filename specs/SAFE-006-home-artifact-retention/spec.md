@@ -16,6 +16,8 @@ The product home is private to its user. Concurrent actors in scope are that use
 
 ## Functional Requirements
 
+- Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.
+
 - **SAFE-006-FR-01**: Evaluate configured candidates against age, owner and external references; protect known home live-state paths and operator-made backups. A delegate directory requires a readable terminal owner record and no recently modified entry. Apply owner rules by resolved location even under another category name.
 - **SAFE-006-FR-02**: Accept eligible closed units despite nested JSON files or dangling links. Preserve inaccessible or otherwise unevaluable entries, naming the reason and counting them separately.
 - **SAFE-006-FR-03**: At each unlink read link count and allocated blocks immediately beforehand; credit blocks only when that unlink removes the last link, including partial removals. Report observed filesystem free-space change separately and flag a difference exceeding configured tolerance. Report failures with path and reason.

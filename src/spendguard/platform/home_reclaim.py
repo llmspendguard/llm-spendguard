@@ -218,6 +218,7 @@ def reclaim_home_artifacts(
     filesystem bytes selected and, on apply, bytes successfully removed.
     """
     reclaim_home = Path(home).expanduser() if home is not None else active_spendguard_home()
+    configured_home = reclaim_home
     reclaim_home = reclaim_home.resolve(strict=True)
     now = datetime.fromisoformat(now_utc) if now_utc else datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -235,7 +236,7 @@ def reclaim_home_artifacts(
             migrate_legacy_submission_audits(reclaim_home)
             from spendguard.interface import prune_cold_capability_catalogs
             prune_cold_capability_catalogs(
-                reclaim_home, _reclaim_setting("capability_catalog_max_age_days", RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS, reclaim_home),
+                configured_home, _reclaim_setting("capability_catalog_max_age_days", RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS, reclaim_home),
                 now.timestamp())
         policy = _resolved_reclaim_policy(reclaim_home)
         from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
@@ -277,8 +278,8 @@ def reclaim_home_artifacts(
                                         for entry in policy["_reclaim_journal"].entries)
         from spendguard.platform.home_reclaim_confirmation import report_unfinished_reclaim_intents
         report_unfinished_reclaim_intents(policy["_reclaim_journal"], report)
-        from spendguard.platform.home_reclaim_scan import scan_reclaim_unreviewed_caches
-        report['unreviewed'] = scan_reclaim_unreviewed_caches(reclaim_home)
+        from spendguard.platform.home_reclaim_scan import report_reclaim_unreviewed_caches
+        report_reclaim_unreviewed_caches(report, configured_home)
         return report
 
 
