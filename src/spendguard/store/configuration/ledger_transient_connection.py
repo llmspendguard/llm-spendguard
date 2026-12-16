@@ -103,12 +103,16 @@ def open_transient_raw_ledger_connection(target, **options):
     global _RAW_LEDGER_CONNECTIONS
     path = _resolve_transient_raw_ledger_path(target, uri=options.get("uri", False))
     connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
+    try:
+        connection._raw_ledger_finalizer = weakref.finalize(
+            connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
+    except BaseException:
+        sqlite3.Connection.close(connection)
+        raise
     with _RAW_LEDGER_COUNT_LOCK:
         _drain_transient_ledger_releases()
         _RAW_LEDGER_CONNECTIONS[path] = _RAW_LEDGER_CONNECTIONS.get(path, 0) + 1
         update_ledger_combined_count(path, 1)
-        connection._raw_ledger_finalizer = weakref.finalize(
-            connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
     return connection
 
 
