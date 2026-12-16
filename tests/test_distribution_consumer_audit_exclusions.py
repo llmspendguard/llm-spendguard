@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from spendguard.analyze.assurance import consumer_audit
-from spendguard.platform import distribution
+from spendguard.platform import distribution, distribution_service_targets
 
 
 def test_consumer_audit_skips_disallowed_interpreters_before_probe():
@@ -34,11 +34,11 @@ def test_distribution_consumer_inspection_applies_structural_refusals():
         venv.mkdir()
         assert not distribution.distribution_consumer_inspection_allowed(venv, [])
         with patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None), \
-             patch.object(distribution.distribution_service_targets, "classify_versioned_service_target",
+        patch.object(distribution_service_targets, "classify_versioned_service_target",
                           return_value=("superseded_service_venv", "declaration")):
             assert not distribution.distribution_consumer_inspection_allowed(venv, [])
         with patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None), \
-             patch.object(distribution.distribution_service_targets, "classify_versioned_service_target",
+        patch.object(distribution_service_targets, "classify_versioned_service_target",
                           return_value=(None, None)):
             assert distribution.distribution_consumer_inspection_allowed(venv, [])
         (venv / distribution.setup.HOOK_FREE_VENV_MARKER).touch()

@@ -434,8 +434,6 @@ def register_enforcing_interpreter(*, diagnostic_stream=None):
         import importlib.metadata
         from .. import _version, pricing
         python_executable = str(pathlib.Path(sys.executable).absolute())
-        if interpreter_registration_refusal(python_executable):
-            return False
         now = _fleet_iso()
         try:
             metadata_version = importlib.metadata.version("llm-spendguard")

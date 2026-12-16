@@ -1,4 +1,4 @@
-"""Registration excludes transient interpreters using structural path facts."""
+"""Transient interpreter classification and registration remain independent."""
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-registration-scope-")
@@ -29,13 +29,18 @@ def test_registration_scope_temp_and_linked_worktree():
         assert classify(checkout / "venv" / "bin" / "python") is None
 
 
-def test_registration_scope_refuses_before_registry_write():
-    with patch.object(fleet, "interpreter_registration_refusal", return_value="temporary_root", create=True), \
-            patch.object(fleet, "_fleet_db", side_effect=AssertionError("registry opened")) as registry:
-        assert fleet.register_enforcing_interpreter() is False
-        registry.assert_not_called()
+def test_registration_scope_allows_transient_interpreter():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        executable = root / "bin" / "python"
+        executable.parent.mkdir()
+        executable.touch()
+        assert fleet.interpreter_registration_refusal(executable) == "temporary_root"
+        with patch.object(fleet.sys, "executable", str(executable)), patch.object(fleet.sys, "prefix", str(root)):
+            assert fleet.register_enforcing_interpreter(), fleet._registration_failure
+            assert str(executable) in {row["python_executable"] for row in fleet.registered_interpreters()}
 
 
 if __name__ == "__main__":
     test_registration_scope_temp_and_linked_worktree()
-    test_registration_scope_refuses_before_registry_write()
+    test_registration_scope_allows_transient_interpreter()

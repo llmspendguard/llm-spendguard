@@ -30,7 +30,6 @@ from . import platform_accessors as _platform_accessors
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
 from .fleet import distribution_declared_module_versions
 from . import offline_python_build
-from . import distribution_service_targets
 from . import distribution_user_site
 
 
@@ -677,7 +676,11 @@ def distribution_interpreter_on_target(probe, target):
                 and probe.get("sha") == target["sha"] and probe.get("dirty") is False)
 
 
-def distribution_wheel_interpreter_on_target(probe, target):
+def distribution_wheel_interpreter_on_target(probe, target, *, install=None):
+    if install is not None:
+        from . import manifest
+        if install.get("install_kind") == manifest.MANIFEST_EDITABLE_KIND:
+            return False
     return bool(probe.get("confirmed") and probe.get("version") == target["version"]
                 and probe.get("metadata_version") == target["version"])
 
@@ -931,6 +934,8 @@ def distribution_service_declarations():
 
 def distribution_consumer_inspection_allowed(venv, declarations):
     """Keep structurally excluded targets out of the preliminary consumer audit."""
+    from . import distribution_service_targets
+
     if setup.distribution_venv_is_hook_free(venv):
         return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -942,6 +947,8 @@ def distribution_consumer_inspection_allowed(venv, declarations):
 
 def distribution_consumer_arm_allowed(venv, target, policy):
     """Recheck source provenance at the point where consumer audit may arm a venv."""
+    from . import distribution_service_targets
+
     if setup.distribution_venv_is_hook_free(venv):
         return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -1073,7 +1080,7 @@ def install_distribution_wheel_after_live_probe(python, item, install, policy, t
         if source_error:
             raise ValueError(source_error)
     action = DISTRIBUTION_WHEEL_ALREADY_CONVERGED_ACTION
-    if not distribution_wheel_interpreter_on_target(probe, target):
+    if not distribution_wheel_interpreter_on_target(probe, target, install=install):
         setup.refresh_consumer_wheel_package(
             python, distribution_wheel_cache_path(), target["version"], policy["install_timeout_s"])
         action = "wheel-installed"
@@ -1426,6 +1433,8 @@ def sweep_distribution_interpreter_retirements(dry_run, rows):
 
 
 def plan_distribution_interpreter_sources(interpreters, policy, target):
+    from . import distribution_service_targets
+
     planned = []
     service_declarations = distribution_service_declarations()
     for python, item in sorted(interpreters.items()):
@@ -1625,7 +1634,7 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
         except Exception as exc:
             preflight["failures"].append({"surface": "release-wheel", "unprovidable_requirements": [], "error": str(exc)})
     for entry, editable in candidates:
-        python, item, _ = entry
+        python, item, install = entry
         try:
             live_probe = probe_distribution_interpreter(python, policy)
             if candidate_sites is not None and item.get("venv"):
@@ -1639,7 +1648,7 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                          if user_plan and artifacts else False)
             on_target = (distribution_editable_install_already_on_target(
                 live_probe, target, user_plan=user_plan, artifacts=artifacts, committed=committed) if editable
-                         else distribution_wheel_interpreter_on_target(live_probe, target))
+                         else distribution_wheel_interpreter_on_target(live_probe, target, install=install))
         except Exception:
             on_target = False
         external = python in (user_site_plans or {})
@@ -2150,8 +2159,6 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 user_site_errors[python] = f"user-site inspection failed: {exc}"
         planned = [(python, item, install, dev_status, user_site_errors.get(python) or error)
                    for python, item, install, dev_status, error in planned]
-        planned = deduplicate_distribution_user_site_targets(planned, user_site_plans)
-
         install_results = {}
         wheel_candidates, editable_candidates = select_distribution_install_candidates(planned)
         editable_results = {}
@@ -2169,8 +2176,11 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
             preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows, user_site_plans,
             candidate_sites, unproved))
+        # Each interpreter needs its own dependency proof, even when it shares a user site.
+        planned = deduplicate_distribution_user_site_targets(planned, user_site_plans)
+        install_wheels, install_editables = select_distribution_install_candidates(planned)
         if distribution_preflight_allows_install(check, dry_run, checkout, False):
-            install_distribution_target_groups(wheel_candidates, editable_candidates, wheel_error, blocked, candidate_sites, user_site_plans, policy, target, selected_wheel, checkout, install_results, editable_results, pip_failures)
+            install_distribution_target_groups(install_wheels, install_editables, wheel_error, blocked, candidate_sites, user_site_plans, policy, target, selected_wheel, checkout, install_results, editable_results, pip_failures)
 
         preserve_distribution_wheel_failure(wheel_error, wheel_candidates, install_results)
 

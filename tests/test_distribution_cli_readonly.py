@@ -114,7 +114,7 @@ def exercise_distribution_cli_state_snapshot():
         normal = subprocess.run([str(python), "-B", "-c", "import spendguard; spendguard.install()"],
                                 env=environment, capture_output=True, text=True, check=False)
         assert normal.returncode == 0, normal.stderr
-        assert snapshot_cli_registry_rows(registry) == after, "temporary interpreter must not register"
+        assert snapshot_cli_registry_rows(registry) != after, "normal gate installation did not register"
 
 
 def test_distribution_check_cli_entry_is_zero_mutation():

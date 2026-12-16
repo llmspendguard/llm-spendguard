@@ -70,9 +70,7 @@ def test_missing_binary_retirement_and_reappearance():
     assert str(binary) not in {row["python_executable"] for row in fleet.registered_interpreters(retire=True)}
     assert root.is_dir()
     binary.touch()
-    # Registration scope is tested separately; this fixture lives under the isolated temp HOME.
-    with patch.object(fleet.sys, "executable", str(binary)), patch.object(fleet.sys, "prefix", str(root)), \
-            patch.object(fleet, "interpreter_registration_refusal", return_value=None):
+    with patch.object(fleet.sys, "executable", str(binary)), patch.object(fleet.sys, "prefix", str(root)):
         assert fleet.register_enforcing_interpreter()
     assert str(binary) in {row["python_executable"] for row in fleet.registered_interpreters()}
 

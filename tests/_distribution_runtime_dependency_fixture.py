@@ -208,6 +208,8 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
             probe['gate_enforcing'] = True
             return probe
         patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
+             # These disposable venvs stand in for persistent deployment targets.
+             patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
              patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'),
              patch.object(distribution.release, '_git_src', side_effect=distribution_fleet_fixture_git),
              patch.object(distribution, 'distribution_policy', return_value=policy),
@@ -256,5 +258,4 @@ def distribution_fleet_real_venv_case(available_by_runtime, *, shared_framework_
         if alias_venv:
             return (*outcome, refresh.call_count)
         return (*outcome, restarts.call_args_list) if consumer_restarts else outcome
-
 
