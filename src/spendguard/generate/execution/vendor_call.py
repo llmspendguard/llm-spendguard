@@ -1295,23 +1295,27 @@ def _refuse_shed_vendor_fallback(shed_metered, vendor, model):
 
 
 
-def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False):
+def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allow_metered=False, *,
+                                    prompt_chars=None, lane_window_chars=None):
     """Record and decide every transition from a lane to the metered provider."""
     from spendguard.manage.admission import LaneUnavailableRefusal
     from spendguard.store.reference_data import LANE_REPROBE_COMMAND, lane_spec
     from spendguard.analyze.measurement import record_decision
 
     spec = lane_spec(lane_name) or {}
-    fix = (LANE_REPROBE_COMMAND if refusal_reason in {
+    fix = ("reduce prompt size or select a lane with a larger window" if refusal_reason == "too-big" else
+           LANE_REPROBE_COMMAND if refusal_reason in {
         "model marked unserved", "model marked unserved and no substitute"
     } else spec.get("relogin_cmd") or spec.get("login") or "advisor.lane_models")
     if isinstance(fix, (tuple, list)):
         fix = " ".join(fix)
-    why = f"lane: {lane_name}; {refusal_reason}; fix: {fix}"
+    size = (f" (prompt {prompt_chars} chars; lane window {lane_window_chars} chars)"
+            if refusal_reason == "too-big" else "")
+    why = f"lane: {lane_name}; {refusal_reason}{size}; fix: {fix}"
     record_decision(intent=None, requested_model=model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,
                           basis="lane_metered_fallback" if allow_metered else "lane_refusal", why=why)
     if not allow_metered:
-        refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}; fix: {fix}")
+        refusal = LaneUnavailableRefusal(f"{lane_name} cannot serve {model}: {refusal_reason}{size}; fix: {fix}")
         refusal.lane, refusal.model, refusal.reason, refusal.fix = lane_name, model, refusal_reason, fix
         raise refusal

@@ -109,6 +109,10 @@ def _build_sample_judge_requests(judge, bar, sample, prompt_fits, eval_schema, s
     criterion_bound = "\x00" * len(bar)
     chunks = _eval_chunk_plan(judge, criterion_bound, sample, prompt_fits, shared_context)
     if chunks is None:
+        for index, item in enumerate(sample):
+            entry = {"key": index, "item": _eval_render_item(item)}
+            if not prompt_fits(judge, _eval_chunk_prompt(criterion_bound, [entry], shared_context), _EVAL_CHUNK_SCHEMA):
+                return {**plan, "failure": f"single item {index} exceeds one judge call (named gap)"}
         return {**plan, "failure": "single item exceeds one judge call"}
     preflight = _eval_decidability_prompt(bar, shared_context)
     if not prompt_fits(judge, preflight, _EVAL_DECIDABLE_SCHEMA):

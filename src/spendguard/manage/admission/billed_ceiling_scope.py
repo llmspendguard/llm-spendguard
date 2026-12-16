@@ -506,13 +506,13 @@ def gate_eval_model(model=None):
 
 def _eval_prompt_fits(judge, prompt, schema):
     import json
-    from spendguard.generate.execution import resolve_output_budget, resolve_safe_input_chars
+    from spendguard.generate.execution import judge_lane_prompt_fits, resolve_output_budget, resolve_safe_input_chars
     reply = resolve_output_budget(judge)
     limit = resolve_safe_input_chars(judge, reply_tokens=reply, prompt_tokens=0)
     if limit is None:
         raise ValueError("unknown_judge_input_limit")
     # Include system and schema in the same character budget as the prompt.
-    return len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit
+    return len(_EVAL_SYS + json.dumps(schema) + prompt) <= limit and judge_lane_prompt_fits(judge, prompt)
 
 def _canonical_eval_request_model(judge):
     """Mirror adapter model normalization while preserving lane spellings."""
