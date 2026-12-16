@@ -3,6 +3,7 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-distribution-selected-user-runtime-")
+from _runner_budget_calibration import effective_runner_budget_scale
 import base64
 import csv
 import contextlib
@@ -25,7 +26,7 @@ from spendguard import setup
 from spendguard.platform import distribution, distribution_user_site
 
 SELECTED_RUNTIME_FIXTURE_POST_RELEASE = 1
-SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S = 60
+SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S = 60 * effective_runner_budget_scale()
 
 
 def build_selected_runtime_fixture_wheel(root, requirements=()):
@@ -292,8 +293,12 @@ def verify_selected_runtime_real_base_startup():
             paths = distribution_user_site.probe_distribution_user_site(
                 str(interpreter), SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S)
             assert paths['externally_managed'] is True
-            assert distribution_user_site.install_selected_distribution_user_hook(
-                str(interpreter), wheel, version, runtime_root, setup._install_hook_source_path, SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S) == 0
+            with mock.patch.object(setup, '_startup_gate_active', wraps=setup._startup_gate_active) as startup_probe, \
+                    mock.patch.object(setup, '_sdk_gate_states', wraps=setup._sdk_gate_states) as sdk_probe:
+                assert distribution_user_site.install_selected_distribution_user_hook(
+                    str(interpreter), wheel, version, runtime_root, setup._install_hook_source_path, SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S) == 0
+            assert sdk_probe.call_args.kwargs['timeout'] == SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S
+            assert startup_probe.call_args.kwargs['timeout'] == SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S
             # Exercise the real apply rollback after an editable install fails.
             site = Path(paths['site'])
             site.mkdir(parents=True, exist_ok=True)
