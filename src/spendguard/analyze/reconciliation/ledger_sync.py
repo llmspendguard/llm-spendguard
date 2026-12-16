@@ -342,7 +342,10 @@ def true_down(since=None, billed_rows=None):
                                                 posting_metadata=true_down_posting)
                 point["after"] = capture_true_down_rows(correction_ledger, since, providers)
                 persist_true_down_point(point, point_path)
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
     return dict(since=since, trued_down=round(trued, 2), by_model=by_model, skipped=skipped_providers,
+                restore_point=str(point_path),
                 read_gaps=read_gaps,
                 estimate_unpriced_incomplete=sorted("%s:%s" % k for k in estimate_incomplete),
                 unpriced_incomplete=sorted("%s:%s" % k for k in billed_incomplete))   # UNKNOWN billed, not $0 — never trued down

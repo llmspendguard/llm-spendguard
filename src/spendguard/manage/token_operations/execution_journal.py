@@ -538,11 +538,12 @@ def reference_durable_execution_stderr(execution_id, archive_path, *, root=None)
 
 @_protect_durable_execution_io
 def recover_durable_execution(execution_id, *, root=None):
-    from .delegate_execution_record_store import read_delegate_record_text
+    from .delegate_execution_record_store import read_delegate_record_members, read_delegate_record_text
     directory = _durable_execution_directory(execution_id, root)
     archived = not directory.is_dir()
     if archived:
-        record = json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
+        payloads = read_delegate_record_members(directory, [EXECUTION_STATE_FILENAME, *EXECUTION_PAYLOAD_FILENAMES.values()])
+        record = json.loads(payloads[EXECUTION_STATE_FILENAME])
     else:
         with _locked_durable_execution(execution_id, root):
             record = json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
@@ -562,7 +563,8 @@ def recover_durable_execution(execution_id, *, root=None):
         # Repair an interrupted event-to-state projection from the authoritative end.
         record = terminalize_durable_execution(execution_id, record["state"], root=root, expected_state=record["state"])
     for key, filename in EXECUTION_PAYLOAD_FILENAMES.items():
-        record[key] = read_delegate_record_text(directory, filename, encoding="utf-8", errors="surrogateescape")
+        record[key] = (payloads[filename].decode("utf-8", errors="surrogateescape") if archived else
+                       read_delegate_record_text(directory, filename, encoding="utf-8", errors="surrogateescape"))
     if not record["result"] and record["envelope"]:
         try:
             envelope = json.loads(record["envelope"])

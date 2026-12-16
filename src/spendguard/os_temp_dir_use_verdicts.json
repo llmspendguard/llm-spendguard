@@ -369,5 +369,19 @@
     "callee": "tempfile.mkstemp",
     "verdict": "ephemeral_by_design",
     "reason": "Transient staging file is created beside the durable restore point under the configured state home, fsynced, and atomically renamed."
+  },
+  {
+    "module": "spendguard.manage.token_operations.delegate_execution_record_store",
+    "qualname": "_rebuild_delegate_archive_index",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
+  },
+  {
+    "module": "spendguard.manage.token_operations.lane_queue",
+    "qualname": "_queue_archive_index_build",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
   }
 ]

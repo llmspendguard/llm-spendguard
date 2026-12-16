@@ -411,6 +411,7 @@
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "maintain_true_down_restore_index_batch",
         "persist_true_down_point",
         "planned_true_down_audit_ids",
         "receipt_flow_project",
@@ -459,7 +460,9 @@
         "delegate_worktree_primary_cwd",
         "durable_execution_has_live_process",
         "ensure_verified_delegate_record_archive",
+        "read_delegate_record_members",
         "read_delegate_record_text",
+        "record_background_maintenance_outcome",
         "run_owned_lane_subprocess"
       ]
     },
@@ -604,8 +607,10 @@
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "gate_audit_lock",
         "inspect_live_mcp_service",
+        "maintain_gate_audit_index_batch",
         "print_declared_lane_catalog",
         "publish_distribution_stream_exclusive",
+        "publish_indexed_submission_audit",
         "read_live_mcp_release_status",
         "release_version",
         "restart_and_verify_live_mcp",

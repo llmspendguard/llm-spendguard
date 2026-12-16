@@ -48,6 +48,8 @@ LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
+QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
+QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
 
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
 MAX_ATTEMPTS_DEFAULT = 10       # DURABLE retry budget: re-enqueue a RETRYABLE (transient) failure up to this many times
@@ -1420,17 +1422,22 @@ def queue_depth():
         return {}
 
 
-def _queue_archive_segments(path):
+def _queue_archive_segment_paths(path):
     """Yield retained numbered segments in creation order, followed by the live archive."""
     import glob
-    import gzip
     segments = []
     for candidate in glob.glob(glob.escape(path) + ".*"):
         suffix = candidate[len(path) + 1:]
         number = suffix.removesuffix(".gz")
         if number.isascii() and number.isdigit() and int(number) > 0 and suffix in (number, number + ".gz"):
             segments.append((int(number), candidate))
-    for _, candidate in sorted(segments):
+    return [candidate for _, candidate in sorted(segments)]
+
+
+def _queue_archive_segments(path):
+    """Read the retained segments and the current archive in creation order."""
+    import gzip
+    for candidate in _queue_archive_segment_paths(path):
         opener = gzip.open if candidate.endswith(".gz") else open
         with opener(candidate, "rt", encoding="utf-8") as stream:
             yield from stream
@@ -1439,6 +1446,156 @@ def _queue_archive_segments(path):
             yield from stream
     except FileNotFoundError:
         pass
+
+
+def _queue_archive_index_path(path):
+    """Keep the lookup index under the configured home, even for a custom archive."""
+    import hashlib
+    digest = hashlib.sha256(os.path.abspath(path).encode()).hexdigest()
+    return pathlib.Path(config.HOME) / (QUEUE_ARCHIVE_INDEX_PREFIX + digest + ".sqlite3")
+
+
+def _queue_archive_index_insert(connection, segment):
+    """Add every key in a published segment to the index transaction."""
+    import gzip
+    if connection.execute("SELECT 1 FROM indexed_segments WHERE segment=?", (segment,)).fetchone():
+        return
+    opener = gzip.open if segment.endswith(".gz") else open
+    with opener(segment, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                record = json.loads(line)
+                row_id = record.get("id")
+            except (ValueError, TypeError, AttributeError):
+                connection.execute("UPDATE metadata SET undecodable=undecodable+1")
+                continue
+            if isinstance(row_id, int):
+                connection.execute("INSERT OR REPLACE INTO records VALUES (?, ?)", (row_id, segment))
+    connection.execute("INSERT INTO indexed_segments VALUES (?)", (segment,))
+
+
+def _queue_archive_index_schema(connection):
+    """Create the compact queue key-to-segment index schema."""
+    connection.execute("CREATE TABLE records (id INTEGER PRIMARY KEY, segment TEXT NOT NULL)")
+    connection.execute("CREATE TABLE indexed_segments (segment TEXT PRIMARY KEY)")
+    connection.execute("CREATE TABLE metadata (undecodable INTEGER NOT NULL)")
+    connection.execute("INSERT INTO metadata VALUES (0)")
+
+
+def _queue_archive_index_sync_directory(index_path):
+    """Make a published index filename durable before its source can be removed."""
+    directory_fd = os.open(index_path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _queue_archive_index_build(path, index_path):
+    """Rebuild a missing index from all complete segments and publish it atomically."""
+    import tempfile
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=index_path.parent, prefix=index_path.name + ".")
+    os.close(fd)
+    try:
+        with sqlite3.connect(temporary) as connection:
+            _queue_archive_index_schema(connection)
+            for segment in _queue_archive_segment_paths(path):
+                _queue_archive_index_insert(connection, segment)
+        os.replace(temporary, index_path)
+        _queue_archive_index_sync_directory(index_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _queue_archive_index_lookup(path, row_id):
+    """Return the indexed segment and undecodable count, rebuilding when necessary."""
+    import fcntl
+    index_path = _queue_archive_index_path(path)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(index_path) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for attempt in range(2):
+            try:
+                if not index_path.exists():
+                    raise sqlite3.DatabaseError("missing queue archive index")
+                with sqlite3.connect(index_path) as connection:
+                    row = connection.execute("SELECT segment FROM records WHERE id=?", (row_id,)).fetchone()
+                    undecodable = connection.execute("SELECT undecodable FROM metadata").fetchone()[0]
+                if row and not os.path.isfile(row[0]):
+                    raise OSError("indexed queue segment is missing: " + row[0])
+                return (row[0] if row else None), undecodable
+            except (sqlite3.DatabaseError, IndexError, TypeError) as error:
+                if attempt:
+                    raise
+                logging.getLogger(__name__).warning("Rebuilding queue archive index: %s", error)
+                started = time.monotonic()
+                _queue_archive_index_build(path, index_path)
+                record_background_maintenance_outcome("queue_archive_index_rebuild", {"archive": path},
+                                                      time.monotonic() - started)
+
+
+def _queue_archive_index_rotation(path, segment, first_segment):
+    """Index a published segment before its source is unlinked."""
+    import fcntl
+    index_path = _queue_archive_index_path(path)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(index_path) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not index_path.exists():
+            if first_segment:
+                _queue_archive_index_build(path, index_path)
+            return
+        try:
+            with sqlite3.connect(index_path) as connection:
+                _queue_archive_index_insert(connection, segment)
+        except sqlite3.DatabaseError:
+            logging.getLogger(__name__).exception("Queue archive index is corrupt; rebuilding")
+            _queue_archive_index_build(path, index_path)
+
+
+def maintain_queue_archive_index_batch():
+    """Backfill at most one legacy segment per queue-owner maintenance pass."""
+    import fcntl
+    archive = str(config.HOME / QUEUE_ARCHIVE_FILENAME)
+    index_path = _queue_archive_index_path(archive)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    building = pathlib.Path(str(index_path) + ".building")
+    with open(str(index_path) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if index_path.exists():
+            if building.exists():
+                building.unlink()
+            return {"state": "complete", "segments_indexed": 0}
+        try:
+            remaining = _queue_archive_index_backfill_one(building, archive)
+        except sqlite3.DatabaseError as error:
+            logging.getLogger(__name__).warning("Resetting interrupted queue archive index backfill: %s", error)
+            building.unlink(missing_ok=True)
+            return {"state": "reset", "segments_indexed": 0, "error": str(error)}
+        if remaining:
+            return {"state": "backfill", "segments_indexed": 1}
+        os.replace(building, index_path)
+        _queue_archive_index_sync_directory(index_path)
+        return {"state": "complete", "segments_indexed": 0}
+
+
+def _queue_archive_index_backfill_one(building, archive):
+    """Commit one segment and its progress marker in the same transaction."""
+    new_index = not building.exists()
+    with sqlite3.connect(building) as connection:
+        if new_index:
+            connection.execute("BEGIN IMMEDIATE")
+            _queue_archive_index_schema(connection)
+            connection.execute("CREATE TABLE processed (segment TEXT PRIMARY KEY)")
+        processed = {row[0] for row in connection.execute("SELECT segment FROM processed")}
+        remaining = [segment for segment in _queue_archive_segment_paths(archive) if segment not in processed]
+        if remaining:
+            segment = remaining[0]
+            _queue_archive_index_insert(connection, segment)
+            connection.execute("INSERT INTO processed VALUES (?)", (segment,))
+    return remaining
 
 
 def queue_row_status(row_id, archive_path=None):
@@ -1469,19 +1626,30 @@ def queue_row_status(row_id, archive_path=None):
     except Exception as error:
         return {"id": row_id, "disposition": "indeterminate", "reason": "queue_read_unavailable",
                 "detail": str(error)}
-    archive = archive_path or str(config.HOME / "lane_queue_archive.jsonl")
+    archive = archive_path or str(config.HOME / QUEUE_ARCHIVE_FILENAME)
     archived_record = None
     archive_undecodable_lines = 0
     try:
-        for line in _queue_archive_segments(archive):
+        import gzip
+        segment, archive_undecodable_lines = _queue_archive_index_lookup(archive, row_id)
+        paths = ([segment] if segment else []) + [archive]
+        for candidate in paths:
+            opener = gzip.open if candidate.endswith(".gz") else open
             try:
-                record = json.loads(line)
-            except (ValueError, TypeError):
-                archive_undecodable_lines += 1
-                continue
-            if record.get("id") == row_id:
-                archived_record = record
-    except (OSError, EOFError, UnicodeError) as error:
+                with opener(candidate, "rt", encoding="utf-8") as stream:
+                    for line in stream:
+                        try:
+                            record = json.loads(line)
+                        except (ValueError, TypeError):
+                            if candidate == archive:
+                                archive_undecodable_lines += 1
+                            continue
+                        if record.get("id") == row_id:
+                            archived_record = record
+            except FileNotFoundError:
+                if candidate != archive:
+                    raise
+    except (OSError, EOFError, UnicodeError, sqlite3.DatabaseError) as error:
         return {"id": row_id, "disposition": "indeterminate", "reason": "archive_unreadable", "detail": str(error)}
     if archived_record is None:
         if outcome:
@@ -1552,7 +1720,9 @@ def _bound_archive(path, max_mb=None):
         number = 1
         while os.path.exists(f"{path}.{number}") or os.path.exists(f"{path}.{number}.gz"):
             number += 1
-        os.link(temporary, f"{path}.{number}.gz")
+        segment = f"{path}.{number}.gz"
+        os.link(temporary, segment)
+        _queue_archive_index_rotation(path, segment, number == 1)
         directory_fd = os.open(directory, os.O_RDONLY)
         try:
             os.fsync(directory_fd)
@@ -1774,7 +1944,7 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
     now = _iso(_utcnow())
     terminal_cutoff = _iso(_utcnow() - datetime.timedelta(days=retain_days))
     stale_cutoff = _iso(_utcnow() - datetime.timedelta(days=stale_days))
-    archive_path = archive_path or str(config.HOME / "lane_queue_archive.jsonl")
+    archive_path = archive_path or str(config.HOME / QUEUE_ARCHIVE_FILENAME)
     chunk = max(1, int(chunk if chunk is not None else _qcfg("queue_purge_chunk", PURGE_CHUNK_DEFAULT)))
     stale_result = {"archived": 0, "retired": 0, "deleted": 0}
     terminal_result = {"archived": 0, "deleted": 0}
@@ -1930,11 +2100,16 @@ def run_queue_background_maintenance():
         raise RuntimeError("queue maintenance writer lock unavailable")
     try:
         errors = []
-        from ...platform import run_scheduled_home_reclaim
+        from ...platform import maintain_gate_audit_index_batch, run_scheduled_home_reclaim
+        from ...store.configuration import LOG
         from ...manage.admission import retain_verified_full_snapshots
+        from ...manage.admission import maintain_true_down_restore_index_batch
         for name, operation in (("ledger", maintain_retired_ledger_storage),
                                 ("home_reclaim", run_scheduled_home_reclaim),
-                                ("full_snapshot_retention", retain_verified_full_snapshots)):
+                                ("full_snapshot_retention", retain_verified_full_snapshots),
+                                ("true_down_restore_index_backfill", maintain_true_down_restore_index_batch),
+                                ("gate_audit_index_backfill", lambda: maintain_gate_audit_index_batch(LOG)),
+                                ("queue_archive_index_backfill", maintain_queue_archive_index_batch)):
             try:
                 run_recorded_background_maintenance(name, operation)
             except Exception as error:

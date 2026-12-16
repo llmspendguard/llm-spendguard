@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import tarfile
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -73,10 +74,13 @@ def verify_compacted_delegate_reader_parity():
             ensure_verified_delegate_record_archive(directory, delegate_record_archive_path(directory),
                                                     rename_without_replacement=reclaim_rename_without_replacement)
             shutil.rmtree(directory)
+            with patch.object(tarfile, "open", wraps=tarfile.open) as opened:
+                execution_journal.recover_durable_execution(execution_id, root=root)
+            assert opened.call_count == 1
             assert snapshot_compacted_readers() == before
         delegate_record_archive_path(directory).write_bytes(b"invalid archive")
-        assert lane_orphan_provenance.read_lane_group_journal_ownership(owner) == lane_orphan_provenance.LANE_JOURNAL_UNKNOWN
-        assert lane_orphan_provenance.read_lane_group_journal_store_ownership(owner, store) == lane_orphan_provenance.LANE_JOURNAL_UNKNOWN
+        assert lane_orphan_provenance.read_lane_group_journal_ownership(owner) == lane_orphan_provenance.LANE_JOURNAL_NOT_OWNED
+        assert lane_orphan_provenance.read_lane_group_journal_store_ownership(owner, store) == lane_orphan_provenance.LANE_JOURNAL_NOT_OWNED
 
 
 def verify_compacted_lost_job_recovery_parity():

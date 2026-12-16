@@ -29,6 +29,8 @@ TEST_FUTURE_DAYS = 1.0
 TEST_ARCHIVE_FILENAME = "archive.jsonl"
 TEST_CORRUPT_ARCHIVE_LINE = "{not-json"
 TEST_UNDECODABLE_LINE_COUNT = 1
+TEST_ARCHIVE_SEGMENT_COUNTS = (1, 50)
+TEST_ARCHIVE_ROTATE_MB = 0.000001
 
 
 def _queue_manager_timestamp(days):
@@ -305,6 +307,65 @@ def test_fleet_install_guards_skip_clean_pass(monkeypatch):
     monkeypatch.setenv(fleet.FLEET_TEST_ISOLATION_ENV, "1")
     assert fleet.install_periodic_launchd_fleet_jobs() == []
     assert clean_calls == []
+
+
+def test_queue_archive_lookup_opens_one_segment_independent_of_history(tmp_path, monkeypatch):
+    import gzip
+    segment_opens = []
+    original_gzip_open = gzip.open
+
+    def count_queue_lookup_gzip_open(*args, **kwargs):
+        segment_opens.append(args[0])
+        return original_gzip_open(*args, **kwargs)
+
+    for segment_count in TEST_ARCHIVE_SEGMENT_COUNTS:
+        archive = tmp_path / (str(segment_count) + TEST_ARCHIVE_FILENAME)
+        for row_id in range(1, segment_count + 1):
+            archive.write_text(json.dumps({"id": row_id, "state": "done"}) + "\n")
+            lane_queue._bound_archive(str(archive), max_mb=TEST_ARCHIVE_ROTATE_MB)
+        with monkeypatch.context() as lookup_patch:
+            lookup_patch.setattr(gzip, "open", count_queue_lookup_gzip_open)
+            segment_opens.clear()
+            assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
+            assert len(segment_opens) == 1
+
+
+def test_queue_archive_index_corruption_rebuilds_and_is_recorded(tmp_path):
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    archive.write_text(json.dumps({"id": 1, "state": "done"}) + "\n")
+    lane_queue._bound_archive(str(archive), max_mb=TEST_ARCHIVE_ROTATE_MB)
+    index = lane_queue._queue_archive_index_path(str(archive))
+    index.write_bytes(b"invalid index")
+    assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
+    assert "queue_archive_index_rebuild" in lane_queue.read_background_maintenance_status()["latest"]
+    index.unlink()
+    assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
+    assert index.exists()
+
+
+def test_queue_archive_missing_indexed_segment_is_indeterminate(tmp_path):
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    archive.write_text(json.dumps({"id": 1, "state": "done"}) + "\n")
+    lane_queue._bound_archive(str(archive), max_mb=TEST_ARCHIVE_ROTATE_MB)
+    segment, _ = lane_queue._queue_archive_index_lookup(str(archive), 1)
+    os.unlink(segment)
+    assert lane_queue.queue_row_status(1, str(archive))["disposition"] == "indeterminate"
+
+
+def test_queue_archive_owner_backfills_one_segment_per_pass(tmp_path, monkeypatch):
+    import gzip
+    monkeypatch.setattr(lane_queue.config, "HOME", tmp_path)
+    archive = tmp_path / lane_queue.QUEUE_ARCHIVE_FILENAME
+    for row_id in range(1, TEST_ARCHIVE_SEGMENT_COUNTS[0] + 2):
+        with gzip.open(str(archive) + f".{row_id}.gz", "wt", encoding="utf-8") as segment:
+            segment.write(json.dumps({"id": row_id, "state": "done"}) + "\n")
+    index = lane_queue._queue_archive_index_path(str(archive))
+    assert lane_queue.maintain_queue_archive_index_batch()["state"] == "backfill"
+    assert not index.exists()
+    assert lane_queue.maintain_queue_archive_index_batch()["state"] == "backfill"
+    assert not index.exists()
+    assert lane_queue.maintain_queue_archive_index_batch()["state"] == "complete"
+    assert lane_queue._queue_archive_index_lookup(str(archive), 1)[0].endswith(".1.gz")
 
 
 if __name__ == "__main__":

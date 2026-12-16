@@ -5,6 +5,7 @@ install_domain_context_surface(globals(), {
     "scoped_true_down_dedup_key": "spendguard.manage.admission.budget_true_down:scoped_true_down_dedup_key",
     "capture_true_down_rows": "spendguard.manage.admission.budget_true_down:capture_true_down_rows",
     "persist_true_down_point": "spendguard.manage.admission.budget_true_down:persist_true_down_point",
+    "maintain_true_down_restore_index_batch": "spendguard.manage.admission.budget_true_down:maintain_true_down_restore_index_batch",
     "planned_true_down_audit_ids": "spendguard.manage.admission.budget_true_down:planned_true_down_audit_ids",
     "receipt_flow_spent_total": "spendguard.manage.admission.receipt_admission_access:receipt_flow_spent_total",
     "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",

@@ -93,10 +93,19 @@ def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, 
     from spendguard.manage.token_operations import (
         delegate_record_member_exists, read_delegate_record_text,
     )
+    from spendguard.manage.token_operations import read_delegate_record_members
+    from spendguard.manage.token_operations import EXECUTION_EVENTS_FILENAME
     state_path = execution_dir / EXECUTION_STATE_FILENAME
     if not delegate_record_member_exists(execution_dir, EXECUTION_STATE_FILENAME):
         raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
-    record = json.loads(read_delegate_record_text(execution_dir, EXECUTION_STATE_FILENAME))
+    archive_members = None
+    if not execution_dir.is_dir():
+        names = [EXECUTION_STATE_FILENAME]
+        if compact_record and delegate_record_member_exists(execution_dir, EXECUTION_EVENTS_FILENAME):
+            names.append(EXECUTION_EVENTS_FILENAME)
+        archive_members = read_delegate_record_members(execution_dir, names)
+    record = json.loads(archive_members[EXECUTION_STATE_FILENAME] if archive_members is not None else
+                        read_delegate_record_text(execution_dir, EXECUTION_STATE_FILENAME))
     if record["state"] == DELEGATE_JOB_LOST_STATE and not compact_record:
         raise ReclaimReferenceUnknown("execution owner was lost")
     lost = DELEGATE_JOB_LOST_STATE in job_states or record["state"] == DELEGATE_JOB_LOST_STATE
@@ -110,7 +119,7 @@ def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, 
         raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
     if compact_record:
         from spendguard.manage.token_operations import (
-            EXECUTION_EVENTS_FILENAME, EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_has_live_process,
+            EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_has_live_process,
         )
         if durable_execution_has_live_process(record):
             raise ReclaimReferenceRefusal('execution process is still live')
@@ -118,7 +127,8 @@ def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, 
             return
         if not delegate_record_member_exists(execution_dir, EXECUTION_EVENTS_FILENAME):
             return
-        events = read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME)
+        events = (archive_members[EXECUTION_EVENTS_FILENAME].decode("utf-8") if archive_members is not None else
+                  read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME))
         terminal = [json.loads(line) for line in events.splitlines() if line.strip()]
         end = next((event for event in terminal if event.get('phase') == 'end'), None)
         if (end is None or end.get('state') != record['state']

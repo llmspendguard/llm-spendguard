@@ -18,6 +18,8 @@ The product home is private to its user. Concurrent actors in scope are that use
 
 Owner decisions, 2026-12-15 at 12:45 and 15:06: rebuildable caches may be pruned, and migrations belong in bounded, resumable batches owned by reclaim. Once the rotated previous Claude Code state exists, reclaim removes redundant timestamped generations in bounded batches; without it, ordinary snapshot retention applies.
 
+Owner decisions, 2026-12-15 at 12:45, 13:02 and 15:06: retained work records must remain compact and searchable as history grows. Archive writers maintain compact key-to-location indexes under the configured home; keyed lookup reads the index and only the matching segment, and missing or corrupt indexes are reported and rebuilt without silently losing records. Existing owners perform legacy migrations in bounded, resumable batches. True-down restore points expose their path and a listing of their creation time and scope.
+
 ## Functional Requirements
 
 - Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.
