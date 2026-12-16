@@ -1124,6 +1124,7 @@ USER_RUNTIME_DIRECTORY_READ_ONLY_MODE = 0o555
 USER_RUNTIME_DIRECTORY_WRITABLE_MODE = 0o755
 USER_RUNTIME_METADATA_SUFFIX = '.dist-info/METADATA'
 USER_RUNTIME_RECORD_SUFFIX = '.dist-info/RECORD'
+USER_RUNTIME_INSTALLER_METADATA = frozenset({'INSTALLER', 'REQUESTED', 'direct_url.json', 'RECORD'})
 
 
 def selected_distribution_wheel_payload(wheel, version):
@@ -1195,6 +1196,11 @@ def verify_distribution_runtime_installed_records(destination, selected_payload)
                         entry = destination.joinpath(*parts[-2:])
                 if not entry.resolve().is_relative_to(destination.resolve()) or not entry.is_file():
                     raise ValueError(f'runtime RECORD entry missing or escapes runtime: {name}')
+                installer_metadata = entry.parent == record.parent and entry.name in USER_RUNTIME_INSTALLER_METADATA
+                bytecode = entry.suffix == '.pyc' and entry.parent.name == '__pycache__'
+                if installer_metadata or bytecode:
+                    covered.add(entry.resolve())
+                    continue
                 if digest:
                     algorithm, encoded = digest.split('=', 1)
                     content = entry.read_bytes()
@@ -1207,8 +1213,9 @@ def verify_distribution_runtime_installed_records(destination, selected_payload)
     if covered != {entry.resolve() for entry in entries if entry.is_file()}:
         raise ValueError('runtime dependency RECORD file set mismatch')
     for name, content in selected_payload.items():
-        if name.endswith(USER_RUNTIME_RECORD_SUFFIX):
-            continue  # pip regenerates RECORD when installing the wheel
+        relative = Path(name)
+        if relative.parent.name.endswith('.dist-info') and relative.name in USER_RUNTIME_INSTALLER_METADATA:
+            continue  # Installation may rewrite its own metadata.
         if not (destination / name).is_file() or (destination / name).read_bytes() != content:
             raise ValueError(f'selected runtime RECORD mismatch: {name}')
 
