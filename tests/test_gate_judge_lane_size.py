@@ -62,6 +62,14 @@ def test_oversized_sample_names_its_index():
     assert "item 1" in plan["failure"]
 
 
+FAN_COMPATIBILITY_VENDOR_COUNT = 2
+
+
+def test_fan_budget_tracker_accepts_historical_vendor_count():
+    allow, record = vendor_call._fan_budget_tracker(None, FAN_COMPATIBILITY_VENDOR_COUNT)
+    assert callable(allow) and callable(record)
+
+
 def test_size_refusal_reports_measurement_without_login():
     for window, expected in ((None, "window unknown for model judge"), (MODEL_WINDOW, f"{MODEL_WINDOW} tokens")):
         with mock.patch("spendguard.analyze.measurement.record_decision") as recorded, \
@@ -73,6 +81,7 @@ def test_size_refusal_reports_measurement_without_login():
             except LaneUnavailableRefusal as exc:
                 message = str(exc)
                 assert "1200 chars" in message and "~300 estimated tokens" in message
+                assert "lane limit 1000 chars" in message
                 assert expected in message and "None" not in message
                 assert "advisor.lane_models" in message and "split" in message and "login" not in message
                 assert message.split("; fix:", 1)[1] in recorded.call_args.kwargs["why"]
@@ -84,4 +93,5 @@ if __name__ == "__main__":
     test_gate_batches_fit_catalog_and_lane_and_keep_whole_items()
     test_catalog_window_limits_full_judge_prompt()
     test_oversized_sample_names_its_index()
+    test_fan_budget_tracker_accepts_historical_vendor_count()
     test_size_refusal_reports_measurement_without_login()

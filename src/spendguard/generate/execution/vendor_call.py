@@ -1123,7 +1123,7 @@ def time_budget(vendor, model, sig=None, default_s=None, in_chars=None):
         return want, ("reasoning-floor" if reason_floor and want == reason_floor else "lane-floor")
     return None, "unknown"
 
-def _fan_budget_tracker(budget_usd):
+def _fan_budget_tracker(budget_usd, n_vendors=None):
     """A CUMULATIVE-spend ceiling for a cross-vendor fan. Each call is already governed per-call by the gate, but a
     hand-rolled pool over call() has no limit on the SUM across the fan — a per-call reasoning blow-up could run to N
     vendors unchecked. The ceiling is the caller's `budget_usd` when given, else config caps.fan_usd, else the
@@ -1320,7 +1320,7 @@ def _record_lane_metering_transition(lane_name, refusal_reason, model=None, allo
         window = (record.get("context_window") or {}).get("value")
         window_text = f"model {model} window {window} tokens" if window is not None else f"window unknown for model {model}"
         estimated_tokens = round(prompt_chars / LANE_REFUSAL_CHARS_PER_ESTIMATED_TOKEN)
-        size = f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text})"
+        size = f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text}; lane limit {lane_window_chars} chars)" if lane_window_chars is not None else f" (prompt {prompt_chars} chars, ~{estimated_tokens} estimated tokens; {window_text})"
     why = f"lane: {lane_name}; {refusal_reason}{size}; fix: {fix}"
     record_decision(intent=None, requested_model=model, chosen_model=model,
                           counterfactual_usd=None, actual_usd=None, saved_usd=0,

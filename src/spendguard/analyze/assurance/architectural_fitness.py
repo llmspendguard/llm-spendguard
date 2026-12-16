@@ -918,17 +918,62 @@ def measure_architectural_duplication(root, settings):
     }
 
 
+def architectural_dead_symbol_identity(tree, item):
+    """Resolve a Vulture finding to its unambiguous lexical symbol."""
+    candidates = set()
+
+    def visit_architectural_dead_node(node, scope=()):
+        is_scope = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        name = getattr(node, "name", getattr(node, "id", getattr(node, "arg", None)))
+        if name == item.name and getattr(node, "lineno", None) == item.first_lineno:
+            candidates.add(".".join((*scope, name)))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno == item.first_lineno:
+            for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                             node.args.vararg, node.args.kwarg):
+                if argument is not None and argument.arg == item.name:
+                    candidates.add(".".join((*scope, node.name, argument.arg)))
+        nested_scope = (*scope, node.name) if is_scope else scope
+        for child in ast.iter_child_nodes(node):
+            visit_architectural_dead_node(child, nested_scope)
+
+    visit_architectural_dead_node(tree)
+    if len(candidates) != 1:
+        raise ValueError(f"Cannot uniquely resolve Vulture finding {item.filename}:{item.first_lineno}: {item.message}")
+    return candidates.pop()
+
+
 def collect_architectural_dead_findings(root, settings):
-    """Run vulture at its documented certainty bar, preserving exact finding identity."""
+    """Run Vulture and key each finding by path, lexical symbol and message kind."""
     from vulture import Vulture
 
     analyzer = Vulture()
-    for path, _ in collect_architectural_source_units(root, settings).values():
+    trees = {}
+    for path, tree in collect_architectural_source_units(root, settings).values():
         analyzer.scan(path.read_text(), filename=str(path))
-    return sorted({
-        (Path(item.filename).relative_to(root).as_posix(), item.first_lineno, item.name, item.message)
-        for item in analyzer.get_unused_code(min_confidence=settings["dead_confidence"])
-    })
+        trees[str(path)] = tree
+    findings = []
+    for item in analyzer.get_unused_code(min_confidence=settings["dead_confidence"]):
+        kind, separator, name = item.message.partition(" '")
+        if not separator or name != item.name + "'":
+            raise ValueError(f"Cannot identify Vulture message kind: {item.message}")
+        findings.append((Path(item.filename).relative_to(root).as_posix(),
+                         architectural_dead_symbol_identity(trees[str(item.filename)], item), kind))
+    if len(findings) != len(set(findings)):
+        raise ValueError("Duplicate Vulture symbol identities")
+    return sorted(findings)
+
+
+def evaluate_architectural_dead_reviews(root, settings):
+    """Reject both unreviewed findings and obsolete reviewed exceptions."""
+    findings = collect_architectural_dead_findings(root, settings)
+    rows = settings["dead_allowlist"]
+    allowed = {(row["path"], row["qualified_name"], row["kind"]) for row in rows if row.get("reason")}
+    if len(allowed) != len(rows):
+        raise ValueError("Duplicate or unreasoned dead-code exceptions")
+    violations = ([f"Unreviewed: {finding}" for finding in sorted(set(findings) - allowed)]
+                  + [f"Stale exception: {finding}" for finding in sorted(allowed - set(findings))])
+    detail = f"Vulture {settings['dead_confidence']}% certainty: {len(findings)} findings; {len(allowed)} individually reviewed compatibility exceptions"
+    return violations, detail
 
 
 def run_architectural_fitness_gate(*, context, invariant):
@@ -1076,10 +1121,7 @@ def run_architectural_fitness_gate(*, context, invariant):
             violations = [f"{key}: {value} exceeds {baseline[key]}" for key, value in current.items() if value > baseline[key]]
             detail = f"Pylint symilar measured {current}; ratchet {baseline}"
         elif invariant == "dead":
-            findings = collect_architectural_dead_findings(root, settings)
-            allowed = {(row["path"], row["line"], row["name"], row["message"]) for row in settings["dead_allowlist"] if row["reason"]}
-            violations = [str(finding) for finding in findings if finding not in allowed]
-            detail = f"Vulture {settings['dead_confidence']}% certainty: {len(findings)} findings; {len(allowed)} individually reviewed compatibility exceptions"
+            violations, detail = evaluate_architectural_dead_reviews(root, settings)
         elif invariant == "types":
             targets = settings["type_scope"]
             with tempfile.TemporaryDirectory() as cache_directory:
@@ -1096,5 +1138,5 @@ def run_architectural_fitness_gate(*, context, invariant):
         else:
             raise ValueError(f"Unknown architectural invariant: {invariant}")
         return CapabilityReadinessEvidence("FAIL" if violations else "PASS", detail, tuple(map(str, violations)) or (detail,))
-    except (ImportError, OSError, ValueError, SyntaxError) as error:
+    except (ImportError, OSError, ValueError, SyntaxError, KeyError, TypeError) as error:
         return CapabilityReadinessEvidence("FAIL", f"Architectural {invariant} unavailable: {error}")

@@ -122,7 +122,7 @@ Objective offline fitness functions enforce the recorded scope and measured ratc
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "duplication"}`.
   Review: Package-wide current duplication and documented detector settings are baseline data. Existing clones are debt tracked in docs/READINESS-FOLLOWUP.md, not a zero-duplication claim.
 
-- [ ] **architecture-dead-code** — Vulture definite unused variables and unreachable code require individually reviewed compatibility exceptions.
+- [ ] **architecture-dead-code** — Vulture definite unused variables and unreachable code require individually reviewed compatibility exceptions. Exceptions identify the source file, qualified symbol and Vulture message kind; new findings and stale or duplicate exceptions fail, while line shifts do not. Preserve each review reason when migrating identities (owner 2026-12-15 13:02: ship working behaviour, simplify iteratively).
   Gate: `spendguard.architectural_fitness:run_architectural_fitness_gate`; inputs: `{"invariant": "dead"}`.
   Review: The recorded 100% certainty subset is gated across the package. Exact allowlist entries carry reasons. Lower-confidence dead functions and dynamic callers are reviewed N/A pending caller review in docs/READINESS-FOLLOWUP.md.
 
