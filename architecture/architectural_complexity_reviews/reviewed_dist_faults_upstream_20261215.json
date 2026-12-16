@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; refuse stale deployment with bounded upstream verification",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/release.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 50.2115814958802
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 48.4729288286724
+      }
+    }
+  }
+}

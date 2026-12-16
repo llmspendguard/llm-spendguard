@@ -29,10 +29,19 @@ from spendguard.platform import (
     RECLAIM_DEFAULT_ROTATED_LOGS,
     RECLAIM_DEFAULT_STATE_SNAPSHOTS,
     RECLAIM_LSOF_EXECUTABLE_DEFAULT,
+    RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT,
 )
+
+from spendguard.platform.platform_accessors import RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT
 
 
 _CONFIG_SCHEMA_BASE_SETTINGS = [
+    dict(section="delegate", key="jobs_db_path", store="config.json:delegate.jobs_db_path",
+         env=None, default=None, kind="path|null", secret=False,
+         desc="Optional delegate jobs database path; defaults to the database in the spendguard home."),
+    dict(section="delegate", key="execution_store", store="config.json:delegate.execution_store",
+         env="SPENDGUARD_EXECUTION_STORE", default=None, kind="path|null", secret=False,
+         desc="Optional delegate execution journal directory; defaults to the store in the spendguard home."),
     # Operator declarations overlay shipped metered-workload defaults.
     # Validation rejects placeholders before a declaration can be persisted.
     dict(section="tripwire", key="declared_metered", store="config.json:tripwire.declared_metered",
@@ -581,6 +590,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "`--purge` runs it on demand."),
     dict(section="advisor", key="queue_vacuum_pages", store="config.json:advisor.queue_vacuum_pages", default=8192,
          kind="int", secret=False, desc="Maximum free queue pages reclaimed by each incremental-vacuum pass."),
+    dict(section="advisor", key="queue_blocked_retention_days", store="config.json:advisor.queue_blocked_retention_days",
+         default=1.0, kind="float", secret=False, desc="Days to retain prompts on gate-blocked queue rows."),
+    dict(section="advisor", key="queue_reclaim_min_free_pages", store="config.json:advisor.queue_reclaim_min_free_pages",
+         default=128, kind="int", secret=False, desc="Free-page threshold for background queue compaction."),
     dict(section="advisor", key="queue_size_limit_bytes", store="config.json:advisor.queue_size_limit_bytes",
          default=2147483648, kind="int", secret=False,
          desc="Selfcheck fails when lane_queue.db exceeds this configured byte limit."),
@@ -826,6 +839,10 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
            "Exact live filenames, protected directory roots, and live JSON grammar that reclamation must refuse."),
           ("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT,
            "Owning-side executable used to prove an ephemeral unit has no live process before deletion."),
+          ("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT,
+           "Maximum difference between credited allocation and observed free-space change without a discrepancy notice."),
+          ("delegate_abandonment_age_hours", RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT,
+           "Hours since the newest write before a lost-owner delegate job is considered abandoned."),
       )],
     dict(section="calibrate", key="pair_horizon_hours", store="(env only)", env="SPENDGUARD_PAIR_HORIZON_H",
          default="24", kind="int", secret=False,        # "number" was a one-off; every other numeric is int/float

@@ -1611,6 +1611,7 @@ def launchd_host_health(agents_dir=None, uid=None, now=None, timeout=LAUNCHD_HEA
     directory = pathlib.Path(agents_dir) if agents_dir is not None else (
         host_scheduler.host_scheduler_redirect() or pathlib.Path.home().joinpath(*LAUNCHD_HEALTH_DIRECTORY_PARTS))
     uid = os.getuid() if uid is None else uid
+    # This is compared with job artifact modification times.
     now = time.time() if now is None else now
     from . import schedule as health_schedule
     registry = periodic_launchd_job_registry()

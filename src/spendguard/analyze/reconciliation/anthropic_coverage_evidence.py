@@ -98,6 +98,11 @@ def classify_anthropic_batch_coverage(batches, cache, failures, since=None, unti
                    for bid, record in cache.items() if bid not in listed)
     for batch, present in records:
         bid = batch["id"]
+        record = cache.get(bid) or {}
+        if record.get("legacy_results_unavailable"):
+            result["standing_gap"]["batch_ids"].append(bid)
+            result["standing_gap"]["reasons"][bid] = record["legacy_results_unavailable"]
+            continue
         try:
             placement = _anthropic_coverage_placement(batch)
         except ValueError as exc:

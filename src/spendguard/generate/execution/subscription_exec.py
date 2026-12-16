@@ -199,7 +199,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     #                                   serves this; the claude-code lane must never fall back onto a metered
     #                                   ANTHROPIC key (that would bill Claude for "$0 plan" work), nor carry another
     #                                   provider's key. (config.lane_plan_env centralizes what _PLAN_STRIP_ENV did.)
-    t0 = time.time()
+    t0 = time.monotonic()
     neutral_cwd = None
     try:
         neutral_cwd = tempfile.mkdtemp(prefix=SUBSCRIPTION_WORK_DIRECTORY_PREFIX)
@@ -255,7 +255,7 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
         from ... import content_tokens as _ct
         _out = _ct.count_tokens(text, provider="anthropic", model=alias)
         _estimated = True
-    res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.time() - t0, "error": None}
+    res = {"text": text, "in_tok": _in, "out_tok": _out, "latency": time.monotonic() - t0, "error": None}
     if _estimated:
         res["tok_estimated"] = True
     return res

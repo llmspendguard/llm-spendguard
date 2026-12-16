@@ -1,0 +1,13 @@
+{
+  "justification": "Measured extracted receipt unavailability display helpers.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_unavailable_components.py": {
+      "old": null,
+      "new": {
+        "max_cc": 9,
+        "mi": 41.58868943407669
+      }
+    }
+  }
+}

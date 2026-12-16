@@ -87,6 +87,7 @@ def register_batch(batch_id, provider, model, intent, n_rows, *, expires_at=None
     (LOGGED with the id, never a silent loss; a stop/lock propagates)."""
     if not batch_id:
         return None
+    # This batch-row timestamp is persisted.
     now = time.time()
     exp = float(expires_at) if expires_at is not None else now + _DEFAULT_WINDOW_S
     try:
@@ -203,6 +204,7 @@ def _pending_note(offload_key, provider, model, intent, n_rows):
     created_ts. A stop/lock propagates; any other write error RAISES — without a durable pending record the submit
     cannot be made exactly-once, so the caller MUST refuse rather than blind-submit (fail closed, never a double-pay)."""
     from ... import provider_tokens as _pt
+    # This batch-row timestamp is persisted.
     now = time.time()
     try:
         with _lock:
@@ -227,6 +229,7 @@ def _pending_confirm(offload_key, batch_id):
     from ... import provider_tokens as _pt
     try:
         with _lock:
+            # This batch-row timestamp is persisted.
             _jobs_db().execute("UPDATE offload_pending SET batch_id=?, updated_ts=? WHERE offload_key=?",
                                (batch_id, time.time(), offload_key))
             _jobs_db().commit()
@@ -318,6 +321,7 @@ def _recover_orphan_message_batch(row_ids, created_floor, client=None):
     # FRESH — an empty window (nothing in flight) proves the create never reached the provider, and a record older than
     # the completion window means our batch (if any) would have ENDED and been adopted above, so a still-in-flight batch
     # cannot be ours. This keys the hold to OUR record, never to an unrelated in-progress batch alone (bounded + rare).
+    # This is compared with persisted or provider batch timestamps.
     recent = created_floor is not None and (time.time() - created_floor) <= _ANTHROPIC_BATCH_WINDOW_S
     if saw_unconfirmable and recent:
         raise _OffloadInflightUnconfirmed(
@@ -390,10 +394,13 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
     rows = list(rows or [])
     if not rows:
         return {"batch_id": None, "marked": 0, "error": "no rows"}
+    rows, refused = lane_queue.recheck_queue_offload_rows(intent, rows)
+    if refused:
+        return lane_queue.submit_queue_offload_with_refusals(submit_offload, intent, rows, batch_model, refused,
+            cap_dollars=cap_dollars, expires_at=expires_at, shard_size=shard_size, force=force)
     resilience_min_units = config._cfg_get("bulk", "resilience_min_units", None)
     minimum = bulk_resilience._resilience_min_units(configured=resilience_min_units)
-    if shard_size is None and minimum > 1 and len(rows) >= minimum:
-        shard_size = minimum - 1
+    shard_size = lane_queue.queue_offload_shard_size(shard_size, minimum, len(rows))
     chunked = shard_size is not None and 0 < shard_size < len(rows)
     # This is the checkpointed path: every shard recurses through reconcile → create → durable row mark.
     # The provider sees request counts, not logical units packed upstream into each request.
@@ -416,7 +423,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         provider = execution_accessors.resolve_provider_for(batch_model)
     except Exception as e:
         return {"batch_id": None, "marked": 0, "error": "unknown provider for batch_model %r: %s" % (batch_model, type(e).__name__)}
-    row_ids = [r["id"] for r in rows]
+    row_ids = lane_queue.queue_offload_owned_ids(rows)
     key = _offload_key(row_ids, intent, batch_model, provider)
 
     # EXACTLY-ONCE step 1 — reconcile BEFORE paying: adopt an already-created batch for this exact row-set if one exists.
@@ -436,7 +443,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         # this offload later (the leased rows stay put, work never lost). Loud, never a silent blind submit.
         return {"batch_id": None, "marked": 0, "error": "reconcile: %s" % (type(e).__name__)}
     if existing:
-        marked = lane_queue.mark_batched(row_ids, existing, batch_model)   # idempotent (re-points queued_batch rows too)
+        marked = lane_queue.mark_batched(row_ids, existing, batch_model)
         register_batch(existing, provider, batch_model, intent, len(row_ids), expires_at=expires_at,
                        task_ids=row_ids)   # INSERT OR IGNORE; manifest is submitted rows, not successful marks
         return {"batch_id": existing, "marked": marked, "error": None, "adopted": True}
@@ -472,7 +479,7 @@ def submit_offload(intent, rows, batch_model, *, cap_dollars=None, expires_at=No
         return {"batch_id": None, "marked": 0, "error": (res.get("error") if isinstance(res, dict) else "no batch_id")}
     if provider == "anthropic":
         _pending_confirm(key, bid)                     # pending → confirmed (a crash-retry now adopts by local lookup)
-    marked = lane_queue.mark_batched(row_ids, bid, batch_model)   # per-row durable; custom_id = row id
+    marked = lane_queue.mark_batched(row_ids, bid, batch_model)
     register_batch(bid, provider, batch_model, intent, len(row_ids), expires_at=expires_at, task_ids=row_ids)
     return {"batch_id": bid, "marked": marked, "error": None}
 
@@ -497,6 +504,7 @@ def _open_jobs(limit):
 def _set_status(batch_id, status, last_error=None):
     try:
         with _lock:
+            # This batch-row timestamp is persisted.
             _jobs_db().execute("UPDATE batch_jobs SET status=?, last_error=?, updated_ts=? WHERE batch_id=?",
                                (status, last_error, time.time(), batch_id))
             _jobs_db().commit()
@@ -554,6 +562,7 @@ def poll(limit=200, now=None):
     from ... import lane_queue
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     import spendguard.manage.admission.admission_accessors as gate
+    # This is compared with persisted or provider batch timestamps.
     now = now or time.time()
     out = {"settled_rows": 0, "jobs_open": 0, "jobs_settled": 0, "jobs_failed": 0, "jobs_resumed": 0, "errors": []}
     try:
@@ -630,6 +639,9 @@ def assert_batch_terminal_manifest(batch_id):
     outcomes = [rid for rid, value in recorded.items()
                 if value["state"] in ("done", "failed", "pending")
                 and (value["result"].get("text") or value["result"].get("error"))]
+    # A collected result has left the queue, but its compact outcome still
+    # proves that the corresponding manifest entry reached a terminal state.
+    outcomes.extend(lane_queue.collected_queue_outcome_ids(expected, recorded))
     WorkIntegrityProof("batch-terminal-manifest").assert_work_partition(expected, [outcomes])
 
 
@@ -640,8 +652,7 @@ def status():
         with config.ledger_op('batch_jobs', _ensure_batch_jobs_schema) as ledger_read_handle:
             rows = ledger_read_handle.execute("SELECT status, COUNT(*) FROM batch_jobs GROUP BY status").fetchall()
         out = {"open": 0, "failing": 0, "settled": 0, "failed": 0}
-        for st, n in rows:
-            out[st] = int(n)
+        out.update((st, int(n)) for st, n in rows)
         out["total"] = sum(v for k, v in out.items() if k != "total")
         return out
     except Exception as e:

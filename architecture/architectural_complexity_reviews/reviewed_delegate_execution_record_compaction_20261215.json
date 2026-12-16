@@ -1,0 +1,63 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; delegate execution record compaction (SAFE-006)",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/delegate_execution_record_store.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 28.960260697977343
+      }
+    },
+    "src/spendguard/manage/token_operations/delegate_phase_evidence.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 37.561117302297546
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 37.12713222410634
+      }
+    },
+    "src/spendguard/manage/token_operations/execution_journal.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 10.902431740797867
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 10.74768198101887
+      }
+    },
+    "src/spendguard/platform/home_reclaim_processing.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 37.509644679621026
+      },
+      "new": {
+        "max_cc": 23,
+        "mi": 36.79863601913459
+      }
+    },
+    "src/spendguard/platform/home_reclaim_references.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 23.837660700112465
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 18.626528496145166
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 56.94406283469956
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 56.8464546523606
+      }
+    }
+  }
+}

@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "migrate_retained_content_batch": "spendguard.store.call_corpus.content_retention:migrate_retained_content_batch",
+    "receipt_flow_call_aggregate": "spendguard.store.call_corpus.receipt_corpus_access:receipt_flow_call_aggregate",
     "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",
     "BatchTerminalError": "spendguard.store.call_corpus.call_corpus_accessors:BatchTerminalError",
     "EmbedCollectionIndexFailure": "spendguard.store.call_corpus.batch_result_interpretation:EmbedCollectionIndexFailure",

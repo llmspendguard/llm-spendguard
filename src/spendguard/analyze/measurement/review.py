@@ -193,6 +193,7 @@ def auto_fresh(now=None):
             state = json.loads(state_p.read_text())
         except Exception:
             state = {}
+        # This is compared with the last refresh persisted by an earlier process.
         now = time.time() if now is None else now
         last = float(state.get("last_fresh", 0))
         if now - last < interval:

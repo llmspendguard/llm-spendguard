@@ -27,6 +27,12 @@ LEAK_REFRESH_FAILURE_LOG_MAX_BYTES = 5 * 1024 * 1024
 LEAK_REFRESH_FAILURE_LOG_BACKUPS = 1
 
 
+def reconciliation_anthropic_legacy_refresh_scope():
+    """Bound legacy cache repair to the sync owner's reconciliation phase."""
+    from .reconcile_anthropic import anthropic_legacy_refresh_scope
+    return anthropic_legacy_refresh_scope()
+
+
 def render_batch_completeness_status(verdict):
     from .batch_verdict_storage import render_stored_period_batch_verdict
     return render_stored_period_batch_verdict(verdict)
@@ -512,6 +518,7 @@ def realtime_reconstruction_estimate(since=None):
         proj = (r.get("project") or "").strip() or _RT_RECON_UNATTRIBUTED_PROJECT
         by_proj[proj] = by_proj.get(proj, 0.0) + usd
         total += usd
+    # This measures age from a file modification time.
     age_days = round(max(0.0, (time.time() - os.path.getmtime(cache)) / 86400.0), 1)
     return {"total": round(total, 2),
             "by_project": [{"project": p, "cost": round(v, 2)} for p, v in sorted(by_proj.items())],
@@ -639,6 +646,7 @@ def cached_leak_line():
     import time
     try:
         d = json.loads(_leak_cache_path().read_text())
+        # This measures the age of a stamp persisted by another process.
         return d.get("line"), max(0.0, time.time() - float(d["ts"]))
     except Exception:
         return None
@@ -757,6 +765,7 @@ def leak_line(since=None, strict_provider_fetch=False, read_budget=None):
         return line
     try:
         import time
+        # This cache stamp is persisted.
         config.update_json(_leak_cache_path(), lambda _d: {"line": line, "ts": time.time()})
     except Exception:
         if strict_provider_fetch:

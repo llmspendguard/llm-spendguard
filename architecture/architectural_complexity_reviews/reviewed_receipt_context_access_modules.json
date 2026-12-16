@@ -1,0 +1,34 @@
+{
+  "justification": "Record measured complexity of receipt context adapters extracted to preserve call-time binding.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/treasury/receipt_lane_access.py": {
+      "old": null,
+      "new": {
+        "max_cc": 1,
+        "mi": 100.0
+      }
+    },
+    "src/spendguard/manage/admission/receipt_admission_access.py": {
+      "old": null,
+      "new": {
+        "max_cc": 1,
+        "mi": 100.0
+      }
+    },
+    "src/spendguard/store/call_corpus/receipt_corpus_access.py": {
+      "old": null,
+      "new": {
+        "max_cc": 1,
+        "mi": 100.0
+      }
+    },
+    "src/spendguard/store/money_ledger/receipt_ledger_access.py": {
+      "old": null,
+      "new": {
+        "max_cc": 1,
+        "mi": 100.0
+      }
+    }
+  }
+}

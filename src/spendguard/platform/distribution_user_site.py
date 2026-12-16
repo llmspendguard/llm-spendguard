@@ -402,6 +402,7 @@ def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=N
         moved_hash = distribution_conflict_digest(moved)
         if choice == 'keep-live' and live_hash is None:
             raise ValueError(f'cannot keep missing live counterpart: {live}')
+        # This record timestamp is persisted.
         resolution = {'id': conflict_id, 'original': str(live), 'choice': choice, 'who': getpass.getuser(),
                       'when': time.time(), 'live_sha256': live_hash, 'quarantined_sha256': moved_hash,
                       'status': 'pending'}
@@ -462,6 +463,7 @@ def verify_distribution_quarantine_root(root, *, create=False):
             raise RuntimeError(f'quarantine root ownership gap: missing marker: {root}')
         if not created:
             verify_distribution_legacy_quarantine(root)
+        # This record timestamp is persisted.
         marker = {'home': str(home), 'created_at': time.time(), 'root_id': uuid.uuid4().hex}
         with marker_path.open('x') as handle:
             json.dump(marker, handle)
@@ -589,6 +591,7 @@ def quarantine_distribution_user_artifacts(site, artifacts, quarantine_root):
         if not identity.is_symlink() or identity.resolve() != Path(site).resolve():
             raise RuntimeError(f'user-site identity mismatch: {identity}')
     staging = root / (USER_SITE_STAGING_PREFIX + site_key + '-' + uuid.uuid4().hex)
+    # This record timestamp is persisted.
     intent = {'event': 'intent', 'path': str(staging), 'site': str(Path(site).resolve()),
               'attempt': staging.name, 'created_at': time.time()}
     append_distribution_staging_intent(root, intent)

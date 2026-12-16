@@ -98,7 +98,12 @@ DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
 from pathlib import Path
 preloaded = 'spendguard' in sys.modules
-import spendguard
+sites = site.getsitepackages()
+try:
+ import spendguard
+except Exception as exc:
+ print(json.dumps(dict(confirmed=False, site_packages=sites, error=f'{type(exc).__name__}: {exc}')))
+ sys.exit(0)
 from importlib.metadata import distribution, version
 from spendguard import release
 enforcing = False
@@ -121,7 +126,7 @@ except Exception as exc:
  installed_record = None
  error = f"metadata unavailable: {exc}" if error is None else f"{error}; metadata unavailable: {exc}"
 print(json.dumps(dict(confirmed=True,version=spendguard.__version__,
- import_path=str(Path(spendguard.__file__).resolve()), site_packages=site.getsitepackages(),
+ import_path=str(Path(spendguard.__file__).resolve()), site_packages=sites,
  metadata_version=metadata_version,sha=identity.get('sha'),
  loaded_from_distribution=loaded_from_distribution, installed_record=installed_record,
  dirty=identity.get('dirty',True),gate_enforcing=enforcing,error=error)))
@@ -833,6 +838,8 @@ def distribution_enclosing_working_tree(venv_path):
 def distribution_dev_venv_status(install, target, venv_path):
     """Classify an editable by its source checkout and shared git metadata."""
     from . import manifest
+    if (Path(venv_path) / setup.HOOK_FREE_VENV_MARKER).is_file():
+        return "hook_free_declared", None
     if install.get("install_kind") != manifest.MANIFEST_EDITABLE_KIND:
         return False, None
     canonical_checkout = Path(target.get("checkout", Path(__file__).resolve().parents[3])).resolve()
@@ -913,6 +920,8 @@ class ConsumerArmProvenanceRefusal(ValueError):
 
 def distribution_consumer_arm_allowed(venv, target, policy):
     """Recheck source provenance at the point where consumer audit may arm a venv."""
+    if (Path(venv) / setup.HOOK_FREE_VENV_MARKER).is_file():
+        return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
     identity = setup.classify_distribution_interpreter_structure(executable, venv)
     install = inspect_distribution_install(identity["python"], policy)
@@ -1026,6 +1035,8 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
 
 
 def install_distribution_wheel_after_live_probe(python, item, install, policy, target):
+    if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+        return "hook-free-declared", 0
     probe = probe_distribution_interpreter(python, policy)
     if item.get("venv"):
         source_error = distribution_foreign_source_reason(python, probe, target, item["venv"])
@@ -1058,6 +1069,9 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
     error = classification_error
     live_probe = None
     moved = []
+    if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+        removed = disarm_declared_hook_free_venv(item["venv"])
+        return "hook-free-declared", None, None, removed
     if error:
         return action, error, live_probe, moved
     user_plan = user_site_plans.get(python)
@@ -1117,6 +1131,9 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                         distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
                     policy["probe_timeout_s"])
             else:
+                if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+                    removed = disarm_declared_hook_free_venv(item["venv"])
+                    return "hook-free-declared", None, live_probe, removed
                 hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
                              else setup.install_hook(user=True, python=python, install_pkg=False))
             if hook_code:
@@ -1179,12 +1196,37 @@ def discover_distribution_inventory(check, roots, audit_settings, rows):
     return inventory, manifest_cache
 
 
+def disarm_declared_hook_free_venv(venv, *, remove=True):
+    """Find or remove only hooks bearing install_hook's ownership markers."""
+    python = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
+    site = setup._interpreter_purelib(str(python))
+    if not site:
+        raise RuntimeError("hook-free declaration: cannot resolve interpreter purelib")
+    removed = []
+    for name in (setup._SITECUSTOMIZE_HOOK_NAME, setup._PTH_NAME):
+        path = Path(site) / name
+        if path.is_symlink():
+            continue
+        if path.is_file() and any(marker in path.read_text() for marker in (setup._SENTINEL, setup._PTH_SENTINEL)):
+            if remove:
+                path.unlink()
+            removed.append(str(path))
+    return removed
+
+
 def append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                          user_site_plans, install_results, wheel_error, checkout_error,
                                          policy, target, rows):
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
         try:
+            if dev_status == "hook_free_declared" and not classification_error:
+                hooks = disarm_declared_hook_free_venv(item["venv"], remove=not (check or dry_run))
+                verb = "present" if check else "would remove" if dry_run else "removed"
+                action = "hook-free-declared" + (f": {verb} " + ", ".join(hooks) if hooks else "")
+                rows.append(distribution_surface_row(python, "hook_free_declared", True, True,
+                                                     action=action, install=install))
+                continue
             if dev_status == "development_checkout" and not classification_error:
                 rows.append(distribution_surface_row(python, "development_checkout", True, True,
                                                      action="development_checkout", install=install))
@@ -1322,7 +1364,7 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
             dev_status, classification_error = (distribution_dev_venv_status(
                 install, target, item.get("venv") or python)
                                                  if managed_venv else (True, None))
-            if managed_venv:
+            if managed_venv and dev_status != "hook_free_declared":
                 source_probe = probe_distribution_interpreter(python, policy)
                 source_error = distribution_foreign_source_reason(python, source_probe, target, item.get("venv"))
                 classification_error = source_error or classification_error
@@ -1639,8 +1681,17 @@ def distribution_unproved_target_identities(planned, user_site_plans, candidate_
             except Exception:
                 site = None
         candidate_sites[python] = site
+        if site is None:
+            error = f"{error}; install target could not be determined"
         unproved.append((python, site, error))
     return unproved
+
+
+def annotate_distribution_undetermined_target_rows(rows, unproved):
+    reasons = {python: reason for python, site, reason in unproved if site is None}
+    for row in rows:
+        if row["surface"] in reasons:
+            row["straggler_reason"] = reasons[row["surface"]]
 
 
 def distribution_consumer_target_rows(python, interpreter_rows, target_sites):
@@ -1933,6 +1984,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         unproved = [entry for entry in unproved if not (
             entry[2] == "development checkout excluded from installation" and
             distribution_consumer_restart_refusal({"python_executable": entry[0]}, {}, {}, target, host_row) is None)]
+        unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
         refused = bool(preflight["failures"])
         blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
@@ -1946,6 +1998,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         append_distribution_interpreter_rows(planned, check, dry_run, checkout, editable_results,
                                              user_site_plans, install_results, wheel_error, checkout_error,
                                              policy, target, rows)
+        annotate_distribution_undetermined_target_rows(rows, unproved_classifications)
         annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
                                              wheel_candidates, editable_candidates)
         interpreter_rows = {row["surface"]: row for row in rows if row["surface"] in interpreters}
@@ -1987,7 +2040,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     # A declared transport limitation is known coverage, not a failed or unknown proof.
     declared_non_probeable = sum(row["kind"] == "declared-non-probeable" and not row["straggler_reason"] for row in rows)
     development_checkouts = sum(row["kind"] == "development_checkout" and not row["straggler_reason"] for row in rows)
-    converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout") for row in rows)
+    hook_free_declared = sum(row["kind"] == "hook_free_declared" and not row["straggler_reason"] for row in rows)
+    converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout", "hook_free_declared") for row in rows)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "preflight": preflight,
@@ -1995,7 +2049,8 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             "enumeration": {"audit_pruned_at_depth": audit_pruning},
             "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                         "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
-                        "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts},
+                        "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts,
+                        "hook_free_declared": hook_free_declared},
             "exit_code": int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)}
 
 

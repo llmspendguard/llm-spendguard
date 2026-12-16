@@ -70,9 +70,10 @@ with mock.patch.object(content_retention, "_content_retention_last_purge_time", 
     record_script_check(failures, "failed purge attempts are throttled and non-fatal",
                         retention_purge.call_count == 3)
 
-row = connection.execute(
-    f"SELECT call_id,prompt_json,system_json,response_json FROM {content_retention.CONTENT_RETENTION_TABLE}"
+row_id = connection.execute(
+    f"SELECT call_id FROM {content_retention.CONTENT_RETENTION_TABLE}"
 ).fetchone()
+row = (row_id[0], *content_retention.read_retained_call_content(connection, row_id[0])) if row_id else None
 record_script_check(failures, "default-on governed call writes one content row", row is not None)
 record_script_check(failures, "content row joins the existing calls metadata row", row and row[0] == result["call_id"] and
       calls._calls_db().execute("SELECT 1 FROM calls WHERE id=?", (row[0],)).fetchone() == (1,))

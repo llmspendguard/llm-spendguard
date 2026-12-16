@@ -142,3 +142,5 @@ def __getattr__(attribute_name):
         globals()[attribute_name] = resolve_platform_symbol
         return resolve_platform_symbol
     raise AttributeError(attribute_name)
+
+RECLAIM_DELEGATE_ABANDONMENT_AGE_HOURS_DEFAULT = 24

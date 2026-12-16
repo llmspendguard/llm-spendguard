@@ -43,6 +43,7 @@
       ],
       "published_names": [
         "BILLED_VIOLATION_REQUIRED_FIELDS",
+        "CONFIG_JSON",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
@@ -176,6 +177,8 @@
       "published_names": [
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "drain_retired_rollup_journal_batch",
+        "receipt_ledger_scope_matches",
         "run_ledger_write"
       ]
     },
@@ -296,6 +299,8 @@
         "batch_vendor_errors",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
+        "migrate_retained_content_batch",
+        "receipt_flow_call_aggregate",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
         "resolve_call_timestamp_contract",
@@ -399,6 +404,8 @@
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "receipt_flow_project",
+        "receipt_flow_spent_total",
         "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
@@ -425,7 +432,23 @@
       "surface_module": "spendguard.manage.token_operations",
       "layer": "L1",
       "published_names": [
+        "DELEGATE_JOBS_DATABASE_FILENAME",
+        "DELEGATE_JOB_LOST_STATE",
+        "DELEGATE_JOB_TERMINAL_STATES",
+        "DELEGATE_WORKTREE_DIRECTORY",
+        "DELEGATE_WORKTREE_METADATA_FILENAME",
+        "EXECUTION_EVENTS_FILENAME",
+        "EXECUTION_INFERENTIAL_AUTHORITY",
+        "EXECUTION_STATE_FILENAME",
+        "EXECUTION_STORE_DIRECTORY",
+        "EXECUTION_TERMINAL_STATES",
         "current_durable_execution_id",
+        "delegate_record_archive_path",
+        "delegate_record_member_exists",
+        "delegate_worktree_primary_cwd",
+        "durable_execution_has_live_process",
+        "ensure_verified_delegate_record_archive",
+        "read_delegate_record_text",
         "run_owned_lane_subprocess"
       ]
     },
@@ -449,7 +472,9 @@
       "package": "spendguard.analyze.treasury",
       "surface_module": "spendguard.analyze.treasury",
       "layer": "L1-L2",
-      "published_names": []
+      "published_names": [
+        "refresh_receipt_lane_value"
+      ]
     },
     {
       "id": "measurement",
@@ -510,6 +535,10 @@
         "month_window",
         "openai_by_day",
         "produce_periodic_spend_report",
+        "read_flow_aggregate",
+        "read_flow_project_scope",
+        "read_flow_spend",
+        "refresh_flow_lane_value",
         "render_flow",
         "render_intent_spend_receipt",
         "render_line",
@@ -540,7 +569,12 @@
       "package": "spendguard.egress",
       "surface_module": "spendguard.egress",
       "layer": "L3",
-      "published_names": []
+      "published_names": [
+        "RECEIPT_ERROR_DISPLAY_LENGTH",
+        "ReceiptSectionUnavailable",
+        "receipt_error_display",
+        "redact"
+      ]
     },
     {
       "id": "platform",
@@ -555,6 +589,7 @@
         "RECLAIM_DEFAULT_PROTECTION",
         "RECLAIM_DEFAULT_ROTATED_LOGS",
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
+        "RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
         "inspect_live_mcp_service",
         "print_declared_lane_catalog",

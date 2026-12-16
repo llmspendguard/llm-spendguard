@@ -538,10 +538,17 @@ def reference_durable_execution_stderr(execution_id, archive_path, *, root=None)
 
 @_protect_durable_execution_io
 def recover_durable_execution(execution_id, *, root=None):
+    from .delegate_execution_record_store import read_delegate_record_text
     directory = _durable_execution_directory(execution_id, root)
-    with _locked_durable_execution(execution_id, root):
-        record = json.loads((directory / EXECUTION_STATE_FILENAME).read_text())
-    if record["state"] == "running" and not _durable_execution_has_live_process(record):
+    archived = not directory.is_dir()
+    if archived:
+        record = json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
+    else:
+        with _locked_durable_execution(execution_id, root):
+            record = json.loads(read_delegate_record_text(directory, EXECUTION_STATE_FILENAME))
+    if archived:
+        pass  # Compacted evidence is immutable; the terminal projection was verified before removal.
+    elif record["state"] == "running" and not _durable_execution_has_live_process(record):
         identity = tuple(record.get(key) for key in ("owner_pid", "owner_birth", "child_pid", "child_birth"))
         record = terminalize_durable_execution(execution_id, "lost", root=root,
                                                expected_process_identity=identity)
@@ -555,7 +562,7 @@ def recover_durable_execution(execution_id, *, root=None):
         # Repair an interrupted event-to-state projection from the authoritative end.
         record = terminalize_durable_execution(execution_id, record["state"], root=root, expected_state=record["state"])
     for key, filename in EXECUTION_PAYLOAD_FILENAMES.items():
-        record[key] = (directory / filename).read_text(encoding="utf-8", errors="surrogateescape")
+        record[key] = read_delegate_record_text(directory, filename, encoding="utf-8", errors="surrogateescape")
     if not record["result"] and record["envelope"]:
         try:
             envelope = json.loads(record["envelope"])

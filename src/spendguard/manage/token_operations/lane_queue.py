@@ -30,14 +30,21 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from spendguard.manage.routing import routing_accessors
 import datetime
 import contextlib
+import contextvars
 import json
 import logging
+import math
 import os
 import pathlib
 import sqlite3
+import sys
 import time
+import uuid
 
 from ... import config
+
+_RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
+LANE_DRAIN_NEVER_RAN = -math.inf
 
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
 MAX_ATTEMPTS_DEFAULT = 10       # DURABLE retry budget: re-enqueue a RETRYABLE (transient) failure up to this many times
@@ -73,6 +80,15 @@ QUEUE_STALE_DAYS_DEFAULT = 1.0  # hook classifications describe the triggering e
 QUEUE_MANAGER_IDLE_ROUNDS_DEFAULT = 1
 QUEUE_MANAGER_MAX_ITERS_DEFAULT = 100
 QUEUE_VACUUM_PAGES_DEFAULT = 8192
+QUEUE_BLOCKED_RETENTION_DAYS_DEFAULT = 1.0
+QUEUE_RECLAIM_MIN_FREE_PAGES_DEFAULT = 128
+QUEUE_PROMPT_EXPIRED_MESSAGE = "prompt expired; resubmit"
+QUEUE_MILLISECONDS_PER_SECOND = 1000
+QUEUE_UPDATED_INSTANT_COLUMN = ("INTEGER GENERATED ALWAYS AS "
+    "(unixepoch(updated_ts) * 1000 + CAST(substr(strftime('%f', updated_ts), 4, 3) AS INTEGER)) VIRTUAL")
+QUEUE_LEASE_INSTANT_COLUMN = ("INTEGER GENERATED ALWAYS AS "
+    "(unixepoch(lease_until) * 1000 + CAST(substr(strftime('%f', lease_until), 4, 3) AS INTEGER)) VIRTUAL")
+QUEUE_BOUND_INSTANT_SQL = "(unixepoch(?) * 1000 + CAST(substr(strftime('%f', ?), 4, 3) AS INTEGER))"
 QUEUE_RECLAIM_BUSY_TIMEOUT_MS = 100
 QUEUE_RECLAIM_TIMEOUT_S_DEFAULT = 30.0
 QUEUE_RECLAIM_PROGRESS_OPS = 1000
@@ -153,29 +169,34 @@ def _ensure_queue_schema(c):
     # inspect metadata before ALTER so already-migrated scoped connections stay cheap. Keep the OperationalError
     # catch: concurrent connections can both observe a missing column before one adds it, and the second ALTER
     # then raises "duplicate column name". The metadata fast path must preserve that race-safe migration behavior.
-    queue_existing_columns = {row[1] for row in c.execute("PRAGMA table_info(lane_queue)")}
+    queue_existing_columns = {row[1] for row in c.execute("PRAGMA table_xinfo(lane_queue)")}
     for _col, _decl in (("sla_class", "TEXT DEFAULT 'batch'"), ("deadline_ts", "TEXT"),
                         ("defer_until", "TEXT"), ("parks", "INTEGER DEFAULT 0"),
                         ("fingerprint", "TEXT"), ("batch_handle", "TEXT"), ("batch_model", "TEXT"),
                         ("result_payload", "TEXT"), ("result_gap", "TEXT"), ("terminal_reason", "TEXT"),
                         ("terminal_ts", "TEXT"), ("gate_sig", "TEXT"),
-                        ("result_migrated", "INTEGER DEFAULT 0")):
+                        ("result_migrated", "INTEGER DEFAULT 0"),
+                        ("updated_utc_ms", QUEUE_UPDATED_INSTANT_COLUMN),
+                        ("lease_utc_ms", QUEUE_LEASE_INSTANT_COLUMN)):
         if _col in queue_existing_columns:
             continue
         try:
             c.execute(f"ALTER TABLE lane_queue ADD COLUMN {_col} {_decl}")
         except sqlite3.OperationalError:
-            pass                                  # already present (or a concurrent racer just added it) — goal holds
+            if _col in {row[1] for row in c.execute("PRAGMA table_xinfo(lane_queue)")}:
+                continue
+            raise
+    from .lane_queue_collection import ensure_queue_collection_schema
+    ensure_queue_collection_schema(c)
     # index the lease hot-path (pick highest-priority oldest pending) so a deep backlog stays cheap to poll.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_pick ON lane_queue(state, priority DESC, id)")
     # index the PURGE path (terminal rows older than a cutoff). Without this, purge narrowed by state then SCANNED
     # every terminal row comparing updated_ts — on 137k terminal rows in a 2.7GB table that read most of the file
     # under the write lock every drain cycle (measured 2026-10-08). (state, updated_ts) makes it a bounded range scan.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_purge ON lane_queue(state, updated_ts)")
+    c.execute("CREATE INDEX IF NOT EXISTS lane_queue_blocked_expiry ON lane_queue(state, updated_utc_ms)")
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_terminal_retention ON lane_queue(state, terminal_ts)")
-    # index the DEDUP lookup: enqueue checks "does an identical (fingerprint) task already have a result or sit
-    # in-flight?" and settle coalesces same-fingerprint pending rows. A point lookup on fingerprint, so one commit of
-    # a 6k backfill stays cheap even against a deep table.
+    # Index content-addressed coalescing for enqueue and settle.
     c.execute("CREATE INDEX IF NOT EXISTS lane_queue_fingerprint ON lane_queue(fingerprint)")
     # The migration predicate must stay indexed: scoped readers ensure this schema on every open.
     # Retain the predicate rather than a process/file marker so late legacy rows are still repaired.
@@ -388,6 +409,7 @@ def bind_queue_intent_gate(intent, gate_sig):
         raise _queue_gate_exception()("Cannot bind queue intent %r to an unproven signature: %s" %
                                    (intent, status.get("reason")))
     with _queue_op() as connection:
+        # This queue metadata instant is persisted.
         connection.execute("INSERT OR REPLACE INTO gate_queue_intent_binding(intent,sig,bound_at) VALUES (?,?,?)",
                            (intent, gate_sig, time.time()))
         connection.commit()
@@ -398,6 +420,13 @@ def queue_intent_gate_bound(intent, gate_sig):
     with _queue_op() as connection:
         return connection.execute("SELECT 1 FROM gate_queue_intent_binding WHERE intent=? AND sig=?",
                                   (intent, gate_sig)).fetchone() is not None
+
+
+def _queue_bound_intents_for_signature(gate_sig):
+    """Read all intent bindings for a signature together for one receipt render."""
+    with _queue_op() as connection:
+        rows = connection.execute("SELECT intent FROM gate_queue_intent_binding WHERE sig=?", (gate_sig,))
+        return {row[0] for row in rows.fetchall()}
 
 
 def _queue_gate_exception():
@@ -417,29 +446,114 @@ def _require_queue_gate(intent, gate_sig, count):
                                    (intent, status.get("reason")))
 
 
+class QueueOwnedRowId(int):
+    """An integer row identifier carrying the lease captured at acquisition."""
+    def __new__(cls, value, worker, lease_until):
+        instance = super().__new__(cls, value)
+        instance.worker = worker
+        instance.lease_until = lease_until
+        return instance
+
+
+def report_queue_lease_loss(row_id):
+    """Surface a rejected stale worker write."""
+    print("[spendguard] queue lost lease for row %s" % row_id, file=sys.stderr, flush=True)
+
+
+def queue_claim_still_owned(claim):
+    """Distinguish a failed settlement from a lease transferred to another worker."""
+    deadline = claim.get("lease_until")
+    with _queue_op() as connection:
+        row = connection.execute("SELECT worker,lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL
+                                 + " FROM lane_queue WHERE id=? AND state='leased'",
+                                 (deadline, deadline, claim["id"])).fetchone()
+    return bool(row and claim.get("worker") is not None and row[0] == claim["worker"] and row[1])
+
+
+def recheck_queue_offload_rows(intent, rows):
+    """Read queue-backed requests afresh; leave independent requests untouched."""
+    accepted, refused = [], []
+    with _queue_op() as connection:
+        for request in rows:
+            lease_bound = request.get("lease_until")
+            row = connection.execute("SELECT state,intent,task,system,worker,lease_utc_ms="
+                                     + QUEUE_BOUND_INSTANT_SQL + " FROM lane_queue WHERE id=?",
+                                     (lease_bound, lease_bound, request["id"])).fetchone()
+            if row is None:
+                accepted.append(request)
+            elif row[0] not in ("leased", "queued_batch"):
+                refused.append({"id": request["id"], "reason": row[0]})
+            elif row[1] != intent:
+                refused.append({"id": request["id"], "reason": "intent_mismatch"})
+            elif request.get("worker") is None or request.get("worker") != row[4] or not row[5]:
+                refused.append({"id": request["id"], "reason": "lost_lease"})
+            elif not row[2]:
+                refused.append({"id": request["id"], "reason": "empty_body"})
+            else:
+                accepted.append({**request, "task": row[2], "system": row[3]})
+    return accepted, refused
+
+
+def submit_queue_offload_with_refusals(submit_checked, intent, rows, batch_model, refused, **options):
+    """Keep refusal details alongside results for the remaining requests."""
+    if not rows:
+        return {"batch_id": None, "marked": 0, "error": "no eligible rows", "refused": refused}
+    outcome = submit_checked(intent, rows, batch_model, **options)
+    outcome["refused"] = refused
+    return outcome
+
+
+def queue_offload_shard_size(requested, minimum, count):
+    """Select a shard size that respects the bulk resilience minimum."""
+    return minimum - 1 if requested is None and minimum > 1 and count >= minimum else requested
+
+
+def queue_offload_owned_ids(rows):
+    """Carry the captured ownership through the integer batch marking API."""
+    return [QueueOwnedRowId(row["id"], row["worker"], row["lease_until"])
+            if row.get("worker") is not None else row["id"] for row in rows]
+
+
 def _record_blocked_queue_rows(rows):
     """Quarantine invalid leased rows once, preserving them for operator inspection."""
     now = _iso(_utcnow())
+    changed = 0
     with _queue_op() as connection:
-        connection.executemany("UPDATE lane_queue SET state='gate_blocked', terminal_reason='gate_blocked', "
-                               "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=?", [(now, row["id"]) for row in rows])
+        for row in rows:
+            cursor = connection.execute("UPDATE lane_queue SET state='gate_blocked', terminal_reason='gate_blocked', "
+                "lease_until=NULL,worker=NULL,updated_ts=? WHERE id=? AND state='leased' AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                (now, row["id"], row.get("worker"), row.get("lease_until"), row.get("lease_until")))
+            changed += cursor.rowcount
+            if not cursor.rowcount:
+                report_queue_lease_loss(row["id"])
         connection.commit()
+    return changed
 
 
 def queue_gate_blocked_summary():
     """Return ungated live and quarantined work grouped by intent and oldest timestamp."""
     from ..admission import admission_accessors as bulkgate
     with _queue_op() as connection:
-        rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts) FROM lane_queue "
+        rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts), defer_until FROM lane_queue "
                                   "WHERE state IN ('pending','leased','gate_blocked') "
-                                  "GROUP BY intent,gate_sig,state").fetchall()
+                                  "GROUP BY intent,gate_sig,state,defer_until").fetchall()
     grouped = {}
-    for intent, signature, state, count, oldest in rows:
-        if (state != "gate_blocked" and signature and bulkgate.resolve_gate_status(signature)["fresh"]
-                and queue_intent_gate_bound(intent, signature)):
+    status_by_signature = {}
+    bindings = {}
+    now = _iso(_utcnow())
+    for intent, signature, state, count, oldest, defer_until in rows:
+        if state != "gate_blocked" and signature:
+            if signature not in status_by_signature:
+                status_by_signature[signature] = bulkgate.resolve_gate_status(signature)["fresh"]
+            if status_by_signature[signature] and signature not in bindings:
+                bindings[signature] = _queue_bound_intents_for_signature(signature)
+        if (state != "gate_blocked" and signature and status_by_signature[signature]
+                and intent in bindings[signature]):
             continue
         entry = grouped.setdefault(intent, {"intent": intent, "count": 0, "oldest_ts": oldest})
         entry["count"] += count
+        entry[state] = entry.get(state, 0) + count
+        entry["parked_pending"] = entry.get("parked_pending", 0) + (count if state == "pending" and defer_until and defer_until > now else 0)
         if oldest and (not entry["oldest_ts"] or oldest < entry["oldest_ts"]):
             entry["oldest_ts"] = oldest
     return list(grouped.values())
@@ -449,17 +563,21 @@ def reauthorize_queue_intent(intent, gate_sig):
     """Attach a freshly proved call-class signature and requeue quarantined work for an intent."""
     _require_queue_gate(intent, gate_sig, 1)
     with _queue_op() as connection:
+        expired = connection.execute("SELECT COUNT(*) FROM lane_queue WHERE intent=? AND state='prompt_expired'", (intent,)).fetchone()[0]
         cursor = connection.execute("UPDATE lane_queue SET gate_sig=?,state='pending',terminal_reason=NULL, "
                                     "attempts=MAX(0,attempts-1),updated_ts=? "
                                     "WHERE intent=? AND state='gate_blocked'", (gate_sig, _iso(_utcnow()), intent))
         connection.commit()
-        return cursor.rowcount
+        released = cursor.rowcount
+    if expired:
+        raise ValueError(f"{QUEUE_PROMPT_EXPIRED_MESSAGE}; {expired} expired, {released} released")
+    return released
 
 
 def enqueue(intent, task, system=None, reasoning=None, priority=0, max_attempts=None,
             sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None):
     """Append ONE gated task without running it: work is accepted at any utilization and
-    sits `pending` until a drainer has lane capacity. Returns the row id, or None for a transient sqlite operational
+    sits `pending` until a drainer has lane capacity. Returns a plain row id, or None for a transient sqlite operational
     failure; other errors propagate. `dedup` (default True): see enqueue_many — identical work is coalesced instead
     of re-bought."""
     return (enqueue_many(intent, [task], system=system, reasoning=reasoning, priority=priority,
@@ -480,27 +598,28 @@ def _degrade_transient_lane_queue_write_error(operation, error):
 
 def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
                  sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None):
+    """Enqueue tasks and return plain row identifiers."""
+    claims = enqueue_queue_claims(intent, tasks, system, reasoning, priority, max_attempts,
+                                  sla_class, deadline_ts, dedup, gate_sig=gate_sig, _plain_submitter=True)
+    return [claim["id"] for claim in claims]
+
+
+def enqueue_queue_claims(intent, tasks, system=None, reasoning=None, priority=0, max_attempts=None,
+                         sla_class="batch", deadline_ts=None, dedup=True, gate_sig=None, _plain_submitter=False):
     """Append many tasks of ONE intent in a single transaction (a 6k-item backfill is one commit). `sla_class`
     ('realtime' | 'batch') and `deadline_ts` (absolute ISO SLA deadline, or None) are stamped on every row so the
     scheduler/drain can serve tight-deadline realtime work first within capacity. Returns the row ids in order; empty
     input or a transient sqlite OperationalError returns [] (the latter with a loud stderr diagnostic). Guard,
     deliberate-stop, lock, and programming errors propagate.
 
-    CONTENT-ADDRESSED DEDUP (`dedup`, default True): the queue NEVER re-buys work it already has. Before inserting,
-    each task's fingerprint (_fingerprint of intent/task/system/reasoning) is looked up; if a non-FAILED row with the
-    same fingerprint already exists, this task COALESCES onto it — returning that existing id instead of inserting a
-    row that would re-execute — preferring a DONE row (its result is reused for $0) over an in-flight pending/leased
-    one (the single execution serves every caller). Duplicates WITHIN this same call coalesce too. Measured
-    2026-10-09: with no dedup, one intent had ~20x content-duplicate rows (4,698 metered calls for ~239 unique tasks)
-    — draining them would have re-bought finished work. A caller that deliberately wants independent repeats of an
-    identical prompt (e.g. variance sampling) passes dedup=False. The fingerprint is ALWAYS stored so later enqueues
-    and settle-coalescing can dedup against this row regardless of this flag. The returned ids stay 1:1 with `tasks`."""
+    Identical tasks coalesce while their row remains in the queue. A caller requesting independent
+    repeats can pass dedup=False. Returned claims remain 1:1 with tasks; each has its own claim token."""
     tasks = [t for t in (tasks or []) if t is not None]
     if not intent or not tasks:
         return []
     _require_queue_gate(intent, gate_sig, len(tasks))
     maxa = int(max_attempts if max_attempts is not None else _qcfg("queue_max_attempts", MAX_ATTEMPTS_DEFAULT))
-    now = _iso(_utcnow())
+    now = _utcnow().isoformat()
     try:
         with _queue_op() as c:
             cur = c.cursor()
@@ -508,26 +627,35 @@ def enqueue_many(intent, tasks, system=None, reasoning=None, priority=0, max_att
             seen_fp = {}                              # fingerprint -> id already inserted/matched in THIS call (intra-batch dedup)
             for t in tasks:
                 fp = _fingerprint(intent, t, system, reasoning)
+                from .lane_queue_collection import append_queue_claim
                 if dedup:
-                    hit = seen_fp.get(fp)
-                    if hit is None:
-                        # Prefer a DONE row (its result is reusable for $0) over an in-flight pending/leased/queued_batch
-                        # one; never coalesce onto a FAILED row (new work deserves a fresh attempt). ORDER BY makes
-                        # 'done' win, then the oldest live row.
+                    row = seen_fp.get(fp)
+                    if row is None:
+                        # Prefer a completed row over in-flight work; both retain their submitter claims.
                         row = cur.execute(
-                            "SELECT id FROM lane_queue WHERE fingerprint=? AND state NOT IN ('failed','gate_blocked') AND gate_sig=? "
+                            "SELECT id,state,claim_tokens,has_plain_submitter FROM lane_queue WHERE fingerprint=? AND state IN ('pending','leased','queued_batch','done') AND gate_sig=? "
                             "ORDER BY (state='done') DESC, id ASC LIMIT 1", (fp, gate_sig)).fetchone()
-                        hit = row[0] if row else None
-                    if hit is not None:
-                        seen_fp[fp] = hit
-                        ids.append(hit)               # COALESCE — identical work shares one row, never re-executed
+                    if row is not None:
+                        hit, state, stored_claims, has_plain = row
+                        if _plain_submitter:
+                            if not has_plain:
+                                cur.execute("UPDATE lane_queue SET has_plain_submitter=1 WHERE id=?", (hit,))
+                            has_plain = True
+                            ids.append({"id": hit})
+                        else:
+                            claim, stored_claims = append_queue_claim(cur, hit, state, stored_claims, has_plain)
+                            ids.append(claim)
+                        seen_fp[fp] = (hit, state, stored_claims, has_plain)
                         continue
+                token = None if _plain_submitter else uuid.uuid4().hex
+                claims = None if _plain_submitter else json.dumps({"legacy": False, "tokens": {token: False},
+                                     "submitted": {token: _utcnow().isoformat()}, "inflight_joins": 0})
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
-                            "max_attempts,sla_class,deadline_ts,fingerprint,created_ts,updated_ts,gate_sig) "
-                            "VALUES(?,?,?,?,?, 'pending', 0, ?,?,?,?,?,?,?)",
-                            (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts, fp, now, now, gate_sig))
-                seen_fp[fp] = cur.lastrowid
-                ids.append(cur.lastrowid)
+                            "max_attempts,sla_class,deadline_ts,fingerprint,created_ts,updated_ts,gate_sig,claim_tokens,has_plain_submitter) "
+                            "VALUES(?,?,?,?,?, 'pending', 0, ?,?,?,?,?,?,?,?,?)",
+                            (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts, fp, now, now, gate_sig, claims, int(_plain_submitter)))
+                seen_fp[fp] = (cur.lastrowid, "pending", claims, _plain_submitter)
+                ids.append({"id": cur.lastrowid} if _plain_submitter else {"id": cur.lastrowid, "claim_token": token})
             c.commit()
             return ids
     except Exception as error:
@@ -622,7 +750,7 @@ def reclaim_expired_leases(connection=None, now=None):
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
 
 
-def lease(n, worker=None, lease_s=None):
+def lease(n, worker=None, lease_s=None, row_ids=None):
     """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent — SLA/priority order: highest
     priority, then REALTIME before batch, then the tightest SLA deadline (deadline_ts asc, nulls last), then oldest —
     marking them `leased` with a fresh lease_until and attempts+1. First, within the SAME write lock, RECLAIMS
@@ -635,7 +763,8 @@ def lease(n, worker=None, lease_s=None):
     a higher-priority row of a DIFFERENT intent is simply picked up on the next round."""
     n = max(1, int(n))
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
-    worker = worker or f"drain-{os.getpid()}"
+    # A worker may reacquire within the same timestamp second; distinguish each lease.
+    worker = f"{worker or f'drain-{os.getpid()}'}:{uuid.uuid4().hex}"
     deadline_result = {"error": "queue deadline expired", "outcome": "deadline_exceeded"}
     deadline_audit, deadline_payload, _, _ = _queue_result_storage(deadline_result)
     now_dt = _utcnow()
@@ -658,23 +787,21 @@ def lease(n, worker=None, lease_s=None):
                 # in the time that is available'. The order is TOTAL (id ASC breaks every tie), so leasing is stable.
                 _ORDER = ("priority DESC, (sla_class='realtime') DESC, (deadline_ts IS NULL) ASC, deadline_ts ASC, "
                           "id ASC")
-                # A PARKED row (defer_until in the future) is pending but NOT yet leasable — it is waiting out its
-                # capacity backpressure; only rows whose defer window has passed (or that were never parked) are picked.
+                # Parked rows are eligible only after their defer window passes.
                 _ready = "(defer_until IS NULL OR defer_until<=?)"
+                if row_ids is not None:
+                    _ready += " AND id IN (SELECT value FROM json_each(?))"
+                ready_args = (now,) if row_ids is None else (now, json.dumps(list(row_ids)))
                 top = c.execute("SELECT intent FROM lane_queue WHERE state='pending' AND " + _ready
-                                + " ORDER BY " + _ORDER + " LIMIT 1", (now,)).fetchone()
+                                + " ORDER BY " + _ORDER + " LIMIT 1", ready_args).fetchone()
                 if not top:
                     c.execute("COMMIT")
                     return []
                 intent = top[0]
                 cand = c.execute("SELECT id,intent,task,system,reasoning,sla_class,fingerprint,gate_sig FROM lane_queue "
                                  "WHERE state='pending' AND intent=? AND " + _ready + " ORDER BY " + _ORDER
-                                 + " LIMIT ?", (intent, now, n)).fetchall()
-                # DEDUP WITHIN THE BATCH: lease at most ONE row per fingerprint. A same-fingerprint TWIN is left
-                # pending — settle() coalesces it from the leased row's result ($0) — so the drain never executes
-                # byte-identical work twice in one batch (the residual re-buy that pending-pending duplicates would
-                # otherwise cause; enqueue-dedup + settle-from-done close the other paths). A NULL fingerprint (not
-                # yet backfilled) is treated as DISTINCT — never coalesced on uncertainty.
+                                 + " LIMIT ?", (intent, *ready_args, n)).fetchall()
+                # Lease one row per fingerprint; settle coalesces twins. NULL fingerprints remain distinct.
                 rows, _seen_fp = [], set()
                 for r in cand:
                     fp = r[6]
@@ -687,8 +814,8 @@ def lease(n, worker=None, lease_s=None):
                     c.execute("UPDATE lane_queue SET state='leased', lease_until=?, attempts=attempts+1, "
                               "worker=?, updated_ts=? WHERE id=?", (until, worker, now, r[0]))
                 c.execute("COMMIT")
-                return [{"id": r[0], "intent": r[1], "task": r[2], "system": r[3], "reasoning": r[4],
-                         "sla_class": r[5], "gate_sig": r[7]} for r in rows]
+                return [{"id": QueueOwnedRowId(r[0], worker, until), "intent": r[1], "task": r[2], "system": r[3], "reasoning": r[4],
+                         "sla_class": r[5], "gate_sig": r[7], "worker": worker, "lease_until": until} for r in rows]
             except Exception:
                 c.execute("ROLLBACK")
                 raise
@@ -697,7 +824,7 @@ def lease(n, worker=None, lease_s=None):
         return []
 
 
-def settle(row_id, result):
+def settle(row_id, result, *, worker=None, lease_until=None):
     """Record the outcome of one leased task from a bulk_delegate result dict {text,lane,use_name,billed,error,reason}.
     Success (text and no error) → `done`. A task that could NOT get a governor slot (reason='dispatch_saturated') never
     RAN — it is not a failure but a capacity block, so it is PARKED (Step 4): deferred PARK_BACKOFF_S and retried when
@@ -706,6 +833,8 @@ def settle(row_id, result):
     CLASS-AWARE: a TRANSIENT outcome (_execution_accessors.RETRYABLE) retries (→ `pending`, counting an attempt) while attempts
     remain, else `failed`; a DETERMINISTIC outcome fails FAST (no wasted retries). A spend refusal / ledger LOCK
     propagates; any other hiccup is best-effort (the lease reclaims the row)."""
+    worker = worker if worker is not None else getattr(row_id, "worker", None)
+    lease_until = lease_until if lease_until is not None else getattr(row_id, "lease_until", None)
     result = result if isinstance(result, dict) else {}
     audit, full_payload, batch_handle, batch_model = _queue_result_storage(result)
     ok = bool(result.get("text")) and not result.get("error")
@@ -727,10 +856,12 @@ def settle(row_id, result):
     now = _iso(now_dt)
     try:
         with _queue_op() as c:
-            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint FROM lane_queue WHERE id=?",
+            row = c.execute("SELECT attempts, max_attempts, parks, deadline_ts, fingerprint, state FROM lane_queue WHERE id=?",
                             (row_id,)).fetchone()
             if not row:
-                return
+                if worker is not None:
+                    report_queue_lease_loss(row_id)
+                return False
             attempts, maxa, parks, deadline_ts, fp = row[0], row[1], (row[2] or 0), row[3], row[4]
             if ok:
                 state, defer_until, new_attempts, new_parks = "done", None, attempts, parks
@@ -802,12 +933,14 @@ def settle(row_id, result):
             # settled. Without the guard a late collect_batched result could overwrite a row realtime already settled
             # `done` (or vice-versa) — a cross-path double-settle/double-deliver. rowcount==0 means another path already
             # settled it: do NOT overwrite and do NOT let a caller count it again.
-            cur = c.execute("UPDATE lane_queue SET state=?, result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane=?, billed=?, lease_until=NULL, defer_until=?, "
-                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND state IN ('leased','queued_batch')",
+            cur = c.execute("UPDATE lane_queue SET state=?, result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane=?, billed=?, lease_until=CASE WHEN ?='queued_batch' THEN lease_until ELSE NULL END, defer_until=?, "
+                            "attempts=?, parks=?,terminal_reason=?,terminal_ts=CASE WHEN ? IS NULL THEN terminal_ts ELSE ? END,updated_ts=? WHERE id=? AND ((state='leased' AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL + ") OR (state='queued_batch' AND ? IS NULL))",
                             (state, audit, full_payload, batch_handle, batch_model, result.get("lane"),
-                             1 if result.get("billed") else 0, defer_until, new_attempts, new_parks,
-                             terminal_reason, terminal_reason, now, now, row_id))
+                             1 if result.get("billed") else 0, state, defer_until, new_attempts, new_parks,
+                             terminal_reason, terminal_reason, now, now, row_id, worker, lease_until, lease_until, worker))
             settled = cur.rowcount > 0                   # True only if THIS call settled it (not an already-settled row)
+            if not settled and (worker is not None or row[5] == "leased"):
+                report_queue_lease_loss(row_id)
             if ok and settled and fp:
                 # CONTENT-ADDRESSED COALESCE: this row produced a result for fingerprint `fp`. Any OTHER PENDING row
                 # with the SAME fingerprint is byte-identical work — settle it FROM THIS result for $0 rather than let
@@ -849,16 +982,25 @@ def row_results(row_ids):
     with _queue_op() as c:
         rows = c.execute("SELECT id, state, result, task, system, result_payload, result_gap FROM lane_queue WHERE id IN (%s)"
                          % ",".join("?" * len(ids)), ids).fetchall()
+        missing_ids = set(ids) - {row[0] for row in rows}
+        expired_outcomes = (c.execute("SELECT id FROM lane_queue_outcome WHERE disposition='prompt_expired' AND id IN (%s)"
+                                      % ",".join("?" * len(missing_ids)), tuple(missing_ids)).fetchall()
+                            if missing_ids else ())
     for rid, state, rjson, task, system, payload, gap in rows:
         res = _read_queue_result(rid, rjson, payload, gap)
+        if state == "prompt_expired":
+            res = {"error": QUEUE_PROMPT_EXPIRED_MESSAGE}
         out[rid] = {"state": state, "result": res, "task": task, "system": system}
+    for (rid,) in expired_outcomes:
+        out.setdefault(rid, {"state": "prompt_expired", "result": {"error": QUEUE_PROMPT_EXPIRED_MESSAGE},
+                             "task": None, "system": None})
     return out
 
 
-def mark_batched(row_ids, batch_id, batch_model=None):
+def mark_batched(row_ids, batch_id, batch_model=None, *, lease_rows=None):
     """Move leased rows to the 'queued_batch' state, recording the batch handle (batch_id + model) so collect_batched
     can settle them later BY custom_id (== row id). Called by the drain OFFLOAD path right after submit_chat_tasks
-    returns a batch_id. Stores the handle in dedicated uncapped columns plus the audit JSON, clears the lease, and does NOT count a
+    returns a batch_id. Stores the handle in dedicated uncapped columns plus the audit JSON, retains the owner for re-offer, and does NOT count a
     failure-attempt (the work is not failing — it moved to the async path). Returns the count marked. Uses the same
     stop-or-locked propagation as settle (a ledger LOCK on a DB write must propagate, which is_deliberate_stop alone
     would not catch)."""
@@ -868,17 +1010,24 @@ def mark_batched(row_ids, batch_id, batch_model=None):
     handle, full_payload, _, _ = _queue_result_storage(
         {"reason": "queued_batch", "batch": batch_id, "batch_model": batch_model})
     now = _iso(_utcnow())
+    owners = {row["id"]: row for row in (lease_rows or [])}
     try:
         marked = 0
         with _queue_op() as c:
             for rid in ids:
+                owner = owners.get(rid, {"worker": getattr(rid, "worker", None),
+                                         "lease_until": getattr(rid, "lease_until", None)})
                 # state IN ('leased','queued_batch'): a leased row on FIRST submit, OR a queued_batch row being
                 # RE-POINTED to a new batch_id when the tracker resubmits an expired/failed batch. COMMIT PER ROW so a
                 # crash mid-loop leaves the already-marked rows DURABLE (never a whole-mark rollback); count the rows
                 # ACTUALLY changed (a row in any other state is skipped) — never over-report by returning len(ids).
                 cur = c.execute("UPDATE lane_queue SET state='queued_batch', result=?, result_payload=?, batch_handle=?, batch_model=?,  result_gap=NULL, result_migrated=1, lane='batch', "
-                                "lease_until=NULL, updated_ts=? WHERE id=? AND state IN ('leased','queued_batch')",
-                                (handle, full_payload, batch_id, batch_model, now, rid))
+                                "updated_ts=? WHERE id=? AND state IN ('leased','queued_batch') AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                                (handle, full_payload, batch_id, batch_model, now, rid, owner.get("worker"), owner.get("lease_until"), owner.get("lease_until")))
+                if not cur.rowcount:
+                    current = c.execute("SELECT state FROM lane_queue WHERE id=?", (rid,)).fetchone()
+                    if owner.get("worker") is not None or (current and current[0] == "leased"):
+                        report_queue_lease_loss(rid)
                 c.commit()
                 marked += cur.rowcount if (cur.rowcount and cur.rowcount > 0) else 0
         return marked
@@ -1082,7 +1231,8 @@ def requeue_from_batch(row_ids, reason):
 
 
 def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIORITY_INTERACTIVE,
-                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False):
+                    sla_class="realtime", deadline_ts=None, lease_s=None, gate_sig=None, bookkeeping=False,
+                    return_claims=False):
     """Enqueue rows ALREADY OWNED by this worker (state='leased', attempts=1, a fresh lease_until) — the atomic
     enqueue the SYNC submit() fast-path needs so the drain daemon never races it for the just-added rows. Returns the
     ids in task order. A DELIBERATE stop (spend refusal / ledger LOCK) PROPAGATES — never swallowed to a [] that reads
@@ -1095,7 +1245,7 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
         _require_queue_gate(intent, gate_sig, len(tasks))
     maxa = int(_qcfg("queue_max_attempts", MAX_ATTEMPTS_DEFAULT))
     lease_s = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
-    worker = "submit-%d" % os.getpid()
+    worker = "submit-%d:%s" % (os.getpid(), uuid.uuid4().hex)
     now_dt = _utcnow()
     now, until = _iso(now_dt), _iso(now_dt + datetime.timedelta(seconds=lease_s))
     try:
@@ -1103,12 +1253,16 @@ def _enqueue_leased(intent, tasks, *, system=None, reasoning=None, priority=PRIO
             cur = c.cursor()
             ids = []
             for t in tasks:
+                token = uuid.uuid4().hex if return_claims else None
+                claims = json.dumps({"legacy": False, "tokens": {token: False},
+                    "submitted": {token: now}, "inflight_joins": 0}) if return_claims else None
                 cur.execute("INSERT INTO lane_queue(intent,task,system,reasoning,priority,state,attempts,"
-                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig) "
-                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?)",
+                            "max_attempts,sla_class,deadline_ts,lease_until,worker,created_ts,updated_ts,gate_sig,claim_tokens,has_plain_submitter) "
+                            "VALUES(?,?,?,?,?, 'leased', 1, ?,?,?,?,?,?,?,?,?,?)",
                             (intent, t, system, reasoning, int(priority), maxa, sla_class, deadline_ts,
-                             until, worker, now, now, gate_sig))
-                ids.append(cur.lastrowid)
+                             until, worker, now, now, gate_sig, claims, int(not return_claims)))
+                owned_id = QueueOwnedRowId(cur.lastrowid, worker, until)
+                ids.append({"id": owned_id, "claim_token": token, "worker": worker, "lease_until": until} if return_claims else owned_id)
             c.commit()
             return ids
     except Exception as _e:
@@ -1125,16 +1279,12 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
            system=None, reasoning=None, deadline_s=None, **bulk_kwargs):
     """THE FRONT DOOR — every request enters the durable queue here (priority + service class + SLA), so it is
     recorded, prioritisable and crash-recoverable. Two modes:
-      • wait=True (the SYNC FAST-PATH, default for an interactive/realtime caller): enqueue the rows ALREADY LEASED to
-        us (so the daemon never races them), run them INLINE through the now-bulletproof lane_balance.bulk_delegate
-        (never crash, never empty), settle each, and RETURN {results: [...] in task order, ids, durable}. No
-        drain-daemon loop latency — the row is durable (a dead worker's rows reclaim to pending), but the caller gets
-        its answer NOW.
+      • wait=True: claim pending rows, execute them inline, and wait for any existing owner to finish.
+        Return results in task order; acknowledge each collected result.
       • wait=False (async / batch backfill): enqueue 'pending' and RETURN {queued: ids, durable}; the lane-drain
         daemon runs them on spare capacity. A 6k-item backfill enqueues in one commit and never blocks.
-    HONEST DEGRADATION: the queue is an ENHANCEMENT, never a GATE on the caller's result — if the durable store is
-    (non-deliberately) unwritable the work STILL runs and its results are returned, but `durable` is False and a loud
-    stderr line says so; submit NEVER claims a durability it did not get. A DELIBERATE stop (a spend refusal / ledger
+    If the durable store is unavailable, return an error without executing potentially duplicated work. A DELIBERATE
+    stop (a spend refusal / ledger
     LOCK from the durable store, or a spend refusal from the run) PROPAGATES as a typed signal, never swallowed. The
     SLA (`sla_s` seconds) becomes an absolute deadline_ts on every row AND bounds the inline run's deadline. Extra
     bulk_delegate kwargs (schema, on_miss, base_fallback, lanes, …) pass through."""
@@ -1153,32 +1303,18 @@ def submit(intent, tasks, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime"
         return {"accepted": bool(ids), "queued": ids, "queued_count": len(ids), "results": None,
                 "durable": durable, "will_process": bool(ids), "status_handles": ids,
                 "status_query": "spendguard dispatch --id <id>"}
-    # SYNC FAST-PATH — own the rows from the start (no daemon race), run inline via the bulletproof engine, settle.
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
-    from ...ledger_writer import require_ledger_writer_request_live
-    import time
-    _run_dl = float(deadline_s if deadline_s is not None else (sla_s if sla_s else LEASE_S_DEFAULT))
-    with ledger_request_scope(deadline_s=_run_dl) as submit_admission_scope:
-        ids = _enqueue_leased(intent, tasks, system=system, reasoning=reasoning, priority=priority,
-                              sla_class=sla_class, deadline_ts=_dl, gate_sig=bulk_kwargs.get("gate_sig"))
-        require_ledger_writer_request_live()
-        _run_dl = submit_admission_scope.deadline_at - time.monotonic()
+    from .lane_queue_collection import submit_coalesced_queue_results
     bulk_kwargs["refuse_billed"] = True
     bulk_kwargs["on_miss"] = "error"
-    bulk_kwargs.pop("record_route", None)               # these rows ARE the queue — force record_route=False so each
-    results = routing_accessors.resolve_bulk_delegate(tasks, intent, system=system, reasoning=reasoning,  # per-task _execution_accessors.resolve_call
-                                                      deadline_s=_run_dl, record_route=False, **bulk_kwargs)  # doesn't open a 2nd row
-    for rid, res in zip(ids, results):                 # settle every row we DID durably record
-        settle(rid, res if isinstance(res, dict) else {"error": "no result"})
-    _durable = len(ids) == len(tasks)
-    if not _durable:
-        # the durable enqueue was (non-deliberately) unavailable: the work ran and results are returned, but we do
-        # NOT claim it was recorded/crash-recoverable — never a plausible-success that was never queued.
-        import sys as _sys
-        print("[spendguard] lane_queue.submit: durable enqueue UNAVAILABLE for intent %r — ran %d task(s) DIRECTLY "
-              "and return results, but they were NOT durably recorded this run (durable=False)." % (intent, len(tasks)),
-              file=_sys.stderr)
-    return {"queued": ids, "results": results, "durable": _durable}
+    bulk_kwargs.pop("record_route", None)
+    run_deadline = float(deadline_s if deadline_s is not None else (sla_s if sla_s else LEASE_S_DEFAULT))
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_request_scope as ledger_request_scope
+    from ...ledger_writer import require_ledger_writer_request_live
+    with ledger_request_scope(deadline_s=run_deadline) as scope:
+        ids, results, durable, collected = submit_coalesced_queue_results(
+            sys.modules[__name__], intent, tasks, system, reasoning, priority, sla_class, _dl,
+            scope.deadline_at, bulk_kwargs, require_ledger_writer_request_live)
+    return {"queued": ids, "results": results, "durable": durable}
 
 
 def record_open(intent, task, *, priority=PRIORITY_INTERACTIVE, sla_class="realtime", sla_s=None):
@@ -1257,25 +1393,28 @@ def hold_free_recovery(intent, task, invoke, *, deadline_s, poll_s):
 
 
 def queue_depth():
-    """{pending, leased, done, failed, retired, parked} counts — the 'is anything queued' view (parallel to
-    dispatch.queue_state). `parked` is the SUBSET of pending currently DEFERRED for capacity (defer_until in the
-    future) — visible backpressure (Step 4), not a separate state. A spend refusal / ledger LOCK propagates; any
-    other hiccup returns {} (a status read never crashes a caller)."""
+    """Return queue counts; receipt rendering preserves ordinary read errors."""
     try:
         now = _iso(_utcnow())
         with _queue_op() as c:
             rows = c.execute("SELECT state, COUNT(*) FROM lane_queue GROUP BY state").fetchall()
+            from .lane_queue_collection import queue_collection_submission_counters
+            metrics = queue_collection_submission_counters(c)
             parked = c.execute("SELECT COUNT(*) FROM lane_queue WHERE state='pending' AND defer_until IS NOT NULL "
                                "AND defer_until>?", (now,)).fetchone()
         out = {"pending": 0, "leased": 0, "queued_batch": 0, "done": 0, "failed": 0, "retired": 0}
         for st, n in rows:
             out[st] = n
+        out.update({"total_enqueues": metrics[0] + metrics[1] + metrics[2],
+                    "coalesced_enqueues": metrics[1] + metrics[2],
+                    "claim_inflight_joins": metrics[1], "claim_finished_joins": metrics[2],
+                    "resubmitted_enqueues": metrics[3]})
         out["parked"] = int(parked[0]) if parked else 0
         return out
-    except Exception as _e:
-        from ... import provider_tokens as _pt          # the CANONICAL stop-or-locked predicate (same as _enqueue_leased)
-        if _pt._stop_or_locked(_e):
-            raise                                      # spend refusal / ledger LOCK PROPAGATES — never masked as empty
+    except Exception as error:
+        from ... import provider_tokens as _pt
+        if _RECEIPT_QUEUE_READ_STRICT.get() or _pt._stop_or_locked(error):
+            raise
         return {}
 
 
@@ -1286,19 +1425,27 @@ def queue_row_status(row_id, archive_path=None):
     except (TypeError, ValueError):
         return {"id": row_id, "disposition": "not_found"}
     columns = ("id", "state", "terminal_reason", "created_ts", "updated_ts", "lease_until", "deadline_ts")
+    outcome = None
     try:
         import contextlib
         with contextlib.closing(_queue_readonly_preview_connection()) as queue_connection:
             row = queue_connection.execute(
                 f"SELECT {','.join(columns)} FROM lane_queue WHERE id=?", (row_id,)).fetchone()
+            if not row:
+                from .lane_queue_collection import queue_collection_outcome_status
+                outcome = queue_collection_outcome_status(queue_connection, row_id)
+                if outcome and archive_path is None:
+                    return outcome
         if row:
             record = dict(zip(columns, row))
             disposition = "queued" if record["state"] in ("pending", "queued_batch") else record["state"]
-            return {"id": row_id, "disposition": disposition, "reason": record["terminal_reason"],
+            reason = QUEUE_PROMPT_EXPIRED_MESSAGE if disposition == "prompt_expired" else record["terminal_reason"]
+            return {"id": row_id, "disposition": disposition, "reason": reason,
                     "created_ts": record["created_ts"], "updated_ts": record["updated_ts"],
                     "lease_until": record["lease_until"], "deadline_ts": record["deadline_ts"], "source": "live"}
-    except Exception:
-        pass
+    except Exception as error:
+        return {"id": row_id, "disposition": "indeterminate", "reason": "queue_read_unavailable",
+                "detail": str(error)}
     archive = archive_path or str(config.HOME / "lane_queue_archive.jsonl")
     archived_record = None
     archive_undecodable_lines = 0
@@ -1316,6 +1463,8 @@ def queue_row_status(row_id, archive_path=None):
         except (FileNotFoundError, OSError):
             continue
     if archived_record is None:
+        if outcome:
+            return outcome
         if archive_undecodable_lines:
             import sys as _sysqrs                 # NAMED trace: unreadable archive evidence makes absence unknowable
             print("[spendguard] lane_queue.queue_row_status: %d undecodable archive line(s) while looking for row "
@@ -1419,6 +1568,7 @@ def purge_due(min_interval_s=None):
     iv = float(min_interval_s if min_interval_s is not None else _qcfg("queue_purge_min_interval_s", PURGE_MIN_INTERVAL_S_DEFAULT))
     try:
         stamp = float(_queue_meta_get(QUEUE_PURGE_STAMP_KEY, 0.0))
+        # This measures the age of the purge stamp persisted across processes.
         return not (_t.time() - stamp < max(0.0, iv))
     except (TypeError, ValueError, OverflowError):
         return True
@@ -1439,6 +1589,8 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
                     queue_connection.execute("COMMIT")
                     break
                 _append_durable_queue_archive(archive_path, [dict(zip(cols, row)) for row in rows])
+                from .lane_queue_collection import retain_expired_queue_outcomes
+                retain_expired_queue_outcomes(queue_connection, [row[0] for row in rows], _iso(_utcnow()))
                 queue_connection.executemany("DELETE FROM lane_queue WHERE id=?", [(row[0],) for row in rows])
                 queue_connection.execute("COMMIT")
             except Exception:
@@ -1450,6 +1602,24 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
         if len(rows) < chunk:
             break
     return {"archived": archived, "deleted": deleted}
+
+
+def _expire_blocked_queue_prompts(chunk):
+    """Clear expired blocked prompts in bounded transactions, preserving their refusal."""
+    retention = float(_qcfg("queue_blocked_retention_days", QUEUE_BLOCKED_RETENTION_DAYS_DEFAULT))
+    cutoff = int((_utcnow() - datetime.timedelta(days=retention)).timestamp() * QUEUE_MILLISECONDS_PER_SECOND)
+    expired = 0
+    while True:
+        with _queue_op() as connection:
+            cursor = connection.execute(
+                "UPDATE lane_queue SET state='prompt_expired',task=NULL,system=NULL,"
+                "terminal_ts=COALESCE(terminal_ts,updated_ts) WHERE id IN "
+                "(SELECT id FROM lane_queue WHERE state='gate_blocked' AND updated_utc_ms<? "
+                "ORDER BY updated_utc_ms LIMIT ?)", (cutoff, chunk))
+            count = cursor.rowcount
+        expired += count
+        if count < chunk:
+            return expired
 
 
 def _reclaim_queue_freelist(vacuum_pages=None):
@@ -1468,14 +1638,15 @@ def _reclaim_queue_freelist(vacuum_pages=None):
                                               QUEUE_RECLAIM_PROGRESS_OPS)
         try:
             page_count = int(queue_connection.execute("PRAGMA page_count").fetchone()[0])
-            ratio_limit = float(_qcfg("queue_freelist_ratio_limit", QUEUE_FREELIST_RATIO_LIMIT_DEFAULT))
-            if (not queue_connection.execute("PRAGMA auto_vacuum").fetchone()[0]
-                    and page_count and freelist_before / page_count > ratio_limit):
-                # Incremental vacuum cannot reclaim pages in a legacy NONE file.
-                # VACUUM acquires SQLite's writer lock itself; a competing writer
-                # makes it fail within the short timeout without altering rows.
+            minimum = max(0, int(_qcfg("queue_reclaim_min_free_pages", QUEUE_RECLAIM_MIN_FREE_PAGES_DEFAULT)))
+            mode = "skipped"
+            if freelist_before > minimum and queue_connection.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                queue_connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
                 queue_connection.execute("VACUUM")
-            pages_to_reclaim = min(pages, freelist_before)
+                mode = "vacuum"
+            elif freelist_before > minimum:
+                mode = "incremental"
+            pages_to_reclaim = min(pages, freelist_before) if mode == "incremental" else 0
             for _ in range(pages_to_reclaim):
                 before_step = int(queue_connection.execute("PRAGMA freelist_count").fetchone()[0])
                 queue_connection.execute("PRAGMA incremental_vacuum(1)")
@@ -1484,6 +1655,7 @@ def _reclaim_queue_freelist(vacuum_pages=None):
                     break
             queue_connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             freelist_after = int(queue_connection.execute("PRAGMA freelist_count").fetchone()[0])
+            pages_after = int(queue_connection.execute("PRAGMA page_count").fetchone()[0])
         finally:
             queue_connection.set_progress_handler(None, 0)
             queue_connection.execute(f"PRAGMA busy_timeout={previous_timeout}")
@@ -1491,6 +1663,7 @@ def _reclaim_queue_freelist(vacuum_pages=None):
     physical_bytes_reclaimed = max(0, bytes_before - bytes_after)
     logical_bytes_reclaimed = max(0, freelist_before - freelist_after) * page_size
     return {"freelist_before": freelist_before, "freelist_after": freelist_after,
+            "mode": mode, "pages_freed": max(0, page_count - pages_after),
             "bytes_before": bytes_before, "bytes_after": bytes_after,
             "physical_bytes_reclaimed": physical_bytes_reclaimed,
             "bytes_reclaimed": max(physical_bytes_reclaimed, logical_bytes_reclaimed)}
@@ -1558,6 +1731,7 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
     stale_result = {"archived": 0, "retired": 0, "deleted": 0}
     terminal_result = {"archived": 0, "deleted": 0}
     try:
+        _expire_blocked_queue_prompts(chunk)
         stale_result = _archive_then_retire_stale_queue_pass(
             "state IN ('pending','leased') AND (state='pending' OR lease_until<?) "
             "AND ((deadline_ts IS NOT NULL AND deadline_ts<?) OR created_ts<?)",
@@ -1565,7 +1739,10 @@ def purge(retain_days=None, archive_path=None, chunk=None, stale_days=None):
         terminal_result = _archive_then_delete_queue_pass(
             "state IN ('done','failed','retired') AND COALESCE(terminal_ts,created_ts)<?",
             (terminal_cutoff,), archive_path, chunk)
+        from .lane_queue_collection import purge_queue_collection_outcomes
+        purge_queue_collection_outcomes(sys.modules[__name__], terminal_cutoff, chunk)
         reclaim_result = _reclaim_queue_freelist()
+        # This queue metadata instant is persisted.
         if not _queue_meta_set(QUEUE_PURGE_STAMP_KEY, _t.time()):
             return {"stale": stale_result, "terminal": terminal_result,
                     "archived": stale_result["archived"] + terminal_result["archived"],
@@ -1616,6 +1793,22 @@ def queue_management_plan(stale_days=None, retain_days=None):
         return {"error": str(error)[:120], "stale_days": stale_days, "retain_days": retain_days}
 
 
+def maintain_retired_ledger_storage():
+    """Perform one bounded background ledger-maintenance pass, when a ledger exists."""
+    path = pathlib.Path(config.db_path())
+    if not path.exists():
+        return None
+    from ...store.money_ledger import drain_retired_rollup_journal_batch
+    from ...store.call_corpus import migrate_retained_content_batch
+    connection = config.open_ledger_maintenance_connection(path, read_only=False)
+    try:
+        drained = drain_retired_rollup_journal_batch(connection)
+        migrated = migrate_retained_content_batch(connection)
+        return {"retired_rollup_rows": drained, "content_rows": migrated}
+    finally:
+        connection.close()
+
+
 def manage_queue_tick(execute=False, process=True, stale_days=None):
     """Clean every tick, then conditionally run one bounded, load-gated foreground drain."""
     plan = queue_management_plan(stale_days=stale_days)
@@ -1630,6 +1823,10 @@ def manage_queue_tick(execute=False, process=True, stale_days=None):
         report["process"]["would_invoke"] = bool(process and plan["ready_pending"] > 0
                                                     and not report["process"]["overloaded"])
         return report
+    try:
+        maintain_retired_ledger_storage()
+    except Exception:
+        logging.getLogger(__name__).exception("Background ledger maintenance failed")
     report["reclaim"] = reclaim_expired_leases()
     if report["reclaim"].get("error"):
         report["error"] = report["reclaim"]["error"]
@@ -1771,8 +1968,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
     worker = worker or f"drain-{os.getpid()}"
     s = {"ran": 0, "done": 0, "failed": 0, "billed": 0, "by_lane": {}, "rounds": 0}
     idle = iters = 0
-    _last_poll = 0.0                                                     # throttle for the batch_tracker poll (below)
-    _last_dedup = 0.0                                                    # throttle for the consumer-side dedup (below)
+    _last_poll = LANE_DRAIN_NEVER_RAN                                    # throttle for the batch_tracker poll (below)
+    _last_dedup = LANE_DRAIN_NEVER_RAN                                   # throttle for the consumer-side dedup (below)
     while True:
         if forever:
             from spendguard.platform import platform_accessors as _platform_accessors
@@ -1807,8 +2004,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
         # THROTTLED (queue.dedup_interval_s, default 60s) — cheap when idle (empty backfill + no-match UPDATE), runs on
         # iteration 1 (covers a bounded foreground drain) and periodically (covers a long daemon's arriving rows). A
         # deliberate spend/lock stop propagates; any other hiccup never blocks draining.
-        if time.time() - _last_dedup >= float(_qcfg("queue_dedup_interval_s", 60.0)):
-            _last_dedup = time.time()
+        if time.monotonic() - _last_dedup >= float(_qcfg("queue_dedup_interval_s", 60.0)):
+            _last_dedup = time.monotonic()
             try:
                 _dd = dedup_pending_against_done()
                 if _dd.get("settled") or _dd.get("fingerprinted"):
@@ -1849,8 +2046,8 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
         # BATCH-TRACKER POLL (C3b) — settle ready batch offloads (out-of-order) + fail over expired ones. THROTTLED
         # (queue.planner_poll_s, default 30s) because batches take minutes→24h, so a per-round status poll would over-hit
         # the provider. $0 + NO submit (poll never spends); a deliberate stop propagates. Default on (queue.planner_poll).
-        if _qcfg("queue_planner_poll", 1) and (time.time() - _last_poll) >= float(_qcfg("queue_planner_poll_s", 30)):
-            _last_poll = time.time()
+        if _qcfg("queue_planner_poll", 1) and (time.monotonic() - _last_poll) >= float(_qcfg("queue_planner_poll_s", 30)):
+            _last_poll = time.monotonic()
             try:
                 _execution_accessors.resolve_poll()
             except Exception as _pe:
@@ -1868,8 +2065,9 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
             try:
                 _require_queue_gate(intent, gate_sig, len(grp))
             except _queue_gate_exception():
-                _record_blocked_queue_rows(grp)
-                s["gate_blocked"] = s.get("gate_blocked", 0) + len(grp)
+                blocked = _record_blocked_queue_rows(grp)
+                s["gate_blocked"] = s.get("gate_blocked", 0) + blocked
+                s["lost_lease"] = s.get("lost_lease", 0) + len(grp) - blocked
                 continue
             results = routing_accessors.resolve_bulk_delegate([g["task"] for g in grp], intent, system=sys_, reasoning=rea,
                                                               deadline_s=lease_s, sla_class=sla_, record_route=False,
@@ -1877,7 +2075,9 @@ def _drain_locked(worker, batch, lease_s, idle_rounds, idle_sleep, load_ceiling,
             #                                       the queue rows — don't let each per-task _execution_accessors.resolve_call open a 2nd row
             for g, res in zip(grp, results):
                 res = res if isinstance(res, dict) else {"error": "no result"}
-                settle(g["id"], res)
+                if not settle(g["id"], res, worker=g["worker"], lease_until=g["lease_until"]):
+                    s["lost_lease"] = s.get("lost_lease", 0) + 1
+                    continue
                 s["ran"] += 1
                 if res.get("text") and not res.get("error"):
                     s["done"] += 1
@@ -1903,23 +2103,36 @@ def queue_receipt_segment() -> str:
     """Durable lane-queue backlog for the receipt: 'N pending · M leased' when work is waiting to drain onto idle
     lanes, else '' (nothing queued). Guarded — a queue read never breaks the receipt."""
     try:
-        d = queue_depth() or {}
+        token = _RECEIPT_QUEUE_READ_STRICT.set(True)
+        try:
+            d = queue_depth()
+        finally:
+            _RECEIPT_QUEUE_READ_STRICT.reset(token)
         bits = [f"{d[k]} {k}" for k in ("pending", "leased", "failed") if d.get(k)]
         return " · ".join(bits)
-    except Exception:
-        return ""
+    except Exception as error:
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return f"lane queue unavailable: {unavailable.reason} (count unknown)"
 
 
 def queue_gate_warning_lines() -> list:
     """Report blocked queue cohorts and the available producer-side gate workflow."""
+    try:
+        groups = queue_gate_blocked_summary()
+    except Exception as error:
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        return [f"🔴 lane queue gate diagnostics unavailable: {unavailable.reason} (count unknown)"]
+    return _queue_gate_warning_lines_for_groups(groups)
+
+
+def _queue_gate_warning_lines_for_groups(groups) -> list:
+    """Format already-read gate cohorts without another queue read."""
     import shlex
     import sys
     from datetime import datetime, timezone
 
-    try:
-        groups = queue_gate_blocked_summary()
-    except Exception as error:
-        return [f"🔴 lane queue gate diagnostics unavailable: {error}"]
     lines = []
     for group in groups:
         oldest = group.get("oldest_ts")
@@ -1944,13 +2157,66 @@ def queue_gate_warning_lines() -> list:
     return lines
 
 
+
+def _queue_receipt_visibility_lines(failures=None):
+    """Show queue depth and state-specific advice from the existing diagnostics."""
+    out = []
+    try:
+        token = _RECEIPT_QUEUE_READ_STRICT.set(True)
+        try:
+            depth = queue_depth()
+        finally:
+            _RECEIPT_QUEUE_READ_STRICT.reset(token)
+    except Exception as error:
+        depth = None
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        out.append(f"lane queue unavailable: {unavailable.reason} (count unknown)")
+        if failures is not None:
+            failures.append(unavailable)
+    if depth == {}:
+        from ...egress import receipt_error_display as _receipt_error_display
+        out.append(f"lane queue unavailable: {_receipt_error_display(ValueError('empty depth result'))} (count unknown)")
+        if failures is not None:
+            failures.append("lane queue unavailable")
+    if depth:
+        bits = [f"{depth[k]} {k}" for k in ("pending", "leased", "failed") if depth.get(k)]
+        if bits:
+            out.append("lane queue: " + " · ".join(bits)
+                       + "  (drain onto idle lanes: spendguard lanes --drain)")
+    try:
+        blocked = queue_gate_blocked_summary()
+        out += _queue_gate_warning_lines_for_groups(blocked)
+    except Exception as error:
+        from ...egress import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        out.append(f"lane queue gate diagnostics unavailable: {unavailable.reason} (count unknown)")
+        if failures is not None:
+            failures.append(unavailable)
+    return out
+
 def queue_overload_warning_lines() -> list:
     """Surface persistent load-gated skips so unattended workers cannot stall unnoticed."""
     try:
         history = read_overload_skip()
     except Exception as error:
-        return [f"🔴 lane queue overload history unavailable: {error}"]
+        from ...egress import ReceiptSectionUnavailable
+        return ReceiptSectionUnavailable(error)
     if not history:
         return []
     return [f"🔴 lane queue overload skips: {history['count']} · first {history['first_ts']} · "
             f"last {history['last_ts']} · load ceiling {history['ceiling']}"]
+
+
+def acknowledge_collected_results(row_ids, claim_token=None, *, include_results=False):
+    """Record a hand-off using a claim handle, or a row id and its token."""
+    from .lane_queue_collection import acknowledge_queue_result_claims
+    if claim_token is not None:
+        row_ids = [{"id": row_ids, "claim_token": claim_token}]
+    elif isinstance(row_ids, (dict, int)):
+        row_ids = [row_ids]
+    return acknowledge_queue_result_claims(sys.modules[__name__], row_ids, include_results=include_results)
+
+def collected_queue_outcome_ids(expected, recorded):
+    from .lane_queue_collection import find_collected_queue_outcome_ids
+    return find_collected_queue_outcome_ids(expected, recorded, queue_row_status)

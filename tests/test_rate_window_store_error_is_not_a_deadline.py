@@ -64,7 +64,8 @@ def exercise_rate_store_refusal(error):
     clock = RateStoreTestClock()
     with patch.object(rate, "_commit_rate_window_reservation", side_effect=error) as commit:
         try:
-            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+            rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now,
+                         elapsed_clock=clock.now, sleep=clock.sleep)
         except Exception as caught:
             assert type(caught).__name__ == RATE_TEST_STORE_FAILURE_CLASS and not isinstance(caught, rate.RateDeadline), f"observed {type(caught).__name__}: {caught}"
             assert RATE_TEST_STORE_FAILURE_TEXT in str(caught), f"observed {type(caught).__name__}: {caught}"
@@ -114,7 +115,7 @@ def busy_store_is_retried_then_admitted():
             return original(*args)
         with patch.object(rate, "_commit_rate_window_reservation", side_effect=transient_then_commit):
             rate.reserve(busy_store_is_retried_then_admitted.__name__, RATE_TEST_LIMITS,
-                         deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+                         deadline_s=RATE_TEST_BUDGET, clock=clock.now, elapsed_clock=clock.now, sleep=clock.sleep)
         assert len(attempts) == RATE_TEST_BUSY_RETRIES + 1, 'assertion failed: len(attempts) == RATE_TEST_BUSY_RETRIES + 1'
     exercise_rate_busy_error(exercise)
 
@@ -124,7 +125,8 @@ def busy_store_past_deadline_still_reports_deadline():
         clock = RateStoreTestClock()
         with patch.object(rate, "_commit_rate_window_reservation", side_effect=error):
             try:
-                rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now, sleep=clock.sleep)
+                rate.reserve(__name__, RATE_TEST_LIMITS, deadline_s=RATE_TEST_BUDGET, clock=clock.now,
+                             elapsed_clock=clock.now, sleep=clock.sleep)
             except rate.RateDeadline as caught:
                 assert "saturated" in str(caught) and "deadline" in str(caught), f"observed {type(caught).__name__}: {caught}"
                 assert clock.sleeps, f"observed {type(caught).__name__}: {caught}"

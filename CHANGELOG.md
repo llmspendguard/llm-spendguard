@@ -117,6 +117,45 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.69] — 2026-12-15
+
+### Changed
+
+- Delegate execution records are compacted into one verified archive each instead of being deleted for age; one
+  accessor reads a record whether it is a folder or an archive (#537).
+
+### Fixed
+
+- Reclaim archives the unsaved work of a delegate worktree whose job lost its owner more than 24 hours ago, then removes
+  it; a younger owner-lost item is reported as waiting instead of failing the run (#536).
+
+## [0.16.68] — 2026-12-15
+
+### Fixed
+
+- The lane queue stays small. A gate-blocked task's prompt is kept for one day by default (a declared setting); after that its body is cleared and the row becomes `prompt_expired` — the refusal record is kept, the row can never be released, leased, batched or collected, and a waiting caller is told to resubmit. Finished rows past retention are deleted with their outcomes kept. The background queue owner then shrinks the file in place (`auto_vacuum=INCREMENTAL`, bounded steps), never on a request path and never by swapping the file.
+- Only the worker holding a queue row's lease can change it: a late write from a worker whose lease expired changes nothing and is reported as a lost lease.
+- Batch submission re-reads each queue row and sends the row's stored text; an empty or non-sendable row is refused with its reason.
+
+## [0.16.67] — 2026-12-15
+
+### Fixed
+
+- `spendguard distribute` holds back only the runtimes that share an unproven runtime's install target. A runtime whose spendguard import fails now still reports its site-packages, so one broken environment no longer holds every other runtime; when the target truly cannot be determined, the held rows say so.
+- `spendguard reclaim --apply` reports a candidate that its own owner deleted between listing and removal as "already removed by its owner": printed with its path, counted separately, credited no bytes, and no longer a failure (exit 0). Any other missing file is still a failure.
+- The lane queue deletes a finished entry once its result has been handed to its submitter and its outcome recorded, so finished work no longer accumulates.
+- The receipt never drops a section silently: each section shows its content or a visible "unavailable" line, and totals name what they exclude.
+
+## [0.16.66] — 2026-12-15
+
+### Fixed
+
+- `spendguard reclaim --apply` frees aged home artifacts again. Each removal is captured by renaming the item to a per-run pending name, then verified after the rename (identity, age, unchanged since the eligibility check by the filesystem's own clock, owner and finished-job state, snapshot rank, mount, open files) before anything is deleted; anything that fails a check is restored without replacing what is there. An interrupted run is resumed from its journal, entries without a capture record are restored, and every item not removed is printed with its reason. The exit status is non-zero when an item could not be evaluated or a restore failed.
+- Elapsed time and deadlines are measured on the monotonic clock across the package, so a wall-clock step can no longer end a deadline early, empty the realtime burst window, or distort a recorded latency. Values shared between processes stay on the wall clock.
+- A ledger error that is not a deadline (a missing table, a schema error, an abandoned request, a corrupt file) is reported as itself instead of as "exceeded wall-clock budget" or a rate deadline.
+- Scheduled jobs: `spendguard saas sync --if-due` exits 0 when the sync is simply not due yet, and the reconcile ownership step takes its full-ledger safety copy before the writer's time budget starts, so the hourly jobs no longer report false failures in `spendguard doctor`.
+- A detached delegate worker recorded before journal ownership was tracked is matched to its running execution journal, so the orphan reaper no longer stops it; if the store cannot be read, nothing is stopped.
+
 ## [0.16.65] — 2026-12-14
 
 ### Fixed

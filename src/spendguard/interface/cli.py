@@ -1078,6 +1078,7 @@ def cli_core_reprice(rest, cmd, argv):
             import sqlite3 as _sq
             import time as _t
             _db = _cfg.db_path()
+            # This is the timestamp in a backup file name.
             _bak = f"{_db}.bak_reprice_{int(_t.time())}"
             from ..disk_guard import require_disk_space
             require_disk_space(_bak)
