@@ -239,15 +239,12 @@ def reconstruct(call_id):
             (call_id,),
         ).fetchall()
         decisions = [dict(zip(DECISION_COLUMNS, decision_row)) for decision_row in decision_rows]
-        content_row = None
-        try:
-            content_row = connection.execute(
-                f"SELECT prompt_json,system_json,response_json FROM {content_retention.CONTENT_RETENTION_TABLE} "
-                "WHERE call_id=? ORDER BY ts DESC LIMIT 1",
-                (call_id,),
-            ).fetchone()
-        except Exception:
-            content_row = None
+        content_table_exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (content_retention.CONTENT_RETENTION_TABLE,),
+        ).fetchone()
+        content_row = (content_retention.read_retained_call_content(connection, call_id)
+                       if content_table_exists else None)
     content_available = content_row is not None
     prompt_value = decode_audit_json(content_row[0]) if content_available else None
     system_value = decode_audit_json(content_row[1]) if content_available else None

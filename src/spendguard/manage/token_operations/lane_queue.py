@@ -1838,6 +1838,22 @@ def queue_management_plan(stale_days=None, retain_days=None):
         return {"error": str(error)[:120], "stale_days": stale_days, "retain_days": retain_days}
 
 
+def maintain_retired_ledger_storage():
+    """Perform one bounded background ledger-maintenance pass, when a ledger exists."""
+    path = pathlib.Path(config.db_path())
+    if not path.exists():
+        return None
+    from ...store.money_ledger import drain_retired_rollup_journal_batch
+    from ...store.call_corpus import migrate_retained_content_batch
+    connection = config.open_ledger_maintenance_connection(path, read_only=False)
+    try:
+        drained = drain_retired_rollup_journal_batch(connection)
+        migrated = migrate_retained_content_batch(connection)
+        return {"retired_rollup_rows": drained, "content_rows": migrated}
+    finally:
+        connection.close()
+
+
 def manage_queue_tick(execute=False, process=True, stale_days=None):
     """Clean every tick, then conditionally run one bounded, load-gated foreground drain."""
     plan = queue_management_plan(stale_days=stale_days)
@@ -1852,6 +1868,10 @@ def manage_queue_tick(execute=False, process=True, stale_days=None):
         report["process"]["would_invoke"] = bool(process and plan["ready_pending"] > 0
                                                     and not report["process"]["overloaded"])
         return report
+    try:
+        maintain_retired_ledger_storage()
+    except Exception:
+        logging.getLogger(__name__).exception("Background ledger maintenance failed")
     report["reclaim"] = reclaim_expired_leases()
     if report["reclaim"].get("error"):
         report["error"] = report["reclaim"]["error"]

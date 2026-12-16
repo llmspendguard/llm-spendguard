@@ -178,6 +178,7 @@
       "published_names": [
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "drain_retired_rollup_journal_batch",
         "receipt_ledger_scope_matches",
         "run_ledger_write"
       ]
@@ -299,6 +300,7 @@
         "batch_vendor_errors",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
+        "migrate_retained_content_batch",
         "receipt_flow_call_aggregate",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
