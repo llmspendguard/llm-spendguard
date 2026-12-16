@@ -158,6 +158,7 @@
         "spend_daily_rollup_reporting_timezone",
         "ssl_context",
         "state_path",
+        "sync_published_directory",
         "today_utc",
         "tune_ledger_connection",
         "uid",

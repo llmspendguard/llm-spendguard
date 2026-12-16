@@ -56,7 +56,7 @@ def persist_true_down_point(payload, path=None):
     import os
     import tempfile
     import uuid
-    from ...store.configuration import active_spendguard_home
+    from ...store.configuration import active_spendguard_home, sync_published_directory
 
     def encode_bytes(value):
         if isinstance(value, bytes):
@@ -74,11 +74,7 @@ def persist_true_down_point(payload, path=None):
             raw.flush()
             os.fsync(raw.fileno())
         os.replace(temporary, target)
-        directory_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_published_directory(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

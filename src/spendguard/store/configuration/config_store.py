@@ -18,6 +18,15 @@ HOME = Path(os.getenv("SPENDGUARD_HOME") or DEFAULT_SPENDGUARD_HOME)
 # parent directories; verify-only CLI startup must also work with no state root.
 
 
+def sync_published_directory(directory):
+    """Persist directory entry changes after publishing a durable file."""
+    directory_fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 class SingleInstanceLockUnavailableError(RuntimeError):
     """A singleton lock could not establish cross-process exclusion."""
 
@@ -247,15 +256,10 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         if rotate_previous:
             with tmp.open("rb") as staged:
                 os.fsync(staged.fileno())
-        if rotate_previous:
             _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
         os.replace(tmp, path)                    # atomic: readers never see a half-written file
         if rotate_previous:
-            directory_fd = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            sync_published_directory(path.parent)
     finally:
         try:
             tmp.unlink()                          # only still here if write/replace failed — never leak a staging file

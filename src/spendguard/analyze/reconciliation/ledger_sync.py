@@ -323,10 +323,8 @@ def true_down(since=None, billed_rows=None):
             with correction_ledger.bulk(commit_callback=correction_connection.commit_reconcile_maintenance_corrections):
                 correction_connection.execute("BEGIN IMMEDIATE")
                 providers = [p for p in billed_rows if p not in read_gaps]
-                corrections = []
-                for proj, prov_name, model, day, share in staged.execute("SELECT * FROM corrections"):
-                    key = live_dedup_key(day + "T00:00:00+00:00:td")
-                    corrections.append((proj, prov_name, model, day, share, key))
+                corrections = [(proj, provider, model, day, share, live_dedup_key(day + "T00:00:00+00:00:td"))
+                               for proj, provider, model, day, share in staged.execute("SELECT * FROM corrections")]
                 point = {"version": 1, "since": since, "providers": providers,
                          "columns": [r[1] for r in correction_connection.execute("PRAGMA table_info(spend_events)")],
                          "before": capture_true_down_rows(correction_ledger, since, providers),
