@@ -50,15 +50,18 @@ def verify_prepush_hook_absence(python, env):
 
 
 def prepare_prepush_clean_interpreter(env):
+    from spendguard.platform.setup import HOOK_FREE_VENV_MARKER
     fingerprint = prepush_dependency_fingerprint(PREPUSH_ROOT)
     python = PREPUSH_CACHE / 'bin' / 'python'
     if not python.exists() or not PREPUSH_STAMP.exists() or PREPUSH_STAMP.read_text() != fingerprint:
         if PREPUSH_CACHE.exists():
             shutil.rmtree(PREPUSH_CACHE)
         subprocess.run([sys.executable, '-m', 'venv', str(PREPUSH_CACHE)], env=env, check=True)
+        (PREPUSH_CACHE / HOOK_FREE_VENV_MARKER).touch()
         subprocess.run([str(python), '-m', 'pip', 'install', '-e', PREPUSH_CI_EXTRAS,
                         PREPUSH_PYDANTIC_FLOOR], cwd=PREPUSH_ROOT, env=env, check=True)
         PREPUSH_STAMP.write_text(fingerprint)
+    (PREPUSH_CACHE / HOOK_FREE_VENV_MARKER).touch()
     verify_prepush_hook_absence(python, env)
     return python
 

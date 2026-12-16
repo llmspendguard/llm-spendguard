@@ -22,6 +22,12 @@ A supervised daemon can instead call `release.exit_if_stale()` periodically or b
 
 ## Deploy integration
 
+The default HEAD promotion fetches the configured Git upstream and refuses a checkout behind that upstream, or
+one whose upstream or ancestry cannot be established. If fetch fails, it warns and checks the last locally known
+upstream; this permits offline deployment while making the freshness limit visible. Explicit-commit promotion is
+separate from the deploy command. Owner 2026-12-15 12:45, 13:02 and 15:06: preserve records, ship working
+behaviour, and keep request paths within time bounds; this Git check runs during deployment, not on requests.
+
 `spendguard deploy` holds a non-blocking single-instance deploy lock, runs the full gate unless `--no-gate` is supplied, and promotes only after the gate succeeds. The green pointer names committed code; dirty promotion requires the explicit `--allow-dirty` escape hatch ([`src/spendguard/interface/cli.py:522`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py#L522), [`src/spendguard/platform/release.py:163`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/release.py#L163)).
 
 After promotion, deploy calls `restart_stale(apply=True)` by default. It prints each launchd restart and emits warnings for stale consumers it cannot safely restart. `--no-restart` suppresses this fleet step. Deploy then uses the same structural PATH/pipx discovery as doctor to find in-scope host installations that escaped the persistent registry. Unless `--no-refresh` was requested, each escape is passed through the existing user-gate installation path and the host inventory is reconciled again. Out-of-scope pipx applications are not discovered, registered, or changed: the existing classifier accepts only a pipx environment whose declared main package is `llm-spendguard`. Finally, every registered interpreter, including each newly registered escape, is refreshed when allowed and re-probed. An install failure, a remaining escape, or any stale or unreachable registered interpreter fails deploy closed ([`src/spendguard/interface/cli.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/interface/cli.py), [`src/spendguard/platform/fleet.py`](https://github.com/llmspendguard/llm-spendguard/blob/main/src/spendguard/platform/fleet.py)). This yields the operational sequence:

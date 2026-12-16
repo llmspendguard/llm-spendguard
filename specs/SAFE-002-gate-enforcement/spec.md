@@ -159,3 +159,7 @@ Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks 
 - Traceability: selected positive and nonrequired fail-open tests omitted; see Traceability.
 - Cross-spec mappings: accounting and auditing are separately labelled, and SAFE-003/004 reference the decided policy.
 
+
+### Deployment and interpreter ownership
+
+Owner 2026-12-15 12:45, 13:02 and 15:06: ship correct behavior within time bounds while retaining records and keeping maintenance off request paths. Default HEAD deployment must refuse a stale or unverifiable upstream rather than promote an older release. An editable install and its RECORD verification must select the same writable site scheme. A venv declaring itself hook-free must be reported as declared, never armed, and any spendguard-owned startup hook already present must be removed without removing another owner's hook.

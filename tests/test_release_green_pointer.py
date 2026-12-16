@@ -42,6 +42,12 @@ STATE = {"head": "a" * 40, "dirty": False, "known": {"a" * 40, "b" * 40}}
 
 
 def _fake_git(*args):
+    if args[:2] == ("rev-parse", "--abbrev-ref"):
+        return "fixture/main"
+    if args == ("fetch",):
+        return ""
+    if args[:2] == ("rev-list", "--count"):
+        return "0"
     if args[:2] == ("rev-parse", "HEAD"):
         return STATE["head"]
     if args[:1] == ("rev-parse",):                    # peel/validate an arbitrary ref → full sha or None
