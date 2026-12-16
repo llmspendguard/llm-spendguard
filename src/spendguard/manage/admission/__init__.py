@@ -23,4 +23,6 @@ install_domain_context_surface(globals(), {
     "intent_family_budget_statuses": "spendguard.manage.admission.intent_family_visibility:intent_family_budget_statuses",
     "resolve__ledger_db": "spendguard.manage.admission.admission_accessors:resolve__ledger_db",
     "resolve__lock": "spendguard.manage.admission.admission_accessors:resolve__lock",
+    "resolve_lane_refusal_record": "spendguard.manage.admission.admission_accessors:resolve_lane_refusal_record",
+    "resolve_preview_max": "spendguard.manage.admission.admission_accessors:resolve_preview_max",
 })
