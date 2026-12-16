@@ -117,6 +117,26 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.72] — 2026-12-16
+
+### Fixed
+- **Background maintenance survives contention and reports failure (#551).** Maintenance writes use short
+  transactions with bounded retries inside the tick budget; a step that still cannot get the lock records
+  `lock_contention` and yields. Each step runs and records independently, so the call-content migration no longer
+  blocks the `call_io` metadata backfill. `queue-manage` exits non-zero when any step errored.
+- **Oversized archive rows (#551).** A queue archive row larger than the 1 MiB segment bound is written truncated and
+  marked (original length, SHA-256, full-copy path); the full row is kept compressed, verified before the source is
+  removed, and returned on request. The legacy split's cursor never regresses; interrupted index builds resume or
+  restart and are reported in maintenance status.
+- **Batch gate audit records are packed (#551).** Records go into verified, indexed compressed segments instead of one
+  file each (1,540 files/s in a local 10k-file run); a legacy `batch-gate-audits-*.tar.gz` is indexed as a read-only
+  store by input-file name.
+- **Hourly sync no longer exceeds the ledger read budget (#552).** Reconciliation's month-window reads use the `day`
+  index instead of walking all history; the read deadline interrupts a running query; each bulk read's name, elapsed
+  time and rows are persisted in the ledger read metrics.
+- **External interpreters converge without host package installs (#553).** Each external interpreter's distribution
+  runtime carries spendguard's required dependencies from an interpreter-matched wheel cache, ahead of host packages.
+
 ## [0.16.71] — 2026-12-16
 
 ### Changed
