@@ -27,6 +27,12 @@ LEAK_REFRESH_FAILURE_LOG_MAX_BYTES = 5 * 1024 * 1024
 LEAK_REFRESH_FAILURE_LOG_BACKUPS = 1
 
 
+def reconciliation_anthropic_legacy_refresh_scope():
+    """Bound legacy cache repair to the sync owner's reconciliation phase."""
+    from .reconcile_anthropic import anthropic_legacy_refresh_scope
+    return anthropic_legacy_refresh_scope()
+
+
 def render_batch_completeness_status(verdict):
     from .batch_verdict_storage import render_stored_period_batch_verdict
     return render_stored_period_batch_verdict(verdict)

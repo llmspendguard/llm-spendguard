@@ -117,6 +117,18 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.69] — 2026-12-15
+
+### Changed
+
+- Delegate execution records are compacted into one verified archive each instead of being deleted for age; one
+  accessor reads a record whether it is a folder or an archive (#537).
+
+### Fixed
+
+- Reclaim archives the unsaved work of a delegate worktree whose job lost its owner more than 24 hours ago, then removes
+  it; a younger owner-lost item is reported as waiting instead of failing the run (#536).
+
 ## [0.16.68] — 2026-12-15
 
 ### Fixed

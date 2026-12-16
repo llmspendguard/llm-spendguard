@@ -1172,7 +1172,8 @@ def _sync_with_recovery_scope(if_due=False, since=None, phase_durations=None):
         return {"skipped": cwhy, "plan_usage_basis": plan_usage_basis}   # one clear message, not three skip-notes
     try:
         from .. import ledger_sync
-        reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
+        with ledger_sync.reconciliation_anthropic_legacy_refresh_scope():
+            reconciliation = timed_saas_sync_phase(SAAS_SYNC_PHASE.batch_reconciliation, ledger_sync.reconcile_into_ledger, since=since)
         reconciliation_failure = _saas_sync_reconciliation_failure(reconciliation)
         if reconciliation_failure:
             return {**reconciliation_failure, "plan_usage_basis": plan_usage_basis}
