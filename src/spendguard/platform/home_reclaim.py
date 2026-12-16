@@ -52,6 +52,7 @@ RECLAIM_DEFAULT_PROTECTION = {
 }
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
 RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
+RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS = 7
 RECLAIM_EXIT_SUCCESS = 0
 RECLAIM_EXIT_INCOMPLETE = 2
 
@@ -229,9 +230,13 @@ def reclaim_home_artifacts(
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
         if apply:
             from spendguard.platform.home_reclaim_scan import compact_gate_audit_log, migrate_legacy_submission_audits
-            from spendguard.store.configuration.config_store import LOG
+            from spendguard.store.configuration import LOG
             compact_gate_audit_log(reclaim_home / LOG.name)
             migrate_legacy_submission_audits(reclaim_home)
+            from spendguard.interface import prune_cold_capability_catalogs
+            prune_cold_capability_catalogs(
+                reclaim_home, _reclaim_setting("capability_catalog_max_age_days", RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS, reclaim_home),
+                now.timestamp())
         policy = _resolved_reclaim_policy(reclaim_home)
         from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
         policy['_reclaim_mount_points'] = capture_reclaim_mount_points()

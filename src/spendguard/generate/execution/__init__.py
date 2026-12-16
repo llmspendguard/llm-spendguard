@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "SUBMISSION_AUDIT_DIRECTORY": "spendguard.generate.execution.submit:SUBMISSION_AUDIT_DIRECTORY",
+    "SUBMISSION_AUDIT_SUFFIX": "spendguard.generate.execution.submit:SUBMISSION_AUDIT_SUFFIX",
     "exact_route_executor_spec": "spendguard.generate.execution.adapters:exact_route_executor_spec",
     "exact_lane_state_gates": "spendguard.generate.execution.adapters:_exact_lane_state_gates",
     "exact_route_lane_cooling": "spendguard.generate.execution.adapters:exact_route_lane_is_cooling",

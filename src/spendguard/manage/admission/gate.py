@@ -436,7 +436,7 @@ def _log(rec):
     try:
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         rec = dict(rec); rec["ts"] = datetime.datetime.now().isoformat(timespec="seconds")
-        from spendguard.platform.home_reclaim_scan import gate_audit_lock
+        from spendguard.platform import gate_audit_lock
         with gate_audit_lock(LOG), open(LOG, "a") as f:
             f.write(json.dumps(rec) + "\n")
     except Exception as exc:

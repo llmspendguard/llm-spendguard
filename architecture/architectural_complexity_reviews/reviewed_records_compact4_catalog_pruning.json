@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; cold catalog pruning coordinated with permanent locks",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/interface/capability_catalog_connection.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 43.23811807639012
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 34.228579068565935
+      }
+    },
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 36.30816896235564
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 36.02967064399735
+      }
+    }
+  }
+}

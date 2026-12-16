@@ -39,15 +39,30 @@ def check_legacy_audit_migration():
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
         target = home / SUBMISSION_AUDIT_DIRECTORY
-        target.mkdir()
-        for number in range(3):
-            (home / (str(number) + SUBMISSION_AUDIT_SUFFIX)).write_text(str(number))
-        (target / ("0" + SUBMISSION_AUDIT_SUFFIX)).write_text("existing")
-        assert migrate_legacy_submission_audits(home, batch_size=1) == 1
-        assert len(list(home.glob("*" + SUBMISSION_AUDIT_SUFFIX))) == 2
-        assert migrate_legacy_submission_audits(home, batch_size=1) == 1
-        assert migrate_legacy_submission_audits(home, batch_size=1) == 1
-        assert sorted(path.read_text() for path in target.iterdir()) == ["0", "1", "2", "existing"]
+        expected = {f"{number}{SUBMISSION_AUDIT_SUFFIX}": str(number) for number in range(5)}
+        for name, content in expected.items():
+            (home / name).write_text(content)
+        (home / "unrelated").write_text("keep")
+        batch_size = 2
+        while any((home / name).exists() for name in expected):
+            before = sum((home / name).exists() for name in expected)
+            moved = migrate_legacy_submission_audits(home, batch_size=batch_size)
+            after = sum((home / name).exists() for name in expected)
+            assert moved == before - after and 0 < moved <= batch_size
+        assert {path.name: path.read_text() for path in target.iterdir()} == expected
+        assert (home / "unrelated").read_text() == "keep"
+
+        collision = next(iter(expected))
+        (home / collision).write_text("legacy")
+        try:
+            migrate_legacy_submission_audits(home, batch_size=batch_size)
+        except FileExistsError as error:
+            assert "legacy submission audit destination collision" in str(error)
+        else:
+            raise AssertionError("collision was not refused")
+        assert (home / collision).read_text() == "legacy"
+        assert (target / collision).read_text() == expected[collision]
+        assert len(list(target.iterdir())) == len(expected)
 
 
 if __name__ == "__main__":

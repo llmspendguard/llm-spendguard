@@ -13,17 +13,18 @@ def scan_reclaim_unreviewed_caches(home):
     """Count cache entries whose consumers cannot be proven from deployment records."""
     from spendguard.platform.distribution_user_site import USER_SITE_RUNTIME_SETTING
     from spendguard.platform.home_reclaim_references import reclaim_home_config_value
-    from spendguard.store.configuration import config, config_schema
-    from spendguard.store.configuration.capability_catalog_settings import (
-        CAPABILITY_CACHE_DIRECTORY, CAPABILITY_CACHE_PARENT, configured_capability_catalog_directory,
+    from spendguard.store.configuration import (
+        CONFIG_JSON, active_spendguard_home, configured_capability_catalog_directory,
+        resolved_capability_catalog_directory, sections,
     )
 
-    declaration = next(item for item in config_schema._CONFIG_SCHEMA_BASE_SETTINGS
-                       if item['section'] == 'distribute' and item['key'] == USER_SITE_RUNTIME_SETTING)
-    runtime_default = home / Path(declaration['default']).relative_to(config.HOME)
+    declaration = next(item for item in sections()['distribute'] if item['key'] == USER_SITE_RUNTIME_SETTING)
+    runtime_default = home / Path(declaration['default']).relative_to(CONFIG_JSON.parent)
     runtime_root = Path(reclaim_home_config_value(home, 'distribute', USER_SITE_RUNTIME_SETTING,
                                                   runtime_default)).expanduser()
-    catalog_root = configured_capability_catalog_directory() or home / CAPABILITY_CACHE_PARENT / CAPABILITY_CACHE_DIRECTORY
+    catalog_root = configured_capability_catalog_directory()
+    if catalog_root is None:
+        catalog_root = home / resolved_capability_catalog_directory().relative_to(active_spendguard_home().resolve())
     roots = {'capability_catalog': Path(catalog_root), 'user_runtimes': runtime_root}
     counts = {}
     for label, root in roots.items():
@@ -238,10 +239,10 @@ GATE_AUDIT_MIGRATION_BATCH = 100
 
 
 def migrate_legacy_submission_audits(home, batch_size=GATE_AUDIT_MIGRATION_BATCH):
-    """Move at most one batch; hard links publish records without overwrites."""
+    """Atomically move one batch, refusing any destination collision."""
     import os
-    import uuid
-    from spendguard.generate.execution.submit import SUBMISSION_AUDIT_DIRECTORY, SUBMISSION_AUDIT_SUFFIX
+    from spendguard.generate.execution import SUBMISSION_AUDIT_DIRECTORY, SUBMISSION_AUDIT_SUFFIX
+    from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
 
     home = Path(home)
     target = home / SUBMISSION_AUDIT_DIRECTORY
@@ -256,16 +257,8 @@ def migrate_legacy_submission_audits(home, batch_size=GATE_AUDIT_MIGRATION_BATCH
             source = Path(entry.path)
             destination = target / entry.name
             try:
-                os.link(source, destination)
-            except FileExistsError:
-                if not os.path.samefile(source, destination):
-                    destination = target / (entry.name + "." + uuid.uuid4().hex + SUBMISSION_AUDIT_SUFFIX)
-                    os.link(source, destination)
-            directory_fd = os.open(target, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-            source.unlink()
+                reclaim_rename_without_replacement(source, destination)
+            except FileExistsError as error:
+                raise FileExistsError(f"legacy submission audit destination collision: {destination}") from error
             moved += 1
     return moved
