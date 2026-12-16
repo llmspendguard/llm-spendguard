@@ -117,6 +117,26 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.71] — 2026-12-16
+
+### Changed
+
+- Background maintenance runs on schedule in the queue owner, to a time budget per tick (many short transactions, rate
+  recorded): the call-content migration, rollup-journal drain, batch gate-file move and redundant state-generation
+  cleanup. New C297 maintenance status shows each migration's progress, rate and last error. A full snapshot is pruned
+  only after a newer one is verified (#545).
+- Archive lookups read a small index and one bounded unit instead of unpacking history: queue archive segments (active
+  archive rotates at 1 MiB; the legacy archive is split into verified segments), gate audits, delegate archives and
+  true-down restore points (listable via C298). Readers never scan on a request path; rebuilds are background,
+  resumable and time-budgeted (#547).
+
+### Fixed
+
+- Compressed columns stay searchable: SQL filters on uncompressed metadata stored at write time, bodies decode only in
+  their accessors, and the global text decoder on every ledger connection is gone. Token calibration no longer drops
+  rows; the compression backfill compresses only when smaller. Added indexes for call_io time and intent filters. A
+  test-time guard catches any compressed-column read outside its accessor (#548).
+
 ## [0.16.70] — 2026-12-15
 
 ### Changed
