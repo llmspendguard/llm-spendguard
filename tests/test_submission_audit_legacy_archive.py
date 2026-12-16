@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import tarfile
 import tempfile
+import time
 from unittest.mock import patch
 
 from spendguard.platform import submission_audit_catalog as catalog
@@ -69,14 +70,15 @@ def test_legacy_audit_index_stores_member_references_compactly():
         assert lookup_legacy_submission_audits(directory, batch_id="1")[0]["batch_id"] == "1"
 
 
-def test_legacy_audit_index_migration_preserves_uncoordinated_index():
+def test_legacy_audit_index_migration_verifies_before_replacement():
     with tempfile.TemporaryDirectory() as temporary:
         home = Path(temporary)
         directory = home / "batch-gate-audits"
         directory.mkdir()
         archive_path = directory / "batch-gate-audits-fixture.tar.gz"
         member_name = "moved/one.gate.json"
-        payload = json.dumps({"batch_id": "one", "jsonl": "/jobs/one.jsonl"}).encode()
+        payload = json.dumps({"batch_id": "one", "jsonl": "/jobs/one.jsonl",
+                              "payload": "x" * COMPACT_ARCHIVE_PAYLOAD_LENGTH * 100}).encode()
         with tarfile.open(archive_path, "w:gz") as archive:
             member = tarfile.TarInfo(member_name)
             member.size = len(payload)
@@ -90,6 +92,11 @@ def test_legacy_audit_index_migration_preserves_uncoordinated_index():
                 CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
                 INSERT INTO state VALUES ('ready', 'yes');
             """)
+            connection.executescript("""
+                CREATE INDEX legacy_submission_member_name ON members(audit_basename);
+                CREATE INDEX legacy_submission_jsonl ON members(jsonl);
+                CREATE INDEX legacy_submission_batch ON members(batch_id);
+            """)
             stat = archive_path.stat()
             connection.execute("INSERT INTO archives VALUES (?, ?, ?)", (archive_path.name, stat.st_size, stat.st_mtime_ns))
             connection.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -99,18 +106,81 @@ def test_legacy_audit_index_migration_preserves_uncoordinated_index():
             maintain_legacy_submission_archive(home)
             raise AssertionError("migration accepted different bytes")
         except RuntimeError as error:
-            assert "cannot safely migrate" in str(error)
+            assert "mismatch" in str(error)
         with sqlite3.connect(index) as connection:
             assert connection.execute("SELECT content FROM members").fetchone() == (b"different",)
             connection.execute("UPDATE members SET content=?", (payload,))
-        try:
-            maintain_legacy_submission_archive(home)
-            raise AssertionError("migration accepted an uncoordinated writer")
-        except RuntimeError as error:
-            assert "cannot safely migrate" in str(error)
+        assert not maintain_legacy_submission_archive(home, deadline=time.monotonic() - 1)["complete"]
         with sqlite3.connect(index) as connection:
-            assert "content" in {row[1] for row in connection.execute("PRAGMA table_info(members)")}
+            assert connection.execute("SELECT content FROM members").fetchone() == (payload,)
+        old_size = index.stat().st_size
+        old_reader = sqlite3.connect(f"file:{index}?mode=ro", uri=True)
+        old_reader.execute("SELECT content FROM members").fetchone()
+        while not maintain_legacy_submission_archive(home, batch_size=1)["complete"]:
+            pass
+        assert old_reader.execute("SELECT content FROM members").fetchone() == (payload,)
+        old_reader.close()
+        print(f"legacy migration index: {old_size} -> {index.stat().st_size} bytes")
+        assert index.stat().st_size < old_size
+        with sqlite3.connect(index) as connection:
+            assert "content" not in {row[1] for row in connection.execute("PRAGMA table_info(members)")}
         assert lookup_legacy_submission_audits(directory, batch_id="one") == [json.loads(payload)]
+
+
+
+def test_legacy_migration_keeps_lookup_order_and_keys():
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary)
+        directory = home / "batch-gate-audits"
+        directory.mkdir()
+        archive_path = directory / "batch-gate-audits-fixture.tar.gz"
+        entries = [("moved/a.gate.json", {"batch_id": "same", "jsonl": "/jobs/shared.jsonl", "n": 1}),
+                   ("moved/z.gate.json", {"batch_id": "same", "jsonl": "/other/shared.jsonl", "n": 2})]
+        with tarfile.open(archive_path, "w:gz") as archive:
+            for name, record in entries:
+                content = json.dumps(record).encode()
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        with sqlite3.connect(directory / LEGACY_SUBMISSION_INDEX) as connection:
+            connection.executescript("""
+                CREATE TABLE archives (name TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER);
+                CREATE TABLE members (archive TEXT, member TEXT, audit_basename TEXT, jsonl TEXT,
+                    basename TEXT, batch_id TEXT, content BLOB, PRIMARY KEY (archive, member));
+                CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
+                INSERT INTO state VALUES ('ready', 'yes');
+            """)
+            stat = archive_path.stat()
+            connection.execute("INSERT INTO archives VALUES (?, ?, ?)", (archive_path.name, stat.st_size, stat.st_mtime_ns))
+            for name, record in reversed(entries):
+                connection.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (archive_path.name, name, Path(name).name, record["jsonl"], Path(record["jsonl"]).name,
+                     record["batch_id"], json.dumps(record).encode()))
+            connection.executescript("""
+                CREATE INDEX legacy_submission_member_name ON members(audit_basename);
+                CREATE INDEX legacy_submission_jsonl ON members(jsonl);
+                CREATE INDEX legacy_submission_batch ON members(batch_id);
+            """)
+        lookups = ({}, {"batch_id": "same"}, {"jsonl_name": "shared.jsonl"},
+                   {"jsonl_name": "/jobs/shared.jsonl"}, {"batch_id": "other"},
+                   {"batch_id": "same", "jsonl_name": "shared.jsonl"},
+                   {"batch_id": "same", "jsonl_name": "/jobs/shared.jsonl"})
+        expected = [lookup_legacy_submission_audits(directory, **query) for query in lookups]
+        with sqlite3.connect(directory / LEGACY_SUBMISSION_INDEX) as connection:
+            connection.execute("DROP INDEX legacy_submission_batch")
+            connection.execute("CREATE INDEX extra_batch_index ON members(batch_id, jsonl)")
+        try:
+            maintain_legacy_submission_archive(home, batch_size=1)
+            raise AssertionError("migration accepted an unsupported lookup plan")
+        except RuntimeError as error:
+            assert "unsupported lookup plan" in str(error)
+        with sqlite3.connect(directory / LEGACY_SUBMISSION_INDEX) as connection:
+            connection.execute("DROP INDEX extra_batch_index")
+            connection.execute("CREATE INDEX legacy_submission_batch ON members(batch_id)")
+        assert [lookup_legacy_submission_audits(directory, **query) for query in lookups] == expected
+        while not maintain_legacy_submission_archive(home, batch_size=1)["complete"]:
+            pass
+        assert [lookup_legacy_submission_audits(directory, **query) for query in lookups] == expected
 
 
 def test_legacy_audit_archive_index_and_catalog_gaps():
@@ -160,6 +230,7 @@ def test_legacy_audit_archive_index_and_catalog_gaps():
 if __name__ == "__main__":
     test_legacy_audit_index_resumes_bounded_member_batches()
     test_legacy_audit_index_stores_member_references_compactly()
-    test_legacy_audit_index_migration_preserves_uncoordinated_index()
+    test_legacy_audit_index_migration_verifies_before_replacement()
+    test_legacy_migration_keeps_lookup_order_and_keys()
     test_legacy_audit_archive_index_and_catalog_gaps()
     print("OK legacy submission audit archive")

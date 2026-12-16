@@ -267,6 +267,18 @@ def test_maintenance_step_failure_is_persisted():
         assert latest["queue_maintenance"]["timestamp"]
 
 
+def test_archive_maintenance_passes_its_budget_deadline():
+    deadlines = []
+    with patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}):
+        before = lane_queue.time.monotonic()
+        lane_queue.run_archive_index_maintenance_batches(
+            lambda deadline: deadlines.append(deadline) or {"complete": True},
+            budget_seconds=1, pass_deadline=True)
+        after = lane_queue.time.monotonic()
+    assert len(deadlines) == 1
+    assert before + 1 <= deadlines[0] <= after + 1
+
+
 def test_queue_tick_can_skip_background_maintenance():
     plan = {"ready_pending": 0}
     with patch.object(lane_queue, "queue_management_plan", return_value=plan), \
@@ -304,5 +316,6 @@ if __name__ == "__main__":
     test_maintenance_requires_existing_queue_lock()
     test_tick_persists_maintenance_entry_failures()
     test_maintenance_step_failure_is_persisted()
+    test_archive_maintenance_passes_its_budget_deadline()
     test_queue_tick_can_skip_background_maintenance()
     test_fleet_installation_disables_background_maintenance()

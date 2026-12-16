@@ -2348,16 +2348,17 @@ def run_maintenance_batches(operation, budget_seconds, *, connection=None):
             "rows_per_second": moved / duration if duration else 0.0}
 
 
-def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS, *, status_name=None):
+def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS, *, status_name=None, pass_deadline=False):
     """Run whole index units under the existing maintenance deadline."""
     prior = read_background_maintenance_status()["latest"].get(status_name, {}).get("result") or {}
     latest = {**prior, "complete": False}
     started = time.monotonic()
+    deadline = started + budget_seconds
     units_done = 0
 
     def advance_archive_unit():
         nonlocal units_done
-        update = operation()
+        update = operation(deadline) if pass_deadline else operation()
         old_cursor = latest.get("cursor")
         new_cursor = update.get("cursor")
         if new_cursor is None and old_cursor is not None:
@@ -2449,8 +2450,8 @@ def run_queue_background_maintenance():
                                 ("gate_audit_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     lambda: maintain_gate_audit_index_batch(LOG), status_name="gate_audit_index_backfill")),
                                 ("legacy_submission_archive_index", lambda: run_archive_index_maintenance_batches(
-                                    lambda: maintain_legacy_submission_archive(config.HOME),
-                                    status_name="legacy_submission_archive_index")),
+                                    lambda deadline: maintain_legacy_submission_archive(config.HOME, deadline=deadline),
+                                    status_name="legacy_submission_archive_index", pass_deadline=True)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
             try:

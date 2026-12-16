@@ -60,6 +60,8 @@ The legacy submission index retains member locations and lookup fields, not copi
 
 Owner direction, 2026-12-15 at 12:45, distinguishes retained records, abandoned unfinished work and rebuildable caches; 13:02 directs working behavior with iterative simplification; 15:06 moves file-tree scans, migrations and whole-ledger reads off host request paths to an existing background owner. Each new behavior requires a regression proof that fails against the pre-change revision.
 
+The owner also rebuilds a legacy body-carrying submission index beside the immutable archive index, verifies each key and its exact record bytes, and atomically publishes only a verified replacement with file and directory synchronization. A mismatch preserves the old index and is recorded in C297. The build yields between bounded units to the owner deadline and resumes afterward (owner 2026-12-15 12:45, 13:02 and 15:06; immutable archive and single-writer clarification 2026-12-16).
+
 ## Acceptance Scenarios
 
 - **SAFE-006-AS-01** (FR-01, FR-02, FR-13): Given an eligible finished execution, when reclaim applies, then it preserves the closed unit in a verified compact archive. Oracle: the archive reproduces the record and the directory is absent. Entry point: `reclaim_home_artifacts`. Proof is outstanding; the existing `closed_reclaim_checks` in `tests/test_home_reclaim_closed_units.py` asserts the superseded deletion behavior. Core gate: yes; settled artifacts must remain readable without endangering live state.
