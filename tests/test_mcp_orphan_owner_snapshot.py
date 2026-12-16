@@ -150,7 +150,7 @@ def test_foreign_process_field_exception_contract():
     else:
         raise AssertionError("expected AccessDenied")
     for original in (SystemError("x"), psutil.NoSuchProcess(TEST_ROOT)):
-        def raise_original():
+        def raise_original(original=original):
             raise original
         process.field = raise_original
         try:
