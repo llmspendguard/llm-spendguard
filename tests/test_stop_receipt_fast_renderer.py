@@ -30,6 +30,11 @@ def run_stop_renderer(home, executable=sys.executable):
                           env={**os.environ, "SPENDGUARD_HOME": str(home)}, check=True)
 
 
+def stop_receipt_live_worker_process_lines(worker):
+    processes = subprocess.run(["ps", "-eo", "pid=,args="], text=True, capture_output=True, check=True)
+    return [line for line in processes.stdout.splitlines() if str(worker) in line.split(None, 1)[1]]
+
+
 def test_stop_renderer_warming_and_stale(tmp_path):
     assert "warming" in json.loads(run_stop_renderer(tmp_path).stdout)["systemMessage"]
     output = {"systemMessage": "receipt and session residency"}
@@ -77,9 +82,13 @@ def test_stop_renderer_single_flight(tmp_path):
     try:
         run_stop_renderer(tmp_path, str(worker))
         deadline = time.monotonic() + REFRESH_START_TIMEOUT_SECONDS
-        while not marker.exists() and time.monotonic() < deadline:
+        marker_text = ""
+        while time.monotonic() < deadline:
+            marker_text = marker.read_text() if marker.exists() else ""
+            if marker_text.splitlines() == ["started"]:
+                break
             time.sleep(REFRESH_POLL_SECONDS)
-        assert marker.exists()
+        assert marker_text.splitlines() == ["started"], f"marker contained: {marker_text!r}"
         with (tmp_path / LOCK_NAME).open("a+") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -88,7 +97,10 @@ def test_stop_renderer_single_flight(tmp_path):
             else:
                 raise AssertionError("refresh worker did not retain the single-flight lock")
         run_stop_renderer(tmp_path, str(worker))
-        assert marker.read_text().splitlines() == ["started"]
+        worker_lines = stop_receipt_live_worker_process_lines(worker)
+        assert len(worker_lines) == 1, f"found {len(worker_lines)} live workers: {worker_lines}"
+        marker_text = marker.read_text()
+        assert marker_text.splitlines() == ["started"], f"marker contained: {marker_text!r}"
     finally:
         release.touch()
         if marker.exists():
