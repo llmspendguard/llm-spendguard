@@ -76,6 +76,7 @@ PURGE_CHUNK_DEFAULT = 2000      # purge deletes terminal rows in bounded chunks 
 PURGE_MIN_INTERVAL_S_DEFAULT = 3600.0   # purge is O(terminal rows), leasing is O(batch) — so DECOUPLE them: run purge at
 #                                 most once/hour, not every drain cycle (every 300s was the 4-min-CPU cause)
 ARCHIVE_MAX_MB_DEFAULT = 64.0   # Rotate the live queue archive into retained compressed segments.
+QUEUE_ACTIVE_ARCHIVE_MAX_BYTES = 1024 * 1024  # Maximum stable active archive size after each append.
 QUEUE_MIGRATION_TIMEOUT_S = 30
 _RESULT_CAP = 4000            # bytes of result JSON retained per row (audit/debug, not the whole payload)
 QUEUE_PURGE_STAMP_KEY = "last_purge_ts"
@@ -1599,6 +1600,21 @@ def _queue_archive_index_backfill_one(building, archive):
     return remaining
 
 
+def _queue_archive_candidate_lines(candidate, active_archive):
+    """Read the complete active file only if it fits the archive bound."""
+    if candidate == active_archive:
+        with open(candidate, "rb") as stream:
+            payload = stream.read(QUEUE_ACTIVE_ARCHIVE_MAX_BYTES + 1)
+        if len(payload) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES:
+            raise OSError("active queue archive exceeds its bound; owner rotation required")
+        yield from payload.decode("utf-8").splitlines()
+    else:
+        import gzip
+        opener = gzip.open if candidate.endswith(".gz") else open
+        with opener(candidate, "rt", encoding="utf-8") as stream:
+            yield from stream
+
+
 def queue_row_status(row_id, archive_path=None):
     """Disposition for one enqueue handle, including all retained archive segments."""
     try:
@@ -1631,22 +1647,19 @@ def queue_row_status(row_id, archive_path=None):
     archived_record = None
     archive_undecodable_lines = 0
     try:
-        import gzip
         segment, archive_undecodable_lines = _queue_archive_index_lookup(archive, row_id)
         paths = ([segment] if segment else []) + [archive]
         for candidate in paths:
-            opener = gzip.open if candidate.endswith(".gz") else open
             try:
-                with opener(candidate, "rt", encoding="utf-8") as stream:
-                    for line in stream:
-                        try:
-                            record = json.loads(line)
-                        except (ValueError, TypeError):
-                            if candidate == archive:
-                                archive_undecodable_lines += 1
-                            continue
-                        if record.get("id") == row_id:
-                            archived_record = record
+                for line in _queue_archive_candidate_lines(candidate, archive):
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, TypeError):
+                        if candidate == archive:
+                            archive_undecodable_lines += 1
+                        continue
+                    if record.get("id") == row_id:
+                        archived_record = record
             except FileNotFoundError:
                 if candidate != archive:
                     raise
@@ -1694,7 +1707,7 @@ def pending_counts(realtime_only=True):
         return {}
 
 
-def _bound_archive(path, max_mb=None):
+def _bound_archive(path, max_mb=None, force=False):
     """Publish a verified compressed segment before removing the live archive.
 
     Call under the queue write transaction, which serializes archive writers and rotation.
@@ -1704,8 +1717,9 @@ def _bound_archive(path, max_mb=None):
     import hashlib
     import shutil
     import tempfile
-    cap = float(max_mb if max_mb is not None else _qcfg("queue_archive_max_mb", ARCHIVE_MAX_MB_DEFAULT))
-    if cap <= 0 or not os.path.exists(path) or os.path.getsize(path) <= cap * 1024 * 1024:
+    configured_mb = float(max_mb if max_mb is not None else _qcfg("queue_archive_max_mb", ARCHIVE_MAX_MB_DEFAULT))
+    cap_bytes = min(QUEUE_ACTIVE_ARCHIVE_MAX_BYTES, configured_mb * 1024 * 1024) if configured_mb > 0 else QUEUE_ACTIVE_ARCHIVE_MAX_BYTES
+    if not os.path.exists(path) or (not force and os.path.getsize(path) < cap_bytes):
         return
     directory = os.path.dirname(os.path.abspath(path))
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".segment-")
@@ -1761,7 +1775,34 @@ def _append_durable_queue_archive(archive_path, records):
     Errors deliberately propagate to purge's rollback. Directory fsync also makes a newly
     created archive's name durable. A retry may append duplicates, but never loses live data.
     """
-    payload = "".join(json.dumps(record) + "\n" for record in records)
+    if os.path.exists(archive_path) and os.path.getsize(archive_path) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES:
+        raise OSError("active queue archive exceeds its bound; bounded owner migration required")
+    lines = [json.dumps(record) + "\n" for record in records]
+    if any(len(line.encode("utf-8")) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES for line in lines):
+        raise OSError("queue archive row exceeds active archive bound")
+    _bound_archive(archive_path)
+    pending = []
+    pending_bytes = os.path.getsize(archive_path) if os.path.exists(archive_path) else 0
+    for line in lines:
+        line_bytes = len(line.encode("utf-8"))
+        if pending_bytes and pending_bytes + line_bytes >= QUEUE_ACTIVE_ARCHIVE_MAX_BYTES:
+            if pending:
+                _write_durable_queue_archive_payload(archive_path, "".join(pending))
+            _bound_archive(archive_path, force=True)
+            pending, pending_bytes = [], 0
+        pending.append(line)
+        pending_bytes += line_bytes
+        if pending_bytes >= QUEUE_ACTIVE_ARCHIVE_MAX_BYTES:
+            _write_durable_queue_archive_payload(archive_path, "".join(pending))
+            _bound_archive(archive_path, max_mb=0)
+            pending, pending_bytes = [], 0
+    if pending:
+        _write_durable_queue_archive_payload(archive_path, "".join(pending))
+        _bound_archive(archive_path)
+
+
+def _write_durable_queue_archive_payload(archive_path, payload):
+    """Persist and verify one bounded group of archive rows."""
     with open(archive_path, "a+", encoding="utf-8") as archive:
         archive.seek(0, os.SEEK_END)
         start = archive.tell()

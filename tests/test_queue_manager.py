@@ -31,6 +31,7 @@ TEST_CORRUPT_ARCHIVE_LINE = "{not-json"
 TEST_UNDECODABLE_LINE_COUNT = 1
 TEST_ARCHIVE_SEGMENT_COUNTS = (1, 50)
 TEST_ARCHIVE_ROTATE_MB = 0.000001
+TEST_QUEUE_ARCHIVE_ACTIVE_BOUND_BYTES = 128
 
 
 def _queue_manager_timestamp(days):
@@ -337,6 +338,67 @@ def test_queue_archive_lookup_opens_one_segment_independent_of_history(tmp_path,
             segment_opens.clear()
             assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
             assert len(segment_opens) == 1
+
+
+def test_queue_archive_appends_rotate_at_active_byte_bound(tmp_path, monkeypatch):
+    import gzip
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    monkeypatch.setattr(lane_queue.config, "HOME", tmp_path)
+    monkeypatch.setattr(lane_queue, "QUEUE_ACTIVE_ARCHIVE_MAX_BYTES", TEST_QUEUE_ARCHIVE_ACTIVE_BOUND_BYTES, raising=False)
+    records = [{"id": row_id, "state": "done", "task": "x" * 25} for row_id in range(12)]
+    lane_queue._append_durable_queue_archive(str(archive), records)
+    assert not archive.exists() or archive.stat().st_size < lane_queue.QUEUE_ACTIVE_ARCHIVE_MAX_BYTES
+    assert len(lane_queue._queue_archive_segment_paths(str(archive))) > 1
+    opened = []
+    original_open = gzip.open
+
+    def count_active_bound_segment_opens(*args, **kwargs):
+        opened.append(args[0])
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(gzip, "open", count_active_bound_segment_opens)
+    assert lane_queue.queue_row_status(records[0]["id"], str(archive))["disposition"] == "done"
+    assert len(opened) == 1
+    opened.clear()
+    assert lane_queue.queue_row_status(records[-1]["id"], str(archive))["disposition"] == "done"
+    assert len(opened) <= 1
+
+
+def test_queue_archive_oversize_refuses_without_changing_evidence(tmp_path, monkeypatch):
+    import pytest
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    monkeypatch.setattr(lane_queue.config, "HOME", tmp_path)
+    monkeypatch.setattr(lane_queue, "QUEUE_ACTIVE_ARCHIVE_MAX_BYTES", TEST_QUEUE_ARCHIVE_ACTIVE_BOUND_BYTES, raising=False)
+    original = b"x" * (lane_queue.QUEUE_ACTIVE_ARCHIVE_MAX_BYTES + 1)
+    archive.write_bytes(original)
+    with pytest.raises(OSError, match="bounded owner migration required"):
+        lane_queue._append_durable_queue_archive(str(archive), [{"id": 1}])
+    assert archive.read_bytes() == original
+    assert not lane_queue._queue_archive_segment_paths(str(archive))
+    original = b'{"id": 1}\n'
+    archive.write_bytes(original)
+    with pytest.raises(OSError, match="row exceeds"):
+        lane_queue._append_durable_queue_archive(str(archive), [{"id": 2}, {"task": "x" * TEST_QUEUE_ARCHIVE_ACTIVE_BOUND_BYTES}])
+    assert archive.read_bytes() == original
+    assert not lane_queue._queue_archive_segment_paths(str(archive))
+
+
+def test_queue_archive_rotates_partial_active_before_append(tmp_path, monkeypatch):
+    import gzip
+    archive = tmp_path / TEST_ARCHIVE_FILENAME
+    monkeypatch.setattr(lane_queue.config, "HOME", tmp_path)
+    monkeypatch.setattr(lane_queue, "QUEUE_ACTIVE_ARCHIVE_MAX_BYTES", TEST_QUEUE_ARCHIVE_ACTIVE_BOUND_BYTES, raising=False)
+    records = [{"id": row_id, "state": "done", "task": "x" * 38} for row_id in (1, 2)]
+    lane_queue._append_durable_queue_archive(str(archive), records[:1])
+    assert archive.exists()
+    lane_queue._append_durable_queue_archive(str(archive), records[1:])
+    segments = lane_queue._queue_archive_segment_paths(str(archive))
+    assert len(segments) == 1
+    with gzip.open(segments[0], "rb") as stream:
+        segment_bytes = stream.read()
+    assert len(segment_bytes) <= lane_queue.QUEUE_ACTIVE_ARCHIVE_MAX_BYTES
+    assert json.loads(segment_bytes)["id"] == records[0]["id"]
+    assert json.loads(archive.read_text())["id"] == records[1]["id"]
 
 
 def test_queue_archive_index_corruption_requires_owner_rebuild(tmp_path):
