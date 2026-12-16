@@ -34,6 +34,7 @@ from ... import calls, config, lane_balance, lane_catalog, pricing, provider_tok
 _DEFAULT_MAX_CHARS = 200_000
 _DEFAULT_QUESTION = ("Read the file below and extract its key points, decisions, and any gaps, risks, or "
                      "inconsistencies. Be specific and cite the relevant lines.")
+_QUESTION_PREVIEW_CHARS = 80
 
 
 def resolve_files(patterns):
@@ -257,8 +258,10 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
     provider-pinned bulk matrix. Results retain separate `reviews` per vendor, and the estimate prices all votes.
     `intent` remains required at runtime when patterns are omitted for the items input surface."""
     files = _comprehend_input_files(patterns, items, intent)
-    question = question or _DEFAULT_QUESTION
-    model = model or config.advisor_model()
+    if question is not None and not question.strip():
+        raise ValueError("question must not be empty or whitespace")
+    question = _DEFAULT_QUESTION if question is None else question
+    estimate_model = model or config.advisor_model()
     selected_lanes = _comprehend_vendor_lanes(lanes, vendors, panel)
     tasks = build_tasks(files, question, max_chars=max_chars)
     panel_models = {}
@@ -266,9 +269,9 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
         tasks, panel_models = _comprehend_panel_tasks(tasks, selected_lanes)
     live = [t for t in tasks if t.get("prompt")]
     unreadable = [t for t in tasks if not t.get("prompt")]
-    est = _comprehend_review_estimate(tasks, model, intent, panel_models)
+    est = _comprehend_review_estimate(tasks, estimate_model, intent, panel_models)
     base = {"files": len(files), "tasks": len(live), "unreadable": [t["file"] for t in unreadable],
-            "estimate": est, "intent": intent, "model": model}
+            "estimate": est, "intent": intent, "model": model, "question": question}
     if not files:
         return {**base, "error": "no files matched the given patterns"}
     if not run:
@@ -306,11 +309,23 @@ def comprehend_corpus(patterns=None, intent=None, question=None, model=None, run
                                                     "unfinished": unfinished})
         raise
     rows = keyed if isinstance(keyed, dict) else {}
+    # Early fan refusals can return before the coordinator invokes its settlement callback.
+    for index, task in enumerate(live):
+        if task["key"] not in completed_keys and task["key"] in rows:
+            persist_completed_comprehend_verdict(index, rows[task["key"]])
     by_file = _comprehend_aggregate_reviews(tasks, rows, panel_models)
     served = sum(1 for v in rows.values() if isinstance(v, dict) and v.get("text"))
+    refusals = {}
+    for task in live:
+        row = rows.get(task["key"]) or {}
+        if not row.get("text"):
+            reason = row.get("reason") or "missing_result"
+            summary = refusals.setdefault(reason, {"count": 0, "example": task["key"],
+                                                    "detail": row.get("error") or reason})
+            summary["count"] += 1
     billed = [f for f, a in by_file.items() if a["billed"]]
     return {**base, "ran": True, "served": served, "results": by_file,
-            "billed_files": billed, "checkpoint": checkpoint}
+            "billed_files": billed, "checkpoint": checkpoint, "refusals": refusals}
 
 
 def cmd(argv=None):
@@ -337,6 +352,8 @@ def cmd(argv=None):
     add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--checkpoint')
     add_registered_cli_argument(ap, 'comprehend/comprehend.cmd/ap/--out')
     a = ap.parse_args(argv)
+    if a.question is not None and not a.question.strip():
+        ap.error("--question must not be empty or whitespace")
     if bool(a.patterns) == (a.items is not None):
         ap.error("supply either file/glob patterns or --items")
     lanes = [x.strip() for x in a.lanes.split(",") if x.strip()] if a.lanes else None
@@ -346,9 +363,11 @@ def cmd(argv=None):
                             refuse_billed=a.refuse_billed, items=a.items, vendors=vendors, panel=a.panel,
                             out=a.out, lanes_or_default=a.lanes_or_default)
     est = res["estimate"]
-    print(f"comprehend — {res['files']} file(s) → {res['tasks']} task(s), model {est['model']} · "
+    print(f"comprehend — {res['files']} file(s) → {res['tasks']} task(s), estimate model {est['model']} · "
           f"estimate ceiling ${est['est_usd_ceiling']:.4f} "
           f"(~{est['in_tok']} in tok, {est['out_tok_per_task']}/task out, basis={est['out_basis']})")
+    if "question" in res:
+        print(f"  question: {res['question'][:_QUESTION_PREVIEW_CHARS]}")
     if res.get("unreadable"):
         print(f"  ⚠ {len(res['unreadable'])} unreadable file(s): {', '.join(res['unreadable'][:5])}")
     if res.get("error"):
@@ -364,6 +383,8 @@ def cmd(argv=None):
     lanes_used = sorted({ln for agg in res["results"].values() for ln in agg["lanes"]})
     print(f"  fanned {res['served']}/{res['tasks']} served · lanes: {', '.join(lanes_used) or '(none)'} · "
           f"billed (metered-fallback) file(s): {len(res['billed_files'])}")
+    for reason, summary in res.get("refusals", {}).items():
+        print(f"  {reason}: {summary['count']} task(s); example {summary['example']}: {summary['detail']}")
     print(f"  durable results (resumable) → {res['checkpoint']}")
     if a.out:
         print(f"  also journaled per-item results → {a.out}")
