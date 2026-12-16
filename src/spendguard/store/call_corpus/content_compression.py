@@ -163,6 +163,18 @@ def read_compressed_record_io_sample(connection, parameters):
         return connection.execute('SELECT prompt,output,truncated,system,req_schema FROM call_io WHERE batch=? AND custom_id=?', parameters)
 
 
+def read_decoded_call_io_by_key(connection, key, value):
+    """Read one call's content and request metadata by a declared lookup key."""
+    if key not in ("batch", "custom_id", "intent"):
+        raise ValueError("Invalid call IO lookup key")
+    with compressed_text_read_scope():
+        row = connection.execute(
+            f"SELECT prompt,output,system,req_schema,truncated,req_max_tokens,shape_complete,effort,source FROM call_io WHERE {key}=?",
+            (value,),
+        ).fetchone()
+    return tuple(map(decompress_retained_text, row[:4])) + row[4:] if row else None
+
+
 def read_compressed_unjudged(connection, limit):
     """Execute this fixed whole-column compressed read."""
     limit = int(limit) if limit is not None else None

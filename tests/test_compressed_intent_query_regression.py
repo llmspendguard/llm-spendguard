@@ -1,4 +1,8 @@
 """Compressed samples stay readable and intent lookups retain their index."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-compressed-intent-query-regression-")
+
 import contextlib
 import sqlite3
 from unittest.mock import patch

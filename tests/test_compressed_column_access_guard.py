@@ -3,6 +3,10 @@
 Dynamic SQL and indirect decoding require separate runtime coverage: this guard does
 not claim to prove data flow from a selected value into a decoder.
 """
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-compressed-column-access-guard-")
+
 import ast
 import json
 import os
@@ -54,12 +58,12 @@ def compressed_sql_owner_has_decoder(owner):
 
 def compressed_scope_references(tree):
     """Find direct references and imports of the trusted read scope."""
-    scope_name = "compressed_text_read_scope"
+    scope_names = {"compressed_text_read_scope", "compressed_storage_inspection_scope"}
     return [item for item in ast.walk(tree)
-            if (isinstance(item, ast.Name) and item.id == scope_name)
-            or (isinstance(item, ast.Attribute) and item.attr == scope_name)
+            if (isinstance(item, ast.Name) and item.id in scope_names)
+            or (isinstance(item, ast.Attribute) and item.attr in scope_names)
             or (isinstance(item, ast.ImportFrom)
-                and any(alias.name == scope_name for alias in item.names))]
+                and any(alias.name in scope_names for alias in item.names))]
 
 
 def verify_compressed_sql_guard():
@@ -72,6 +76,15 @@ def verify_compressed_sql_guard():
     unsafe_reader = ast.parse("def reader(db): return db.execute('SELECT prompt FROM call_io').fetchall()")
     assert not compressed_sql_owner_has_decoder(unsafe_reader)
     assert compressed_scope_references(ast.parse("with compressed_text_read_scope(): pass"))
+    assert compressed_scope_references(ast.parse("with compressed_storage_inspection_scope(): pass"))
+    from _compressed_storage_inspection import compressed_storage_inspection_scope
+    source_attempt = compile("with compressed_storage_inspection_scope(): pass", str(Path(__file__).resolve().parents[1] / "src" / "probe.py"), "exec")
+    try:
+        exec(source_attempt, {"compressed_storage_inspection_scope": compressed_storage_inspection_scope})
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("source code accessed raw storage inspection scope")
     from spendguard.store.call_corpus import content_compression
     scope_owner = Path(content_compression.__file__).resolve()
     problems = []

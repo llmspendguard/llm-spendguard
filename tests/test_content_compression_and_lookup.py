@@ -5,7 +5,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-content-compression-and-lookup-")
 import json
 import os
-import sqlite3
 import sys
 import tempfile
 import zlib
@@ -18,7 +17,9 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from _script_checks import record_script_check
 from spendguard import callio, config, content_retention, conv, learn
-from spendguard.store.call_corpus.content_compression import decompress_retained_text
+from spendguard.store.call_corpus.content_compression import decompress_retained_text, read_decoded_call_io_by_key, read_compressed_seg_record
+from spendguard.store.configuration.ledger_transient_connection import open_transient_raw_ledger_connection
+from _compressed_storage_inspection import compressed_storage_inspection_scope
 from spendguard.content_compression_backfill import compress_retained_content_database
 
 
@@ -37,7 +38,7 @@ record_script_check(
     and json.loads(retained[2]) == {"output": repeated_text},
 )
 query_plan = retention_connection.execute(
-    "EXPLAIN QUERY PLAN SELECT prompt_json FROM call_content WHERE call_id=?",
+    "EXPLAIN QUERY PLAN SELECT call_id FROM call_content WHERE call_id=?",
     ("lookup-call",),
 ).fetchall()
 record_script_check(
@@ -47,10 +48,11 @@ record_script_check(
     and not any("SCAN call_content" in row[3] for row in query_plan),
 )
 
-raw_connection = sqlite3.connect(config.db_path())
-raw_prompt = raw_connection.execute(
-    "SELECT prompt_json FROM call_content WHERE call_id=?", ("lookup-call",)
-).fetchone()[0]
+raw_connection = open_transient_raw_ledger_connection(config.db_path())
+with compressed_storage_inspection_scope():
+    raw_prompt = raw_connection.execute(
+        "SELECT prompt_json FROM call_content WHERE call_id=?", ("lookup-call",)
+    ).fetchone()[0]
 raw_body = raw_connection.execute(
     f"SELECT body FROM {content_retention.CONTENT_BODY_TABLE} WHERE digest=?",
     (raw_prompt.removeprefix(content_retention.CONTENT_BODY_REFERENCE_PREFIX),),
@@ -75,10 +77,7 @@ callio.record_io_sample(
     "compression-intent", "provider", "model", "compression-batch", "compression-custom",
     repeated_text, repeated_text, system=repeated_text, req_schema={"text": repeated_text},
 )
-callio_row = callio._callio_db().execute(
-    "SELECT prompt,output,system,req_schema,truncated FROM call_io WHERE batch=?",
-    ("compression-batch",),
-).fetchone()
+callio_row = read_decoded_call_io_by_key(callio._callio_db(), "batch", "compression-batch")[:5]
 callio_row = tuple(map(decompress_retained_text, callio_row[:4])) + callio_row[4:]
 record_script_check(
     failures,
@@ -97,10 +96,7 @@ callio.record_io_sample(
     "growth-intent", "provider", "model", "growth-batch", "growth-custom",
     compressible_longer_prompt, "short",
 )
-grown_prompt, preserved_output = callio._callio_db().execute(
-    "SELECT prompt,output FROM call_io WHERE batch=? AND custom_id=?",
-    ("growth-batch", "growth-custom"),
-).fetchone()
+grown_prompt, preserved_output = read_decoded_call_io_by_key(callio._callio_db(), "batch", "growth-batch")[:2]
 grown_prompt, preserved_output = map(decompress_retained_text, (grown_prompt, preserved_output))
 record_script_check(
     failures,
@@ -112,9 +108,7 @@ conv._seg_put_cls(
     "compression-segment", {"project": "project", "confidence": 100},
     seg={"sid": "session", "prompt": repeated_text},
 )
-segment_prompt = learn._insights_db().execute(
-    "SELECT prompt FROM seg_attribution WHERE seg_id=?", ("compression-segment",)
-).fetchone()[0]
+segment_prompt = read_compressed_seg_record(learn._insights_db(), ("compression-segment",)).fetchone()[3]
 segment_prompt = decompress_retained_text(segment_prompt)
 record_script_check(failures, "seg_attribution prompt round-trips whole and compressed", segment_prompt == repeated_text)
 parsed_segments = conv.segment_records(({
