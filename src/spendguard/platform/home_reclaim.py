@@ -53,6 +53,7 @@ RECLAIM_DEFAULT_PROTECTION = {
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
 RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
 RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS = 7
+RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY = "true-down-restore-points"
 RECLAIM_EXIT_SUCCESS = 0
 RECLAIM_EXIT_INCOMPLETE = 2
 
@@ -95,7 +96,7 @@ def _assert_reclaim_path_safe(
         raise HomeReclaimRefusal(f"outside configured home: {path}") from error
     if not relative.parts:
         raise HomeReclaimRefusal("configured home itself is protected")
-    if relative.parts[0] in set(protection["protected_directories"]):
+    if relative.parts[0] in {RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY, *protection["protected_directories"]}:
         raise HomeReclaimRefusal(f"protected directory: {path}")
     if len(relative.parts) == 1 and path.name in set(protection["exact_names"]):
         raise HomeReclaimRefusal(f"protected live file: {path}")

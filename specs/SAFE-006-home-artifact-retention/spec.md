@@ -12,7 +12,11 @@ A completed job's artifact directory is a closed unit. Nested files do not thems
 
 Owner decisions, 2026-12-15 at 12:32 and 12:45: records of past work are kept, compact and quick to read; age is never a reason to delete them. At 13:02 the owner directed shipping working behavior and simplifying complexity iteratively. Delegate execution records are therefore compacted, not deleted for age.
 
+Owner decision, 2026-12-15 at 14:47: reduce repeated full-file writes. A true-down changes only its correction rows, so its recovery record should hold their before-images and inserted keys instead of copying the entire ledger for every run. A periodic full snapshot remains a separate safety net. Atomic replacement and a renamed previous generation protect the ingest state without repeatedly copying the old contents.
+
 The product home is private to its user. Concurrent actors in scope are that user's own processes and the user, acting at any moment, including by accident. Privacy is checked before deletion.
+
+Owner decisions, 2026-12-15 at 12:45 and 15:06: rebuildable caches may be pruned, and migrations belong in bounded, resumable batches owned by reclaim. Once the rotated previous Claude Code state exists, reclaim removes redundant timestamped generations in bounded batches; without it, ordinary snapshot retention applies.
 
 ## Functional Requirements
 
@@ -32,6 +36,7 @@ The product home is private to its user. Concurrent actors in scope are that use
 - **SAFE-006-FR-10**: Retry every restore-blocked entry on every run without age, unchanged-tree or open-file checks. Return it only using an atomic exclusive rename; unavailable primitives or occupied destinations leave both paths reported and the entry blocked. A restored entry is protected from deletion during that run.
 - **SAFE-006-FR-11**: On Linux, snapshot the process mount table once per run and refuse candidates containing a mount point before walking them. An unreadable mount table makes candidates unevaluable. Retain per-entry device checks during the handle walk.
 - **SAFE-006-FR-13**: Preserve delegate execution records regardless of age. Reclaim may compact a record with a terminal event, or an owner-lost record with no writes for longer than the existing abandonment setting (otherwise the existing reclaim age bound), only after the applicable capture and open-file safeguards permit it. Write a compressed archive durably and verify every retained member against the captured directory before removing that directory. Resume interrupted compaction without losing or duplicating a record. Readers must handle both representations. Never compact a running record; report bytes before and after compaction.
+- **SAFE-006-FR-14**: Before a true-down mutates rows, durably retain a compact row-level restore point under the tool home; refuse the mutation if the record cannot be written. Restore points remain records regardless of age. A periodic full snapshot observes its configured throttle and retention. Claude Code ingest state updates use atomic replacement and retain at most one previous generation without copying old bytes. A staged JSON write failure propagates and leaves the original intact, with or without previous-generation rotation (owner decisions 2026-12-15 13:02 and 15:06).
 
 - **SAFE-006-FR-14**: Lane queue archives and gate logs are records of past work: rotate to uniquely numbered, atomically published gzip segments and retain every segment regardless of age. All readers use one accessor per record stream covering the live file and all segments, including legacy rotations. Rotation and recovery must not overwrite or lose records.
 - **SAFE-006-FR-15**: Capability catalogs are rebuildable caches. Owner 2026-12-15 15:06: the reclaim owner prunes only noncurrent catalog data and its signature after a configurable period without reads or writes (default seven days), holding the entry lock nonblocking; it skips held locks and never removes lock files. A later read rebuilds a missing catalog. Selected user runtimes remain protected unless complete consumer ownership evidence proves them unused, retaining current and previous entries.
@@ -55,6 +60,9 @@ Owner direction, 2026-12-15 at 12:45, distinguishes retained records, abandoned 
 
 - **SAFE-006-AS-11** (FR-10): Proofs **s2-1** (`proof_reclaim_s2_recreated_destination`) and **s2-2** (`proof_reclaim_s2_modified_blocked`) in `tests/test_home_reclaim_s2_restore.py` verify that a recreated destination survives and that modified blocked data is returned.
 - **SAFE-006-AS-12** (FR-11): Proof **s2-3** (`proof_reclaim_s2_mount_filter`) in `tests/test_home_reclaim_s2_mounts.py` verifies mount refusal before walking and unevaluable unreadable mount tables.
+
+- **SAFE-006-AS-13**: Given a rotated Claude Code state backup and an older timestamped generation, reclaim removes the redundant generation and preserves the live state, backup and unrelated snapshots. Entry point: `reclaim_home_artifacts`. Proof: `test_claudecode_history_reclaim_keeps_rotated_backup` and `test_claudecode_history_batches_and_preserves_a_generation_without_backup` in `tests/test_claudecode_history_reclaim.py`.
+- **SAFE-006-AS-14** (FR-14): Given a staged JSON write interrupted after a partial write, every replacement, required and rotation disposition propagates the error and preserves the destination. Entry point: `update_json`. Proof: `verify_json_staging_fault_dispositions` in `tests/test_update_json_staging_fault_propagation.py`.
 
 ## Known Gaps
 

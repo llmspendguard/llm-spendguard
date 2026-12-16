@@ -373,7 +373,9 @@ def snapshot_once(reason):
     if run is None and reason in _SNAPPED:
         return None
     try:
-        p = snapshot(reason=reason, force=True)      # a destructive DELETE always gets a FRESH pre-op snapshot (not throttled)
+        # True-down has a separate row-level restore point; its full copy is a
+        # periodic safety net. Other destructive operations retain fresh copies.
+        p = snapshot(reason=reason, force=reason != "clear-true-down")
     except Exception as e:
         p, err = None, f"{type(e).__name__}: {str(e)[:80]}"
     else:

@@ -47,7 +47,7 @@ def _save_claudecode_state(st):
     that the loader's bare `except: return {}` then reported as "no state", and a save that never happened
     looked exactly like one that did. config.save_state writes atomically, keeps an Emacs-style `~` backup,
     quarantines a corrupt file instead of wedging on it, and says so when it cannot write."""
-    return config.save_state("claudecode", st)
+    return config.save_state("claudecode", st, rotate_previous=True)
 
 
 def _claudecode_project_of_cwd(cwd):

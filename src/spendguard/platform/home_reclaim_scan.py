@@ -7,6 +7,8 @@ import re
 from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusal_detail
 
 RECLAIM_CAPABILITY_SQLITE_SUFFIX = '.sqlite3'
+RECLAIM_CLAUDECODE_STATE_MODULE = "claudecode"
+RECLAIM_CLAUDECODE_HISTORY_BATCH_SIZE = 32
 
 
 def report_reclaim_unreviewed_caches(report, home):
@@ -56,6 +58,17 @@ def scan_reclaim_unreviewed_caches(home):
         except OSError:
             counts[label] = None
     return counts
+
+
+def reclaim_ranked_state_history(home, module, snapshots, keep):
+    """Keep the configured generations, or just the rotated Claude Code backup."""
+    ordered = sorted(snapshots, key=lambda item: item[0], reverse=True)
+    previous = home / f"{module}_state.json~"
+    if module == RECLAIM_CLAUDECODE_STATE_MODULE and previous.is_file() and not previous.is_symlink():
+        return [path for _stamp, path in ordered[:RECLAIM_CLAUDECODE_HISTORY_BATCH_SIZE]]
+    return [path for _stamp, path in ordered[keep:]]
+
+
 def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, snapshot_name=None):
     """Find snapshots outside their configured retention rank."""
     if not policy["enabled"]:
@@ -73,8 +86,8 @@ def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, sn
     keep = int(policy["keep_per_module"])
     if keep < 0:
         raise refusal_type("state snapshot keep count must be non-negative")
-    return [path for snapshots in by_module.values()
-            for _stamp, path in sorted(snapshots, key=lambda item: item[0], reverse=True)[keep:]]
+    return [path for module, snapshots in by_module.items()
+            for path in reclaim_ranked_state_history(home, module, snapshots, keep)]
 
 
 def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _contained_tree_size,

@@ -362,5 +362,12 @@
     "callee": "tempfile.NamedTemporaryFile",
     "verdict": "ephemeral_by_design",
     "reason": "Same-directory temporary file for atomic publication of the archive; not OS temp."
+  },
+  {
+    "module": "spendguard.manage.admission.budget_true_down",
+    "qualname": "persist_true_down_point",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "Transient staging file is created beside the durable restore point under the configured state home, fsynced, and atomically renamed."
   }
 ]
