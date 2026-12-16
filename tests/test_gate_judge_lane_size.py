@@ -63,15 +63,21 @@ def test_oversized_sample_names_its_index():
 
 
 def test_size_refusal_reports_measurement_without_login():
-    with mock.patch("spendguard.analyze.measurement.record_decision"):
-        try:
-            vendor_call._record_lane_metering_transition("codex", "too-big", "judge", prompt_chars=1200,
-                                                        lane_window_chars=1000)
-        except LaneUnavailableRefusal as exc:
-            message = str(exc)
-            assert "1200" in message and "1000" in message and "login" not in message
-        else:
-            raise AssertionError("size refusal was not raised")
+    for window, expected in ((None, "window unknown for model judge"), (MODEL_WINDOW, f"{MODEL_WINDOW} tokens")):
+        with mock.patch("spendguard.analyze.measurement.record_decision") as recorded, \
+             mock.patch("spendguard.store.reference_data.model_record",
+                        return_value={"context_window": {"value": window}}):
+            try:
+                vendor_call._record_lane_metering_transition("codex", "too-big", "judge", prompt_chars=1200,
+                                                            lane_window_chars=1000)
+            except LaneUnavailableRefusal as exc:
+                message = str(exc)
+                assert "1200 chars" in message and "~300 estimated tokens" in message
+                assert expected in message and "None" not in message
+                assert "advisor.lane_models" in message and "split" in message and "login" not in message
+                assert message.split("; fix:", 1)[1] in recorded.call_args.kwargs["why"]
+            else:
+                raise AssertionError("size refusal was not raised")
 
 
 if __name__ == "__main__":
