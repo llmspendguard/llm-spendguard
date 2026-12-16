@@ -19,6 +19,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 from spendguard import budget, ledger_sync, pricing, config
 from spendguard.reconcile_gap_ownership import (
     migrate_reconcile_gap_provider_ownership, RECONCILE_GAP_UNKNOWN_REASON, RECONCILE_GAP_STALE_PLAN,
+    collect_reconcile_gap_ownership_changes,
 )
 from _script_checks import seed_test_spend_event
 
@@ -39,6 +40,40 @@ GAP_OWNER_FAULT_MESSAGE = "injected ownership audit failure"
 GAP_OWNER_UNCHANGED_SNAPSHOT_MESSAGE = "unchanged ownership must not snapshot"
 GAP_OWNER_INVOICE_PERIOD = "2026-06"
 GAP_OWNER_EXCLUDED_DAY = "2026-05-31"
+
+
+def verify_gap_owner_planning_checks_chunks():
+    """An expired planning read cannot finish by iterating the cursor directly."""
+    class PlanningDeadlineExpired(Exception):
+        pass
+
+    class PlanningCursor:
+        def __init__(self):
+            self.connection = self
+            self.checks = 0
+
+        def execute(self, _sql, _parameters):
+            return self
+
+        def _ledger_bulk_chunk_live(self):
+            self.checks += 1
+            if self.checks > 2:
+                raise PlanningDeadlineExpired()
+
+        def fetchmany(self, _size):
+            return ({"provider": GAP_OWNER_PROVIDER},)
+
+        def __iter__(self):
+            return iter(())
+
+    try:
+        collect_reconcile_gap_ownership_changes(PlanningCursor(), None, "1", (), {"unowned": 0, "gaps": {}})
+    except PlanningDeadlineExpired:
+        return
+    raise AssertionError("ownership planning skipped the chunk deadline")
+
+
+verify_gap_owner_planning_checks_chunks()
 
 for gap_owner_day in GAP_OWNER_DAYS:
     budget.record_reconciled(gap_owner_day, GAP_OWNER_PROVIDER, GAP_OWNER_LEGACY_AMOUNT,

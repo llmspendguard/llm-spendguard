@@ -11,8 +11,80 @@ during its eager import.
 import threading
 
 import functools
+from contextlib import contextmanager
+import json
+import logging
+import os
+from pathlib import Path
 import sys
+import tempfile
+import time
 import types
+
+RECONCILE_READ_EVIDENCE_NAMES = ("reconcile-estimate", "reconcile-ownership", "reconcile-project-days")
+RECONCILE_READ_EVIDENCE_SUFFIX = ".read-evidence-"
+RECONCILE_READ_EVIDENCE_HISTORY_SUFFIX = ".history"
+RECONCILE_READ_EVIDENCE_LOGGER = logging.getLogger(__name__)
+
+
+def reconcile_read_evidence_path(ledger_path, read_name):
+    """Locate one bounded observation for this ledger and named read."""
+    if read_name not in RECONCILE_READ_EVIDENCE_NAMES:
+        raise ValueError(f"unknown reconciliation read: {read_name}")
+    path = Path(ledger_path)
+    return path.with_name(path.name + RECONCILE_READ_EVIDENCE_SUFFIX + read_name)
+
+
+@contextmanager
+def observe_reconcile_read(ledger_path, read_name):
+    """Publish the latest complete or failed attempt without changing the ledger."""
+    evidence_path = reconcile_read_evidence_path(ledger_path, read_name)
+    observation = {"name": read_name, "rows": 0, "complete": False}
+    started = time.monotonic()
+    try:
+        yield observation
+        observation["complete"] = True
+    finally:
+        observation["elapsed_seconds"] = time.monotonic() - started
+        temporary_name = None
+        try:
+            history_path = evidence_path.with_name(evidence_path.name + RECONCILE_READ_EVIDENCE_HISTORY_SUFFIX)
+            payload = (json.dumps(observation) + "\n").encode("utf-8")
+            descriptor = os.open(history_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                if os.write(descriptor, payload) != len(payload):
+                    raise OSError("short reconciliation evidence write")
+            finally:
+                os.close(descriptor)
+            with tempfile.NamedTemporaryFile(mode="w", dir=evidence_path.parent, delete=False) as stream:
+                temporary_name = stream.name
+                json.dump(observation, stream)
+            os.replace(temporary_name, evidence_path)
+        except OSError:
+            RECONCILE_READ_EVIDENCE_LOGGER.exception("Could not persist reconciliation read evidence: %s", evidence_path)
+        finally:
+            if temporary_name:
+                try:
+                    os.unlink(temporary_name)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    RECONCILE_READ_EVIDENCE_LOGGER.exception("Could not clean temporary reconciliation evidence: %s", temporary_name)
+
+
+def read_reconcile_read_evidence(ledger_path):
+    """Read at most one atomically published observation for each known read."""
+    evidence = {}
+    for read_name in RECONCILE_READ_EVIDENCE_NAMES:
+        evidence_path = reconcile_read_evidence_path(ledger_path, read_name)
+        try:
+            with evidence_path.open() as stream:
+                evidence[read_name] = json.load(stream)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            evidence[read_name] = {"name": read_name, "error": str(exc)}
+    return evidence
 
 
 def _late_bind_ledger_read_module_function(resolver):

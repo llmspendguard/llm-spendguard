@@ -1,5 +1,12 @@
 [
   {
+    "module": "spendguard.store.spend_search.ledger_read_accessors",
+    "qualname": "observe_reconcile_read",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Temporary sibling of the latest evidence snapshot is atomically published; append-only history is retained beside the ledger."
+  },
+  {
     "module": "spendguard.manage.token_operations.lane_queue",
     "qualname": "_bound_archive",
     "callee": "tempfile.mkstemp",

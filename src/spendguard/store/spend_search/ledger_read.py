@@ -577,7 +577,10 @@ def _ledger_read_observation():
 
 def ledger_read_metrics():
     """Return process-local read attempts, elapsed seconds and managed connections."""
-    return _LEDGER_READ_PROCESS_METRICS.snapshot_ledger_read_process_metrics()
+    metrics = _LEDGER_READ_PROCESS_METRICS.snapshot_ledger_read_process_metrics()
+    metrics["reconciliation_reads"] = _ledger_read_accessors.read_reconcile_read_evidence(
+        config.db_path())
+    return metrics
 
 
 def read_cc_residency_totals(conv_id=None, path=None):
@@ -964,12 +967,10 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
         if polling_started >= deadline_at:
             raise LedgerReadTimeout(time_budget)
         if bulk_chunked:
-            # Offline reconciliation checks natural fetch boundaries. Request
-            # owners retain fine VM polling for latency and abandonment safety.
+            # Check both chunk boundaries and SQLite work within a single fetch.
             connection._ledger_bulk_chunk_live = require_ledger_bulk_chunk_live
-        else:
-            read_deadline_polling = LedgerDeadlinePolling(deadline_at, polling_started)
-            connection.set_progress_handler(ledger_read_progress, read_deadline_polling.interval)
+        read_deadline_polling = LedgerDeadlinePolling(deadline_at, polling_started)
+        connection.set_progress_handler(ledger_read_progress, read_deadline_polling.interval)
         yield connection
         if request_scope is not None:
             request_scope.require_ledger_request_live()
