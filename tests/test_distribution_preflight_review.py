@@ -116,7 +116,7 @@ def test_preflight_review_cached_wheel_missing_own_dependency(tmp_path):
     assert missing in failure['unprovidable_requirements']
 
 
-def test_preflight_review_external_ignores_cache_and_checks_installed(tmp_path):
+def test_preflight_review_external_uses_cache_and_ignores_installed(tmp_path):
     python, site = preflight_review_runtime(tmp_path)
     installed = 'preflight-installed-fixture'
     cached = 'preflight-cached-fixture'
@@ -125,13 +125,14 @@ def test_preflight_review_external_ignores_cache_and_checks_installed(tmp_path):
     wheel = preflight_review_wheel(tmp_path, 'llm-spendguard', [installed, cached])
     refused = preflight_review_evaluate(wheel, python, tmp_path, external=True)
     assert refused['evaluated'] and not refused['passed']
-    assert refused['failures'][0]['unprovidable_requirements'] == [cached]
+    assert refused['failures'][0]['unprovidable_requirements'] == [installed]
     for evidence in [refused['surfaces'][0]['pip'], *refused['surfaces'][0]['probes']]:
-        assert '--break-system-packages' in evidence['command']
+        assert '--break-system-packages' not in evidence['command']
         assert '--no-index' in evidence['command']
-        assert '--find-links' not in evidence['command']
+        assert '--find-links' in evidence['command']
+        assert '--ignore-installed' in evidence['command']
         assert {'command', 'returncode', 'stdout', 'stderr'} <= evidence.keys()
-    preflight_review_installed(site, cached)
+    preflight_review_wheel(tmp_path, installed)
     passed = preflight_review_evaluate(wheel, python, tmp_path, external=True)
     assert passed['evaluated'] and passed['passed'], passed
 
@@ -205,7 +206,7 @@ if __name__ == '__main__':
                  test_preflight_review_missing_consumer_pip_refuses_wheel,
                  test_preflight_review_options_match_install_commands,
                  test_preflight_review_cached_wheel_missing_own_dependency,
-                 test_preflight_review_external_ignores_cache_and_checks_installed,
+                 test_preflight_review_external_uses_cache_and_ignores_installed,
                  test_preflight_review_editable_uses_target_manifest,
                  test_preflight_review_undriveable_interpreter_is_not_evaluated):
         with tempfile.TemporaryDirectory() as directory:

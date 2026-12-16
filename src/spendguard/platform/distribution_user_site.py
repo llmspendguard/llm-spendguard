@@ -1175,32 +1175,146 @@ def verify_selected_distribution_runtime_payload(destination, payload):
             raise ValueError(f'selected runtime RECORD mismatch: {name}')
 
 
-def prepare_selected_distribution_user_runtime(wheel, version, runtime_root):
-    """Unpack the selected wheel once; verify every RECORD hash on every use."""
-    import hashlib
+def verify_distribution_runtime_installed_records(destination, selected_payload):
+    """Verify all installed files against their distribution RECORD and selected wheel."""
+    import base64
 
+    entries = list(destination.rglob('*'))
+    if destination.is_symlink() or any(entry.is_symlink() for entry in entries):
+        raise ValueError('selected runtime contains a symlink')
+    covered = set()
+    for record in destination.glob('*.dist-info/RECORD'):
+        with record.open(newline='') as handle:
+            for name, digest, size in csv.reader(handle):
+                relative = Path(name)
+                entry = destination / relative
+                # pip's target scheme records relocated scripts relative to its temporary scheme.
+                parts = relative.parts
+                if parts and parts[0] == '..':
+                    if len(parts) > 2 and all(part == '..' for part in parts[:-2]) and parts[-2] == 'bin':
+                        entry = destination.joinpath(*parts[-2:])
+                if not entry.resolve().is_relative_to(destination.resolve()) or not entry.is_file():
+                    raise ValueError(f'runtime RECORD entry missing or escapes runtime: {name}')
+                if digest:
+                    algorithm, encoded = digest.split('=', 1)
+                    content = entry.read_bytes()
+                    actual = base64.urlsafe_b64encode(hashlib.new(algorithm, content).digest()).rstrip(b'=').decode()
+                    if actual != encoded or len(content) != int(size):
+                        raise ValueError(f'runtime dependency RECORD hash mismatch: {name}')
+                elif entry != record:
+                    raise ValueError(f'runtime dependency has unhashed payload: {name}')
+                covered.add(entry.resolve())
+    if covered != {entry.resolve() for entry in entries if entry.is_file()}:
+        raise ValueError('runtime dependency RECORD file set mismatch')
+    for name, content in selected_payload.items():
+        if name.endswith(USER_RUNTIME_RECORD_SUFFIX):
+            continue  # pip regenerates RECORD when installing the wheel
+        if not (destination / name).is_file() or (destination / name).read_bytes() != content:
+            raise ValueError(f'selected runtime RECORD mismatch: {name}')
+
+
+def probe_distribution_runtime_imports(python, destination, timeout):
+    """Import the selected runtime and its installed top-level packages in isolation."""
+    probe = """import importlib, importlib.machinery, importlib.metadata, pathlib, sys
+from pip._vendor.packaging.requirements import Requirement
+from pip._vendor.packaging.utils import canonicalize_name
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path[:] = [str(root)] + [p for p in sys.path if 'site-packages' not in p and 'dist-packages' not in p]
+distributions = {canonicalize_name(d.metadata['Name']): d for d in importlib.metadata.distributions(path=[str(root)])}
+selected = distributions[canonicalize_name(sys.argv[2])]
+for specification in selected.requires or ():
+    requirement = Requirement(specification)
+    if requirement.marker and not requirement.marker.evaluate({'extra': ''}):
+        continue
+    dependency = distributions[canonicalize_name(requirement.name)]
+    names = dependency.read_text('top_level.txt')
+    modules = set(names.split()) if names else set()
+    if not modules:
+        for item in dependency.files or ():
+            parts = item.parts
+            if len(parts) == 2 and parts[1] == '__init__.py':
+                modules.add(parts[0])
+            elif len(parts) == 1 and item.suffix == '.py':
+                modules.add(item.stem)
+            elif len(parts) > 2 and item.suffix == '.py' and not parts[0].endswith(('.dist-info', '.data')):
+                modules.add(parts[0])
+            elif len(parts) == 1:
+                for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+                    if parts[0].endswith(suffix):
+                        modules.add(parts[0][:-len(suffix)])
+    for module in sorted(modules):
+        imported = importlib.import_module(module)
+        origin = getattr(imported, '__file__', None)
+        locations = [origin] if origin else list(getattr(imported, '__path__', ()))
+        if not locations or any(not pathlib.Path(p).resolve().is_relative_to(root) for p in locations):
+            raise RuntimeError('runtime import escaped: ' + module)
+import spendguard
+if not pathlib.Path(spendguard.__file__).resolve().is_relative_to(root):
+    raise RuntimeError('spendguard import escaped runtime')
+"""
+    result = subprocess.run([str(python), '-I', '-s', '-B', '-c', probe, str(destination),
+                             USER_SITE_DISTRIBUTION_NAME], capture_output=True, text=True, timeout=timeout,
+                            env=distribution_clean_environment())
+    if result.returncode:
+        raise ValueError(f'isolated runtime import failed: {result.stderr.strip()}')
+
+
+def prepare_selected_distribution_user_runtime(wheel, version, runtime_root, *, python=None, wheel_cache=None, timeout=None):
+    """Prepare a verified runtime; target interpreters receive their own cached dependencies."""
     wheel = Path(wheel)
     payload = selected_distribution_wheel_payload(wheel, version)
     wheel_digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     destination = Path(runtime_root).expanduser().resolve() / version / wheel_digest
+    if python is not None:
+        identity = subprocess.run([str(python), '-I', '-s', '-B', '-c',
+                                   'import json,sys,sysconfig; print(json.dumps([sys.implementation.cache_tag, sysconfig.get_platform(), sysconfig.get_config_var("SOABI")]))'],
+                                  capture_output=True, text=True, check=True, timeout=timeout,
+                                  env=distribution_clean_environment()).stdout
+        destination = destination.with_name(f'{wheel_digest}-{hashlib.sha256(identity.encode()).hexdigest()}')
+        if wheel_cache is None:
+            raise ValueError('runtime dependency wheel cache is required for target interpreter')
     if any(parent.is_symlink() for parent in (destination, *destination.parents)):
         raise ValueError('selected runtime path contains a symlink')
     if destination.exists():
-        verify_selected_distribution_runtime_payload(destination, payload)
+        if python is None:
+            verify_selected_distribution_runtime_payload(destination, payload)
+        else:
+            verify_distribution_runtime_installed_records(destination, payload)
+            probe_distribution_runtime_imports(python, destination, timeout)
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='selected-wheel-', dir=destination.parent))
     try:
-        for name, content in payload.items():
-            entry = staging / name
-            entry.parent.mkdir(parents=True, exist_ok=True)
-            entry.write_bytes(content)
-            entry.chmod(USER_RUNTIME_READ_ONLY_MODE)
-        directories = [entry for entry in staging.rglob('*') if entry.is_dir()]
-        for directory in directories:
-            directory.chmod(USER_RUNTIME_DIRECTORY_READ_ONLY_MODE)
+        if python is None:
+            for name, content in payload.items():
+                entry = staging / name
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_bytes(content)
+        else:
+            result = subprocess.run([str(python), '-I', '-B', '-m', 'pip', '--isolated', 'install', '--target', str(staging),
+                                     '--no-index', '--find-links', str(wheel_cache), '--only-binary', ':all:',
+                                     '--no-compile', '--no-warn-script-location', str(wheel)], capture_output=True,
+                                    text=True, timeout=timeout, env=distribution_clean_environment())
+            if result.returncode:
+                raise ValueError(f'runtime dependency wheel cache cannot satisfy selected distribution: {result.stderr.strip()}')
+            verify_distribution_runtime_installed_records(staging, payload)
+            probe_distribution_runtime_imports(python, staging, timeout)
+        for entry in staging.rglob('*'):
+            if entry.is_file():
+                entry.chmod(USER_RUNTIME_READ_ONLY_MODE)
+            elif entry.is_dir():
+                entry.chmod(USER_RUNTIME_DIRECTORY_READ_ONLY_MODE)
         staging.chmod(USER_RUNTIME_DIRECTORY_READ_ONLY_MODE)
-        staging.rename(destination)
+        try:
+            staging.rename(destination)
+        except OSError:
+            if not destination.exists():
+                raise
+            if python is None:
+                verify_selected_distribution_runtime_payload(destination, payload)
+            else:
+                verify_distribution_runtime_installed_records(destination, payload)
+                probe_distribution_runtime_imports(python, destination, timeout)
     finally:
         if staging.exists():
             for directory in staging.rglob('*'):
@@ -1211,9 +1325,11 @@ def prepare_selected_distribution_user_runtime(wheel, version, runtime_root):
     return destination
 
 
-def install_selected_distribution_user_hook(python, wheel, version, runtime_root, installer, timeout):
+def install_selected_distribution_user_hook(python, wheel, version, runtime_root, installer, timeout, *, wheel_cache=None):
     """Arm a base interpreter with verified selected-wheel code, never orchestrator code."""
-    runtime = prepare_selected_distribution_user_runtime(wheel, version, runtime_root)
+    runtime = prepare_selected_distribution_user_runtime(
+        wheel, version, runtime_root, python=python if wheel_cache is not None else None,
+        wheel_cache=wheel_cache, timeout=timeout)
     code = installer(str(runtime), user=True, python=python, install_pkg=False, probe_timeout=timeout)
     if code:
         return code
@@ -1226,8 +1342,9 @@ print(json.dumps({'version':spendguard.__version__,'file':spendguard.__file__,
 """
     result = subprocess.run([python, '-c', probe], capture_output=True, text=True, check=True, timeout=timeout)
     identity = json.loads(result.stdout)
-    records = list(runtime.glob('*.dist-info/RECORD'))
-    if (identity['version'] != version or not Path(identity['file']).is_relative_to(runtime)
-            or identity['record'] != records[0].read_text()):
+    selected = [path for path in runtime.glob('*.dist-info')
+                if Parser().parsestr((path / 'METADATA').read_text()).get('Name') == USER_SITE_DISTRIBUTION_NAME]
+    if (len(selected) != 1 or identity['version'] != version or not Path(identity['file']).is_relative_to(runtime)
+            or identity['record'] != (selected[0] / 'RECORD').read_text()):
         raise ValueError('armed interpreter selected-wheel version/RECORD identity mismatch')
     return code

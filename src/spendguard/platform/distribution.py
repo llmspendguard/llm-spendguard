@@ -89,10 +89,13 @@ DISTRIBUTION_MINIMUM_HOST_PIP_BREAK_SYSTEM_VERSION = "23.0.1"
 DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION = "--break-system-packages"
 DISTRIBUTION_PIP_NO_INDEX_OPTION = "--no-index"
 DISTRIBUTION_PIP_FIND_LINKS_OPTION = "--find-links"
+DISTRIBUTION_PIP_IGNORE_INSTALLED_OPTION = "--ignore-installed"
+DISTRIBUTION_PIP_TARGET_OPTION = "--target"
+DISTRIBUTION_PIP_DOWNLOAD_WHEEL_OPTIONS = ("-I", "-B", "-m", "pip", "download", "--only-binary=:all:")
 DISTRIBUTION_HOST_PIP_PREFIX = ("--python",)
 DISTRIBUTION_HOST_PIP_MODULE_COMMAND = ("-m", "pip")
 DISTRIBUTION_PIP_VERSION_LABEL = "pip"
-DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-m", "pip", "--version")
+DISTRIBUTION_CONSUMER_PIP_VERSION_COMMAND = ("-B", "-m", "pip", "--version")
 DISTRIBUTION_PIP_NO_MATCH_MESSAGE = "No matching distribution found for "
 DISTRIBUTION_PIP_PARENT_SUFFIX = " (from "
 DISTRIBUTION_INTERPRETER_PROBE = '''import json,sys,site
@@ -1092,20 +1095,17 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 live_probe = probe_distribution_interpreter(python, policy)
                 committed = distribution_user_site.has_committed_distribution_user_backup(
                     user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING))
-                if distribution_editable_install_already_on_target(
-                        live_probe, target, user_plan=user_plan, artifacts=artifacts, committed=committed,
-                        early_only=True):
-                    try:
-                        distribution_user_site.prune_distribution_user_site_backups(
-                            user_plan["site"], distribution_config_value(distribution_user_site.USER_SITE_QUARANTINE_SETTING),
-                            int(distribution_config_value(distribution_user_site.USER_SITE_BACKUP_RETENTION_SETTING)))
-                    except Exception as exc:
-                        raise RuntimeError(f"backup retention failed: {exc}") from exc
-                    return DISTRIBUTION_EDITABLE_ALREADY_CONVERGED_ACTION, None, live_probe, moved
                 # Validate and stage the selected runtime before removing the old installation.
-                distribution_user_site.prepare_selected_distribution_user_runtime(
+                runtime = distribution_user_site.prepare_selected_distribution_user_runtime(
                     selected_wheel, target["version"], distribution_config_value(
-                        distribution_user_site.USER_SITE_RUNTIME_SETTING))
+                        distribution_user_site.USER_SITE_RUNTIME_SETTING),
+                    python=python, wheel_cache=distribution_wheel_cache_path(), timeout=policy["install_timeout_s"])
+                imported = live_probe.get("import_path")
+                if (imported and Path(imported).resolve().is_relative_to(Path(runtime).resolve())
+                        and distribution_editable_install_already_on_target(
+                            live_probe, target, user_plan=user_plan, artifacts=artifacts, committed=committed,
+                            early_only=True)):
+                    return "user-hook-no-pip", None, live_probe, moved
                 artifacts = distribution_user_site.recorded_distribution_user_artifacts(user_plan["site"])
                 quarantine = distribution_user_site.quarantine_distribution_user_artifacts(
                     Path(user_plan["site"]), artifacts, distribution_config_value(
@@ -1116,7 +1116,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 source_error = distribution_foreign_source_reason(python, live_probe, target, item["venv"])
                 if source_error:
                     raise ValueError(source_error)
-            if user_plan and user_plan["externally_managed"]:
+            if user_plan:
                 action = "user-hook-no-pip"
             elif distribution_editable_install_already_on_target(
                     live_probe, target, user_plan=user_plan, artifacts=artifacts):
@@ -1125,11 +1125,11 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                 fleet._refresh_editable_install(python, checkout, policy["install_timeout_s"],
                                                 wheel_cache=distribution_wheel_cache_path())
                 action = "editable-reinstalled"
-            if user_plan and user_plan["externally_managed"]:
+            if user_plan:
                 hook_code = distribution_user_site.install_selected_distribution_user_hook(
                     python, selected_wheel, target["version"], distribution_config_value(
                         distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
-                    policy["probe_timeout_s"])
+                    policy["probe_timeout_s"], wheel_cache=distribution_wheel_cache_path())
             else:
                 if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
                     removed = disarm_declared_hook_free_venv(item["venv"])
@@ -1236,7 +1236,7 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                 action, error, _live_probe, _moved = editable_results[python]
             elif dry_run and not check and not error:
                 user_plan = user_site_plans.get(python)
-                action = ("would-arm-user-hook-no-pip" if user_plan and user_plan["externally_managed"] else
+                action = ("would-arm-user-hook-no-pip" if user_plan else
                           "would-reinstall-editable" if dev_status is True else "would-install-wheel")
             elif not check and not dry_run and dev_status is False and not error:
                 action, error = install_results.get(python, ("wheel-install-failed", wheel_error or checkout_error))
@@ -1399,7 +1399,7 @@ def distribution_editable_preflight_requirements(checkout):
 
 
 DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON = (
-    "this runtime receives no dependencies from the cache; install the dependency into that interpreter")
+    "compatible runtime dependency wheel unavailable in cache or package index")
 DISTRIBUTION_CONSUMER_PIP_MISSING_REASON = (
     "consumer interpreter has no pip; the wheel install runs the consumer's own pip")
 
@@ -1461,8 +1461,10 @@ def distribution_preflight_consumer(python, policy, requirements, options, *, in
     def run_distribution_resolver(command):
         try:
             with tempfile.TemporaryDirectory() as directory:
+                environment = distribution_clean_environment()
+                environment["PYTHONDONTWRITEBYTECODE"] = "1"
                 result = subprocess.run(command, capture_output=True, text=True, cwd=directory,
-                                        timeout=policy["install_timeout_s"], env=distribution_clean_environment())
+                                        timeout=policy["install_timeout_s"], env=environment)
             return {"command": command, "returncode": result.returncode,
                     "stdout": result.stdout, "stderr": result.stderr}
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1548,11 +1550,11 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                          else distribution_wheel_interpreter_on_target(live_probe, target))
         except Exception:
             on_target = False
-        if on_target:
+        external = python in (user_site_plans or {})
+        if on_target and not external:
             preflight["surfaces"].append({"surface": python, "evaluated": True,
                                           "status": "skipped (already on target)", "unprovidable_requirements": []})
             continue
-        external = (user_site_plans or {}).get(python, {}).get("externally_managed", False)
         if (not editable or external) and not selected_wheel:
             outcome = {"surface": python, "unprovidable_requirements": [], "evaluated": False,
                        "error": preflight.get("reason", "release wheel unavailable")}
@@ -1580,11 +1582,36 @@ def evaluate_distribution_preflight(selected_wheel, check, dry_run, target, poli
                     if build_outcome.get("pip", {}).get("returncode"):
                         outcome["build_failed"] = True
                 elif external:
-                    outcome = distribution_preflight_consumer(
-                        python, policy, requirements,
-                        [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_BREAK_SYSTEM_OPTION], host_pip_prefix=host_pip_prefix)
+                    wheel_cache = distribution_wheel_cache_path()
+                    options = [DISTRIBUTION_PIP_NO_INDEX_OPTION, DISTRIBUTION_PIP_FIND_LINKS_OPTION,
+                               str(wheel_cache), DISTRIBUTION_PIP_IGNORE_INSTALLED_OPTION,
+                               DISTRIBUTION_PIP_TARGET_OPTION, str(wheel_cache)]
+                    resolver_arguments = dict(install_arguments=[str(selected_wheel)], require_consumer_pip=True,
+                                              host_pip_prefix=host_pip_prefix)
+                    outcome = distribution_preflight_consumer(python, policy, requirements, options, **resolver_arguments)
+                    if outcome.get("pip", {}).get("returncode") and not check and not dry_run:
+                        mark_distribution_ephemeral_dir(wheel_cache)
+                        command = [str(python), *DISTRIBUTION_PIP_DOWNLOAD_WHEEL_OPTIONS,
+                                   DISTRIBUTION_PIP_FIND_LINKS_OPTION, str(wheel_cache),
+                                   "--dest", str(wheel_cache), str(selected_wheel)]
+                        download = subprocess.run(command, capture_output=True, text=True,
+                                                  timeout=policy["install_timeout_s"],
+                                                  env=distribution_clean_environment())
+                        download_result = {"command": command, "returncode": download.returncode,
+                                           "stdout": download.stdout, "stderr": download.stderr}
+                        if not download.returncode:
+                            outcome = distribution_preflight_consumer(python, policy, requirements, options,
+                                                                      **resolver_arguments)
+                        outcome["download"] = download_result
                     if outcome.get("pip", {}).get("returncode"):
-                        outcome["error"] = DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON
+                        missing = ", ".join(outcome["unprovidable_requirements"])
+                        outcome["error"] = (f"{DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON}: {missing}"
+                                            if missing else DISTRIBUTION_USER_RUNTIME_DEPENDENCY_REASON)
+                    elif outcome.get("evaluated") and not outcome.get("consumer_pip_failed") and not check and not dry_run:
+                        distribution_user_site.prepare_selected_distribution_user_runtime(
+                            selected_wheel, target["version"], distribution_config_value(
+                                distribution_user_site.USER_SITE_RUNTIME_SETTING), python=python,
+                            wheel_cache=wheel_cache, timeout=policy["install_timeout_s"])
                 else:
                     wheel_options = setup.consumer_wheel_install_options(distribution_wheel_cache_path())
                     wheel_requirement = f"{distribution_user_site.USER_SITE_DISTRIBUTION_NAME}=={target['version']}"
@@ -1795,12 +1822,20 @@ def install_distribution_target_groups(wheel_candidates, editable_candidates, wh
             wheel_groups.setdefault(site, []).append((python, item, install))
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
         futures = {executor.submit(
+            converge_editable_dev_venv_after_live_probe, entries[0][0], entries[0][1], None,
+            user_site_plans, selected_wheel, target, policy, checkout) if not entries[0][1].get("venv") else executor.submit(
             install_distribution_wheel_after_live_probe, *entries[0], policy, target): entries
             for entries in wheel_groups.values()}
         for future in as_completed(futures):
             entries = futures[future]
             try:
-                action, hook_code = future.result()
+                outcome = future.result()
+                if not entries[0][1].get("venv"):
+                    action, error, _probe, _moved = outcome
+                    for python, _item, _install in entries:
+                        install_results[python] = (action, error)
+                    continue
+                action, hook_code = outcome
                 for python, _item, _install in entries:
                     install_results[python] = (action, None if not hook_code else f"gate arm exited {hook_code}")
             except Exception as exc:
