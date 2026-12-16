@@ -18,6 +18,12 @@ The product home is private to its user. Concurrent actors in scope are that use
 
 Owner decisions, 2026-12-15 at 12:45 and 15:06: rebuildable caches may be pruned, and migrations belong in bounded, resumable batches owned by reclaim. Once the rotated previous Claude Code state exists, reclaim removes redundant timestamped generations in bounded batches; without it, ordinary snapshot retention applies.
 
+Owner decisions, 2026-12-15 at 12:45, 13:02 and 15:06: retained work records must remain compact and searchable as history grows. Archive writers maintain compact key-to-location indexes under the configured home; keyed lookup reads the index and only the matching segment, and missing or corrupt indexes are reported and rebuilt without silently losing records. Existing owners perform legacy migrations in bounded, resumable batches. True-down restore points expose their path and a listing of their creation time and scope.
+
+Queue archive appends rotate the active file at the named 1 MiB byte bound, using the existing verified segment publication and index path. Active-file lookup reads at most that bound plus one byte to detect an oversized legacy file, and reports an incomplete lookup if it is oversized. The byte bound does not guarantee a wall-clock read time on an arbitrary filesystem. The background owner splits a legacy oversized active archive into verified compressed indexed segments, recording the uncompressed byte offset durably and retaining the original until all segments are verified. An oversized individual record remains a named gap.
+
+Owner directions 2026-12-15 at 12:45, 13:02 and 15:06 also require archive index rebuilds to make bounded, resumable progress. Each unit is a whole segment, delegate archive, restore point or gate audit file; a durable sorted-name cursor advances only after that unit is indexed. C297 uses its maintenance time budget between units and reports progress, rate, cursor, completion and errors. Lookups remain incomplete until the relevant rebuild or legacy split finishes.
+
 ## Functional Requirements
 
 - Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.
@@ -91,3 +97,9 @@ An unprivileged process cannot list files held open by another account. The path
 Allocated bytes credited at unlink need not equal physical space released because snapshots or clones may share blocks. Observed free-space change is reported separately. Owner decision, 2026-12-14.
 
 Home artifact removal does not run ledger VACUUM.
+
+### Indexed restore-point listing
+
+Owner direction 2026-12-15 at 12:45 retains past records, at 13:02 ships working behavior with iterative simplification, and at 15:06 moves file-tree scans from request paths to an existing background owner. C298 reads indexed restore points only, returns available points with `index_incomplete` when the index is missing, corrupt, or still being built, and leaves recovery to C297 maintenance. `tests/test_true_down_listing_no_scan.py` exercises cold, partial, complete and corrupt index states without request-path scanning.
+
+Delegate archives, their membership indexes, and execution journals share the durable directory-sync operation after publication. Archive publication retains its no-replacement and conflict checks, in keeping with the owner's 2026-12-15 12:45 retention and 13:02 iterative-simplification directions.

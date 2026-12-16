@@ -6,6 +6,24 @@ from contextvars import ContextVar
 from . import admission_accessors as _admission_accessors
 from .admission_accessors import _TRUE_DOWN_CONV
 
+_TRUE_DOWN_RESTORE_INDEX_EXPORTS = frozenset({
+    "maintain_true_down_restore_index_batch", "persist_true_down_point",
+})
+
+
+def __getattr__(name):
+    """Resolve restore-point operations only when they are used."""
+    if name in _TRUE_DOWN_RESTORE_INDEX_EXPORTS:
+        from . import true_down_restore_point_index
+        return getattr(true_down_restore_point_index, name)
+    raise AttributeError(name)
+
+
+def list_true_down_points() -> dict:
+    """List indexed restore points through the admission surface."""
+    from .true_down_restore_point_index import read_indexed_true_down_points
+    return read_indexed_true_down_points()
+
 
 _true_down_planned_key = ContextVar("true_down_planned_key", default=None)
 
@@ -46,39 +64,6 @@ def planned_true_down_audit_ids(ledger, count):
         "SELECT seq FROM sqlite_sequence WHERE name=?", ("spend_audit",)).fetchone()
     start = sequence[0] if sequence else 0
     return list(range(start + 1, start + count + 1))
-
-
-def persist_true_down_point(payload, path=None):
-    """Durably publish a compressed point before the transaction can commit."""
-    import base64
-    import gzip
-    import json
-    import os
-    import tempfile
-    import uuid
-    from ...store.configuration import active_spendguard_home, sync_published_directory
-
-    def encode_bytes(value):
-        if isinstance(value, bytes):
-            return {"sqlite_blob_base64": base64.b64encode(value).decode("ascii")}
-        raise TypeError(f"unsupported SQLite value: {type(value).__name__}")
-
-    directory = active_spendguard_home() / "true-down-restore-points"
-    directory.mkdir(parents=True, exist_ok=True)
-    target = path or directory / (uuid.uuid4().hex + ".json.gz")
-    descriptor, temporary = tempfile.mkstemp(prefix=".restore-", dir=directory)
-    try:
-        with os.fdopen(descriptor, "wb") as raw:
-            with gzip.GzipFile(fileobj=raw, mode="wb") as compressed:
-                compressed.write(json.dumps(payload, default=encode_bytes).encode("utf-8"))
-            raw.flush()
-            os.fsync(raw.fileno())
-        os.replace(temporary, target)
-        sync_published_directory(directory)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return target
 
 
 def restore_true_down_point(path: str) -> dict:
@@ -187,6 +172,8 @@ def clear_readable_true_down(since=None, providers=None, *, maintenance_ledger=N
     if true_down_provider_scope == ():
         return
     if maintenance_ledger is None:
+        from .budget_true_down import persist_true_down_point
+
         _admission_accessors.resolve_snapshot_once("clear-true-down")
         true_down_ledger = _admission_accessors.resolve__ledger()
         with true_down_ledger.bulk():
@@ -200,7 +187,9 @@ def clear_readable_true_down(since=None, providers=None, *, maintenance_ledger=N
             clear_readable_true_down(since, true_down_provider_scope, maintenance_ledger=true_down_ledger)
             point["after"] = capture_true_down_rows(true_down_ledger, since, true_down_provider_scope)
             persist_true_down_point(point, point_path)
-        return
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
+        return str(point_path)
     # Delete the true-down correction rows from spend_events (the money-of-record). NOT charges: the ONLY writer
     # of true-down rows, record_true_down, now writes only spend_events (its INSERT INTO charges was removed
     # above); and the only consumers of these rows — gate_batch_cells (the estimate base) and by_dims (the SaaS

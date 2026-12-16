@@ -2,8 +2,10 @@ from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
     "run_scheduled_home_reclaim": "spendguard.platform.home_reclaim:run_scheduled_home_reclaim",
-    "retain_verified_full_snapshots": "spendguard.platform.home_reclaim_processing:retain_verified_full_snapshots",
+    "publish_indexed_submission_audit": "spendguard.platform.home_reclaim_scan:publish_indexed_submission_audit",
+    "retain_verified_full_snapshots": "spendguard.platform.full_snapshot_retention:retain_verified_full_snapshots",
     "gate_audit_lock": "spendguard.platform.home_reclaim_scan:gate_audit_lock",
+    "maintain_gate_audit_index_batch": "spendguard.platform.home_reclaim_scan:maintain_gate_audit_index_batch",
     "route_lane_cli_presence": "spendguard.platform.lanes:_lane_cli_presence",
     "route_probe_cache_path": "spendguard.platform.lanes:_probe_cache_path",
     "route_lane_headroom": "spendguard.platform.platform_accessors:resolve_lane_headroom",

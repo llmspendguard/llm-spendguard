@@ -14,7 +14,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import (
     reclaim_filter_retained_executions, reclaim_unlink_pending_tree,
     reclaim_worktree_retention_reason,
 )
-from spendguard.platform.home_reclaim_abandoned_delegate_jobs import archive_abandoned_reclaim_worktree
+from spendguard.platform.reclaim_candidate_capture import reclaim_prepare_candidate_capture
 from spendguard.platform.home_reclaim_references import (
     RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown,
 )
@@ -38,14 +38,6 @@ def select_reclaim_run_candidates(home, policy, now, scheduled, scheduled_select
     return selected
 
 
-def reclaim_worktree_needs_archive(path):
-    """Identify Git content whose only remaining copy may be this worktree."""
-    from spendguard.platform.home_reclaim_references import _reclaim_git_output
-    commands = (('ls-files', '--others', '--exclude-standard', '-z'),
-                ('ls-files', '--others', '--ignored', '--exclude-standard', '-z'),
-                ('status', '--porcelain', '--untracked-files=all'),
-                ('rev-list', 'HEAD', '--not', '--remotes'))
-    return any(_reclaim_git_output(path, *args) for args in commands)
 
 
 class ReclaimRegistrationRemovalError(RuntimeError):
@@ -166,37 +158,6 @@ def reclaim_record_apply_refusal(summary, refusals, path, size, error):
 
 
 
-def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal_type, check):
-    """Recheck eligibility and save any worktree content before detaching it."""
-    from spendguard.platform import home_reclaim_references as reclaim_refs
-    from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
-    from spendguard.platform.home_reclaim_references import (
-        classify_reclaim_delegate_location,
-    )
-    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_delegate_abandonment
-    check(path, category, home, policy, now)
-    abandonment = reclaim_delegate_abandonment(home, path, now, reclaim_refs)
-    capture = capture_reclaim_eligibility(path, category, policy, now, home, abandonment)
-    check(path, category, home, policy, now)
-    reason = reclaim_worktree_retention_reason(path, home, set())
-    if reason:
-        raise refusal_type(reason)
-    location = classify_reclaim_delegate_location(home, path)
-    if location == DELEGATE_EXECUTION_CATEGORY and not path.name.startswith(RECLAIM_PENDING_PREFIX):
-        from spendguard.manage.token_operations import delegate_record_archive_path, ensure_verified_delegate_record_archive
-        from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
-        try:
-            ensure_verified_delegate_record_archive(
-                path, delegate_record_archive_path(path), rename_without_replacement=reclaim_rename_without_replacement)
-        except (ValueError, KeyError, EOFError, tarfile.TarError) as error:
-            raise ReclaimReferenceUnknown(f'execution archive verification failed: {error}') from error
-    journal = policy['_reclaim_journal']
-    journal.capture_evidence = capture
-    journal.capture_gate_context = (home, policy, now, refusal_type)
-    journal.reclaim_archive = None
-    if (classify_reclaim_delegate_location(home, path) == DELEGATE_WORKTREE_CATEGORY
-            and reclaim_delegate_abandonment(home, path, now, reclaim_refs) and reclaim_worktree_needs_archive(path)):
-        journal.reclaim_archive = archive_abandoned_reclaim_worktree(path, home, reclaim_refs)
 
 
 def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_category, report_categories,
@@ -219,7 +180,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
     for category, path, size in candidates:
         try:
             reclaim_prepare_candidate_capture(path, category, reclaim_home, policy, now,
-                                              HomeReclaimRefusal, _check_reclaim_candidate)
+                                              HomeReclaimRefusal, _check_reclaim_candidate,
+                                              reclaim_worktree_retention_reason)
             original = (policy['_reclaim_journal'].original_path(path)
                         if path.name.startswith(RECLAIM_PENDING_PREFIX) else path)
             credited, error, pruned = delete_reclaim_candidate(
@@ -305,56 +267,3 @@ class ReclaimAllocationReport(dict):
         if key == "freed_bytes":
             return self["allocated_bytes_of_removed_files"]
         raise KeyError(key)
-
-
-FULL_SNAPSHOT_VERIFY_SECONDS = 60.0
-FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
-FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
-
-
-def retain_verified_full_snapshots(directory=None):
-    """Prune one older copy only after a newer SQLite backup passes quick_check.
-
-    The verification and directory walk share a deadline; an interrupted or corrupt
-    backup raises, leaving every recovery point in place for the next tick.
-    """
-    import sqlite3
-    import time
-
-    from spendguard.store.configuration import home_dir
-
-    directory = Path(directory) if directory is not None else home_dir() / "snapshots"
-    if not directory.is_dir():
-        return {"removed": 0}
-    deadline = time.monotonic() + FULL_SNAPSHOT_VERIFY_SECONDS
-    candidates = []
-    for entry in directory.iterdir():
-        if time.monotonic() >= deadline:
-            raise TimeoutError("snapshot directory scan timed out")
-        if entry.match("spend-*.db") and entry.is_file() and not entry.is_symlink():
-            candidates.append(entry)
-    candidates.sort(key=lambda path: (path.name.split("-", 2)[1], path.stat().st_mtime_ns), reverse=True)
-    if len(candidates) < 2:
-        return {"removed": 0}
-    newest = candidates[0]
-    before = newest.stat()
-    with sqlite3.connect(newest.resolve().as_uri() + "?mode=ro", uri=True,
-                         timeout=FULL_SNAPSHOT_VERIFY_SECONDS) as connection:
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline),
-                                        FULL_SNAPSHOT_PROGRESS_OPERATIONS)
-        schema = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_events'"
-        ).fetchone()
-        if not schema or connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-            raise sqlite3.DatabaseError("newest full snapshot failed verification")
-    if newest.stat() != before:
-        raise RuntimeError("newest full snapshot changed during verification")
-    removed = 0
-    for old in candidates[1:FULL_SNAPSHOT_REMOVALS_PER_TICK + 1]:
-        if time.monotonic() >= deadline or newest.stat() != before:
-            raise RuntimeError("snapshot verification expired or snapshot changed")
-        old.unlink()
-        for suffix in ("-wal", "-shm"):
-            old.with_name(old.name + suffix).unlink(missing_ok=True)
-        removed += 1
-    return {"removed": removed, "remaining": len(candidates) - removed}
