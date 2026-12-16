@@ -2344,6 +2344,10 @@
     ],
     [
       "spendguard.generate.execution.codex_exec",
+      "spendguard.manage.token_operations.owner_liveness"
+    ],
+    [
+      "spendguard.generate.execution.codex_exec",
       "spendguard.manage.token_operations.process_group_reaper"
     ],
     [
@@ -5112,5 +5116,6 @@
   "reviewed_pr374_cli_launch_detection_boundaries": "PR #374 ungated-CI fix: (1) package __init__ imports platform.cli_launch_context_detection, the CLI-launch detector moved out of __init__ for the MI ratchet. Reviewed.",
   "reviewed_usage_bank_measurement_boundaries": "Reviewed usage-bank measurement dependencies: gate enforcement, retained call corpus and scrubbing, provider catalogs and pricing, execution adapters and schema validation, and output contract checks are needed for faithful, gated reliability replay. These existing internal APIs are currently the available integration points.",
   "reviewed_plan_usage_basis_owner_boundary_edges": "analyze.assurance.capability_readiness_gates \u2192 platform.fleet: The platform layer loads tripwire exit constants for the launchd job declarations that carry their meanings. analyze.spend_reporting.receipt_tally \u2192 generate.spend_capture.plan_usage_basis: The receipt reads freshness and no-writer classification from the single plan-usage basis owner moved out of receipt_tally, sources and codex for the MI ratchet. egress.saas \u2192 analyze.spend_reporting.spend_reporting_accessors: SaaS sync reads spend reporting through its existing accessors. egress.saas \u2192 generate.spend_capture.plan_usage_basis: SaaS sync scheduled phase invokes the basis owner as its single background writer. generate.spend_capture.plan_usage_basis \u2192 analyze.spend_reporting.spend_reporting_accessors: The basis owner stamps through the existing spend reporting accessor seam. generate.spend_capture.plan_usage_basis \u2192 store.configuration.config: The basis owner reads saved state paths through configuration. generate.spend_capture.plan_usage_basis \u2192 store.spend_search.ledger_read_contracts: The basis owner names ledger-read failures so a timeout is not reported as a missing basis.",
-  "reviewed_ledger_time_bound_routes": "egress.saas, egress.signal and manage.token_operations.delegate_jobs reach the shared ledger time normalizer through its accessor for correct calendar-day and timestamp bounds."
+  "reviewed_ledger_time_bound_routes": "egress.saas, egress.signal and manage.token_operations.delegate_jobs reach the shared ledger time normalizer through its accessor for correct calendar-day and timestamp bounds.",
+  "reviewed_codex_exec_foreign_process_field_boundary_edge": "codex_exec._captured_codex_stdio_is_reapable reads a captured process's argv through manage/token_operations/owner_liveness.read_foreign_process_field, the one seam that turns psutil 7.2.2's macOS KERN_PROCARGS2 SystemError into a per-process AccessDenied so the reap check refuses instead of crashing; generate.execution->token_operations coupling already exists (mcp_orphan_inventory, process_group_reaper, mcp_launcher_identity), so this adds no new context dependency."
 }
