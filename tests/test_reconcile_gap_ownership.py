@@ -185,7 +185,7 @@ gap_owner_connection.commit()
 from spendguard import report, reconcile_anthropic, backfill, conv, saas
 
 report.openai_by_day = lambda batches=None: ({}, 0)
-reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
 backfill._openai_rows = lambda batches=None: [(GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_BILLED_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_MODEL)]
 backfill._anthropic_rows = lambda: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,

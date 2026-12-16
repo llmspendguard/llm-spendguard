@@ -85,7 +85,7 @@ def main():
     import spendguard.report as report
     import spendguard.reconcile_anthropic as anth
     _real_oai, _real_anth = report.openai_by_day, anth.cost_by_day
-    anth.cost_by_day = lambda since=None: ({"2026-06-15": 0.0}, [])
+    anth.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({"2026-06-15": 0.0}, [])
 
     def _oai_unpriced():                                  # simulates openai_by_day hitting an unpriced model (records it)
         pricing.note_unpriced("some-unpriced-model")
