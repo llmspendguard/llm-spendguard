@@ -109,14 +109,16 @@ def maintain_gate_audit_index_batch(path):
             logging.getLogger(__name__).warning("Restarting damaged gate index rebuild: %s", error)
             catalog = {}
         prefix = path.name + "."
-        candidates = sorted(candidate for candidate in path.parent.iterdir()
-                            if candidate.name.startswith(prefix)
-                            and candidate.name.removeprefix(prefix).removesuffix(".gz").isdecimal())
-        pending = next((candidate for candidate in candidates if candidate.name not in catalog), None)
+        cursor = max(catalog, default="")
+        with os.scandir(path.parent) as entries:
+            pending = min((entry.name for entry in entries
+                           if entry.name > cursor and entry.name.startswith(prefix)
+                           and entry.name.removeprefix(prefix).removesuffix(".gz").isdecimal()),
+                          default=None)
         if pending is not None:
-            catalog[pending.name] = _gate_segment_catalog_entry(pending)
+            catalog[pending] = _gate_segment_catalog_entry(path.parent / pending)
             _write_gate_segment_catalog(path, catalog, building=True)
-            return {"indexed": 1, "complete": False}
+            return {"indexed": 1, "cursor": pending, "complete": False}
         _write_gate_segment_catalog(path, catalog)
         if dirty.exists():
             dirty.unlink()
@@ -126,7 +128,7 @@ def maintain_gate_audit_index_batch(path):
             os.fsync(directory_fd)
         finally:
             os.close(directory_fd)
-        return {"indexed": 0, "complete": True}
+        return {"indexed": 0, "cursor": cursor, "complete": True}
 
 
 def _gate_audit_entry_matches(entry, batch_id, since, until):
@@ -266,5 +268,4 @@ def compact_gate_audit_log(path, max_bytes=GATE_AUDIT_SEGMENT_BYTES):
     _compress_gate_audit_segments(path, prefix, catalog, pending)
     with gate_audit_lock(path):
         dirty.unlink()
-
 

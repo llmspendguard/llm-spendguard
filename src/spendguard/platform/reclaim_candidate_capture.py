@@ -3,7 +3,6 @@
 import tarfile
 
 from spendguard.platform.home_reclaim_abandoned_delegate_jobs import archive_abandoned_reclaim_worktree
-from spendguard.platform.home_reclaim_allocation_ownership import reclaim_worktree_retention_reason
 from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
 
 DELEGATE_WORKTREE_CATEGORY = "delegate_worktrees"
@@ -21,7 +20,7 @@ def reclaim_worktree_needs_archive(path):
 
 
 
-def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal_type, check):
+def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal_type, check, retention_reason):
     """Recheck eligibility and save any worktree content before detaching it."""
     from spendguard.platform import home_reclaim_references as reclaim_refs
     from spendguard.platform.home_reclaim_capture_gate import capture_reclaim_eligibility
@@ -33,7 +32,7 @@ def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal
     abandonment = reclaim_delegate_abandonment(home, path, now, reclaim_refs)
     capture = capture_reclaim_eligibility(path, category, policy, now, home, abandonment)
     check(path, category, home, policy, now)
-    reason = reclaim_worktree_retention_reason(path, home, set())
+    reason = retention_reason(path, home, set())
     if reason:
         raise refusal_type(reason)
     location = classify_reclaim_delegate_location(home, path)
@@ -52,4 +51,3 @@ def reclaim_prepare_candidate_capture(path, category, home, policy, now, refusal
     if (classify_reclaim_delegate_location(home, path) == DELEGATE_WORKTREE_CATEGORY
             and reclaim_delegate_abandonment(home, path, now, reclaim_refs) and reclaim_worktree_needs_archive(path)):
         journal.reclaim_archive = archive_abandoned_reclaim_worktree(path, home, reclaim_refs)
-

@@ -16,6 +16,7 @@ DELEGATE_RECORD_INDEX_SUFFIX = ".index.json"
 DELEGATE_RECORD_INDEX_LOG = logging.getLogger(__name__)
 DELEGATE_RECORD_INDEX_CURSOR = ".delegate-index-cursor"
 DELEGATE_RECORD_ARCHIVE_GLOB = "*.tar.gz"
+DELEGATE_RECORD_REPAIR_SUFFIX = ".index-repair"
 
 
 def _delegate_record_member_name(filename):
@@ -28,6 +29,25 @@ def _delegate_record_member_name(filename):
 
 def _delegate_archive_index_path(archive_path):
     return archive_path.with_name(archive_path.name + DELEGATE_RECORD_INDEX_SUFFIX)
+
+
+def _write_delegate_archive_state(path, value):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(value)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _rebuild_delegate_archive_index(archive_path):
@@ -43,23 +63,7 @@ def _rebuild_delegate_archive_index(archive_path):
     index = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
              "members": sorted(names), "empty": sorted(empty), "links": links}
     index["digest"] = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
-    index_path = _delegate_archive_index_path(archive_path)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=archive_path.parent, delete=False) as output:
-            temporary = Path(output.name)
-            json.dump(index, output)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, index_path)
-        descriptor = os.open(archive_path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    _write_delegate_archive_state(_delegate_archive_index_path(archive_path), json.dumps(index))
     record_background_maintenance_outcome("delegate_archive_index_rebuild", {"archive": str(archive_path)},
                                           time.monotonic() - started)
     return index
@@ -79,6 +83,8 @@ def _read_delegate_archive_index(archive_path):
             raise ValueError("invalid delegate archive index")
         return index
     except (FileNotFoundError, ValueError, KeyError, TypeError) as error:
+        marker = archive_path.with_name(archive_path.name + DELEGATE_RECORD_REPAIR_SUFFIX)
+        _write_delegate_archive_state(marker, "")
         raise RuntimeError(f"delegate archive index incomplete: {archive_path}") from error
 
 
@@ -86,25 +92,36 @@ def maintain_delegate_archive_index_batch(root):
     """Advance the durable cursor by one archive per background owner pass."""
     root = Path(root)
     if not root.is_dir():
-        return {"complete": True, "indexed": 0}
+        return {"complete": True, "indexed": 0, "cursor": ""}
     cursor_path = root / DELEGATE_RECORD_INDEX_CURSOR
     try:
         cursor = cursor_path.read_text()
     except FileNotFoundError:
         cursor = ""
-    candidate = min((entry for entry in root.glob(DELEGATE_RECORD_ARCHIVE_GLOB) if entry.name > cursor),
-                    key=lambda entry: entry.name, default=None)
-    if candidate is None:
-        cursor_path.unlink(missing_ok=True)
-        return {"complete": True, "indexed": 0}
+    with os.scandir(root) as entries:
+        repair = min((entry.name for entry in entries
+                      if entry.name.endswith(DELEGATE_RECORD_ARCHIVE_GLOB.removeprefix("*")
+                                             + DELEGATE_RECORD_REPAIR_SUFFIX)), default=None)
+    if repair is not None:
+        candidate = root / repair.removesuffix(DELEGATE_RECORD_REPAIR_SUFFIX)
+        _rebuild_delegate_archive_index(candidate)
+        (root / repair).unlink(missing_ok=True)
+        return {"complete": False, "indexed": 1, "cursor": cursor}
+    with os.scandir(root) as entries:
+        name = min((entry.name for entry in entries if entry.name > cursor
+                    and entry.name.endswith(DELEGATE_RECORD_ARCHIVE_GLOB.removeprefix("*"))), default=None)
+    if name is None:
+        return {"complete": True, "indexed": 0, "cursor": cursor}
+    candidate = root / name
     indexed = 0
     try:
         _read_delegate_archive_index(candidate)
     except RuntimeError:
         _rebuild_delegate_archive_index(candidate)
+        candidate.with_name(candidate.name + DELEGATE_RECORD_REPAIR_SUFFIX).unlink(missing_ok=True)
         indexed = 1
-    cursor_path.write_text(candidate.name)
-    return {"complete": False, "indexed": indexed}
+    _write_delegate_archive_state(cursor_path, name)
+    return {"complete": False, "indexed": indexed, "cursor": name}
 
 
 def _delegate_archive_membership(archive, archive_path):

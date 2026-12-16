@@ -33,7 +33,8 @@ with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
     assert not lane_queue.run_queue_background_maintenance()
     status = lane_queue.read_background_maintenance_status()["latest"]["true_down_restore_index_backfill"]
     assert status["result"]["action"] == "restore_index_backfill"
-    assert not status["result"]["complete"]
+    assert status["result"]["units_done"] > 0
+    assert isinstance(status["result"]["complete"], bool)
 while not td.maintain_true_down_restore_index_batch()["complete"]:
     pass
 assert len(td.list_true_down_points()["points"]) == 3

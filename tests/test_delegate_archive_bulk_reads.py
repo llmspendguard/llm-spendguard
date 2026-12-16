@@ -65,13 +65,24 @@ def test_delegate_archive_reads_requested_members_in_one_open():
             assert store.delegate_record_member_exists(directory, "state.json")
             assert not store.delegate_record_member_exists(directory, "missing")
         store._delegate_archive_index_path(archive_path).write_text("damaged")
+        try:
+            store.read_delegate_record_members(directory, contents)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("damaged index must be indeterminate")
         membership.maintain_delegate_archive_index_batch(Path(temporary))
         membership.maintain_delegate_archive_index_batch(Path(temporary))
         assert store.read_delegate_record_members(directory, contents) == contents
         from spendguard.manage.token_operations.lane_queue import read_background_maintenance_status
         assert read_background_maintenance_status()["latest"]["delegate_archive_index_rebuild"]["error"] is None
         store._delegate_archive_index_path(archive_path).unlink()
-        membership.maintain_delegate_archive_index_batch(Path(temporary))
+        try:
+            store.read_delegate_record_members(directory, contents)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("missing index must be indeterminate")
         with patch.object(store.os, "replace", side_effect=OSError("interrupted index publication")):
             try:
                 membership.maintain_delegate_archive_index_batch(Path(temporary))

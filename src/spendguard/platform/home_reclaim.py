@@ -318,12 +318,9 @@ def run_scheduled_home_reclaim(*, home=None):
     report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None, _scheduled=True)
     if report["failures"] or report["refusals"] or report.get("restore_blocked"):
         raise HomeReclaimRefusal(f"scheduled reclaim incomplete: {report}")
-    from spendguard.manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
-    delegate_index = maintain_delegate_archive_index_batch(durable_execution_store_root())
     return {"audit_rows_moved": report["audit_rows_moved"],
             "audit_rows_per_second": report["audit_rows_per_second"],
-            "state_generations_removed": report["categories"].get("state_snapshots", {}).get("deleted", 0),
-            "delegate_index": delegate_index}
+            "state_generations_removed": report["categories"].get("state_snapshots", {}).get("deleted", 0)}
 
 
 def run_home_reclaim_cli(

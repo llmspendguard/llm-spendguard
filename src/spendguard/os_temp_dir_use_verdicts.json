@@ -372,10 +372,10 @@
   },
   {
     "module": "spendguard.manage.token_operations.delegate_archive_membership_index",
-    "qualname": "_rebuild_delegate_archive_index",
+    "qualname": "_write_delegate_archive_state",
     "callee": "tempfile.NamedTemporaryFile",
     "verdict": "ephemeral_by_design",
-    "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
+    "reason": "Index, cursor, and repair-marker staging files are created beside their durable destinations and atomically published."
   },
   {
     "module": "spendguard.manage.token_operations.lane_queue",
@@ -383,5 +383,12 @@
     "callee": "tempfile.mkstemp",
     "verdict": "ephemeral_by_design",
     "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
+  },
+  {
+    "module": "spendguard.manage.token_operations.lane_queue",
+    "qualname": "_queue_legacy_split_write",
+    "callee": "tempfile.mkstemp",
+    "verdict": "ephemeral_by_design",
+    "reason": "A segment is staged beside its archive, verified and durably linked before its source can be removed."
   }
 ]

@@ -90,13 +90,16 @@ def _advance_true_down_index(directory, index):
     """Index at most one legacy point and persist the resumable cursor."""
     import gzip
     import json
+    import os
     from datetime import datetime, timezone
     cursor = index.execute("SELECT cursor FROM progress").fetchone()[0]
-    candidate = min((p for p in directory.glob("*.json.gz") if p.name > cursor),
-                    key=lambda p: p.name, default=None)
-    if candidate is None:
+    with os.scandir(directory) as entries:
+        name = min((entry.name for entry in entries if entry.name > cursor
+                    and entry.name.endswith(".json.gz")), default=None)
+    if name is None:
         index.execute("UPDATE state SET complete=1")
         return True
+    candidate = directory / name
     with gzip.open(candidate, "rt", encoding="utf-8") as stream:
         payload = json.load(stream)
     created = payload.get("created") or datetime.fromtimestamp(candidate.stat().st_mtime, timezone.utc).isoformat()
@@ -113,7 +116,7 @@ def maintain_true_down_restore_index_batch():
     from ...store.configuration import active_spendguard_home
     directory = active_spendguard_home() / "true-down-restore-points"
     if not directory.exists():
-        return {"complete": True, "action": "no_restore_points"}
+        return {"complete": True, "indexed": 0, "cursor": "", "action": "no_restore_points"}
     with _true_down_index_lock(directory):
         try:
             index = _open_true_down_index(directory)
@@ -123,10 +126,14 @@ def maintain_true_down_restore_index_batch():
             index = _open_true_down_index(directory)
         with index:
             complete = index.execute("SELECT complete FROM state").fetchone()[0]
+            indexed = 0
             if not complete:
                 complete = _advance_true_down_index(directory, index)
+                indexed = int(not complete)
+            cursor = index.execute("SELECT cursor FROM progress").fetchone()[0]
         index.close()
-    return {"complete": bool(complete), "action": "restore_index_backfill"}
+    return {"complete": bool(complete), "indexed": indexed, "cursor": cursor,
+            "action": "restore_index_backfill"}
 
 
 def read_indexed_true_down_points() -> dict:

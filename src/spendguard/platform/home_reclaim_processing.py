@@ -12,6 +12,7 @@ from typing import Any
 
 from spendguard.platform.home_reclaim_allocation_ownership import (
     reclaim_filter_retained_executions, reclaim_unlink_pending_tree,
+    reclaim_worktree_retention_reason,
 )
 from spendguard.platform.reclaim_candidate_capture import reclaim_prepare_candidate_capture
 from spendguard.platform.home_reclaim_references import (
@@ -179,7 +180,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
     for category, path, size in candidates:
         try:
             reclaim_prepare_candidate_capture(path, category, reclaim_home, policy, now,
-                                              HomeReclaimRefusal, _check_reclaim_candidate)
+                                              HomeReclaimRefusal, _check_reclaim_candidate,
+                                              reclaim_worktree_retention_reason)
             original = (policy['_reclaim_journal'].original_path(path)
                         if path.name.startswith(RECLAIM_PENDING_PREFIX) else path)
             credited, error, pruned = delete_reclaim_candidate(

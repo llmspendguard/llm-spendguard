@@ -1550,6 +1550,131 @@ def _queue_archive_index_rotation(path, segment, first_segment):
             logging.getLogger(__name__).exception("Queue archive index is corrupt; background rebuild required")
 
 
+def _queue_legacy_split_number(archive):
+    """Choose the next numeric segment without retaining the directory listing."""
+    directory, basename = os.path.split(os.path.abspath(archive))
+    highest = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            prefix = basename + "."
+            if entry.name.startswith(prefix):
+                suffix = entry.name[len(prefix):].removesuffix(".gz")
+                if suffix.isascii() and suffix.isdigit():
+                    highest = max(highest, int(suffix))
+    return highest + 1
+
+
+def _queue_legacy_split_write(archive, number, offset, bound):
+    """Publish and read back one record-aligned bounded compressed segment."""
+    import gzip
+    import tempfile
+    with open(archive, "rb") as source:
+        source.seek(offset)
+        payload = source.read(bound + 1)
+    if len(payload) > bound:
+        end = payload.rfind(b"\n", 0, bound)
+        if end < 0:
+            raise OSError("legacy queue archive row exceeds segment bound")
+        payload = payload[:end + 1]
+    segment = f"{archive}.{number}.gz"
+    directory = os.path.dirname(os.path.abspath(archive))
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=os.path.basename(archive) + ".split-")
+    try:
+        with os.fdopen(fd, "wb") as raw:
+            with gzip.GzipFile(fileobj=raw, mode="wb") as compressed:
+                compressed.write(payload)
+            raw.flush()
+            os.fsync(raw.fileno())
+        with gzip.open(temporary, "rb") as compressed:
+            if compressed.read() != payload:
+                raise OSError("legacy queue archive segment verification failed")
+        try:
+            os.link(temporary, segment)
+        except FileExistsError:
+            with gzip.open(segment, "rb") as existing:
+                if existing.read() != payload:
+                    raise OSError("legacy queue archive segment collision")
+        directory_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.unlink(temporary)
+    return segment, len(payload)
+
+
+def _queue_legacy_split_verify(archive, segment, offset, length):
+    """Compare a retained segment with its unchanged source range before deletion."""
+    import gzip
+    with open(archive, "rb") as source, gzip.open(segment, "rb") as compressed:
+        source.seek(offset)
+        if source.read(length) != compressed.read():
+            raise OSError("legacy queue archive segment verification failed")
+
+
+def _queue_legacy_split_unit(archive, index_path, building):
+    """Split or verify one bounded legacy unit, persisting byte progress transactionally."""
+    with sqlite3.connect(building) as connection:
+        new_state = not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone()
+        if new_state:
+            connection.execute("BEGIN IMMEDIATE")
+            stat = os.stat(archive)
+            connection.execute("CREATE TABLE progress (device INTEGER, inode INTEGER, size INTEGER, mtime INTEGER, "
+                               "offset INTEGER, next_number INTEGER)")
+            connection.execute("CREATE TABLE pieces (segment TEXT PRIMARY KEY, offset INTEGER, length INTEGER, "
+                               "verified INTEGER NOT NULL)")
+            connection.execute("INSERT INTO progress VALUES (?, ?, ?, ?, ?, ?)",
+                               (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, 0,
+                                _queue_legacy_split_number(archive)))
+            connection.commit()
+        device, inode, size, mtime, offset, number = connection.execute("SELECT * FROM progress").fetchone()
+        if not os.path.exists(archive):
+            if offset != size or connection.execute("SELECT 1 FROM pieces WHERE NOT verified").fetchone():
+                raise OSError("legacy queue archive disappeared before verification")
+        else:
+            stat = os.stat(archive)
+            if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) != (device, inode, size, mtime):
+                raise OSError("legacy queue archive changed during split")
+            if offset < size:
+                segment, length = _queue_legacy_split_write(archive, number, offset, QUEUE_ACTIVE_ARCHIVE_MAX_BYTES)
+                _queue_archive_index_insert(connection, segment)
+                connection.execute("INSERT INTO pieces VALUES (?, ?, ?, 0)", (segment, offset, length))
+                connection.execute("UPDATE progress SET offset=?, next_number=?", (offset + length, number + 1))
+                connection.execute("UPDATE rebuild_cursor SET number=?, suffix=?", (number, f"{number}.gz"))
+                return {"state": "legacy_split", "complete": False, "indexed": 1, "cursor": offset + length}
+            piece = connection.execute("SELECT segment, offset, length FROM pieces WHERE NOT verified "
+                                       "ORDER BY offset LIMIT 1").fetchone()
+            if piece:
+                _queue_legacy_split_verify(archive, *piece)
+                connection.execute("UPDATE pieces SET verified=1 WHERE segment=?", (piece[0],))
+                return {"state": "legacy_split", "complete": False, "indexed": 1, "cursor": piece[1] + piece[2]}
+            os.unlink(archive)
+            _queue_archive_index_sync_directory(pathlib.Path(archive))
+        connection.execute("DROP TABLE pieces")
+        connection.execute("DROP TABLE progress")
+    return {"state": "legacy_split", "complete": False, "indexed": 0, "cursor": size}
+
+
+def _queue_legacy_split_in_progress(building):
+    """Detect a persisted split without opening an absent build database."""
+    if not building.exists():
+        return False
+    with sqlite3.connect(building) as connection:
+        return bool(connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone())
+
+
+def _queue_archive_index_saved_cursor(connection, archive):
+    """Return the last completed segment name, including for older indexes."""
+    present = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rebuild_cursor'"
+    ).fetchone()
+    if not present:
+        return None
+    row = connection.execute("SELECT suffix FROM rebuild_cursor").fetchone()
+    return os.path.basename(archive) + "." + row[0] if row and row[0] else None
+
+
 def maintain_queue_archive_index_batch(archive_path=None):
     """Backfill at most one legacy segment per queue-owner maintenance pass."""
     import fcntl
@@ -1559,45 +1684,79 @@ def maintain_queue_archive_index_batch(archive_path=None):
     building = pathlib.Path(str(index_path) + ".building")
     with open(str(index_path) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            splitting = _queue_legacy_split_in_progress(building)
+        except sqlite3.DatabaseError as error:
+            logging.getLogger(__name__).warning("Resetting damaged queue archive build: %s", error)
+            building.unlink(missing_ok=True)
+            return {"state": "reset", "complete": False, "indexed": 0, "cursor": None, "error": str(error)}
+        oversized = os.path.exists(archive) and os.path.getsize(archive) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES
+        if splitting:
+            return _queue_legacy_split_unit(archive, index_path, building)
+        if oversized and index_path.exists():
+            index_path.unlink()
         if index_path.exists():
             try:
                 with sqlite3.connect(index_path) as connection:
                     connection.execute("SELECT undecodable FROM metadata").fetchone()[0]
                     connection.execute("SELECT id, segment FROM records LIMIT 1").fetchone()
+                    cursor = _queue_archive_index_saved_cursor(connection, archive)
             except (sqlite3.DatabaseError, IndexError, TypeError):
                 index_path.unlink()
             else:
                 if building.exists():
                     building.unlink()
-                return {"state": "complete", "segments_indexed": 0}
+                return {"state": "complete", "segments_indexed": 0, "indexed": 0,
+                        "cursor": cursor, "complete": True}
         try:
             remaining = _queue_archive_index_backfill_one(building, archive)
         except sqlite3.DatabaseError as error:
             logging.getLogger(__name__).warning("Resetting interrupted queue archive index backfill: %s", error)
             building.unlink(missing_ok=True)
-            return {"state": "reset", "segments_indexed": 0, "error": str(error)}
+            return {"state": "reset", "segments_indexed": 0, "complete": False, "indexed": 0,
+                    "cursor": None, "error": str(error)}
         if remaining:
-            return {"state": "backfill", "segments_indexed": 1}
+            return {"state": "backfill", "segments_indexed": 1, "indexed": 1,
+                    "cursor": os.path.basename(remaining[0]), "complete": False}
+        if oversized:
+            return _queue_legacy_split_unit(archive, index_path, building)
+        with sqlite3.connect(building) as connection:
+            cursor = _queue_archive_index_saved_cursor(connection, archive)
         os.replace(building, index_path)
         _queue_archive_index_sync_directory(index_path)
-        return {"state": "complete", "segments_indexed": 0}
+        return {"state": "complete", "segments_indexed": 0, "indexed": 0, "cursor": cursor, "complete": True}
 
 
 def _queue_archive_index_backfill_one(building, archive):
-    """Commit one segment and its progress marker in the same transaction."""
+    """Commit one segment and its numeric cursor in the same transaction."""
     new_index = not building.exists()
     with sqlite3.connect(building) as connection:
         if new_index:
             connection.execute("BEGIN IMMEDIATE")
             _queue_archive_index_schema(connection)
-            connection.execute("CREATE TABLE processed (segment TEXT PRIMARY KEY)")
-        processed = {row[0] for row in connection.execute("SELECT segment FROM processed")}
-        remaining = [segment for segment in _queue_archive_segment_paths(archive) if segment not in processed]
-        if remaining:
-            segment = remaining[0]
+            connection.execute("CREATE TABLE rebuild_cursor (number INTEGER NOT NULL, suffix TEXT NOT NULL)")
+            connection.execute("INSERT INTO rebuild_cursor VALUES (0, '')")
+        cursor = connection.execute("SELECT number, suffix FROM rebuild_cursor").fetchone()
+        directory, basename = os.path.split(os.path.abspath(archive))
+        candidate = None
+        prefix = basename + "."
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.name.startswith(prefix):
+                    continue
+                suffix = entry.name[len(prefix):]
+                number = suffix.removesuffix(".gz")
+                if not (number.isascii() and number.isdigit() and int(number) > 0 and
+                        suffix in (number, number + ".gz")):
+                    continue
+                item = (int(number), suffix)
+                if item > tuple(cursor) and (candidate is None or item < candidate):
+                    candidate = item
+        if candidate:
+            segment = os.path.join(directory, prefix + candidate[1])
             _queue_archive_index_insert(connection, segment)
-            connection.execute("INSERT INTO processed VALUES (?)", (segment,))
-    return remaining
+            connection.execute("UPDATE rebuild_cursor SET number=?, suffix=?", candidate)
+    return [segment] if candidate else []
 
 
 def _queue_archive_candidate_lines(candidate, active_archive):
@@ -2087,7 +2246,8 @@ def run_recorded_background_maintenance(name, operation):
     try:
         result = operation()
     except Exception as error:
-        record_background_maintenance_outcome(name, None, time.monotonic() - started, error)
+        record_background_maintenance_outcome(
+            name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error)
         raise
     record_background_maintenance_outcome(name, result, time.monotonic() - started)
     return result
@@ -2107,6 +2267,36 @@ def run_maintenance_batches(operation, budget_seconds):
     duration = time.monotonic() - started
     return {"moved": moved, "remaining": 0 if exhausted else None,
             "rows_per_second": moved / duration if duration else 0.0}
+
+
+def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS):
+    """Run whole index units under the existing maintenance deadline."""
+    latest = {"complete": False, "cursor": None}
+    started = time.monotonic()
+    units_done = 0
+
+    def advance_archive_unit():
+        nonlocal units_done
+        latest.update(operation())
+        if latest.get("error"):
+            raise RuntimeError(latest["error"])
+        count = int(not latest["complete"])
+        units_done += count
+        return count
+
+    try:
+        progress = run_maintenance_batches(advance_archive_unit, budget_seconds)
+    except Exception as error:
+        duration = time.monotonic() - started
+        error.archive_maintenance_progress = {
+            "units_done": units_done, "cursor": latest.get("cursor"),
+            "units_per_second": units_done / duration if duration else 0.0,
+            "complete": False, "last_error": {"class": type(error).__name__, "message": str(error)},
+        }
+        raise
+    return {**latest, "units_done": progress["moved"], "cursor": latest.get("cursor"),
+            "units_per_second": progress["rows_per_second"], "complete": latest["complete"],
+            "last_error": None}
 
 
 def maintain_retired_ledger_storage():
@@ -2146,12 +2336,18 @@ def run_queue_background_maintenance():
         from ...store.configuration import LOG
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
+        from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
         for name, operation in (("ledger", maintain_retired_ledger_storage),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
-                                ("true_down_restore_index_backfill", maintain_true_down_restore_index_batch),
-                                ("gate_audit_index_backfill", lambda: maintain_gate_audit_index_batch(LOG)),
-                                ("queue_archive_index_backfill", maintain_queue_archive_index_batch)):
+                                ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
+                                    lambda: maintain_delegate_archive_index_batch(durable_execution_store_root()))),
+                                ("true_down_restore_index_backfill", lambda: run_archive_index_maintenance_batches(
+                                    maintain_true_down_restore_index_batch)),
+                                ("gate_audit_index_backfill", lambda: run_archive_index_maintenance_batches(
+                                    lambda: maintain_gate_audit_index_batch(LOG))),
+                                ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
+                                    maintain_queue_archive_index_batch))):
             try:
                 run_recorded_background_maintenance(name, operation)
             except Exception as error:
