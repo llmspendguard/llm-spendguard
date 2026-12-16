@@ -1,0 +1,83 @@
+"""Declared hook-free venvs stay unarmed and owned hooks are removed."""
+from pathlib import Path
+import importlib.util
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from spendguard.platform import distribution, setup
+
+
+def test_distribution_hook_free_declaration():
+    with TemporaryDirectory() as scratch:
+        venv = Path(scratch) / "venv"
+        site = venv / "site"
+        site.mkdir(parents=True)
+        marker = venv / setup.HOOK_FREE_VENV_MARKER
+        marker.touch()
+        (venv / "pyvenv.cfg").touch()
+        (venv / "bin").mkdir()
+        (venv / "bin" / "python").touch()
+        assert setup.classify_distribution_interpreter_structure(venv / "bin" / "python")["hook_free_declared"]
+        item = {"venv": str(venv), "kind": "venv"}
+        python = str(venv / "bin" / "python")
+        install = {"install_kind": "editable"}
+        assert distribution.distribution_dev_venv_status(install, {}, venv) == ("hook_free_declared", None)
+        assert not distribution.distribution_consumer_arm_allowed(venv, {}, {})
+        site_hook = site / setup._SITECUSTOMIZE_HOOK_NAME
+        pth_hook = site / setup._PTH_NAME
+        site_hook.write_text(setup._SENTINEL)
+        pth_hook.write_text(setup._PTH_SENTINEL)
+        with patch.object(setup, "_interpreter_purelib", return_value=str(site)), \
+             patch.object(setup, "install_hook") as arm:
+            for check, dry_run, expected in ((True, False, "present"), (False, True, "would remove")):
+                preview = []
+                distribution.append_distribution_interpreter_rows(
+                    [(python, item, install, "hook_free_declared", None)], check, dry_run, None, {}, {}, {},
+                    None, None, {}, {}, preview)
+                assert expected in preview[0]["action_taken"] and site_hook.exists() and pth_hook.exists()
+            rows = []
+            distribution.append_distribution_interpreter_rows(
+                [(python, item, install, "hook_free_declared", None)], False, False, None, {}, {}, {},
+                None, None, {}, {}, rows)
+            assert not site_hook.exists() and not pth_hook.exists()
+            assert rows[0]["kind"] == "hook_free_declared" and not rows[0]["straggler_reason"]
+            assert "removed" in rows[0]["action_taken"]
+            arm.assert_not_called()
+            site_hook.write_text("a foreign hook")
+            distribution.disarm_declared_hook_free_venv(venv)
+            assert site_hook.read_text() == "a foreign hook"
+            distribution.converge_editable_dev_venv_after_live_probe(python, item, None, {}, None, {}, {}, None)
+            arm.assert_not_called()
+            marker.unlink()
+            with patch.object(distribution, "probe_distribution_interpreter", return_value={}), \
+                 patch.object(distribution, "distribution_foreign_source_reason", return_value=None), \
+                 patch.object(distribution, "distribution_editable_install_already_on_target", return_value=True):
+                arm.return_value = 0
+                result = distribution.converge_editable_dev_venv_after_live_probe(
+                    python, item, None, {}, None, {}, {}, None)
+                assert result[1] is None
+                arm.assert_called_once_with(str(venv), install_pkg=False)
+
+
+def test_prepush_declares_reused_hook_free_environment():
+    spec = importlib.util.spec_from_file_location(
+        "prepush_ci_parity_gate", Path(__file__).resolve().parents[1] / "scripts/test/prepush_ci_parity_gate.py")
+    parity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parity)
+    with TemporaryDirectory() as scratch:
+        cache = Path(scratch)
+        (cache / "bin").mkdir()
+        (cache / "bin" / "python").touch()
+        stamp = cache / "stamp"
+        stamp.write_text("fixture fingerprint")
+        with patch.object(parity, "PREPUSH_CACHE", cache), patch.object(parity, "PREPUSH_STAMP", stamp), \
+             patch.object(parity, "prepush_dependency_fingerprint", return_value="fixture fingerprint"), \
+             patch.object(parity, "verify_prepush_hook_absence"):
+            parity.prepare_prepush_clean_interpreter({})
+        assert (cache / setup.HOOK_FREE_VENV_MARKER).is_file()
+
+
+if __name__ == "__main__":
+    test_distribution_hook_free_declaration()
+    test_prepush_declares_reused_hook_free_environment()
+    print("PASS: declared hook-free distribution")

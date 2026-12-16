@@ -62,11 +62,25 @@ if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_ho
 '''
 _PTH_NAME = "spendguard_gate_hook.pth"
 _SITECUSTOMIZE_HOOK_NAME = "sitecustomize.py"
+HOOK_FREE_VENV_MARKER = ".spendguard-hook-free"
 _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
 _GATED_SDKS = ("openai", "anthropic", "httpx")
 _STARTUP_GATE_PROBE_HOME_PREFIX = "spendguard-startup-probe-"
 _SPENDGUARD_HOME_ENVIRONMENT_VARIABLE = "SPENDGUARD_HOME"
-_EDITABLE_SITE_PROBE = "import json,sysconfig;print(json.dumps(sysconfig.get_paths()))"
+_EDITABLE_SITE_PROBE = (
+    "import json,sys,sysconfig;"
+    "print(json.dumps(sysconfig.get_paths(scheme=sysconfig.get_preferred_scheme('user')) "
+    "if len(sys.argv)>1 else sysconfig.get_paths()))"
+)
+_EDITABLE_USER_SCHEME_PROBE = '''
+import json, os, sys, sysconfig
+from pathlib import Path
+site = Path(sysconfig.get_paths()["purelib"])
+while not site.exists():
+    site = site.parent
+print(json.dumps(sys.prefix == sys.base_prefix and not os.access(site, os.W_OK)))
+'''
+_EDITABLE_USER_OPTION = "--user"
 _EDITABLE_INSTALL_OPTIONS = ("--no-cache-dir",)
 _WHEEL_UPGRADE_OPTION = "-U"
 _WHEEL_NO_INDEX_OPTION = "--no-index"
@@ -148,6 +162,12 @@ def _consumer_editable_install_command(python_executable, repo_root, timeout, en
             "editable build backend unavailable offline: "
             f"{setuptools_requirement} not importable in {python_executable} and no index")
     options = consumer_editable_install_options(backend_is_importable, wheel_cache=wheel_cache)
+    import subprocess
+    scheme_probe = subprocess.run(
+        [str(python_executable), "-c", _EDITABLE_USER_SCHEME_PROBE],
+        env=environment, capture_output=True, text=True, timeout=timeout, check=True)
+    if json.loads(scheme_probe.stdout):
+        options.append(_EDITABLE_USER_OPTION)
     return [str(python_executable), "-m", "pip", "install", "-e", str(repo_root), *options]
 
 
@@ -164,14 +184,17 @@ def run_consumer_pip_with_timeout_retry(command, timeout, *, environment=None, e
                     f"attempts of {timeout} seconds each") from exc
 
 
-def verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment, *, execute=None):
+def verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment, *, execute=None, user_scheme=False):
     """Quarantine stale records transactionally and verify the remaining installation."""
     import subprocess
     import tomllib
     from importlib.metadata import PathDistribution
     from . import distribution_user_site
     project = tomllib.loads((Path(repo_root) / PYTHON_BUILD_PROJECT_FILENAME).read_text())["project"]["name"]
-    result = (execute or subprocess.run)([str(python_executable), "-c", _EDITABLE_SITE_PROBE], env=environment,
+    probe_command = [str(python_executable), "-c", _EDITABLE_SITE_PROBE]
+    if user_scheme:
+        probe_command.append(_EDITABLE_USER_OPTION)
+    result = (execute or subprocess.run)(probe_command, env=environment,
                                         capture_output=True, text=True, timeout=timeout, check=True)
     paths = json.loads(result.stdout)
     sites = sorted({Path(paths[key]).resolve() for key in ("purelib", "platlib")})
@@ -262,7 +285,8 @@ def refresh_consumer_editable_package(python_executable, repo_root, timeout, *, 
         raise RuntimeError((result.stderr or result.stdout or "pip install failed").strip())
     purge_shadowing_in_tree_egg_info(repo_root)
     if expected_version is not None:
-        verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment, execute=execute)
+        verify_refreshed_editable_records(python_executable, repo_root, expected_version, timeout, environment,
+                                          execute=execute, user_scheme=_EDITABLE_USER_OPTION in install_command)
 
 
 def consumer_wheel_install_options(wheel_cache):
@@ -655,7 +679,8 @@ def classify_distribution_interpreter_structure(python, venv=None):
                         consumer_audit.CONSUMER_AUDIT_WINDOWS_EXECUTABLE_PATH)
     executable = next((venv_path.joinpath(*parts) for parts in executable_paths
                        if venv_path.joinpath(*parts).is_file()), candidate)
-    return {"python": str(executable), "venv": str(venv_path), "kind": "venv"}
+    return {"python": str(executable), "venv": str(venv_path), "kind": "venv",
+            "hook_free_declared": (venv_path / HOOK_FREE_VENV_MARKER).is_file()}
 
 
 def discover_distribution_interpreters(roots=None, settings=None, extra=None):
@@ -685,7 +710,8 @@ def discover_distribution_interpreters(roots=None, settings=None, extra=None):
             return
         identity = str(executable)
         candidates.setdefault(identity, {"python": identity,
-                                         "venv": str(venv_path) if venv_path else None, "kind": kind})
+                                         "venv": str(venv_path) if venv_path else None, "kind": kind,
+                                         "hook_free_declared": classified.get("hook_free_declared", False)})
 
     retain_distribution_interpreter(sys.executable,
                                     sys.prefix if sys.prefix != sys.base_prefix else None)
