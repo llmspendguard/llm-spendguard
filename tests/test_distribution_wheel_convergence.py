@@ -32,6 +32,7 @@ EDITABLE_POOL_FIXTURE_FAILURE = "editable fixture failure"
 WHEEL_FIXTURE_SITE_DIRECTORY = "site-packages"
 
 
+@patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_editable_pool_concurrency_and_failure_isolation(tmp_path):
     target = wheel_fixture_target(tmp_path)
     (tmp_path / '.git').mkdir(exist_ok=True)
@@ -139,9 +140,10 @@ def editable_fixture_install(checkout):
 
 def test_distribution_dev_venv_inside_checkout_is_dev(tmp_path):
     (tmp_path / distribution.DISTRIBUTION_GIT_METADATA_NAME).mkdir()
-    venv = tmp_path / "venv" / "bin" / "python"
-    assert distribution.distribution_dev_venv_status(
-        editable_fixture_install(tmp_path), wheel_fixture_target(tmp_path), venv) == (True, None)
+    venv = tmp_path / "venv"
+    with patch.object(distribution, 'distribution_config_value', return_value='venv'):
+        assert distribution.distribution_dev_venv_status(
+            editable_fixture_install(tmp_path), wheel_fixture_target(tmp_path), venv) == (True, None)
 
 
 def test_distribution_dev_venv_inside_checkout_worktree_is_dev(tmp_path):
@@ -263,6 +265,7 @@ def test_distribution_wheel_build_cache_and_version_cross_check(tmp_path):
             raise AssertionError("missing rollback wheel was silently accepted")
 
 
+@patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_path):
     tmp_path = tmp_path.resolve()
     (tmp_path / distribution.DISTRIBUTION_BUILD_PROJECT_FILENAME).write_text('[project]\ndependencies = []\n')
@@ -312,7 +315,9 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
         return 0
 
     healthy_host = distribution.distribution_surface_row("host", "host", True, True)
+    config_value = distribution.distribution_config_value
     with patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"), \
+            patch.object(distribution, "distribution_config_value", side_effect=lambda key: "dev" if key == "dev_venv" else config_value(key)), \
             patch.object(distribution, "resolve_distribution_target", return_value=target), patch.object(
             distribution, "distribution_policy", return_value=WHEEL_FIXTURE_POLICY), patch.object(
             distribution.consumer_audit, "audit_consumer_workspaces",
@@ -339,7 +344,8 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert result["exit_code"] == 0, result
     assert result["summary"] == {"converged": 4, "total": 4, "coverage_denominator": 4,
                                  "stragglers": [], "retired_dead": 0, "unreviewed": [],
-                                 "declared_non_probeable": 0, "development_checkouts": 0, "hook_free_declared": 0}
+                                 "declared_non_probeable": 0, "development_checkouts": 0, "hook_free_declared": 0,
+                                 "classification_counts": {"consumer_venv": 2, "development_venv": 1, "host": 1}}, result["summary"]
     rows = {row["surface"]: row for row in result["surfaces"]}
     assert rows[consumer_python]["on_version"] is True
     assert rows[default_consumer_python]["on_version"] is True
@@ -351,6 +357,7 @@ def test_distribution_consumer_uses_wheel_and_canonical_dev_stays_editable(tmp_p
     assert not any(event[0] == "wheel" and event[1] == dev_python for event in installs)
 
 
+@patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def test_distribution_check_reports_install_kind_reasons(tmp_path):
     target = wheel_fixture_target(tmp_path)
     probe = {"confirmed": True, "version": WHEEL_FIXTURE_VERSION,

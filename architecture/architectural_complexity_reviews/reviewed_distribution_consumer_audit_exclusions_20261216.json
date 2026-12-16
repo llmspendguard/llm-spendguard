@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; distribution consumer audit target exclusions",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/assurance/consumer_audit.py": {
+      "old": {
+        "max_cc": 42,
+        "mi": 5.393618462153534
+      },
+      "new": {
+        "max_cc": 46,
+        "mi": 5.834602356332969
+      }
+    }
+  }
+}

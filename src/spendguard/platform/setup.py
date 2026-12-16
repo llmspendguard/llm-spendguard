@@ -7,6 +7,7 @@ from . import platform_accessors as _platform_accessors
 from .platform_accessors import _PTH_SENTINEL, _SENTINEL
 from .platform_accessors import USER_SITE_DISTRIBUTION_NAME as _SPENDGUARD_DISTRIBUTION_NAME
 from .offline_python_build import PYTHON_BUILD_PROJECT_FILENAME
+from .hook_free_venv_roles import HOOK_FREE_TEST_VENV_ROLES
 
 from ..capability_cli_parsing import add_registered_cli_argument, registered_cli_option_token
 import os, json
@@ -63,6 +64,14 @@ if os.environ.get("GATE_DISABLE") != "1" and not os.path.exists(os.path.join(_ho
 _PTH_NAME = "spendguard_gate_hook.pth"
 _SITECUSTOMIZE_HOOK_NAME = "sitecustomize.py"
 HOOK_FREE_VENV_MARKER = ".spendguard-hook-free"
+
+
+def distribution_venv_is_hook_free(venv_path):
+    """Recognize declared test roles even before their marker has been written."""
+    venv = Path(venv_path)
+    return venv.name in HOOK_FREE_TEST_VENV_ROLES.values() or (venv / HOOK_FREE_VENV_MARKER).is_file()
+
+
 _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
 _GATED_SDKS = ("openai", "anthropic", "httpx")
 _STARTUP_GATE_PROBE_HOME_PREFIX = "spendguard-startup-probe-"

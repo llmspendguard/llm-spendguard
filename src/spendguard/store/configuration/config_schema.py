@@ -72,6 +72,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("dev_venv", ".venv.nosync", "str",
+           "Development virtual environment path, relative to the distribution checkout unless absolute."),
           ("user_site_runtime_root", str(config.HOME / "distribution-user-runtimes"), "str",
            "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
           ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",

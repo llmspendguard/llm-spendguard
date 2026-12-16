@@ -30,6 +30,7 @@ from . import platform_accessors as _platform_accessors
 from ._version import __version__ as SPENDGUARD_WRITER_VERSION
 from .fleet import distribution_declared_module_versions
 from . import offline_python_build
+from . import distribution_service_targets
 from . import distribution_user_site
 
 
@@ -841,7 +842,7 @@ def distribution_enclosing_working_tree(venv_path):
 def distribution_dev_venv_status(install, target, venv_path):
     """Classify an editable by its source checkout and shared git metadata."""
     from . import manifest
-    if (Path(venv_path) / setup.HOOK_FREE_VENV_MARKER).is_file():
+    if setup.distribution_venv_is_hook_free(venv_path):
         return "hook_free_declared", None
     if install.get("install_kind") != manifest.MANIFEST_EDITABLE_KIND:
         return False, None
@@ -860,12 +861,13 @@ def distribution_dev_venv_status(install, target, venv_path):
     if venv_error:
         return None, venv_error
     if venv_tree == enclosing_working_tree:
-        return (True if venv_tree == canonical_checkout else "development_checkout"), None
+        if venv_tree != canonical_checkout:
+            return "development_checkout", None
+        configured_venv = Path(str(distribution_config_value("dev_venv"))).expanduser()
+        return (Path(venv_path).resolve() == (canonical_checkout / configured_venv).resolve()), None
     if enclosing_working_tree == canonical_checkout:
         if venv_error or venv_tree is None:
             return False, venv_error
-        if venv_tree == canonical_checkout:
-            return True, None
         source_git, source_error = distribution_common_git_directory(canonical_checkout)
         venv_git, venv_git_error = distribution_common_git_directory(venv_tree)
         if source_error or venv_git_error:
@@ -921,11 +923,36 @@ class ConsumerArmProvenanceRefusal(ValueError):
     """A consumer cannot be armed because its source is unproven."""
 
 
-def distribution_consumer_arm_allowed(venv, target, policy):
-    """Recheck source provenance at the point where consumer audit may arm a venv."""
-    if (Path(venv) / setup.HOOK_FREE_VENV_MARKER).is_file():
+def distribution_service_declarations():
+    """List user launchd declarations for service target selection."""
+    directory = Path.home().joinpath(*fleet.FLEET_LAUNCHD_DIRECTORY_PARTS)
+    return sorted(directory.glob("*.plist")) if directory.exists() else []
+
+
+def distribution_consumer_inspection_allowed(venv, declarations):
+    """Keep structurally excluded targets out of the preliminary consumer audit."""
+    if setup.distribution_venv_is_hook_free(venv):
         return False
     executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
+    if fleet.interpreter_registration_refusal(executable):
+        return False
+    service_class, _source = distribution_service_targets.classify_versioned_service_target(venv, declarations)
+    return service_class not in ("superseded_service_venv", "service_reference_unknown")
+
+
+def distribution_consumer_arm_allowed(venv, target, policy):
+    """Recheck source provenance at the point where consumer audit may arm a venv."""
+    if setup.distribution_venv_is_hook_free(venv):
+        return False
+    executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
+    if fleet.interpreter_registration_refusal(executable):
+        return False
+    service_class, _source = distribution_service_targets.classify_versioned_service_target(
+        venv, distribution_service_declarations())
+    if service_class == "superseded_service_venv":
+        return False
+    if service_class == "service_reference_unknown":
+        raise ConsumerArmProvenanceRefusal(f"service reference unproved: {_source}")
     identity = setup.classify_distribution_interpreter_structure(executable, venv)
     install = inspect_distribution_install(identity["python"], policy)
     status, error = distribution_dev_venv_status(install, target, venv)
@@ -1038,7 +1065,7 @@ def attest_distribution_api_consumers(target, *, check=False, dry_run=False, set
 
 
 def install_distribution_wheel_after_live_probe(python, item, install, policy, target):
-    if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+    if item.get("venv") and setup.distribution_venv_is_hook_free(item["venv"]):
         return "hook-free-declared", 0
     probe = probe_distribution_interpreter(python, policy)
     if item.get("venv"):
@@ -1072,7 +1099,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
     error = classification_error
     live_probe = None
     moved = []
-    if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+    if item.get("venv") and setup.distribution_venv_is_hook_free(item["venv"]):
         removed = disarm_declared_hook_free_venv(item["venv"])
         return "hook-free-declared", None, None, removed
     if error:
@@ -1131,7 +1158,7 @@ def converge_editable_dev_venv_after_live_probe(python, item, classification_err
                         distribution_user_site.USER_SITE_RUNTIME_SETTING), setup._install_hook_source_path,
                     policy["probe_timeout_s"], wheel_cache=distribution_wheel_cache_path())
             else:
-                if item.get("venv") and (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).is_file():
+                if item.get("venv") and setup.distribution_venv_is_hook_free(item["venv"]):
                     removed = disarm_declared_hook_free_venv(item["venv"])
                     return "hook-free-declared", None, live_probe, removed
                 hook_code = (setup.install_hook(item["venv"], install_pkg=False) if item.get("venv")
@@ -1196,6 +1223,25 @@ def discover_distribution_inventory(check, roots, audit_settings, rows):
     return inventory, manifest_cache
 
 
+def disarm_excluded_venv_hooks(venv, *, remove=True):
+    """Remove owned hooks without executing an excluded interpreter."""
+    root = Path(venv).resolve()
+    sites = list(root.glob("lib/python*/site-packages")) + [root / "Lib" / "site-packages"]
+    removed = []
+    for site in sites:
+        if not site.resolve().is_relative_to(root):
+            continue
+        for name in (setup._SITECUSTOMIZE_HOOK_NAME, setup._PTH_NAME):
+            path = site / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            if any(marker in path.read_text() for marker in (setup._SENTINEL, setup._PTH_SENTINEL)):
+                if remove:
+                    path.unlink()
+                removed.append(str(path))
+    return removed
+
+
 def disarm_declared_hook_free_venv(venv, *, remove=True):
     """Find or remove only hooks bearing install_hook's ownership markers."""
     python = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
@@ -1220,8 +1266,33 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
     for python, item, install, dev_status, classification_error in planned:
         action = "none"
         try:
+            if dev_status == "duplicate_user_site" and not classification_error:
+                primary = next(row for row in rows if row["surface"] == item["duplicate_of"])
+                rows.append(distribution_surface_row(
+                    python, dev_status, primary["on_version"], primary["healthy"], primary["fd_ok"],
+                    action="shared user site", reason=primary["straggler_reason"],
+                    duplicate_of=item["duplicate_of"]))
+                continue
+            if dev_status in ("temporary_root", "scratchpad", "linked_worktree") and not classification_error:
+                hooks = (disarm_excluded_venv_hooks(item["venv"], remove=not (check or dry_run))
+                         if item.get("kind") == "venv" else [])
+                rows.append(distribution_surface_row(python, dev_status, True, True,
+                                                     action=", ".join(hooks), install=install))
+                continue
+            if dev_status == "superseded_service_venv" and not classification_error:
+                hooks = disarm_excluded_venv_hooks(item["venv"], remove=not (check or dry_run))
+                verb = "present" if check else "would remove" if dry_run else "removed"
+                action = "superseded service venv skipped"
+                if hooks:
+                    action += f": {verb} " + ", ".join(hooks)
+                rows.append(distribution_surface_row(
+                    python, dev_status, True, True, action=action,
+                    classification_source=item["classification_source"]))
+                continue
             if dev_status == "hook_free_declared" and not classification_error:
-                hooks = disarm_declared_hook_free_venv(item["venv"], remove=not (check or dry_run))
+                if not check and not dry_run:
+                    (Path(item["venv"]) / setup.HOOK_FREE_VENV_MARKER).touch()
+                hooks = disarm_excluded_venv_hooks(item["venv"], remove=not (check or dry_run))
                 verb = "present" if check else "would remove" if dry_run else "removed"
                 action = "hook-free-declared" + (f": {verb} " + ", ".join(hooks) if hooks else "")
                 rows.append(distribution_surface_row(python, "hook_free_declared", True, True,
@@ -1356,11 +1427,32 @@ def sweep_distribution_interpreter_retirements(dry_run, rows):
 
 def plan_distribution_interpreter_sources(interpreters, policy, target):
     planned = []
+    service_declarations = distribution_service_declarations()
     for python, item in sorted(interpreters.items()):
         install, dev_status = {}, None
         try:
-            install = item.get("install") or inspect_distribution_install(python, policy)
             managed_venv = item.get("kind") == "venv"
+            venv_path = Path(item.get("venv") or python)
+            if managed_venv and setup.distribution_venv_is_hook_free(venv_path):
+                planned.append((python, item, {}, "hook_free_declared", None))
+                continue
+            refusal = fleet.interpreter_registration_refusal(python)
+            if refusal:
+                planned.append((python, item, {}, refusal, None))
+                continue
+            if managed_venv:
+                service_class, service_source = distribution_service_targets.classify_versioned_service_target(
+                    venv_path, service_declarations)
+                if service_class == "superseded_service_venv":
+                    item = {**item, "classification_source": service_source}
+                    planned.append((python, item, {}, service_class, None))
+                    continue
+                if service_class == "service_reference_unknown":
+                    planned.append((python, item, {}, None, f"service reference unproved: {service_source}"))
+                    continue
+                if service_class == "active_service_venv":
+                    item = {**item, "selection_class": service_class, "classification_source": service_source}
+            install = item.get("install") or inspect_distribution_install(python, policy)
             dev_status, classification_error = (distribution_dev_venv_status(
                 install, target, item.get("venv") or python)
                                                  if managed_venv else (True, None))
@@ -1780,6 +1872,23 @@ def annotate_distribution_preflight_rows(rows, pip_failures, preflight, blocked,
                 row["pip"] = failure["pip"]
 
 
+def deduplicate_distribution_user_site_targets(planned, user_site_plans):
+    """Select the first proved framework interpreter for each canonical user site."""
+    selected = {}
+    result = []
+    for python, item, install, status, error in planned:
+        plan = user_site_plans.get(python)
+        if item.get("kind") != "venv" and plan and not error and isinstance(status, bool):
+            site = str(Path(plan["site"]).resolve())
+            if site in selected:
+                result.append((python, {**item, "duplicate_of": selected[site]}, install,
+                               "duplicate_user_site", None))
+                continue
+            selected[site] = python
+        result.append((python, item, install, status, error))
+    return result
+
+
 def select_distribution_install_candidates(planned):
     """Separate installable wheel and editable consumers from the inventory."""
     wheels = [(python, item, install) for python, item, install, dev_status, error in planned
@@ -1906,18 +2015,46 @@ def append_distribution_daemon_consumer_proofs(consumers, target, policy, check,
 
 
 
+def annotate_distribution_target_classes(rows, planned):
+    """Attach selection classes and count them across the reported surfaces."""
+    classes = {}
+    for python, item, _install, status, error in planned:
+        classes[python] = ("classification_refused" if error else status if isinstance(status, str)
+                           else item.get("selection_class") if item.get("selection_class")
+                           else "development_venv" if status is True and item.get("kind") == "venv"
+                           else "user_site" if item.get("kind") != "venv" else "consumer_venv")
+    counts = {}
+    for row in rows:
+        label = classes.get(row["surface"], row["kind"])
+        row["classification"] = label
+        counts[label] = counts.get(label, 0) + 1
+    return counts
+
+
+def describe_distribution_arm_blockers(preflight, blocked, unproved):
+    """Preserve each refusal and its target when workspace arming is skipped."""
+    details = [f"{entry['surface']}: {entry.get('error') or entry.get('unprovidable_requirements') or 'preflight refused'}"
+               for entry in preflight.get("failures", ())]
+    details.extend(f"{target}: {reason}" for target, (_action, reason) in blocked.items())
+    details.extend(f"{target}: {reason}" for target, _site, reason in unproved)
+    return "workspace auto-arm pass skipped: " + "; ".join(details)
+
+
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
     host_pip_prefix, host_pip_error = distribution_host_pip_capability()
     if host_pip_error:
         failure = {"surface": "host-pip", "unprovidable_requirements": [], "error": host_pip_error}
+        host_rows = [distribution_surface_row("host-pip", "enumeration", reason=host_pip_error)]
+        host_classes = annotate_distribution_target_classes(host_rows, [])
         return {"target": None, "check": check, "dry_run": dry_run,
-                "surfaces": [distribution_surface_row("host-pip", "enumeration", reason=host_pip_error)],
+                "surfaces": host_rows,
                 "preflight": {"evaluated": False, "passed": False, "failures": [failure], "reason": host_pip_error},
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
                 "summary": {"converged": 0, "total": 1, "coverage_denominator": 1,
                             "stragglers": ["host-pip"], "retired_dead": None,
-                            "unreviewed": [], "declared_non_probeable": 0, "development_checkouts": 0},
+                            "unreviewed": [], "declared_non_probeable": 0, "development_checkouts": 0,
+                            "classification_counts": host_classes},
                 "exit_code": 1}
     if not check and not dry_run:
         from .host_scheduler_boundary import require_host_installation_consistency
@@ -1933,25 +2070,31 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         except Exception as exc:
             pending_restores.append(distribution_surface_row("fleet-preflight", "enumeration", reason=str(exc)))
     if not check and not dry_run and pending_restores:
+        pending_classes = annotate_distribution_target_classes(pending_restores, [])
         return {"target": None, "check": check, "dry_run": dry_run, "surfaces": pending_restores,
                 "manifest_cache": None, "enumeration": {"audit_pruned_at_depth": []},
                 "summary": {"converged": 0, "total": len(pending_restores),
                         "coverage_denominator": len(pending_restores), "development_checkouts": 0, "stragglers": [],
                             "retired_dead": None, "unreviewed": [row["surface"] for row in pending_restores],
-                            "declared_non_probeable": 0}, "exit_code": 1}
+                            "declared_non_probeable": 0, "classification_counts": pending_classes}, "exit_code": 1}
     rows = pending_restores
     target = None
     audit_pruning = []
     manifest_cache = None
     preflight = {"evaluated": False, "passed": False, "failures": []}
     pip_failures = {}
+    planned = []
     try:
         target = resolve_distribution_target(version=version)
         policy = distribution_policy()
         audit_settings = config.consumer_audit_settings() if settings is None else settings
+        service_declarations = distribution_service_declarations()
+        def inspect_allowed(venv):
+            return distribution_consumer_inspection_allowed(venv, service_declarations)
         try:
             audit = consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=False,
-                                                             dry_run=True, settings=audit_settings)
+                                                             dry_run=True, settings=audit_settings,
+                                                             inspect_allowed=inspect_allowed)
         except Exception as exc:
             rows.append(distribution_surface_row("consumer-audit", "enumeration", reason=str(exc)))
             audit = {"consumers": [], "pruned_at_depth": []}
@@ -1994,7 +2137,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
         user_site_plans = {}
         user_site_errors = {}
         for python, item, _install, _dev_status, _classification_error in planned:
-            if item.get("kind") == "venv":
+            if item.get("kind") == "venv" or _dev_status in ("temporary_root", "scratchpad", "linked_worktree"):
                 continue
             try:
                 paths = distribution_user_site.probe_distribution_user_site(python, policy["probe_timeout_s"])
@@ -2007,6 +2150,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                 user_site_errors[python] = f"user-site inspection failed: {exc}"
         planned = [(python, item, install, dev_status, user_site_errors.get(python) or error)
                    for python, item, install, dev_status, error in planned]
+        planned = deduplicate_distribution_user_site_targets(planned, user_site_plans)
 
         install_results = {}
         wheel_candidates, editable_candidates = select_distribution_install_candidates(planned)
@@ -2045,12 +2189,14 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             try:
                 consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=True,
                                                           dry_run=False, settings=audit_settings,
+                                                          inspect_allowed=inspect_allowed,
                                                           arm_allowed=lambda venv: distribution_contain_consumer_arm_refusal(
                                                               venv, target, policy, rows))
             except Exception as exc:
                 rows.append(distribution_surface_row("consumer-arming", "gate", reason=f"{type(exc).__name__}: {exc}"))
         elif not check and not dry_run:
-            rows.append(distribution_surface_row("consumer-arming", "gate", reason="workspace auto-arm pass skipped due to runtime refusal or unproved target"))
+            rows.append(distribution_surface_row("consumer-arming", "gate",
+                                                reason=describe_distribution_arm_blockers(preflight, blocked, unproved)))
         for surface, proof in (("api-inventory", attest_distribution_api_consumers),
                                ("mcp-daemon", attest_distribution_daemons)):
             try:
@@ -2077,6 +2223,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
     development_checkouts = sum(row["kind"] == "development_checkout" and not row["straggler_reason"] for row in rows)
     hook_free_declared = sum(row["kind"] == "hook_free_declared" and not row["straggler_reason"] for row in rows)
     converged = sum(not row["straggler_reason"] and row["kind"] not in ("declared-non-probeable", "development_checkout", "hook_free_declared") for row in rows)
+    class_counts = annotate_distribution_target_classes(rows, planned)
     return {"target": target, "check": check, "dry_run": dry_run, "surfaces": rows,
             "manifest_cache": manifest_cache,
             "preflight": preflight,
@@ -2085,7 +2232,7 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             "summary": {"converged": converged, "total": len(rows), "coverage_denominator": len(rows),
                         "stragglers": stragglers, "retired_dead": retired_dead, "unreviewed": unreviewed,
                         "declared_non_probeable": declared_non_probeable, "development_checkouts": development_checkouts,
-                        "hook_free_declared": hook_free_declared},
+                        "hook_free_declared": hook_free_declared, "classification_counts": class_counts},
             "exit_code": int(bool(stragglers or unreviewed or preflight["failures"]) or not rows)}
 
 
