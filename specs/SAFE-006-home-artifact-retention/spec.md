@@ -26,6 +26,8 @@ Queue archive appends rotate the active file at the named 1 MiB byte bound, usin
 
 Owner directions 2026-12-15 at 12:45, 13:02 and 15:06 also require archive index rebuilds to make bounded, resumable progress. Each unit is a whole segment, delegate archive, restore point or gate audit file; a durable sorted-name cursor advances only after that unit is indexed. C297 uses its maintenance time budget between units and reports progress, rate, cursor, completion and errors. Lookups remain incomplete until the relevant rebuild or legacy split finishes.
 
+Owner directions 2026-12-15 at 12:45, 13:02 and 15:06 require retained ledger records to remain compact, working measurements to ship, and whole-ledger reads to stay off request paths. The existing background owner measures ledger space at most once per configured interval, within its deadline, and stores the outcome in maintenance status. A timed-out measurement is deferred rather than published partially; missing dbstat is reported unavailable. The read-only ledger-space capability reads that stored outcome, including its measurement time, free pages, per-table and per-object sizes, rows and an explicitly estimated compaction reclaim, or reports that it has not yet been measured.
+
 ## Functional Requirements
 
 - Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.
