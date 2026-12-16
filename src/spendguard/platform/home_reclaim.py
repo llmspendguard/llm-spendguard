@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any
 
 from spendguard.store.configuration import active_spendguard_home
@@ -56,6 +57,8 @@ RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS = 7
 RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY = "true-down-restore-points"
 RECLAIM_EXIT_SUCCESS = 0
 RECLAIM_EXIT_INCOMPLETE = 2
+RECLAIM_SCHEDULED_STATE_BATCH = 32
+RECLAIM_AUDIT_BUDGET_SECONDS = 20.0
 
 
 class HomeReclaimRefusal(RuntimeError):
@@ -210,8 +213,41 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
     return size
 
 
+def apply_reclaim_audit_maintenance(reclaim_home, configured_home, now, scheduled):
+    """Move retained audit files, bounding scheduled work by elapsed time."""
+    from spendguard.platform.home_reclaim_scan import compact_gate_audit_log, migrate_legacy_submission_audits
+    from spendguard.store.configuration import LOG
+    if not scheduled:
+        compact_gate_audit_log(reclaim_home / LOG.name)
+        moved = migrate_legacy_submission_audits(reclaim_home)
+        from spendguard.interface import prune_cold_capability_catalogs
+        prune_cold_capability_catalogs(
+            configured_home, _reclaim_setting("capability_catalog_max_age_days", RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS, reclaim_home),
+            now.timestamp())
+        return moved, 0.0
+    started = time.monotonic()
+    total = 0
+    while time.monotonic() - started < RECLAIM_AUDIT_BUDGET_SECONDS:
+        moved = migrate_legacy_submission_audits(reclaim_home)
+        total += moved
+        if moved == 0:
+            break
+    return total, time.monotonic() - started
+
+
+def select_scheduled_state_generations(reclaim_home, policy):
+    """Select only bounded redundant Claude Code state generations."""
+    from spendguard.platform.home_reclaim_scan import RECLAIM_CLAUDECODE_STATE_MODULE
+    snapshots = _state_snapshot_candidates(reclaim_home, policy["state_snapshots"])
+    grammar = re.compile(str(policy["state_snapshots"]["pattern"]))
+    return {"state_snapshots": [path for path in snapshots
+            if (match := grammar.fullmatch(path.name)) is not None
+            and match.group("module") == RECLAIM_CLAUDECODE_STATE_MODULE][:RECLAIM_SCHEDULED_STATE_BATCH]}
+
+
 def reclaim_home_artifacts(
     *, apply: bool = False, home: str | None = None, now_utc: str | None = None,
+    _scheduled: bool = False,
 ) -> dict[str, Any]:
     """Select or delete configured stale home artifacts; dry-run is the default.
 
@@ -230,15 +266,10 @@ def reclaim_home_artifacts(
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
+        audit_rows_moved = audit_duration = 0
         if apply:
-            from spendguard.platform.home_reclaim_scan import compact_gate_audit_log, migrate_legacy_submission_audits
-            from spendguard.store.configuration import LOG
-            compact_gate_audit_log(reclaim_home / LOG.name)
-            migrate_legacy_submission_audits(reclaim_home)
-            from spendguard.interface import prune_cold_capability_catalogs
-            prune_cold_capability_catalogs(
-                configured_home, _reclaim_setting("capability_catalog_max_age_days", RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS, reclaim_home),
-                now.timestamp())
+            audit_rows_moved, audit_duration = apply_reclaim_audit_maintenance(
+                reclaim_home, configured_home, now, _scheduled)
         policy = _resolved_reclaim_policy(reclaim_home)
         from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
         policy['_reclaim_mount_points'] = capture_reclaim_mount_points()
@@ -258,11 +289,14 @@ def reclaim_home_artifacts(
         recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
             policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
         protected.update(recovered_protected)
-        selected = _selected_reclaim_units(reclaim_home, policy, now.astimezone(timezone.utc))
+        if _scheduled:
+            selected = select_scheduled_state_generations(reclaim_home, policy)
+        else:
+            selected = _selected_reclaim_units(reclaim_home, policy, now.astimezone(timezone.utc))
         for entry in policy["_reclaim_journal"].entries:
             category = entry.get("category")
             pending = Path(entry["pending"])
-            if category in (*policy["ephemeral"], *policy["caches"], "state_snapshots"):
+            if not _scheduled and category in (*policy["ephemeral"], *policy["caches"], "state_snapshots"):
                 units = selected.setdefault(category, [])
                 if pending not in units and (pending.exists() or pending.is_symlink()):
                     units.append(pending)
@@ -270,6 +304,9 @@ def reclaim_home_artifacts(
                     for category, paths in selected.items()}
         report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
                                            _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        if _scheduled:
+            report["audit_rows_moved"] = audit_rows_moved
+            report["audit_rows_per_second"] = audit_rows_moved / audit_duration if audit_duration else 0.0
         report["refusals"].extend((*restored, *recovered_refusals))
         report["failures"].extend((*restore_failures, *recovered_failures))
         from spendguard.platform.home_reclaim_registration_recovery import reclaim_finish_pending_registrations
@@ -282,6 +319,16 @@ def reclaim_home_artifacts(
         from spendguard.platform.home_reclaim_scan import report_reclaim_unreviewed_caches
         report_reclaim_unreviewed_caches(report, configured_home)
         return report
+
+
+def run_scheduled_home_reclaim(*, home=None):
+    """Run the bounded reclaim-only work under the existing reclaim writer lock."""
+    report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None, _scheduled=True)
+    if report["failures"] or report["refusals"] or report.get("restore_blocked"):
+        raise HomeReclaimRefusal(f"scheduled reclaim incomplete: {report}")
+    return {"audit_rows_moved": report["audit_rows_moved"],
+            "audit_rows_per_second": report["audit_rows_per_second"],
+            "state_generations_removed": report["categories"].get("state_snapshots", {}).get("deleted", 0)}
 
 
 def run_home_reclaim_cli(
