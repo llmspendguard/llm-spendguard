@@ -32,18 +32,40 @@ def compressed_text_read_scope():
         _COMPRESSED_READ_SCOPE.reset(token)
 
 
-def authorize_compressed_text_read(connection, delegate, action, table, column, database, source):
+def record_compressed_read_violation(connection, violation):
+    connection._compressed_read_violations.append(violation)
+    COMPRESSED_READ_VIOLATIONS.append(violation)
+    audit_path = os.environ.get(COMPRESSED_READ_AUDIT_PATH_ENV)
+    if audit_path:
+        with open(audit_path, "a", encoding="utf-8") as audit:
+            audit.write(json.dumps({"read": violation, "stack": traceback.format_stack()}) + "\n")
+
+
+def trace_compressed_statement_execution(connection_ref, delegate, expanded_sql):
+    """Check execution and expire prepared statements so SQLite reauthorizes reuse."""
+    connection = connection_ref()
+    if connection._compressed_guard_reauthorize:
+        connection._compressed_guard_reauthorize = False
+        parser = getattr(connection, "_ledger_statement_parser_facts", None)
+        authorizer = getattr(connection, "_compressed_guard_authorizer_override", None)
+        if authorizer is None:
+            authorizer = parser.authorizer_router if parser is not None else connection._compressed_guard_authorizer
+        # Expire cached statements containing compressed reads. Their next
+        # execution, including native shortcuts, must pass the authorizer.
+        sqlite3.Connection.set_authorizer(connection, authorizer)
+    if delegate is not None:
+        delegate(expanded_sql)
+
+
+def authorize_compressed_text_read(connection_ref, delegate, action, table, column, database, source):
     """Record and deny unscoped compressed reads before SQLite executes them."""
-    if (action == sqlite3.SQLITE_READ and column in COMPRESSED_TEXT_COLUMNS.get(table, ())
-            and (not _COMPRESSED_READ_SCOPE.get() or source is not None)):
-        violation = (table, column, database, source)
-        connection._compressed_read_violations.append(violation)
-        COMPRESSED_READ_VIOLATIONS.append(violation)
-        audit_path = os.environ.get(COMPRESSED_READ_AUDIT_PATH_ENV)
-        if audit_path:
-            with open(audit_path, "a", encoding="utf-8") as audit:
-                audit.write(json.dumps({"read": violation, "stack": traceback.format_stack()}) + "\n")
-        return sqlite3.SQLITE_DENY
+    connection = connection_ref()
+    if action == sqlite3.SQLITE_READ and column in COMPRESSED_TEXT_COLUMNS.get(table, ()):
+        read = (table, column, database, source)
+        if not _COMPRESSED_READ_SCOPE.get() or source is not None:
+            record_compressed_read_violation(connection, read)
+            return sqlite3.SQLITE_DENY
+        connection._compressed_guard_reauthorize = True
     if delegate is not None:
         return delegate(action, table, column, database, source)
     return sqlite3.SQLITE_OK

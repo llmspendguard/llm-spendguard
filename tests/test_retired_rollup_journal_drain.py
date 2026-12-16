@@ -68,22 +68,28 @@ def check_queue_tick_runs_ledger_maintenance_batches():
         database = Path(directory) / "ledger.sqlite"
         sqlite3.connect(database).close()
         with (patch.object(lane_queue.config, "db_path", return_value=database),
-              patch.object(money_ledger, "drain_retired_rollup_journal_batch", return_value=3, create=True) as journal,
-              patch.object(call_corpus, "migrate_retained_content_batch", return_value=2, create=True) as content,
+              patch.object(money_ledger, "drain_retired_rollup_journal_batch", side_effect=[3, 3, 0], create=True) as journal,
+              patch.object(call_corpus, "migrate_retained_content_batch", side_effect=[2, 2, 0], create=True) as content,
+              patch.object(lane_queue, "_acquire_drain_lock", return_value=1),
+              patch.object(lane_queue, "_release_drain_lock"),
+              patch("spendguard.platform.home_reclaim.run_scheduled_home_reclaim", return_value={}),
+              patch("spendguard.manage.admission.budget.retain_verified_full_snapshots", return_value={}),
               patch.object(lane_queue, "queue_management_plan", return_value={"ready_pending": 0}),
               patch.object(lane_queue, "reclaim_expired_leases", return_value={}) as reclaim,
               patch.object(lane_queue, "purge", return_value={}),
               patch.object(lane_queue, "queue_depth", return_value={"pending": 0})):
-            lane_queue.manage_queue_tick(execute=False, process=False)
+            lane_queue.manage_queue_tick(execute=False, process=False, background_maintenance=True)
             assert not journal.called and not content.called
-            lane_queue.manage_queue_tick(execute=True, process=False)
-            journal.assert_called_once()
-            content.assert_called_once()
+            lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
+            assert journal.call_count == 3
+            assert content.call_count == 3
             assert journal.call_args.args[0] is content.call_args.args[0]
             with (patch.object(money_ledger, "drain_retired_rollup_journal_batch", side_effect=RuntimeError("maintenance failure")),
                   patch.object(lane_queue.logging.getLogger(lane_queue.__name__), "exception") as log_failure):
-                lane_queue.manage_queue_tick(execute=True, process=False)
-                log_failure.assert_called_once_with("Background ledger maintenance failed")
+                lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
+                log_failure.assert_called_once_with("Background maintenance failed: %s", "ledger")
+                outcome = lane_queue.read_background_maintenance_status()["latest"]["retired_rollup_journal"]
+                assert outcome["error"] == {"class": "RuntimeError", "message": "maintenance failure"}
             assert reclaim.call_count == 2
     print("[OK] queue manager invokes both maintenance batches only in execute mode")
 

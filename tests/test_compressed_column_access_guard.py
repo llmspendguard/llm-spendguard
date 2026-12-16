@@ -136,16 +136,42 @@ def verify_runtime_compressed_read_guard():
                 try:
                     connection.execute("CREATE TABLE call_io (prompt TEXT)")
                     connection.execute("CREATE VIEW compressed_view AS SELECT prompt FROM call_io")
-                    sql = "SELECT " + "prompt" + " FROM " + "call_io"
+                    authorizations = []
+                    traced_statements = []
+                    connection.set_trace_callback(traced_statements.append)
+
+                    def observe_cached_compressed_authorization(action, table, column, database, source,
+                                                                *, observed=authorizations):
+                        if action == sqlite3.SQLITE_READ and table == "call_io" and column == "prompt":
+                            observed.append((table, column))
+                        return sqlite3.SQLITE_OK
+
+                    connection.set_authorizer(observe_cached_compressed_authorization)
+                    sql = "SELECT " + "prompt" + " FROM " + "call_io WHERE ? IS NOT NULL"
                     with compressed_text_read_scope():
-                        connection.execute(sql).fetchall()
-                    connection.set_authorizer(None)
+                        connection.execute(sql, (1,)).fetchall()
+                        connection.execute(sql, (2,)).fetchall()
                     try:
-                        connection.execute(sql).fetchall()
+                        connection.execute(sql, (3,)).fetchall()
                     except sqlite3.DatabaseError:
                         pass
                     else:
                         raise AssertionError("unscoped compressed read succeeded")
+                    assert len(authorizations) == 2, "each execution must be reauthorized"
+                    assert len(traced_statements) == 2, "caller trace missed cached execution"
+                    for base_execute in (
+                        lambda connection=connection, sql=sql: sqlite3.Connection.execute(connection, sql, (4,)),
+                        lambda connection=connection, sql=sql: sqlite3.Cursor.execute(
+                            sqlite3.Connection.cursor(connection), sql, (5,)),
+                        lambda connection=connection: sqlite3.Connection.executescript(
+                            connection, "SELECT prompt FROM call_io;"),
+                    ):
+                        try:
+                            base_execute()
+                        except sqlite3.DatabaseError:
+                            pass
+                        else:
+                            raise AssertionError("native SQLite execution bypassed compressed guard")
                     with compressed_text_read_scope():
                         try:
                             connection.execute("SELECT * FROM compressed_view").fetchall()
@@ -153,11 +179,11 @@ def verify_runtime_compressed_read_guard():
                             pass
                         else:
                             raise AssertionError("indirect compressed read succeeded")
-                    assert len(connection._compressed_read_violations) == 2
+                    assert len(connection._compressed_read_violations) == 5
                 finally:
                     connection.close()
             records = [json.loads(line) for line in audit.read_text().splitlines()]
-            assert len(records) == 4
+            assert len(records) == 10
             assert all(record["read"][1] == "prompt" and record["stack"] for record in records)
             assert any(record["read"][3] == "compressed_view" for record in records)
         finally:

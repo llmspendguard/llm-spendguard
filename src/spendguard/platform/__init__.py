@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "run_scheduled_home_reclaim": "spendguard.platform.home_reclaim:run_scheduled_home_reclaim",
+    "retain_verified_full_snapshots": "spendguard.platform.home_reclaim_processing:retain_verified_full_snapshots",
     "gate_audit_lock": "spendguard.platform.home_reclaim_scan:gate_audit_lock",
     "route_lane_cli_presence": "spendguard.platform.lanes:_lane_cli_presence",
     "route_probe_cache_path": "spendguard.platform.lanes:_probe_cache_path",

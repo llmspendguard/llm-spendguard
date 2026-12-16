@@ -252,6 +252,14 @@ def reconcile_money_batch_estimate(provider, model, intent, in_tok, out_tok, cos
     return True
 
 
+def __getattr__(name):
+    """Load background snapshot retention only when the owner requests it."""
+    if name == "retain_verified_full_snapshots":
+        from spendguard.platform import retain_verified_full_snapshots
+        return retain_verified_full_snapshots
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_target=None):
     """Copy the ledger database aside BEFORE anything mutates it. Returns the path, or None.
 
@@ -264,11 +272,8 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
     a snapshot taken while another process is mid-write is still consistent — a torn copy would be a backup
     that only fails when you need it.
 
-    `keep` bounds the LOCAL copies. These are RECOVERY snapshots, and the DEEP history lives off-machine in B2
-    (spendguard-full, pushed daily), so a large local keep is pure disk bloat: measured 2026-09-15, keep=20 × a
-    ~650MB ledger = 12GB of full-db copies in ~/.spendguard/snapshots. Local only needs the window since the last
-    daily B2 push, so the default is small and configurable (safety.snapshot_keep, default 2 ≈ a day or two of
-    recovery points). None → read that config; an explicit keep still wins."""
+    ``keep`` is retained for callers' compatibility. Recovery copy retention is
+    performed by the background owner only after a newer copy is verified."""
     from .disk_guard import require_disk_space
     from .spend_refusal_error import SpendGateRefused
 
@@ -281,11 +286,6 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
         compact_source.execute("VACUUM INTO ?", (str(compact_target),))
         return str(compact_target)
     import datetime as _dt
-    if keep is None:
-        try:
-            keep = max(1, int(config._cfg_get("safety", "snapshot_keep", 2)))
-        except Exception:
-            keep = 2
     import sqlite3 as _sq
     import time as _time
     try:
@@ -313,18 +313,18 @@ def snapshot(reason="", keep=None, force=False, *, compact_source=None, compact_
         tag = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in (reason or "pre-mutation"))[:40]
         dst = d / f"spend-{stamp}-{tag}.db"
         require_disk_space(dst)
-        with _sq.connect(src) as _s, _sq.connect(str(dst)) as _t:
-            _s.backup(_t)                        # consistent even under a concurrent writer
-        # Keep the most recent `keep`; a snapshot directory that grows without bound gets deleted by hand
-        # one day, which is the same as having none. The pruned copies are the deep history B2 already holds.
-        # Remove each snapshot's WAL/SHM companions too — globbing only spend-*.db left those orphaned.
-        old = sorted(d.glob("spend-*.db"))[:-keep] if keep else []
-        for f in old:
-            for g in (f, f.parent / (f.name + "-wal"), f.parent / (f.name + "-shm")):
-                try:
-                    g.unlink()
-                except OSError:
-                    pass
+        import os as _os
+        import uuid as _uuid
+        _stage = d / f"{dst.stem}.{_uuid.uuid4().hex}.partial"
+        _fd = _os.open(_stage, _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY, 0o600)
+        _os.close(_fd)
+        try:
+            with _sq.connect(src) as _s, _sq.connect(_stage) as _t:
+                _s.backup(_t)                    # consistent even under a concurrent writer
+            dst = pathlib.Path(_stage).with_suffix(".db")
+            _os.link(_stage, dst)                # atomic publication; never overwrite a recovery point
+        finally:
+            pathlib.Path(_stage).unlink(missing_ok=True)
         return str(dst)
     except SpendGateRefused:
         raise

@@ -387,7 +387,8 @@ class _CountedLedgerConnection(sqlite3.Connection):
     def set_authorizer(self, authorizer_callback):
         if getattr(self, "_compressed_read_guard_enabled", False):
             from spendguard.store.call_corpus import authorize_compressed_text_read
-            authorizer_callback = partial(authorize_compressed_text_read, self, authorizer_callback)
+            authorizer_callback = partial(authorize_compressed_text_read, weakref.ref(self), authorizer_callback)
+            self._compressed_guard_authorizer = authorizer_callback
         self._ledger_authorizer = authorizer_callback
         parser_facts = getattr(self, "_ledger_statement_parser_facts", None)
         if parser_facts is not None:
@@ -395,7 +396,15 @@ class _CountedLedgerConnection(sqlite3.Connection):
                 return parser_facts.replace_managed_user_authorizer(authorizer_callback)
         return sqlite3.Connection.set_authorizer(self, authorizer_callback)
 
+    def _set_guarded_ledger_trace_callback(self, trace_callback):
+        self._compressed_user_trace_callback = trace_callback
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import trace_compressed_statement_execution
+            trace_callback = partial(trace_compressed_statement_execution, weakref.ref(self), trace_callback)
+        return sqlite3.Connection.set_trace_callback(self, trace_callback)
+
     cursor = partialmethod(_create_home_aligned_ledger_cursor)
+    set_trace_callback = partialmethod(_set_guarded_ledger_trace_callback)
     execute = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.execute)
     executemany = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.executemany)
     executescript = partialmethod(_dispatch_home_aligned_cursor_shortcut, sqlite3.Cursor.executescript)
@@ -499,8 +508,6 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
         debug_compressed_reads = compressed_read_debug_enabled()
-        if debug_compressed_reads:
-            options["cached_statements"] = 0
         options.setdefault("check_same_thread", False)
         try:
             c = sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
@@ -512,7 +519,9 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
         if debug_compressed_reads:
             c._compressed_read_guard_enabled = True
             c._compressed_read_violations = []
+            c._compressed_guard_reauthorize = False
             c.set_authorizer(None)
+            c.set_trace_callback(getattr(c, "_compressed_user_trace_callback", None))
         c._ledger_generation = generation
         c._ledger_released = False
         with generation.lock:

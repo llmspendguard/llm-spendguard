@@ -98,10 +98,20 @@ class _TransientRawLedgerConnection(sqlite3.Connection):
     def _set_transient_guarded_authorizer(self, authorizer_callback):
         if getattr(self, "_compressed_read_guard_enabled", False):
             from spendguard.store.call_corpus import authorize_compressed_text_read
-            authorizer_callback = partial(authorize_compressed_text_read, self, authorizer_callback)
+            authorizer_callback = partial(authorize_compressed_text_read, weakref.ref(self), authorizer_callback)
+            self._compressed_guard_authorizer = authorizer_callback
         return sqlite3.Connection.set_authorizer(self, authorizer_callback)
 
     set_authorizer = partialmethod(_set_transient_guarded_authorizer)
+
+    def _set_transient_guarded_trace_callback(self, trace_callback):
+        self._compressed_user_trace_callback = trace_callback
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import trace_compressed_statement_execution
+            trace_callback = partial(trace_compressed_statement_execution, weakref.ref(self), trace_callback)
+        return sqlite3.Connection.set_trace_callback(self, trace_callback)
+
+    set_trace_callback = partialmethod(_set_transient_guarded_trace_callback)
 
 
 def _resolve_transient_raw_ledger_path(target, *, uri=False):
@@ -116,13 +126,13 @@ def open_transient_raw_ledger_connection(target, **options):
     global _RAW_LEDGER_CONNECTIONS
     path = _resolve_transient_raw_ledger_path(target, uri=options.get("uri", False))
     debug_compressed_reads = compressed_read_debug_enabled()
-    if debug_compressed_reads:
-        options["cached_statements"] = 0
     connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
     if debug_compressed_reads:
         connection._compressed_read_guard_enabled = True
         connection._compressed_read_violations = []
+        connection._compressed_guard_reauthorize = False
         connection.set_authorizer(None)
+        connection.set_trace_callback(getattr(connection, "_compressed_user_trace_callback", None))
     try:
         connection._raw_ledger_finalizer = weakref.finalize(
             connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)

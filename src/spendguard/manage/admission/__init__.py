@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "retain_verified_full_snapshots": "spendguard.manage.admission.budget:retain_verified_full_snapshots",
     "scoped_true_down_dedup_key": "spendguard.manage.admission.budget_true_down:scoped_true_down_dedup_key",
     "capture_true_down_rows": "spendguard.manage.admission.budget_true_down:capture_true_down_rows",
     "persist_true_down_point": "spendguard.manage.admission.budget_true_down:persist_true_down_point",

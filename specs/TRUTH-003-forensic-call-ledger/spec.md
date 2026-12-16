@@ -269,8 +269,15 @@ resolve both legacy inline and interned representations without changing the
 content. A background owner migrates legacy rows in bounded, resumable
 transactions, including rows written by older processes. Purging a row releases
 its references and removes a body atomically when its final reference disappears.
+The existing queue maintenance owner separately records and time-bounds the
+resumable call I/O metadata backfill, reporting the rows moved alongside the
+other ledger maintenance results and performing the WAL checkpoint in the
+background. This implements the owner's 2026-12-15 12:45 retention and quick-read
+requirements and 15:06 bounded time and space requirement.
 Declared compressed ledger columns are read through their decoding accessors.
-Tests enforce this at SQLite's runtime authorizer boundary, including dynamic SQL
-and reads through views; normal production connections do not install the guard.
+Tests enforce this at SQLite's runtime authorizer and execution boundaries, including
+cached statements, dynamic SQL and reads through views; normal production
+connections do not install the guard. Guarding and accessor reads preserve the
+caller's transaction and savepoint ownership, including on cursor cleanup.
 This preserves the owner's 12:45 quick-read requirement without imposing the
 guard's per-read cost on production (15:06 bounded time and space).

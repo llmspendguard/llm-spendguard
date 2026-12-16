@@ -213,6 +213,8 @@ class ReconcileMaintenanceConnection:
             connection = self._native_reconcile_connection
             connection.row_factory = self._reconcile_saved_row_factory
             sqlite3.Connection.set_progress_handler(connection, *self._reconcile_saved_progress)
+            if hasattr(connection, "_compressed_guard_authorizer_override"):
+                del connection._compressed_guard_authorizer_override
             sqlite3.Connection.set_authorizer(connection, self._reconcile_saved_authorizer)
             cursor = sqlite3.Connection.execute(connection,
                 f"PRAGMA busy_timeout={self._reconcile_saved_busy_timeout}")
@@ -253,7 +255,9 @@ def owned_reconcile_maintenance_connection(path=None, time_budget=None):
             if getattr(connection, "_compressed_read_guard_enabled", False):
                 from functools import partial
                 from ...store.call_corpus import authorize_compressed_text_read
-                sqlite3.Connection.set_authorizer(connection, partial(authorize_compressed_text_read, connection, None))
+                connection._compressed_guard_authorizer_override = partial(
+                    authorize_compressed_text_read, weakref.ref(connection), None)
+                sqlite3.Connection.set_authorizer(connection, connection._compressed_guard_authorizer_override)
             else:
                 sqlite3.Connection.set_authorizer(connection, None)
             sqlite3.Connection.set_progress_handler(

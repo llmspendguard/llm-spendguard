@@ -45,6 +45,9 @@ from ... import config
 
 _RECEIPT_QUEUE_READ_STRICT = contextvars.ContextVar("receipt_queue_read_strict", default=False)
 LANE_DRAIN_NEVER_RAN = -math.inf
+MAINTENANCE_HISTORY_LIMIT = 100
+MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
+MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 
 LEASE_S_DEFAULT = 300.0         # a leased task must settle within this window or it is reclaimed (worker presumed dead)
 MAX_ATTEMPTS_DEFAULT = 10       # DURABLE retry budget: re-enqueue a RETRYABLE (transient) failure up to this many times
@@ -1838,6 +1841,62 @@ def queue_management_plan(stale_days=None, retain_days=None):
         return {"error": str(error)[:120], "stale_days": stale_days, "retain_days": retain_days}
 
 
+def read_background_maintenance_status():
+    """Read compact background maintenance outcomes without opening the ledger."""
+    from ...store.configuration import home_dir
+    path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
+    if not path.exists():
+        return {"latest": {}, "history": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def record_background_maintenance_outcome(name, result, duration, error=None):
+    """Atomically retain the latest outcome and a bounded history under the home."""
+    import fcntl
+    from ...store.configuration import home_dir
+    path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
+        fcntl.flock(status_lock, fcntl.LOCK_EX)
+        status = read_background_maintenance_status()
+        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
+                   "result": result, "error": error if isinstance(error, dict) or error is None else
+                   {"class": type(error).__name__, "message": str(error)}}
+        status["latest"][name] = outcome
+        status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
+        temporary = path.with_suffix(path.suffix + ".new")
+        temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, path)
+
+
+def run_recorded_background_maintenance(name, operation):
+    """Run one background operation and persist success or its exception."""
+    started = time.monotonic()
+    try:
+        result = operation()
+    except Exception as error:
+        record_background_maintenance_outcome(name, None, time.monotonic() - started, error)
+        raise
+    record_background_maintenance_outcome(name, result, time.monotonic() - started)
+    return result
+
+
+def run_maintenance_batches(operation, budget_seconds):
+    """Run short, independently committed batches until exhausted or time expires."""
+    started = time.monotonic()
+    moved = 0
+    exhausted = False
+    while time.monotonic() - started < budget_seconds:
+        count = operation()
+        moved += count
+        if not count:
+            exhausted = True
+            break
+    duration = time.monotonic() - started
+    return {"moved": moved, "remaining": 0 if exhausted else None,
+            "rows_per_second": moved / duration if duration else 0.0}
+
+
 def maintain_retired_ledger_storage():
     """Perform one bounded background ledger-maintenance pass, when a ledger exists."""
     path = pathlib.Path(config.db_path())
@@ -1846,17 +1905,52 @@ def maintain_retired_ledger_storage():
     from ...store.money_ledger import drain_retired_rollup_journal_batch
     from ...store.call_corpus import migrate_retained_content_batch
     from ...store.call_corpus import backfill_call_io_metadata_batch
-    connection = config.open_ledger_maintenance_connection(path, read_only=False)
+    started = time.monotonic()
     try:
-        drained = drain_retired_rollup_journal_batch(connection)
-        migrated = migrate_retained_content_batch(connection)
-        metadata_rows = backfill_call_io_metadata_batch(connection)
-        return {"retired_rollup_rows": drained, "content_rows": migrated, "call_io_metadata_rows": metadata_rows}
+        connection = config.open_ledger_maintenance_connection(path, read_only=False)
+    except Exception as error:
+        record_background_maintenance_outcome("ledger_connection", None, time.monotonic() - started, error)
+        raise
+    try:
+        drained = run_recorded_background_maintenance(
+            "retired_rollup_journal", lambda: run_maintenance_batches(
+                lambda: drain_retired_rollup_journal_batch(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS))
+        migrated = run_recorded_background_maintenance(
+            "retained_call_content", lambda: run_maintenance_batches(
+                lambda: migrate_retained_content_batch(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS))
+        metadata_rows = run_recorded_background_maintenance(
+            "call_io_metadata", lambda: run_maintenance_batches(
+                lambda: backfill_call_io_metadata_batch(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS))
+        connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        return {"retired_rollup_rows": drained["moved"], "content_rows": migrated["moved"],
+                "call_io_metadata_rows": metadata_rows["moved"]}
     finally:
         connection.close()
 
 
-def manage_queue_tick(execute=False, process=True, stale_days=None):
+def run_queue_background_maintenance():
+    """Serialize background work using the queue owner's existing drain lock."""
+    lock_fd = _acquire_drain_lock()
+    if lock_fd is None or lock_fd < 0:
+        raise RuntimeError("queue maintenance writer lock unavailable")
+    try:
+        errors = []
+        from ...platform import run_scheduled_home_reclaim
+        from ...manage.admission import retain_verified_full_snapshots
+        for name, operation in (("ledger", maintain_retired_ledger_storage),
+                                ("home_reclaim", run_scheduled_home_reclaim),
+                                ("full_snapshot_retention", retain_verified_full_snapshots)):
+            try:
+                run_recorded_background_maintenance(name, operation)
+            except Exception as error:
+                errors.append({"class": type(error).__name__, "message": str(error)})
+                logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
+        return errors
+    finally:
+        _release_drain_lock(lock_fd)
+
+
+def manage_queue_tick(execute=False, process=True, stale_days=None, *, background_maintenance=False):
     """Clean every tick, then conditionally run one bounded, load-gated foreground drain."""
     plan = queue_management_plan(stale_days=stale_days)
     report = {"mode": "execute" if execute else "dry-run", "plan": plan, "reclaim": None, "purge": None,
@@ -1870,10 +1964,16 @@ def manage_queue_tick(execute=False, process=True, stale_days=None):
         report["process"]["would_invoke"] = bool(process and plan["ready_pending"] > 0
                                                     and not report["process"]["overloaded"])
         return report
-    try:
-        maintain_retired_ledger_storage()
-    except Exception:
-        logging.getLogger(__name__).exception("Background ledger maintenance failed")
+    if background_maintenance:
+        maintenance_started = time.monotonic()
+        try:
+            maintenance_errors = run_queue_background_maintenance()
+        except Exception as error:
+            maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
+        report["maintenance_errors"] = maintenance_errors
+        record_background_maintenance_outcome(
+            "queue_maintenance", maintenance_errors, time.monotonic() - maintenance_started,
+            maintenance_errors[0] if maintenance_errors else None)
     report["reclaim"] = reclaim_expired_leases()
     if report["reclaim"].get("error"):
         report["error"] = report["reclaim"]["error"]
