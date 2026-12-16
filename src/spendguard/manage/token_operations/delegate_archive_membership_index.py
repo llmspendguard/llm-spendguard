@@ -12,6 +12,8 @@ DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
 DELEGATE_RECORD_EMPTY_FILES_KEY = "empty_files"
 DELEGATE_RECORD_INDEX_SUFFIX = ".index.json"
 DELEGATE_RECORD_INDEX_LOG = logging.getLogger(__name__)
+DELEGATE_RECORD_INDEX_CURSOR = ".delegate-index-cursor"
+DELEGATE_RECORD_ARCHIVE_GLOB = "*.tar.gz"
 
 
 def _delegate_record_member_name(filename):
@@ -74,15 +76,33 @@ def _read_delegate_archive_index(archive_path):
                 or not all(isinstance(k, str) and isinstance(v, str) for k, v in index["links"].items())):
             raise ValueError("invalid delegate archive index")
         return index
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
-        started = time.monotonic()
-        try:
-            return _rebuild_delegate_archive_index(archive_path)
-        except (OSError, ValueError, KeyError, EOFError, tarfile.TarError) as error:
-            from .lane_queue import record_background_maintenance_outcome
-            record_background_maintenance_outcome("delegate_archive_index_rebuild", {"archive": str(archive_path)},
-                                                  time.monotonic() - started, error)
-            raise
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"delegate archive index incomplete: {archive_path}") from error
+
+
+def maintain_delegate_archive_index_batch(root):
+    """Advance the durable cursor by one archive per background owner pass."""
+    root = Path(root)
+    if not root.is_dir():
+        return {"complete": True, "indexed": 0}
+    cursor_path = root / DELEGATE_RECORD_INDEX_CURSOR
+    try:
+        cursor = cursor_path.read_text()
+    except FileNotFoundError:
+        cursor = ""
+    candidate = min((entry for entry in root.glob(DELEGATE_RECORD_ARCHIVE_GLOB) if entry.name > cursor),
+                    key=lambda entry: entry.name, default=None)
+    if candidate is None:
+        cursor_path.unlink(missing_ok=True)
+        return {"complete": True, "indexed": 0}
+    indexed = 0
+    try:
+        _read_delegate_archive_index(candidate)
+    except RuntimeError:
+        _rebuild_delegate_archive_index(candidate)
+        indexed = 1
+    cursor_path.write_text(candidate.name)
+    return {"complete": False, "indexed": indexed}
 
 
 def _resolve_indexed_delegate_member(directory, name, links):
@@ -128,5 +148,3 @@ def _delegate_archive_membership(archive, archive_path):
     if archived_names & set(empty_files):
         raise ValueError(f"duplicate delegate record content: {archive_path}")
     return archived_names, set(empty_files)
-
-

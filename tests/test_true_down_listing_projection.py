@@ -15,7 +15,7 @@ RPC_VERSION = "2.0"
 identity = uuid4().hex
 point = td.persist_true_down_point({"version": 1, "since": identity, "providers": [identity], "after": []})
 exports, _ = build_capability_api_exports()
-assert any(row["path"] == str(point) for row in exports[CAPABILITY_EXPORT]())
+assert any(row["path"] == str(point) for row in exports[CAPABILITY_EXPORT]()["points"])
 assert cli._dispatch([CLI_COMMAND]) == 0
 result = mcp_server.handle({"jsonrpc": RPC_VERSION, "id": identity, "method": "tools/call",
                             "params": {"name": CAPABILITY_EXPORT, "arguments": {}}})

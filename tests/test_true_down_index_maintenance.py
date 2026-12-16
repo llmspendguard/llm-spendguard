@@ -23,12 +23,7 @@ with patch.object(gzip, "open", wraps=gzip.open) as opened:
     result = td.maintain_true_down_restore_index_batch()
     assert opened.call_count <= 1
 assert not result["complete"]
-try:
-    td.list_true_down_points()
-except RuntimeError as error:
-    assert "backfill" in str(error)
-else:
-    raise AssertionError("incomplete index must report pending backfill")
+assert td.list_true_down_points()["index_incomplete"]
 with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
         patch.object(lane_queue, "_release_drain_lock"), \
         patch.object(lane_queue, "maintain_retired_ledger_storage", return_value={}), \
@@ -41,9 +36,9 @@ with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
     assert not status["result"]["complete"]
 while not td.maintain_true_down_restore_index_batch()["complete"]:
     pass
-assert len(td.list_true_down_points()) == 3
+assert len(td.list_true_down_points()["points"]) == 3
 with ThreadPoolExecutor(max_workers=4) as pool:
     paths = list(pool.map(lambda _: td.persist_true_down_point({"since": None, "providers": None}), range(12)))
-indexed = {point["path"] for point in td.list_true_down_points()}
+indexed = {point["path"] for point in td.list_true_down_points()["points"]}
 assert {str(path) for path in paths} <= indexed
 print("OK bounded true-down index maintenance")

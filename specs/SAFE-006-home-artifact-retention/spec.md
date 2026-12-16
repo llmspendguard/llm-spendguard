@@ -93,3 +93,7 @@ An unprivileged process cannot list files held open by another account. The path
 Allocated bytes credited at unlink need not equal physical space released because snapshots or clones may share blocks. Observed free-space change is reported separately. Owner decision, 2026-12-14.
 
 Home artifact removal does not run ledger VACUUM.
+
+### Indexed restore-point listing
+
+Owner direction 2026-12-15 at 12:45 retains past records, at 13:02 ships working behavior with iterative simplification, and at 15:06 moves file-tree scans from request paths to an existing background owner. C298 reads indexed restore points only, returns available points with `index_incomplete` when the index is missing, corrupt, or still being built, and leaves recovery to C297 maintenance. `tests/test_true_down_listing_no_scan.py` exercises cold, partial, complete and corrupt index states without request-path scanning.

@@ -12,6 +12,7 @@ from unittest.mock import patch
 def check_submission_audit_index_updates():
     from spendguard.generate.execution import submit
     from spendguard.platform.home_reclaim_scan import lookup_moved_submission_audits
+    from spendguard.platform.submission_audit_catalog import maintain_submission_audit_catalog_batch
     from spendguard.manage.admission import admission_accessors
     import openai
 
@@ -19,7 +20,7 @@ def check_submission_audit_index_updates():
         home = Path(directory)
         source = home / "input.jsonl"
         source.write_text('{}\n')
-        lookup_moved_submission_audits(home, jsonl_name=source.name)
+        assert maintain_submission_audit_catalog_batch(home)["complete"]
         estimate = {"requests": 1, "cost": 0, "model": "example", "mode": "batch",
                     "in_tok": 0, "out_tok": 0, "out_basis": "measured", "token_basis": "measured"}
         batch = SimpleNamespace(id="batch-example")

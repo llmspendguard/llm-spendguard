@@ -59,32 +59,48 @@ def _read_submission_audit_catalog(catalog_path, dirty):
 
 
 def _load_submission_audit_catalog(home):
-    import logging
-    import time
-    from spendguard.generate.execution import SUBMISSION_AUDIT_DIRECTORY, SUBMISSION_AUDIT_SUFFIX
-    from spendguard.manage.token_operations import record_background_maintenance_outcome
     catalog_path, dirty = _submission_audit_catalog_paths(home)
     try:
         return _read_submission_audit_catalog(catalog_path, dirty)
     except (FileNotFoundError, ValueError, TypeError, KeyError) as error:
-        started = time.monotonic()
-        logging.getLogger(__name__).warning("Rebuilding submission audit catalog %s: %s", catalog_path, error)
+        raise RuntimeError("submission audit index incomplete; background rebuild required") from error
+
+
+def maintain_submission_audit_catalog_batch(home, batch_size=GATE_AUDIT_MIGRATION_BATCH):
+    """Rebuild a bounded number of moved-audit records per reclaim pass."""
+    from spendguard.generate.execution import SUBMISSION_AUDIT_DIRECTORY, SUBMISSION_AUDIT_SUFFIX
+    home = Path(home)
+    catalog_path, dirty = _submission_audit_catalog_paths(home)
+    building = catalog_path.with_name(catalog_path.name + ".building")
+    with gate_audit_lock(catalog_path):
+        if not building.exists():
+            try:
+                _read_submission_audit_catalog(catalog_path, dirty)
+                return {"complete": True, "indexed": 0}
+            except (FileNotFoundError, ValueError, TypeError, KeyError):
+                _write_submission_audit_catalog(building, {})
         try:
-            directory = Path(home) / SUBMISSION_AUDIT_DIRECTORY
+            catalog = _read_submission_audit_catalog(building, building.with_name(building.name + ".dirty"))
+        except (FileNotFoundError, ValueError, TypeError, KeyError):
+            _write_submission_audit_catalog(building, {})
             catalog = {}
-            if directory.exists():
-                for path in directory.iterdir():
-                    if path.name.endswith(SUBMISSION_AUDIT_SUFFIX) and path.is_file() and not path.is_symlink():
-                        catalog[path.name] = _submission_audit_catalog_record(path)
-            _write_submission_audit_catalog(catalog_path, catalog)
-            dirty.unlink(missing_ok=True)
-        except (OSError, ValueError, TypeError) as rebuild_error:
-            record_background_maintenance_outcome("submission_audit_index_rebuild", {"catalog": str(catalog_path)},
-                                                  time.monotonic() - started, rebuild_error)
-            raise
-        record_background_maintenance_outcome("submission_audit_index_rebuild", {"catalog": str(catalog_path)},
-                                              time.monotonic() - started)
-        return catalog
+        directory = home / SUBMISSION_AUDIT_DIRECTORY
+        indexed = 0
+        if directory.exists():
+            for path in directory.iterdir():
+                if (path.name.endswith(SUBMISSION_AUDIT_SUFFIX) and path.is_file()
+                        and not path.is_symlink() and path.name not in catalog):
+                    catalog[path.name] = _submission_audit_catalog_record(path)
+                    indexed += 1
+                    if indexed >= batch_size:
+                        break
+        if indexed:
+            _write_submission_audit_catalog(building, catalog)
+            return {"complete": False, "indexed": indexed}
+        _write_submission_audit_catalog(catalog_path, catalog)
+        dirty.unlink(missing_ok=True)
+        building.unlink()
+        return {"complete": True, "indexed": 0}
 
 
 def publish_indexed_submission_audit(audit_path, record):
@@ -95,6 +111,8 @@ def publish_indexed_submission_audit(audit_path, record):
     home = audit_path.parent.parent
     catalog_path, dirty = _submission_audit_catalog_paths(home)
     with gate_audit_lock(catalog_path):
+        # A rebuild snapshot may contain an older version of this record.
+        catalog_path.with_name(catalog_path.name + ".building").unlink(missing_ok=True)
         try:
             catalog = _read_submission_audit_catalog(catalog_path, dirty)
         except (FileNotFoundError, ValueError, TypeError, KeyError):
@@ -144,6 +162,8 @@ def migrate_legacy_submission_audits(home, batch_size=GATE_AUDIT_MIGRATION_BATCH
     from spendguard.platform.home_reclaim_exclusive_rename import reclaim_rename_without_replacement
 
     home = Path(home)
+    if not maintain_submission_audit_catalog_batch(home, batch_size)["complete"]:
+        return 0
     target = home / SUBMISSION_AUDIT_DIRECTORY
     moved = 0
     with os.scandir(home) as entries:

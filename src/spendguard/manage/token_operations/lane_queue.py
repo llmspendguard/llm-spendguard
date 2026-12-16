@@ -1510,30 +1510,23 @@ def _queue_archive_index_build(path, index_path):
 
 
 def _queue_archive_index_lookup(path, row_id):
-    """Return the indexed segment and undecodable count, rebuilding when necessary."""
+    """Return indexed evidence or report that background repair is required."""
     import fcntl
     index_path = _queue_archive_index_path(path)
     index_path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(index_path) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for attempt in range(2):
-            try:
-                if not index_path.exists():
-                    raise sqlite3.DatabaseError("missing queue archive index")
-                with sqlite3.connect(index_path) as connection:
-                    row = connection.execute("SELECT segment FROM records WHERE id=?", (row_id,)).fetchone()
-                    undecodable = connection.execute("SELECT undecodable FROM metadata").fetchone()[0]
-                if row and not os.path.isfile(row[0]):
-                    raise OSError("indexed queue segment is missing: " + row[0])
-                return (row[0] if row else None), undecodable
-            except (sqlite3.DatabaseError, IndexError, TypeError) as error:
-                if attempt:
-                    raise
-                logging.getLogger(__name__).warning("Rebuilding queue archive index: %s", error)
-                started = time.monotonic()
-                _queue_archive_index_build(path, index_path)
-                record_background_maintenance_outcome("queue_archive_index_rebuild", {"archive": path},
-                                                      time.monotonic() - started)
+        try:
+            if not index_path.exists():
+                raise sqlite3.DatabaseError("missing queue archive index")
+            with sqlite3.connect(index_path) as connection:
+                row = connection.execute("SELECT segment FROM records WHERE id=?", (row_id,)).fetchone()
+                undecodable = connection.execute("SELECT undecodable FROM metadata").fetchone()[0]
+            if row and not os.path.isfile(row[0]):
+                raise OSError("indexed queue segment is missing: " + row[0])
+            return (row[0] if row else None), undecodable
+        except (sqlite3.DatabaseError, IndexError, TypeError) as error:
+            raise sqlite3.DatabaseError("queue archive index incomplete; background rebuild required") from error
 
 
 def _queue_archive_index_rotation(path, segment, first_segment):
@@ -1545,29 +1538,37 @@ def _queue_archive_index_rotation(path, segment, first_segment):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not index_path.exists():
             if first_segment:
-                _queue_archive_index_build(path, index_path)
+                with sqlite3.connect(index_path) as connection:
+                    _queue_archive_index_schema(connection)
+                    _queue_archive_index_insert(connection, segment)
             return
         try:
             with sqlite3.connect(index_path) as connection:
                 _queue_archive_index_insert(connection, segment)
         except sqlite3.DatabaseError:
-            logging.getLogger(__name__).exception("Queue archive index is corrupt; rebuilding")
-            _queue_archive_index_build(path, index_path)
+            logging.getLogger(__name__).exception("Queue archive index is corrupt; background rebuild required")
 
 
-def maintain_queue_archive_index_batch():
+def maintain_queue_archive_index_batch(archive_path=None):
     """Backfill at most one legacy segment per queue-owner maintenance pass."""
     import fcntl
-    archive = str(config.HOME / QUEUE_ARCHIVE_FILENAME)
+    archive = str(archive_path or config.HOME / QUEUE_ARCHIVE_FILENAME)
     index_path = _queue_archive_index_path(archive)
     index_path.parent.mkdir(parents=True, exist_ok=True)
     building = pathlib.Path(str(index_path) + ".building")
     with open(str(index_path) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if index_path.exists():
-            if building.exists():
-                building.unlink()
-            return {"state": "complete", "segments_indexed": 0}
+            try:
+                with sqlite3.connect(index_path) as connection:
+                    connection.execute("SELECT undecodable FROM metadata").fetchone()[0]
+                    connection.execute("SELECT id, segment FROM records LIMIT 1").fetchone()
+            except (sqlite3.DatabaseError, IndexError, TypeError):
+                index_path.unlink()
+            else:
+                if building.exists():
+                    building.unlink()
+                return {"state": "complete", "segments_indexed": 0}
         try:
             remaining = _queue_archive_index_backfill_one(building, archive)
         except sqlite3.DatabaseError as error:

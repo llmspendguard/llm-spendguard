@@ -2241,7 +2241,7 @@ Takes no parameters.
 
 ### C298: List true-down restore point paths and metadata.
 
-Reads the indexed metadata for durable true-down restore points.
+Reads available indexed metadata and reports index_incomplete while C297 backfills.
 
 Takes no parameters.
 
@@ -6224,11 +6224,11 @@ Returns: `ContextManager[BilledCeilingState]`
 
 Source: `src/spendguard/manage/admission/budget_true_down.py`
 
-List true-down restore point paths and their creation time, scope and providers.
+List indexed restore point metadata and report whether the index is incomplete.
 
 Takes no parameters.
 
-Returns: `list`
+Returns: `dict`
 
 <a id="core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6"></a>
 

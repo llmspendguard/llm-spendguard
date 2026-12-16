@@ -20,6 +20,7 @@ from .delegate_archive_membership_index import (
     _delegate_archive_membership,
     _delegate_record_member_name,
     _read_delegate_archive_index,
+    _rebuild_delegate_archive_index,
     _resolve_indexed_delegate_member,
 )
 
@@ -236,4 +237,4 @@ def ensure_verified_delegate_record_archive(source_directory, archive_path, *, r
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
     _verify_delegate_record_archive(source_files, archive_path, allow_missing_source)
-    _read_delegate_archive_index(archive_path)
+    _rebuild_delegate_archive_index(archive_path)

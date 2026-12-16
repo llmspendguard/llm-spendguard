@@ -129,40 +129,23 @@ def maintain_true_down_restore_index_batch():
     return {"complete": bool(complete), "action": "restore_index_backfill"}
 
 
-def read_indexed_true_down_points() -> list:
-    """List indexed restore points, naming pending background migration."""
+def read_indexed_true_down_points() -> dict:
+    """Read available index rows and report whether background backfill is pending."""
     import json
     import logging
-    import os
     import sqlite3
     from ...store.configuration import active_spendguard_home
     directory = active_spendguard_home() / "true-down-restore-points"
     if not directory.exists():
-        return []
+        return {"points": [], "index_incomplete": False}
     index_path = directory / "restore-points.sqlite3"
-    with _true_down_index_lock(directory):
-        try:
-            if not index_path.exists():
-                raise FileNotFoundError(index_path)
+    try:
+        with _true_down_index_lock(directory):
             with sqlite3.connect(f"file:{index_path}?mode=ro", uri=True) as index:
                 complete = index.execute("SELECT complete FROM state").fetchone()[0]
                 rows = index.execute("SELECT path, created, since, providers FROM points ORDER BY created").fetchall()
-        except (sqlite3.DatabaseError, FileNotFoundError, TypeError) as error:
-            logging.getLogger(__name__).warning("C297 true-down restore index rebuild: %s", error)
-            index_path.unlink(missing_ok=True)
-            index = _open_true_down_index(directory)
-            with index:
-                while not _advance_true_down_index(directory, index):
-                    pass
-                rows = index.execute("SELECT path, created, since, providers FROM points ORDER BY created").fetchall()
-            index.close()
-            complete = True
-    if not complete:
-        raise RuntimeError("true-down restore index backfill pending C297 maintenance")
-    missing = [path for path, _, _, _ in rows if not os.path.isfile(path)]
-    if missing:
-        raise FileNotFoundError(f"indexed true-down restore points missing: {missing}")
-    return [{"path": path, "created": created, "since": since, "providers": json.loads(providers)}
-            for path, created, since, providers in rows]
-
-
+    except (sqlite3.DatabaseError, TypeError) as error:
+        logging.getLogger(__name__).warning("C297 true-down restore index needs maintenance: %s", error)
+        return {"points": [], "index_incomplete": True}
+    return {"points": [{"path": path, "created": created, "since": since, "providers": json.loads(providers)}
+                       for path, created, since, providers in rows], "index_incomplete": not bool(complete)}

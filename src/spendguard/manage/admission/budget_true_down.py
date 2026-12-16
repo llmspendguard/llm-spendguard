@@ -19,7 +19,7 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-def list_true_down_points() -> list:
+def list_true_down_points() -> dict:
     """List indexed restore points through the admission surface."""
     from .true_down_restore_point_index import read_indexed_true_down_points
     return read_indexed_true_down_points()

@@ -37,6 +37,11 @@ def _queue_manager_timestamp(days):
     return lane_queue._iso(lane_queue._utcnow() + datetime.timedelta(days=days))
 
 
+def prepare_queue_test_archive_index(archive):
+    while lane_queue.maintain_queue_archive_index_batch(archive)["state"] != "complete":
+        pass
+
+
 def _insert_queue_manager_row(state, created_ts, deadline_ts=None, lease_until=None, attempts=0, max_attempts=3):
     with lane_queue._queue_op() as queue_connection:
         cursor = queue_connection.execute(
@@ -88,6 +93,7 @@ def test_stale_retirement_is_archive_first_and_excludes_fresh_terminal_and_live_
     failed_id = _insert_queue_manager_row("failed", now)
     live_lease_id = _insert_queue_manager_row("leased", old, lease_until=future)
     archive = tmp_path / "queue-archive.jsonl"
+    prepare_queue_test_archive_index(archive)
     result = lane_queue.purge(retain_days=TEST_RETAIN_DAYS, stale_days=TEST_STALE_DAYS,
                               archive_path=str(archive), chunk=1)
     assert result["stale"] == {"archived": 2, "retired": 2, "deleted": 0}
@@ -136,6 +142,7 @@ def test_terminal_retention_archive_failure_prevents_delete(monkeypatch, tmp_pat
 
 
 def test_queue_row_status_all_dispositions_and_unknown(tmp_path):
+    prepare_queue_test_archive_index(tmp_path / TEST_ARCHIVE_FILENAME)
     now = _queue_manager_timestamp(0)
     statuses = {}
     for state in ("pending", "leased", "done", "failed", "retired"):
@@ -161,6 +168,7 @@ def test_queue_row_status_distinguishes_unreadable_archive_from_clean_absence(tm
         queue_connection.execute("DELETE FROM lane_queue WHERE id IN (?,?,?)",
                                  (corrupt_absent_id, corrupt_found_id, clean_absent_id))
     archive = tmp_path / TEST_ARCHIVE_FILENAME
+    prepare_queue_test_archive_index(archive)
 
     archive.write_text(TEST_CORRUPT_ARCHIVE_LINE + "\n", encoding="utf-8")
     captured_error = io.StringIO()
@@ -188,6 +196,7 @@ def test_queue_archive_rotation_preserves_all_segments_and_legacy(tmp_path):
         archive.write_text(json.dumps({"id": row_id, "state": "failed"}) + "\n", encoding="utf-8")
         lane_queue._bound_archive(str(archive), max_mb=0.000001)
     archive.write_text(json.dumps({"id": 104, "state": "done"}) + "\n", encoding="utf-8")
+    prepare_queue_test_archive_index(archive)
     assert json.loads(legacy.read_text(encoding="utf-8"))["id"] == 101
     for number, row_id in ((2, 102), (3, 103)):
         with gzip.open(str(archive) + f".{number}.gz", "rt", encoding="utf-8") as segment:
@@ -330,15 +339,18 @@ def test_queue_archive_lookup_opens_one_segment_independent_of_history(tmp_path,
             assert len(segment_opens) == 1
 
 
-def test_queue_archive_index_corruption_rebuilds_and_is_recorded(tmp_path):
+def test_queue_archive_index_corruption_requires_owner_rebuild(tmp_path):
     archive = tmp_path / TEST_ARCHIVE_FILENAME
     archive.write_text(json.dumps({"id": 1, "state": "done"}) + "\n")
     lane_queue._bound_archive(str(archive), max_mb=TEST_ARCHIVE_ROTATE_MB)
     index = lane_queue._queue_archive_index_path(str(archive))
     index.write_bytes(b"invalid index")
+    assert lane_queue.queue_row_status(1, str(archive))["disposition"] == "indeterminate"
+    prepare_queue_test_archive_index(archive)
     assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
-    assert "queue_archive_index_rebuild" in lane_queue.read_background_maintenance_status()["latest"]
     index.unlink()
+    assert lane_queue.queue_row_status(1, str(archive))["disposition"] == "indeterminate"
+    prepare_queue_test_archive_index(archive)
     assert lane_queue.queue_row_status(1, str(archive))["source"] == "archive"
     assert index.exists()
 
