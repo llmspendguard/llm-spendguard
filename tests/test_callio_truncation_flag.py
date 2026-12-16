@@ -20,6 +20,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 from _script_checks import record_script_check  # noqa: E402
 
 from spendguard import callio, bakeoff
+from spendguard.store.call_corpus.content_compression import decompress_retained_text
 
 _fails = []
 callio.snip_chars = lambda: 100          # small cap so a "long" body is easy to make (no huge strings)
@@ -34,7 +35,7 @@ with contextlib.closing(callio.config.fresh_ledger_conn(callio._ensure_callio_sc
     tf = con.execute("SELECT truncated FROM call_io WHERE intent='t_full'").fetchone()[0]
     tc = con.execute("SELECT truncated, prompt FROM call_io WHERE intent='t_cut'").fetchone()
     record_script_check(_fails, "a full body is flagged truncated=0", tf == 0)
-    record_script_check(_fails, "a body above the legacy cap stays whole with truncated=0", tc[0] == 0 and tc[1] == LONG)
+    record_script_check(_fails, "a body above the legacy cap stays whole with truncated=0", tc[0] == 0 and decompress_retained_text(tc[1]) == LONG)
 
     print("-- the replay source returns every whole body --")
     record_script_check(_fails, "full body IS returned for replay", FULL in bakeoff._sample_prompts("t_full", 10))
@@ -44,7 +45,7 @@ with contextlib.closing(callio.config.fresh_ledger_conn(callio._ensure_callio_sc
     callio.snip_chars = lambda: 1000
     callio.record_io_sample("t_cut", "openai", "m", "b2", "c2", LONG, "out", source="test")   # same key → grows in place
     rec = con.execute("SELECT truncated, prompt FROM call_io WHERE intent='t_cut'").fetchone()
-    record_script_check(_fails, "duplicate keeps truncated=0 and the full body", rec[0] == 0 and rec[1] == LONG)
+    record_script_check(_fails, "duplicate keeps truncated=0 and the full body", rec[0] == 0 and decompress_retained_text(rec[1]) == LONG)
     record_script_check(_fails, "the recovered body is replayable again", LONG in bakeoff._sample_prompts("t_cut", 10))
 
     print("-- an OUTPUT-only cut keeps a FULL prompt replayable (the output regenerates; the prompt is intact) --")

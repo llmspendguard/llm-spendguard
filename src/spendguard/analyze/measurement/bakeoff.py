@@ -20,6 +20,7 @@ import json
 
 from ... import config, pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.call_corpus import decompress_retained_text
 
 _BAKEOFF_OUT_EST = 500     # per-call OUTPUT tokens for the PRE-FLIGHT estimate only — a budget guard, not a cap;
 #                            the real call floors output at the model max and bills ACTUAL tokens. Named, not inline.
@@ -66,6 +67,7 @@ def _task_sample_key(task):
 
 def decode_retained_request_schema(encoded_schema):
     """Decode the complete schema stored by live or batch capture."""
+    encoded_schema = decompress_retained_text(encoded_schema)
     if not encoded_schema:
         return None
     decoded = json.loads(encoded_schema) if isinstance(encoded_schema, str) else encoded_schema
@@ -84,6 +86,8 @@ def _sample_prompts(intent, n, include_shape=False):
     WRONG file, so auto-sample silently returned nothing and every bakeoff demanded explicit prompts. A real DB
     failure PROPAGATES (it is not masked as 'no prompts' — that fail-open hid the wrong-path bug for exactly this
     reason); the table is auto-created, so an empty corpus is a clean [] while a broken db surfaces."""
+    if int(n) == 0:
+        return []
     # include_shape keeps system/schema/ceiling/effort together for replay consumers.
     # The default text view remains compatible with display and prompt-only callers.
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as con:
@@ -92,15 +96,25 @@ def _sample_prompts(intent, n, include_shape=False):
         # bodies feed a bakeoff/titration; an intent whose corpus is entirely truncated returns [] → the caller
         # refuses cleanly ("no sample tasks — re-fetch with a higher callio.snip_chars"), never a partial replay.
         replay_columns = "prompt, system, req_schema, req_max_tokens, effort" if include_shape else "prompt"
-        rows = con.execute("SELECT DISTINCT " + replay_columns + " FROM call_io "
-                           "WHERE intent IS ? AND prompt IS NOT NULL AND length(prompt) > 0 "
-                           "AND COALESCE(truncated,0) = 0 AND shape_complete = 1 LIMIT ?", (intent, int(n))).fetchall()
+        rows = []
+        seen = set()
+        for raw_row in con.execute("SELECT " + replay_columns + " FROM call_io "
+                                   "WHERE intent IS ? AND COALESCE(truncated,0) = 0 AND shape_complete = 1", (intent,)):
+            row = tuple(decompress_retained_text(value) if index < (3 if include_shape else 1) else value
+                        for index, value in enumerate(raw_row))
+            if not row[0] or row in seen:
+                continue
+            seen.add(row)
+            rows.append(row)
+            if int(n) > 0 and len(rows) >= int(n):
+                break
     if not include_shape:
-        return [r[0] for r in rows]
+        return [decompress_retained_text(r[0]) for r in rows]
     # Decode the entire stored contract. Invalid schema data refuses sampling via JSONDecodeError;
     # it must never silently turn a strict-output task into an unconstrained prompt.
     replay_tasks = []
     for prompt, system, schema, max_tokens, effort in rows:
+        prompt, system = decompress_retained_text(prompt), decompress_retained_text(system)
         decoded_schema = decode_retained_request_schema(schema)
         replay_tasks.append(dict(prompt=prompt, system=system or None, schema=decoded_schema,
                                  max_tokens=max_tokens or None, effort=effort))

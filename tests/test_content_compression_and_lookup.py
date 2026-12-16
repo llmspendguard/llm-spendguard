@@ -18,6 +18,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from _script_checks import record_script_check
 from spendguard import callio, config, content_retention, conv, learn
+from spendguard.store.call_corpus.content_compression import decompress_retained_text
 from spendguard.content_compression_backfill import compress_retained_content_database
 
 
@@ -78,6 +79,7 @@ callio_row = callio._callio_db().execute(
     "SELECT prompt,output,system,req_schema,truncated FROM call_io WHERE batch=?",
     ("compression-batch",),
 ).fetchone()
+callio_row = tuple(map(decompress_retained_text, callio_row[:4])) + callio_row[4:]
 record_script_check(
     failures,
     "call_io stores whole compressed bodies without the former cap",
@@ -99,6 +101,7 @@ grown_prompt, preserved_output = callio._callio_db().execute(
     "SELECT prompt,output FROM call_io WHERE batch=? AND custom_id=?",
     ("growth-batch", "growth-custom"),
 ).fetchone()
+grown_prompt, preserved_output = map(decompress_retained_text, (grown_prompt, preserved_output))
 record_script_check(
     failures,
     "grow-only refill compares decoded evidence rather than compressed storage length",
@@ -112,6 +115,7 @@ conv._seg_put_cls(
 segment_prompt = learn._insights_db().execute(
     "SELECT prompt FROM seg_attribution WHERE seg_id=?", ("compression-segment",)
 ).fetchone()[0]
+segment_prompt = decompress_retained_text(segment_prompt)
 record_script_check(failures, "seg_attribution prompt round-trips whole and compressed", segment_prompt == repeated_text)
 parsed_segments = conv.segment_records(({
     "type": "user", "timestamp": "2026-10-27T00:00:00+00:00",
@@ -128,7 +132,8 @@ second_backfill = compress_retained_content_database(config.db_path(), batch_row
 record_script_check(
     failures,
     "backfill is bounded and resumable while preserving legacy content",
-    first_backfill.get("call_content") == 1 and second_backfill.get("call_content", 0) <= 1
+    "call_content" not in first_backfill and all(count <= 1 for count in first_backfill.values())
+    and all(count <= 1 for count in second_backfill.values())
     and content_retention.read_retained_call_content(retention_connection, "legacy-call")[0] == json.dumps(repeated_text),
 )
 

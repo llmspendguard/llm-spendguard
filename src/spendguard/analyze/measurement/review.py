@@ -13,6 +13,7 @@ from spendguard.generate.execution import execution_accessors as _execution_acce
 from ...capability_cli_parsing import add_registered_cli_argument
 from ... import learn, config, pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.call_corpus import decompress_retained_text
 
 META = "spendguard"
 _OUT = 1600
@@ -37,6 +38,8 @@ def _token_ratio(intent, model, n=8):
             (intent, model, n)).fetchall()
     if not rows:
         return None
+    rows = [(decompress_retained_text(prompt), decompress_retained_text(output), out_tok)
+            for prompt, output, out_tok in rows]
     ins = [_execution_accessors.resolve__count_tokens(p or "", model) for p, o, ot in rows]
     outs = [(ot or _execution_accessors.resolve__count_tokens(o or "", model)) for p, o, ot in rows]
     return dict(avg_in=sum(ins) // len(ins), avg_out=max(1, sum(outs) // len(outs)),

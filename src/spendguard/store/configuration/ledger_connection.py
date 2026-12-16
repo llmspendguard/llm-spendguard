@@ -499,8 +499,6 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
             c = sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
         except OSError as exc:
             refuse_ledger_descriptor_exhaustion(exc)
-        from spendguard.content_compression import ledger_text_factory
-        c.text_factory = ledger_text_factory
         c._ledger_home_path = path
         c._ledger_opened_path_identity = opened_path_identity
         c._ledger_request_step_lock = threading.RLock()
@@ -684,12 +682,6 @@ def open_ledger_maintenance_connection(path=None, *, read_only=True, timeout=0, 
     mode = "ro" if read_only else "rw"
     connection = open_transient_raw_ledger_connection(f"{ledger.as_uri()}?mode={mode}", uri=True,
                                                       timeout=timeout, isolation_level=isolation_level)
-    try:
-        from spendguard.content_compression import ledger_text_factory
-        connection.text_factory = ledger_text_factory
-    except BaseException:
-        connection.close()
-        raise
     return connection
 
 

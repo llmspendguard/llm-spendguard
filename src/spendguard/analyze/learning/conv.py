@@ -447,6 +447,8 @@ def seg_record(seg_id):
         return None
     keys = ("seg_id", "sid", "cwd", "prompt", "project", "org", "team", "confidence", "source", "model", "ts", "determination")
     out = dict(zip(keys, r))
+    from ...store.call_corpus.content_compression import decompress_retained_text
+    out["prompt"] = decompress_retained_text(out["prompt"])
     try:
         out["determination"] = json.loads(out["determination"]) if out["determination"] else None
     except Exception:

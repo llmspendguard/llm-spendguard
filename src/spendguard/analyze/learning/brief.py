@@ -65,11 +65,16 @@ def _defaults(intent, task):
     denylist = [d["model"] for d in permodel if d["denied"]]
     ins = learn.insights(intent=intent)[:3]
     sample = ""
+    from spendguard.store.call_corpus import decompress_retained_text
     with callio.config.ledger_op('callio', callio._ensure_callio_schema) as ledger_read_handle:
-        r = ledger_read_handle.execute("SELECT output FROM call_io WHERE COALESCE(intent,'(none)')=? AND output!='' LIMIT 1",
-                                 (intent,)).fetchone()
-    if r:
-        sample = (r[0] or "")[:90]
+        for (stored_output,) in ledger_read_handle.execute(
+            "SELECT output FROM call_io WHERE intent IS ? OR intent IS ?",
+            (intent, None if intent == "(none)" else intent),
+        ):
+            output = decompress_retained_text(stored_output)
+            if output:
+                sample = output[:90]
+                break
     hist_cost = sum(d["cost"] for d in permodel)
     qbar = "UNVERIFIED — set a golden set / judge (no quality labels for this intent yet)"
     if rec and rec.get("good") is not None:

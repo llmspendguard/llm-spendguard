@@ -55,10 +55,18 @@ def _model_from_script(path):
 def _system_and_users_from_intent(intent, n):
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
     from .cacheaudit import _common_prefix
+    from spendguard.store.call_corpus import decompress_retained_text
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-        prompts = [r[0] for r in ledger_read_handle.execute(
-            "SELECT prompt FROM call_io WHERE COALESCE(intent,'(none)')=? AND prompt!='' LIMIT ?",
-            (intent, max(n, 8))).fetchall()]
+        prompts = []
+        for (stored_prompt,) in ledger_read_handle.execute(
+            "SELECT prompt FROM call_io WHERE intent IS ? OR intent IS ?",
+            (intent, None if intent == "(none)" else intent),
+        ):
+            prompt = decompress_retained_text(stored_prompt)
+            if prompt:
+                prompts.append(prompt)
+                if len(prompts) >= max(n, 8):
+                    break
     if len(prompts) < 2:
         return "", []
     pref = _common_prefix(prompts)

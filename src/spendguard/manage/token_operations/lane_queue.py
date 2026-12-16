@@ -1845,11 +1845,13 @@ def maintain_retired_ledger_storage():
         return None
     from ...store.money_ledger import drain_retired_rollup_journal_batch
     from ...store.call_corpus import migrate_retained_content_batch
+    from ...store.call_corpus import backfill_call_io_metadata_batch
     connection = config.open_ledger_maintenance_connection(path, read_only=False)
     try:
         drained = drain_retired_rollup_journal_batch(connection)
         migrated = migrate_retained_content_batch(connection)
-        return {"retired_rollup_rows": drained, "content_rows": migrated}
+        metadata_rows = backfill_call_io_metadata_batch(connection)
+        return {"retired_rollup_rows": drained, "content_rows": migrated, "call_io_metadata_rows": metadata_rows}
     finally:
         connection.close()
 

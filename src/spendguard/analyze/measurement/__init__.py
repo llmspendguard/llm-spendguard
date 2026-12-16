@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    'item_id': 'spendguard.analyze.measurement.measurement:item_id',
     'record_decision': 'spendguard.analyze.measurement.guard:record_decision',
     'observed_lane_models': 'spendguard.analyze.measurement.lane_servability:observed_lane_models',
     'route_offline_served_check': 'spendguard.analyze.measurement.model_route_report:_route_served_check',

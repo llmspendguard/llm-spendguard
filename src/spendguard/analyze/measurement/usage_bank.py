@@ -18,6 +18,7 @@ from ...generate.execution import adapters
 from ...generate.execution.schema import SCHEMA_JSON_OBJECT, schema_capability
 from ...generate.work_integrity.output_contract import check_item
 from ...store.call_corpus import call_corpus_accessors
+from ...store.call_corpus import decompress_retained_text
 from ...store.reference_data import lane_catalog, model_catalog
 
 
@@ -105,12 +106,14 @@ def read_complete_usage_bank_samples():
     with config.ledger_op("callio", ensure_schema) as connection:
         rows = connection.execute(
             "SELECT intent,provider,model,batch,prompt,output,in_tok,out_tok,system,req_schema,effort "
-            " ,req_max_tokens FROM call_io WHERE prompt IS NOT NULL AND length(prompt)>0 "
-            "AND COALESCE(truncated,0)=0 AND shape_complete=1"
+            " ,req_max_tokens FROM call_io WHERE COALESCE(truncated,0)=0 AND shape_complete=1"
         ).fetchall()
     samples = []
     for intent, provider, model, batch, prompt, output, in_tok, out_tok, system, encoded_schema, effort, max_tokens in rows:
         from .bakeoff import decode_retained_request_schema
+        prompt, output, system = (decompress_retained_text(value) for value in (prompt, output, system))
+        if not prompt:
+            continue
         schema = decode_retained_request_schema(encoded_schema)
         cell = UsageBankCell(
             provider=provider,

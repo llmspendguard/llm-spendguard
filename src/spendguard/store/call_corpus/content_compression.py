@@ -5,6 +5,12 @@ import zlib
 
 COMPRESSED_TEXT_PREFIX = "spendguard:zlib:v1:"
 COMPRESSION_LEVEL = 9
+COMPRESSED_TEXT_COLUMNS = {
+    # Historical backfills may have compressed these fields; current rows are references.
+    "call_content": ("prompt_json", "system_json", "response_json"),
+    "call_io": ("prompt", "output", "context", "system", "req_schema"),
+    "seg_attribution": ("prompt",),
+}
 
 
 def compress_retained_text(value):
@@ -12,7 +18,8 @@ def compress_retained_text(value):
     if value is None or not isinstance(value, str) or not value or value.startswith(COMPRESSED_TEXT_PREFIX):
         return value
     payload = zlib.compress(value.encode("utf-8"), COMPRESSION_LEVEL)
-    return COMPRESSED_TEXT_PREFIX + base64.b64encode(payload).decode("ascii")
+    compressed = COMPRESSED_TEXT_PREFIX + base64.b64encode(payload).decode("ascii")
+    return compressed if len(compressed.encode("utf-8")) < len(value.encode("utf-8")) else value
 
 
 def decompress_retained_text(value):

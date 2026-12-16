@@ -1,6 +1,8 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "decompress_retained_text": "spendguard.store.call_corpus.content_compression:decompress_retained_text",
+    "backfill_call_io_metadata_batch": "spendguard.store.call_corpus.content_compression_backfill:backfill_call_io_metadata_batch",
     "migrate_retained_content_batch": "spendguard.store.call_corpus.content_retention:migrate_retained_content_batch",
     "receipt_flow_call_aggregate": "spendguard.store.call_corpus.receipt_corpus_access:receipt_flow_call_aggregate",
     "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",

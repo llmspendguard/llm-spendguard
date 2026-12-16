@@ -299,7 +299,9 @@
         "BatchTerminalError",
         "EmbedCollectionIndexFailure",
         "EmbedCollectionVerdict",
+        "backfill_call_io_metadata_batch",
         "batch_vendor_errors",
+        "decompress_retained_text",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
         "migrate_retained_content_batch",
@@ -494,6 +496,7 @@
       "layer": "L2",
       "published_names": [
         "format_retired_successor_line",
+        "item_id",
         "observed_lane_models",
         "record_decision",
         "retired_successor_disclosure",
