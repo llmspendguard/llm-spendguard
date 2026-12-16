@@ -117,6 +117,25 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.70] — 2026-12-15
+
+### Changed
+
+- True-down keeps a compressed row-level restore point instead of a full 4.66 GB ledger copy; a full snapshot runs at
+  most once per 24 h; restore is capability C296. State saves are atomic and keep the previous generation without copying
+  bytes (#541).
+- Call content is stored once per distinct body, compressed; the unused rollup change journal stops and drains in
+  bounded batches (#539).
+- The lane-queue archive and gate log rotate into compressed segments that are never overwritten; the cold
+  capability-catalog cache is pruned inside its own home; batch gate files leave the home root in bounded batches (#542).
+
+### Fixed
+
+- The hourly sync repricing legacy Anthropic batch cache entries in bounded runs; an unavailable batch is a named gap
+  instead of a blocked push (#540).
+- Deploy refuses a checkout behind its upstream; the editable refresh installs and verifies the same user site; hook-free
+  test venvs are never armed (#543).
+
 ## [0.16.69] — 2026-12-15
 
 ### Changed
