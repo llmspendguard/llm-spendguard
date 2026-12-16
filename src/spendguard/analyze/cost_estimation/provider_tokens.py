@@ -28,6 +28,7 @@ FAIL-OPEN: token estimation must never break a call. tiktoken absent → a per-p
 (median, the last-resort fallback), then CHARS_PER_TOKEN_DEFAULT. Every path returns an int. A DELIBERATE stop
 (spend refusal / dispatch deadline / a locked accounting period) is the one thing NOT swallowed — it propagates.
 """
+from spendguard.store.call_corpus import read_compressed_calibrate
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import registered_cli_option_token
@@ -348,10 +349,7 @@ def calibrate(store=True, model=None):
     rows = []
     try:
         with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-            rows = ledger_read_handle.execute(
-                "SELECT provider, system, prompt, in_tok, req_schema, req_schema_empty "
-                "FROM call_io WHERE COALESCE(truncated,0)=0 AND in_tok>0 "
-                "AND (req_schema_empty=1 OR req_schema_empty IS NULL)").fetchall()
+            rows = read_compressed_calibrate(ledger_read_handle, ()).fetchall()
         rows = [(prov, decompress_retained_text(system), decompress_retained_text(prompt), in_tok)
                 for prov, system, prompt, in_tok, schema, empty in rows
                 if empty == 1 or decompress_retained_text(schema) in (None, "", '""')]

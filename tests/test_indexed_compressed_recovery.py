@@ -31,7 +31,7 @@ def verify_indexed_compressed_recovery():
     ).fetchone()
     assert (stored_id, stored_length) == (expected_id, len(prompt))
     lookup_plan = connection.execute(
-        "EXPLAIN QUERY PLAN SELECT prompt FROM call_io WHERE intent IS ? AND prompt_item_id=?",
+        "EXPLAIN QUERY PLAN SELECT id FROM call_io WHERE intent IS ? AND prompt_item_id=?",
         (intent, expected_id),
     ).fetchall()
     assert any("idx_io_intent_item" in item[3] and "prompt_item_id" in item[3] for item in lookup_plan), lookup_plan

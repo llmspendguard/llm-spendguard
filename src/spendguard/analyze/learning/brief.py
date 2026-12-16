@@ -9,7 +9,6 @@ from the task text when history is thin.
 
   spendguard brief --task "re-type the new RXNORM drug codes into baseconcepts"
 """
-
 from ...capability_cli_parsing import add_registered_cli_argument
 import re
 import argparse
@@ -65,12 +64,10 @@ def _defaults(intent, task):
     denylist = [d["model"] for d in permodel if d["denied"]]
     ins = learn.insights(intent=intent)[:3]
     sample = ""
-    from spendguard.store.call_corpus import decompress_retained_text
+    from spendguard.store.call_corpus import decompress_retained_text, read_compressed_defaults
     with callio.config.ledger_op('callio', callio._ensure_callio_schema) as ledger_read_handle:
-        for (stored_output,) in ledger_read_handle.execute(
-            "SELECT output FROM call_io WHERE intent IS ? OR intent IS ?",
-            (intent, None if intent == "(none)" else intent),
-        ):
+        cursor = read_compressed_defaults(ledger_read_handle, (intent, None if intent == '(none)' else intent))
+        for (stored_output,) in cursor:
             output = decompress_retained_text(stored_output)
             if output:
                 sample = output[:90]

@@ -269,3 +269,8 @@ resolve both legacy inline and interned representations without changing the
 content. A background owner migrates legacy rows in bounded, resumable
 transactions, including rows written by older processes. Purging a row releases
 its references and removes a body atomically when its final reference disappears.
+Declared compressed ledger columns are read through their decoding accessors.
+Tests enforce this at SQLite's runtime authorizer boundary, including dynamic SQL
+and reads through views; normal production connections do not install the guard.
+This preserves the owner's 12:45 quick-read requirement without imposing the
+guard's per-read cost on production (15:06 bounded time and space).

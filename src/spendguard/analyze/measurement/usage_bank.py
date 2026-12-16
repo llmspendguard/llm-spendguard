@@ -4,6 +4,7 @@ The bank is derived from retained, complete call_io evidence and the provider/la
 registries.  ``estimate`` is always zero-spend.  ``run`` defaults to replay-only;
 metered work requires both ``--execute`` and an estimate within ``--budget-usd``.
 """
+from spendguard.store.call_corpus import read_compressed_usage_bank_samples
 import spendguard
 
 import json
@@ -104,10 +105,7 @@ def read_complete_usage_bank_samples():
     """Read WHOLE replay bodies through call_io's sanctioned pooled-ledger pattern."""
     ensure_schema = call_corpus_accessors.resolve__ensure_callio_schema
     with config.ledger_op("callio", ensure_schema) as connection:
-        rows = connection.execute(
-            "SELECT intent,provider,model,batch,prompt,output,in_tok,out_tok,system,req_schema,effort "
-            " ,req_max_tokens FROM call_io WHERE COALESCE(truncated,0)=0 AND shape_complete=1"
-        ).fetchall()
+        rows = read_compressed_usage_bank_samples(connection, ()).fetchall()
     samples = []
     for intent, provider, model, batch, prompt, output, in_tok, out_tok, system, encoded_schema, effort, max_tokens in rows:
         from .bakeoff import decode_retained_request_schema

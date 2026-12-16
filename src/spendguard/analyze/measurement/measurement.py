@@ -9,6 +9,7 @@ Zero spend: `record_reading` STAMPS what a run already produced; `reconstruct` r
 PAST run from the `calls` corpus — and marks the judge `unknown` (it was never stamped before receipts existed),
 never a guess. "Cannot tell" is not "clean."
 """
+from spendguard.store.call_corpus import read_compressed_recover_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import json
@@ -302,8 +303,8 @@ def _recover_sample(intent, sample_ids):
             raise RuntimeError("sample recovery awaits call_io search index maintenance")
         by_id = {}
         for sid in set(sample_ids or []):
-            for (stored,) in con.execute(
-                    "SELECT prompt FROM call_io WHERE intent IS ? AND prompt_item_id=?", (intent, sid)):
+            cursor = read_compressed_recover_sample(con, (intent, sid))
+            for (stored,) in cursor:
                 prompt = decompress_retained_text(stored)
                 if prompt:
                     by_id[sid] = prompt

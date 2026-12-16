@@ -12,6 +12,7 @@ report (verify the realized hit rate climbed).
 
 CLI: `spendguard cache-test [--script P | --from-intent X] [--model M] [--n 3] [--run]`.
 """
+from spendguard.store.call_corpus import read_compressed_system_and_users_from_intent
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import os, re
@@ -58,10 +59,8 @@ def _system_and_users_from_intent(intent, n):
     from spendguard.store.call_corpus import decompress_retained_text
     with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
         prompts = []
-        for (stored_prompt,) in ledger_read_handle.execute(
-            "SELECT prompt FROM call_io WHERE intent IS ? OR intent IS ?",
-            (intent, None if intent == "(none)" else intent),
-        ):
+        cursor = read_compressed_system_and_users_from_intent(ledger_read_handle, (intent, None if intent == '(none)' else intent))
+        for (stored_prompt,) in cursor:
             prompt = decompress_retained_text(stored_prompt)
             if prompt:
                 prompts.append(prompt)

@@ -11,13 +11,14 @@ import threading
 import time
 import weakref
 from collections import deque
-from functools import lru_cache, partialmethod
+from functools import lru_cache, partial, partialmethod
 from pathlib import Path
 
 from spendguard.store.configuration.ledger_thread_pool_reaper import LedgerThreadPoolReaper
 from spendguard.store.configuration.ledger_transient_connection import (
     count_transient_raw_ledger_connections, open_transient_raw_ledger_connection,
     ledger_combined_high_water, update_ledger_combined_count,
+    compressed_read_debug_enabled,
 )
 
 from spendguard.store.configuration.config_store import (
@@ -384,6 +385,9 @@ class _CountedLedgerConnection(sqlite3.Connection):
         return sqlite3.Connection.set_progress_handler(self, progress_handler, n)
 
     def set_authorizer(self, authorizer_callback):
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import authorize_compressed_text_read
+            authorizer_callback = partial(authorize_compressed_text_read, self, authorizer_callback)
         self._ledger_authorizer = authorizer_callback
         parser_facts = getattr(self, "_ledger_statement_parser_facts", None)
         if parser_facts is not None:
@@ -494,6 +498,9 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
             if remaining <= 0:
                 raise TimeoutError("Ledger connection setup deadline exceeded")
             timeout = min(timeout, remaining)
+        debug_compressed_reads = compressed_read_debug_enabled()
+        if debug_compressed_reads:
+            options["cached_statements"] = 0
         options.setdefault("check_same_thread", False)
         try:
             c = sqlite3.connect(path, timeout=timeout, factory=_CountedLedgerConnection, **options)
@@ -502,6 +509,10 @@ def open_ledger_connection(path=None, timeout=LEDGER_CONNECT_TIMEOUT_S, *, tune=
         c._ledger_home_path = path
         c._ledger_opened_path_identity = opened_path_identity
         c._ledger_request_step_lock = threading.RLock()
+        if debug_compressed_reads:
+            c._compressed_read_guard_enabled = True
+            c._compressed_read_violations = []
+            c.set_authorizer(None)
         c._ledger_generation = generation
         c._ledger_released = False
         with generation.lock:

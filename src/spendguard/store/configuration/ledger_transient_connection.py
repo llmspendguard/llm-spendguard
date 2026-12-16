@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import weakref
 from collections import deque
-from functools import partialmethod
+from functools import partial, partialmethod
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -17,6 +17,11 @@ _RAW_LEDGER_CONNECTIONS = {}
 _RAW_LEDGER_GENERATION = object()
 _PENDING_TRANSIENT_RELEASES = deque()
 _PENDING_COMBINED_DELTAS = deque()
+COMPRESSED_READ_DEBUG_ENV = "SPENDGUARD_DEBUG_COMPRESSED_READS"
+
+
+def compressed_read_debug_enabled():
+    return os.environ.get(COMPRESSED_READ_DEBUG_ENV) == "1"
 
 
 def _apply_transient_ledger_release(generation, path):
@@ -90,6 +95,14 @@ class _TransientRawLedgerConnection(sqlite3.Connection):
 
     close = partialmethod(_close_transient_raw_connection)
 
+    def _set_transient_guarded_authorizer(self, authorizer_callback):
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import authorize_compressed_text_read
+            authorizer_callback = partial(authorize_compressed_text_read, self, authorizer_callback)
+        return sqlite3.Connection.set_authorizer(self, authorizer_callback)
+
+    set_authorizer = partialmethod(_set_transient_guarded_authorizer)
+
 
 def _resolve_transient_raw_ledger_path(target, *, uri=False):
     target = os.fsdecode(target)
@@ -102,7 +115,14 @@ def open_transient_raw_ledger_connection(target, **options):
     """Open a counted raw SQLite connection for maintenance and rollup work."""
     global _RAW_LEDGER_CONNECTIONS
     path = _resolve_transient_raw_ledger_path(target, uri=options.get("uri", False))
+    debug_compressed_reads = compressed_read_debug_enabled()
+    if debug_compressed_reads:
+        options["cached_statements"] = 0
     connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
+    if debug_compressed_reads:
+        connection._compressed_read_guard_enabled = True
+        connection._compressed_read_violations = []
+        connection.set_authorizer(None)
     try:
         connection._raw_ledger_finalizer = weakref.finalize(
             connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)

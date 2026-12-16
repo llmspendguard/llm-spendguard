@@ -4,14 +4,20 @@ Dynamic SQL and indirect decoding require separate runtime coverage: this guard 
 not claim to prove data flow from a selected value into a decoder.
 """
 import ast
+import json
+import os
 from pathlib import Path
 import re
+import sqlite3
+import sys
+import tempfile
 
 from spendguard.store.call_corpus.content_compression import COMPRESSED_TEXT_COLUMNS
 
 _SQL_TOKEN = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[A-Za-z_][A-Za-z_0-9]*|!=|<>|<=|>=|[(),.*=<>+/-]")
 _SQL_PREDICATE_START = frozenset(("where", "having", "on", "group", "order"))
 _SQL_COMPARISONS = frozenset(("=", "!=", "<>", "<", ">", "<=", ">=", "is", "in", "like", "glob", "between"))
+_CHUNKED_COMPRESSED_PROBE_ENV = "SPENDGUARD_CHUNKED_COMPRESSED_PROBE"
 
 
 def inspect_compressed_sql(sql):
@@ -46,6 +52,16 @@ def compressed_sql_owner_has_decoder(owner):
                for item in ast.walk(owner))
 
 
+def compressed_scope_references(tree):
+    """Find direct references and imports of the trusted read scope."""
+    scope_name = "compressed_text_read_scope"
+    return [item for item in ast.walk(tree)
+            if (isinstance(item, ast.Name) and item.id == scope_name)
+            or (isinstance(item, ast.Attribute) and item.attr == scope_name)
+            or (isinstance(item, ast.ImportFrom)
+                and any(alias.name == scope_name for alias in item.names))]
+
+
 def verify_compressed_sql_guard():
     # These are the exact pre-fix failure shapes and their safe replacements.
     assert inspect_compressed_sql("SELECT substr(prompt,1,80) FROM call_io")[1] == {"prompt"}
@@ -55,10 +71,16 @@ def verify_compressed_sql_guard():
     assert inspect_compressed_sql("SELECT prompt FROM call_io WHERE intent=?") == ({"prompt"}, set())
     unsafe_reader = ast.parse("def reader(db): return db.execute('SELECT prompt FROM call_io').fetchall()")
     assert not compressed_sql_owner_has_decoder(unsafe_reader)
+    assert compressed_scope_references(ast.parse("with compressed_text_read_scope(): pass"))
+    from spendguard.store.call_corpus import content_compression
+    scope_owner = Path(content_compression.__file__).resolve()
     problems = []
     root = Path(__file__).resolve().parents[1] / "src" / "spendguard"
     for path in root.rglob("*.py"):
         tree = ast.parse(path.read_text())
+        if path.resolve() != scope_owner:
+            for node in compressed_scope_references(tree):
+                problems.append(f"{path.relative_to(root)}:{node.lineno}: compressed scope outside accessor")
         parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -72,7 +94,7 @@ def verify_compressed_sql_guard():
             owner = parents.get(node)
             while owner and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 owner = parents.get(owner)
-            if selected and owner:
+            if selected and owner and path.resolve() != scope_owner:
                 if not compressed_sql_owner_has_decoder(owner):
                     problems.append(f"{path.relative_to(root)}:{node.lineno}: missing decoder for {sorted(selected)}")
             if unsafe:
@@ -80,6 +102,90 @@ def verify_compressed_sql_guard():
     assert not problems, "unsafe compressed SQL:\n" + "\n".join(problems)
 
 
+def verify_runtime_compressed_read_guard():
+    from spendguard.store.call_corpus.content_compression import (
+        COMPRESSED_READ_AUDIT_PATH_ENV, compressed_text_read_scope,
+    )
+    from spendguard.store.configuration.ledger_connection import open_ledger_connection
+    from spendguard.store.configuration.ledger_transient_connection import (
+        COMPRESSED_READ_DEBUG_ENV, open_transient_raw_ledger_connection,
+    )
+
+    with tempfile.TemporaryDirectory(dir=os.environ["SPENDGUARD_HOME"]) as directory:
+        audit = Path(directory) / "audit.jsonl"
+        previous = {key: os.environ.get(key) for key in (COMPRESSED_READ_DEBUG_ENV, COMPRESSED_READ_AUDIT_PATH_ENV)}
+        os.environ[COMPRESSED_READ_DEBUG_ENV] = "1"
+        os.environ[COMPRESSED_READ_AUDIT_PATH_ENV] = str(audit)
+        try:
+            for opener in (open_ledger_connection, open_transient_raw_ledger_connection):
+                path = Path(directory) / (opener.__name__ + ".sqlite")
+                connection = opener(path)
+                try:
+                    connection.execute("CREATE TABLE call_io (prompt TEXT)")
+                    connection.execute("CREATE VIEW compressed_view AS SELECT prompt FROM call_io")
+                    sql = "SELECT " + "prompt" + " FROM " + "call_io"
+                    with compressed_text_read_scope():
+                        connection.execute(sql).fetchall()
+                    connection.set_authorizer(None)
+                    try:
+                        connection.execute(sql).fetchall()
+                    except sqlite3.DatabaseError:
+                        pass
+                    else:
+                        raise AssertionError("unscoped compressed read succeeded")
+                    with compressed_text_read_scope():
+                        try:
+                            connection.execute("SELECT * FROM compressed_view").fetchall()
+                        except sqlite3.DatabaseError:
+                            pass
+                        else:
+                            raise AssertionError("indirect compressed read succeeded")
+                    assert len(connection._compressed_read_violations) == 2
+                finally:
+                    connection.close()
+            records = [json.loads(line) for line in audit.read_text().splitlines()]
+            assert len(records) == 4
+            assert all(record["read"][1] == "prompt" and record["stack"] for record in records)
+            assert any(record["read"][3] == "compressed_view" for record in records)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def verify_chunked_runner_compressed_audit():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.test import chunked_suite
+
+    os.environ[_CHUNKED_COMPRESSED_PROBE_ENV] = "1"
+    try:
+        code, _, error = chunked_suite._run_one(__file__, 1)
+    finally:
+        os.environ.pop(_CHUNKED_COMPRESSED_PROBE_ENV, None)
+    assert code != 0 and "compressed reads outside accessor" in error, (code, error)
+
+
+def run_chunked_compressed_violation_probe():
+    from spendguard.store.configuration.ledger_transient_connection import open_transient_raw_ledger_connection
+
+    connection = open_transient_raw_ledger_connection(Path(os.environ["SPENDGUARD_HOME"]) / "probe.sqlite")
+    try:
+        connection.execute("CREATE TABLE call_io (prompt TEXT)")
+        try:
+            connection.execute("SELECT prompt FROM call_io")
+        except sqlite3.DatabaseError:
+            pass
+    finally:
+        connection.close()
+
+
 if __name__ == "__main__":
-    verify_compressed_sql_guard()
-    print("compressed column SQL guard: PASS")
+    if os.environ.get(_CHUNKED_COMPRESSED_PROBE_ENV):
+        run_chunked_compressed_violation_probe()
+    else:
+        verify_compressed_sql_guard()
+        verify_runtime_compressed_read_guard()
+        verify_chunked_runner_compressed_audit()
+        print("compressed column SQL guard: PASS")

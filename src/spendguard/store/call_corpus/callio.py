@@ -12,6 +12,7 @@ Storage is BOUNDED: we keep at most `cap` samples per (intent, model) — enough
 confidence interval, not every request. Shares the spendguard db. Quality is written back by the caged
 judge (advisor.reconstruct_advisor_history). RLock — reentrant.
 """
+from spendguard.store.call_corpus.content_compression import read_compressed_record_io_sample, read_compressed_unjudged, read_compressed_linked_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import json, threading, datetime
@@ -200,10 +201,7 @@ def record_io_sample(intent, provider, model, batch, custom_id, prompt, output, 
             # was longer, so a fetch carrying a longer prompt and a shorter output overwrote the stored
             # output with the shorter one. That is the exact truncation this grow-only rule exists to
             # prevent, performed by the rule itself. CASE per column keeps them independent.
-            existing_prompt, existing_output, existing_truncated, existing_system, existing_schema = _callio_db().execute(
-                "SELECT prompt,output,truncated,system,req_schema FROM call_io WHERE batch=? AND custom_id=?",
-                (batch, str(custom_id)),
-            ).fetchone()
+            (existing_prompt, existing_output, existing_truncated, existing_system, existing_schema) = read_compressed_record_io_sample(_callio_db(), (batch, str(custom_id))).fetchone()
             existing_prompt, existing_output, existing_system, existing_schema = map(
                 decompress_retained_text, (existing_prompt, existing_output, existing_system, existing_schema))
             prompt_grows = len(prompt or "") > len(existing_prompt or "")
@@ -289,14 +287,11 @@ def capture_live(intent, provider, model, prompt, output, in_tok=0, out_tok=0,
 
 
 def unjudged(limit=None):
-    q = "SELECT id, intent, model, prompt, output FROM call_io WHERE quality IS NULL"
     # `is not None`: unjudged(0) asks for NO rows and used to return EVERY unjudged row, because 0 and
     # "unbounded" are the same thing to a truthiness test. The caller most likely to pass 0 is a budget
     # loop that has run out of room — the worst possible moment to hand back the whole table.
-    if limit is not None:
-        q += f" LIMIT {int(limit)}"
     with config.ledger_op('callio', _ensure_callio_schema) as ledger_read_handle:
-        rows = ledger_read_handle.execute(q).fetchall()
+        rows = read_compressed_unjudged(ledger_read_handle, limit).fetchall()
     return [(*row[:3], *(decompress_retained_text(value) for value in row[3:])) for row in rows]
 
 
@@ -373,9 +368,7 @@ def _apply_callio_conversation_links(ctxs):
 def linked_sample(limit=5):
     """A few recovered calls WITH their conversation context — proves the depth layer (prompt + output + why)."""
     with config.ledger_op('callio', _ensure_callio_schema) as ledger_read_handle:
-        rows = ledger_read_handle.execute(
-            "SELECT intent, model, conv_id, prompt, output, context "
-            "FROM call_io WHERE conv_id<>'' ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        rows = read_compressed_linked_sample(ledger_read_handle, (limit,)).fetchall()
     return [(*row[:3],
              *((decompress_retained_text(value) or "")[:length] for value, length in zip(
                  row[3:], (_LINKED_SAMPLE_BODY_PREVIEW, _LINKED_SAMPLE_BODY_PREVIEW,

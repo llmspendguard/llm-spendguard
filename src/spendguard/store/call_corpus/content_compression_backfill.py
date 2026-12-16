@@ -1,10 +1,12 @@
 """Resumable, bounded-memory compression backfill for local retained content."""
+from spendguard.store.call_corpus.content_compression import read_compressed_backfill_call_io_metadata_batch, read_compressed_backfill_table_batch
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import argparse
 
 from ... import config
-from .content_compression import COMPRESSED_TEXT_COLUMNS, compress_retained_text, decompress_retained_text
+from .content_compression import (COMPRESSED_TEXT_COLUMNS, compress_retained_text,
+                                  decompress_retained_text)
 
 
 CONTENT_BACKFILL_BATCH_ROWS = 250
@@ -41,10 +43,7 @@ def backfill_call_io_metadata_batch(connection, *, batch_rows=CONTENT_BACKFILL_B
     ).fetchone()
     rowid_filter = "WHERE rowid>? " if cursor else ""
     parameters = (cursor[0], batch_rows) if cursor else (batch_rows,)
-    rows = connection.execute(
-        "SELECT rowid,prompt,output,system,req_schema,legacy_flags_pending FROM call_io "
-        f"{rowid_filter}ORDER BY rowid LIMIT ?", parameters,
-    ).fetchall()
+    rows = read_compressed_backfill_call_io_metadata_batch(connection, parameters, rowid_filter).fetchall()
     for rowid, prompt, output, system, schema, pending in rows:
         prompt, output, system, schema = map(decompress_retained_text, (prompt, output, system, schema))
         connection.execute(
@@ -81,10 +80,7 @@ def _compress_content_table_batch(connection, table_name, key_column, content_co
     ).fetchone()
     rowid_filter = "WHERE rowid>? " if cursor else ""
     parameters = (cursor[0], batch_rows) if cursor else (batch_rows,)
-    rows = connection.execute(
-        f"SELECT rowid,{','.join(content_columns)} FROM {table_name} "
-        f"{rowid_filter}ORDER BY rowid LIMIT ?", parameters,
-    ).fetchall()
+    rows = read_compressed_backfill_table_batch(connection, parameters, rowid_filter, table_name, content_columns).fetchall()
     assignments = ",".join(f"{column}=?" for column in content_columns)
     for row in rows:
         compressed = tuple(compress_retained_text(value) for value in row[1:])

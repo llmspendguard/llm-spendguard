@@ -13,6 +13,7 @@ spendguard has the two things needed to find it:
 This reports the prefix fraction (high fraction = cache it), the savings per 1000 calls, the big
 script-defined system prompts to cache, and per-provider setup. CLI: `spendguard cache-audit [--repo]`.
 """
+from spendguard.store.call_corpus import read_compressed_intent_prefixes
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import ast, os, re, glob
@@ -55,11 +56,8 @@ def _intent_prefixes():
         with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
             prompts = []
             n = 0
-            for (stored_prompt,) in ledger_read_handle.execute(
-                "SELECT prompt FROM call_io WHERE (intent IS ? OR intent IS ?) "
-                "AND COALESCE(provider,'')=? AND model=?",
-                (intent, None if intent == "(none)" else intent, provider, model),
-            ):
+            cursor = read_compressed_intent_prefixes(ledger_read_handle, (intent, None if intent == '(none)' else intent, provider, model))
+            for (stored_prompt,) in cursor:
                 prompt = decompress_retained_text(stored_prompt)
                 if prompt:
                     n += 1

@@ -13,6 +13,7 @@ otherwise, and the quality JUDGE is an LLM (never a keyword rule) — the same j
   bakeoff('code-review', candidates=['openai:gpt-5.5','deepseek:deepseek-v4-flash'], sample_n=5)  # estimate
   bakeoff('code-review', candidates=[...], sample_n=5, run=True, budget_usd=0.50)                 # measure
 """
+from spendguard.store.call_corpus import read_compressed_sample_prompts
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ...capability_cli_parsing import add_registered_cli_argument
@@ -95,11 +96,10 @@ def _sample_prompts(intent, n, include_shape=False):
         # something other than the work it claims to (the 800-char silent-truncation failure). Only full-fidelity
         # bodies feed a bakeoff/titration; an intent whose corpus is entirely truncated returns [] → the caller
         # refuses cleanly ("no sample tasks — re-fetch with a higher callio.snip_chars"), never a partial replay.
-        replay_columns = "prompt, system, req_schema, req_max_tokens, effort" if include_shape else "prompt"
         rows = []
         seen = set()
-        for raw_row in con.execute("SELECT " + replay_columns + " FROM call_io "
-                                   "WHERE intent IS ? AND COALESCE(truncated,0) = 0 AND shape_complete = 1", (intent,)):
+        cursor = read_compressed_sample_prompts(con, (intent,), include_shape)
+        for raw_row in cursor:
             row = tuple(decompress_retained_text(value) if index < (3 if include_shape else 1) else value
                         for index, value in enumerate(raw_row))
             if not row[0] or row in seen:
