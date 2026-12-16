@@ -8,7 +8,6 @@ import ast
 import inspect
 import sqlite3
 import threading
-import time
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -49,12 +48,13 @@ def test_maintenance_yields_after_writer_contention():
             writer.execute("CREATE TABLE items (value INTEGER)")
             writer.execute("INSERT INTO items VALUES (1)")
             budget_seconds = 0.05
-            deadline_tolerance_seconds = 1.0
-            started = time.monotonic()
-            result = lane_queue.run_maintenance_batches(
-                lambda: maintenance.execute("INSERT INTO items VALUES (2)").rowcount,
-                budget_seconds, connection=maintenance)
-            assert time.monotonic() - started < deadline_tolerance_seconds
+            clock = iter((0.0, 0.0, 0.0, budget_seconds, budget_seconds))
+            with patch.object(lane_queue.time, "monotonic", side_effect=lambda: next(clock)):
+                result = lane_queue.run_maintenance_batches(
+                    lambda: maintenance.execute("INSERT INTO items VALUES (2)").rowcount,
+                    budget_seconds, connection=maintenance)
+            assert maintenance.execute("PRAGMA busy_timeout").fetchone()[0] == int(
+                budget_seconds * lane_queue.QUEUE_MILLISECONDS_PER_SECOND)
             assert result["status"] == "lock_contention"
             assert result["moved"] == 0
             writer.rollback()
