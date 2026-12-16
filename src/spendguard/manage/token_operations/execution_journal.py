@@ -17,6 +17,8 @@ import tempfile
 import time
 import uuid
 
+from spendguard.store.configuration import sync_published_directory
+
 from .process_group_reaper import owned_process_group_alive, run_owned_lane_subprocess
 
 
@@ -217,11 +219,7 @@ def _replace_durable_execution_events(path, rows):
             replacement.flush()
             os.fsync(replacement.fileno())
         os.replace(replacement_path, path)
-        descriptor = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_published_directory(path.parent)
     finally:
         if replacement_path is not None:
             replacement_path.unlink(missing_ok=True)

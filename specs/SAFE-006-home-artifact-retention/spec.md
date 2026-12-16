@@ -101,3 +101,5 @@ Home artifact removal does not run ledger VACUUM.
 ### Indexed restore-point listing
 
 Owner direction 2026-12-15 at 12:45 retains past records, at 13:02 ships working behavior with iterative simplification, and at 15:06 moves file-tree scans from request paths to an existing background owner. C298 reads indexed restore points only, returns available points with `index_incomplete` when the index is missing, corrupt, or still being built, and leaves recovery to C297 maintenance. `tests/test_true_down_listing_no_scan.py` exercises cold, partial, complete and corrupt index states without request-path scanning.
+
+Delegate archives, their membership indexes, and execution journals share the durable directory-sync operation after publication. Archive publication retains its no-replacement and conflict checks, in keeping with the owner's 2026-12-15 12:45 retention and 13:02 iterative-simplification directions.

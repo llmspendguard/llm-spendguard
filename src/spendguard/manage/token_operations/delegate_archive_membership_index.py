@@ -8,6 +8,8 @@ import tarfile
 import tempfile
 import time
 
+from spendguard.store.configuration import sync_published_directory
+
 from .delegate_archive_link_resolution import _resolve_indexed_delegate_member as _resolve_indexed_delegate_member
 
 DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
@@ -40,11 +42,7 @@ def _write_delegate_archive_state(path, value):
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
-        descriptor = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_published_directory(path.parent)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

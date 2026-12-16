@@ -13,6 +13,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 
+from spendguard.store.configuration import sync_published_directory
+
 from .delegate_archive_membership_index import (
     DELEGATE_RECORD_EMPTY_FILES_KEY,
     DELEGATE_RECORD_MANIFEST_MEMBER,
@@ -228,11 +230,7 @@ def ensure_verified_delegate_record_archive(source_directory, archive_path, *, r
             except FileExistsError:
                 if not filecmp.cmp(temporary, archive_path, shallow=False):
                     raise ValueError(f"delegate record archive conflict: {archive_path}")
-            descriptor = os.open(archive_path.parent, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            sync_published_directory(archive_path.parent)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
