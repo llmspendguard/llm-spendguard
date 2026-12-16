@@ -31,7 +31,7 @@ def run_stop_renderer(home, executable=sys.executable):
 
 
 def stop_receipt_live_worker_process_lines(worker):
-    processes = subprocess.run(["ps", "-eo", "pid=,args="], text=True, capture_output=True, check=True)
+    processes = subprocess.run(["ps", "-ww", "-eo", "pid=,args="], text=True, capture_output=True, check=True)  # -ww: unlimited width; Linux procps truncates args to $COLUMNS even when piped.
     return [line for line in processes.stdout.splitlines() if str(worker) in line.split(None, 1)[1]]
 
 
