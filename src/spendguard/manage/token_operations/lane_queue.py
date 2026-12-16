@@ -2306,6 +2306,7 @@ def maintain_retired_ledger_storage():
         return None
     from ...store.money_ledger import drain_retired_rollup_journal_batch
     from ...store.call_corpus import migrate_retained_content_batch
+    from ...store.call_corpus import backfill_call_io_metadata_batch
     started = time.monotonic()
     try:
         connection = config.open_ledger_maintenance_connection(path, read_only=False)
@@ -2319,8 +2320,12 @@ def maintain_retired_ledger_storage():
         migrated = run_recorded_background_maintenance(
             "retained_call_content", lambda: run_maintenance_batches(
                 lambda: migrate_retained_content_batch(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS))
+        metadata_rows = run_recorded_background_maintenance(
+            "call_io_metadata", lambda: run_maintenance_batches(
+                lambda: backfill_call_io_metadata_batch(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS))
         connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        return {"retired_rollup_rows": drained["moved"], "content_rows": migrated["moved"]}
+        return {"retired_rollup_rows": drained["moved"], "content_rows": migrated["moved"],
+                "call_io_metadata_rows": metadata_rows["moved"]}
     finally:
         connection.close()
 

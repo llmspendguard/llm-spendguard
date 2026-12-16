@@ -116,7 +116,7 @@
   },
   "dead_allowlist": [
     {
-      "line": 151,
+      "line": 162,
       "message": "unused variable 'cap_chars'",
       "name": "cap_chars",
       "path": "src/spendguard/store/call_corpus/callio.py",

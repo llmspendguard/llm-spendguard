@@ -56,6 +56,10 @@ ensure_reference_catalog_for_chunked_children()
 from _real_registry_guard import (  # noqa: E402
     assert_no_home_fleet_registry,
 )
+from spendguard.store.call_corpus.content_compression import COMPRESSED_READ_AUDIT_PATH_ENV  # noqa: E402
+from spendguard.store.configuration.ledger_transient_connection import COMPRESSED_READ_DEBUG_ENV  # noqa: E402
+
+RUNNER_COMPRESSED_READ_AUDIT_NAME = "compressed-read-audit.jsonl"
 from _gate_shard_plan import (  # noqa: E402
     GATE_SHARD_MANIFEST_FILENAME, GATE_SHARD_MINIMUM_COUNT,
     GATE_SHARD_SCHEMA_VERSION, GateShardEvidenceError, validate_gate_shard_manifest,
@@ -427,6 +431,8 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
 
 def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env = dict(os.environ)
+    env[COMPRESSED_READ_DEBUG_ENV] = "1"
+    env[COMPRESSED_READ_AUDIT_PATH_ENV] = os.path.join(scratch_tmpdir, RUNNER_COMPRESSED_READ_AUDIT_NAME)
     for root_name in GATE_ISOLATED_HOME_ENV_NAMES:
         env[root_name] = os.path.realpath(scratch_home)
     env[GATE_STATE_HOME_ENV_NAME] = os.path.realpath(os.path.join(scratch_home, GATE_STATE_HOME_DIRECTORY_NAME))
@@ -525,6 +531,12 @@ def _run_one_with_host_slot(path, runner_budget_scale, slot_fds, slot_name):
                 DEPENDENCY_RUN_STATE["roots"][key] = process.pid
         try:
             stdout, stderr = process.communicate(timeout=FILE_BUDGET_S)
+            audit_path = os.path.join(scratch_tmpdir, RUNNER_COMPRESSED_READ_AUDIT_NAME)
+            if os.path.exists(audit_path):
+                with open(audit_path) as audit_file:
+                    violations = audit_file.read()
+                if violations:
+                    return 1, stdout, stderr + "\ncompressed reads outside accessor:\n" + violations
             return process.returncode, stdout, stderr
         except subprocess.TimeoutExpired:
             try:

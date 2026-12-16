@@ -23,6 +23,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 import json                                     # noqa: E402
 
 from spendguard import callio, config                    # noqa: E402
+from spendguard.store.call_corpus.content_compression import read_decoded_call_io_by_key  # noqa: E402
 
 failures = 0
 
@@ -39,7 +40,8 @@ callio.record_io_sample("probe", "openai", "gpt-5.5", "batch_1", "cid_1", "is X 
               system="Answer with exactly YES or NO.", req_schema=SCHEMA, req_max_tokens=16)
 
 c = config.fresh_ledger_conn(callio._ensure_callio_schema)
-row = c.execute("SELECT system, req_schema, req_max_tokens FROM call_io WHERE custom_id='cid_1'").fetchone()
+data = read_decoded_call_io_by_key(c, "custom_id", "cid_1")
+row = (data[2], data[3], data[5]) if data else None
 check("the SYSTEM message is stored", row and row[0] == "Answer with exactly YES or NO.", str(row))
 check("the output CONTRACT is stored", row and json.loads(row[1]) == SCHEMA, str(row[1] if row else None))
 check("the request's max_tokens is stored", row and row[2] == 16, str(row[2] if row else None))
@@ -48,7 +50,8 @@ check("the request's max_tokens is stored", row and row[2] == 16, str(row[2] if 
 callio.record_io_sample("probe", "openai", "gpt-5.5", "batch_2", "cid_2", "q", "a", out_tok=3)
 callio.record_io_sample("probe", "openai", "gpt-5.5", "batch_2", "cid_2", "q", "a", out_tok=3,
               system="sys-later", req_max_tokens=32)
-row2 = c.execute("SELECT system, req_max_tokens FROM call_io WHERE custom_id='cid_2'").fetchone()
+data2 = read_decoded_call_io_by_key(c, "custom_id", "cid_2")
+row2 = (data2[2], data2[5]) if data2 else None
 check("a row captured before the shape existed is BACKFILLED, not left blank",
       row2 and row2[0] == "sys-later" and row2[1] == 32, str(row2))
 
@@ -101,9 +104,8 @@ fake_client = type("Client", (), {
     "files": _Files({"out": [output_line], "in": [input_line]}),
 })()
 added, error = callio.fetch_openai(fake_client, "batch_wire", "wire", "gpt-5.5", 10, 1)
-wire_row = c.execute(
-    "SELECT prompt,system,req_schema,req_max_tokens FROM call_io WHERE custom_id='cid_wire'"
-).fetchone()
+wire_data = read_decoded_call_io_by_key(c, "custom_id", "cid_wire")
+wire_row = (wire_data[0], wire_data[2], wire_data[3], wire_data[5]) if wire_data else None
 check("fetch_openai records one sampled request without error", added == 1 and error is None)
 check("fetch_openai keeps the system role and the question, dropping neither",
       wire_row and wire_row[0] == "is X a Y?" and wire_row[1] == "Answer with exactly YES or NO.", str(wire_row))

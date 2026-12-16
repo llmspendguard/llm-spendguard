@@ -58,6 +58,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 from scripts.test.chunked_suite import (  # noqa: E402
     GATE_SHORT_TMPDIR_BASE,
+    RUNNER_COMPRESSED_READ_AUDIT_NAME,
     _child_env,
     host_test_subprocess_slot,
     set_host_test_slot_environment,
@@ -119,6 +120,7 @@ def test_script(script, runner_budget_scale):
         scratch_tmpdir = tempfile.mkdtemp(prefix=RUNNER_SCRATCH_TMPDIR_PREFIX, dir=GATE_SHORT_TMPDIR_BASE)
         validate_gate_broker_socket_path_capacity(scratch_home, scratch_tmpdir)
         env = _child_env(scratch_home, scratch_tmpdir, runner_budget_scale)
+        audit_path = pathlib.Path(scratch_tmpdir) / RUNNER_COMPRESSED_READ_AUDIT_NAME
         if COVERAGE:
             env["COVERAGE_PROCESS_START"] = RCFILE
             # with the .pth hook → plain python (coverage starts at startup, traces sitecustomize imports);
@@ -134,6 +136,7 @@ def test_script(script, runner_budget_scale):
                                timeout=RUNNER_SUBPROCESS_TIMEOUT_S * runner_budget_scale, cwd=REPO,
                                pass_fds=slot_fds)
             took = time.monotonic() - t0
+        compressed_read_violations = audit_path.read_text() if audit_path.exists() else ""
     finally:
         try:
             assert_no_home_fleet_registry(scratch_home)
@@ -142,6 +145,7 @@ def test_script(script, runner_budget_scale):
             if scratch_tmpdir is not None:
                 shutil.rmtree(scratch_tmpdir, ignore_errors=True)
     out = r.stdout + r.stderr
+    assert not compressed_read_violations, f"compressed reads outside accessor:\n{compressed_read_violations}"
     assert r.returncode == 0, f"{os.path.basename(script)} exited {r.returncode}\n{out}"
     assert "[FAIL]" not in r.stdout and "FAIL:" not in r.stdout, f"{os.path.basename(script)} reported a failure\n{out}"
     # PER-FILE TIME BUDGET — the standing gate from incident #25: one file silently spent 213s on live

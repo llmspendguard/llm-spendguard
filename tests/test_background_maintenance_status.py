@@ -8,7 +8,7 @@ import ast
 import inspect
 import textwrap
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from spendguard.manage.token_operations import lane_queue
 
@@ -36,6 +36,30 @@ def test_maintenance_batches_stop_at_deadline():
     assert len(calls) == 3
     assert result["moved"] == 30
     assert result["rows_per_second"] > 0
+
+
+def test_ledger_maintenance_records_bounded_metadata_backfill():
+    from spendguard.store import call_corpus, money_ledger
+
+    moved_rows = 2
+    with tempfile.TemporaryDirectory() as directory:
+        ledger_path = Path(directory) / "ledger.sqlite"
+        ledger_path.touch()
+        connection = MagicMock()
+        with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+                patch.object(lane_queue.config, "db_path", return_value=ledger_path), \
+                patch.object(lane_queue.config, "open_ledger_maintenance_connection", return_value=connection), \
+                patch.object(money_ledger, "drain_retired_rollup_journal_batch", return_value=0), \
+                patch.object(call_corpus, "migrate_retained_content_batch", return_value=0), \
+                patch.object(call_corpus, "backfill_call_io_metadata_batch", side_effect=[moved_rows, 0]) as backfill:
+            result = lane_queue.maintain_retired_ledger_storage()
+            status = lane_queue.read_background_maintenance_status()["latest"]
+        assert result["call_io_metadata_rows"] == moved_rows
+        assert status["call_io_metadata"]["result"]["moved"] == moved_rows
+        assert status["call_io_metadata"]["result"]["remaining"] == 0
+        assert backfill.call_count == 2
+        connection.execute.assert_called_once_with("PRAGMA wal_checkpoint(PASSIVE)")
+        connection.close.assert_called_once_with()
 
 
 def test_maintenance_requires_existing_queue_lock():
@@ -117,6 +141,7 @@ def test_fleet_installation_disables_background_maintenance():
 if __name__ == "__main__":
     check_background_maintenance_status()
     test_maintenance_batches_stop_at_deadline()
+    test_ledger_maintenance_records_bounded_metadata_backfill()
     test_maintenance_requires_existing_queue_lock()
     test_tick_persists_maintenance_entry_failures()
     test_maintenance_step_failure_is_persisted()

@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import weakref
 from collections import deque
-from functools import partialmethod
+from functools import partial, partialmethod
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -17,6 +17,11 @@ _RAW_LEDGER_CONNECTIONS = {}
 _RAW_LEDGER_GENERATION = object()
 _PENDING_TRANSIENT_RELEASES = deque()
 _PENDING_COMBINED_DELTAS = deque()
+COMPRESSED_READ_DEBUG_ENV = "SPENDGUARD_DEBUG_COMPRESSED_READS"
+
+
+def compressed_read_debug_enabled():
+    return os.environ.get(COMPRESSED_READ_DEBUG_ENV) == "1"
 
 
 def _apply_transient_ledger_release(generation, path):
@@ -90,6 +95,24 @@ class _TransientRawLedgerConnection(sqlite3.Connection):
 
     close = partialmethod(_close_transient_raw_connection)
 
+    def _set_transient_guarded_authorizer(self, authorizer_callback):
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import authorize_compressed_text_read
+            authorizer_callback = partial(authorize_compressed_text_read, weakref.ref(self), authorizer_callback)
+            self._compressed_guard_authorizer = authorizer_callback
+        return sqlite3.Connection.set_authorizer(self, authorizer_callback)
+
+    set_authorizer = partialmethod(_set_transient_guarded_authorizer)
+
+    def _set_transient_guarded_trace_callback(self, trace_callback):
+        self._compressed_user_trace_callback = trace_callback
+        if getattr(self, "_compressed_read_guard_enabled", False):
+            from spendguard.store.call_corpus import trace_compressed_statement_execution
+            trace_callback = partial(trace_compressed_statement_execution, weakref.ref(self), trace_callback)
+        return sqlite3.Connection.set_trace_callback(self, trace_callback)
+
+    set_trace_callback = partialmethod(_set_transient_guarded_trace_callback)
+
 
 def _resolve_transient_raw_ledger_path(target, *, uri=False):
     target = os.fsdecode(target)
@@ -102,13 +125,24 @@ def open_transient_raw_ledger_connection(target, **options):
     """Open a counted raw SQLite connection for maintenance and rollup work."""
     global _RAW_LEDGER_CONNECTIONS
     path = _resolve_transient_raw_ledger_path(target, uri=options.get("uri", False))
+    debug_compressed_reads = compressed_read_debug_enabled()
     connection = sqlite3.connect(target, factory=_TransientRawLedgerConnection, **options)
+    if debug_compressed_reads:
+        connection._compressed_read_guard_enabled = True
+        connection._compressed_read_violations = []
+        connection._compressed_guard_reauthorize = False
+        connection.set_authorizer(None)
+        connection.set_trace_callback(getattr(connection, "_compressed_user_trace_callback", None))
+    try:
+        connection._raw_ledger_finalizer = weakref.finalize(
+            connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
+    except BaseException:
+        sqlite3.Connection.close(connection)
+        raise
     with _RAW_LEDGER_COUNT_LOCK:
         _drain_transient_ledger_releases()
         _RAW_LEDGER_CONNECTIONS[path] = _RAW_LEDGER_CONNECTIONS.get(path, 0) + 1
         update_ledger_combined_count(path, 1)
-        connection._raw_ledger_finalizer = weakref.finalize(
-            connection, _release_transient_raw_ledger_count, _RAW_LEDGER_GENERATION, path)
     return connection
 
 
