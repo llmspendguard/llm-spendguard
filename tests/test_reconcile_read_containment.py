@@ -151,7 +151,7 @@ with closing(config.open_ledger_connection()) as reconcile_guard_connection:
     reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]].append((RECONCILE_GUARD_PROVIDERS[0],
         RECONCILE_GUARD_GAP_MODEL, float(RECONCILE_GUARD_GAP), 0, 0, RECONCILE_GUARD_DAY, RECONCILE_GUARD_GAP_MODEL))
     report.openai_by_day = lambda batches=None: ({}, 0)
-    reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+    reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
     backfill._openai_rows = lambda batches=None: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[0]]
     backfill._anthropic_rows = lambda: reconcile_guard_billed[RECONCILE_GUARD_PROVIDERS[1]]
     conv.batch_project_map = lambda: {}

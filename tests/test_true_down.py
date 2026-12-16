@@ -139,7 +139,7 @@ import spendguard.report as report, spendguard.reconcile_anthropic as ra
 import spendguard.backfill as backfill, spendguard.conv as conv, spendguard.saas as saas
 from spendguard.analyze.reconciliation import reconcile_openai
 report.openai_by_day = lambda batches=None: ({}, 0)
-ra.cost_by_day = lambda since=None: ({D1: 70.0}, {})
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({D1: 70.0}, {})
 backfill._openai_rows = lambda batches=None: []
 backfill._anthropic_rows = lambda: [("anthropic", SONNET, 70.0, 1_000_000, 50_000, D1, "b-a1")]
 conv.batch_project_map = lambda tdir=None: {}
