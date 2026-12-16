@@ -10,6 +10,8 @@ Owner decision, 2026-12-11: legacy rows over the ceiling without cache evidence 
 
 Owner decision, 2026-12-14: a receipt section shows its content or a visible unavailable line with a scrubbed, bounded reason; affected totals identify exclusions. A source never created is an ordinary empty answer. Machine-readable modes remain valid, deliberate refusals propagate, and a complete receipt preserves the merge-base output byte for byte, including keys, order, dollar figures and exit status. A receipt never truncates silently: display-capped lists name their omitted count, and queue advice counts each pending row once (Owner decision, 2026-12-14). No render-time reads, writes or subprocesses are added. Nonzero exit status for incomplete receipts, the residency contributor cap, and render-cost proof at the snapshot stage are deferred.
 
+Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliver working space and time improvements, and move bounded live-data maintenance off request paths. The daily rollup keeps exact dirty-day recomputation and compare-and-clear publication; the unused change journal is retired and drained in bounded background batches.
+
 ## Functional Requirements
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.
