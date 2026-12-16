@@ -191,7 +191,8 @@ def test_preflight_review_editable_uses_target_manifest(tmp_path):
     git.assert_called_once_with('show', 'fixture:pyproject.toml')
     assert consumer.call_args_list[0].args[2] == [('target-only', 'target-only')]
     with patch.object(setup, '_declared_setuptools_build_requirement'), \
-         patch.object(setup, '_consumer_has_satisfying_setuptools', return_value=True):
+         patch.object(setup, '_consumer_has_satisfying_setuptools', return_value=True), \
+         patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'false', '')):
         command = setup._consumer_editable_install_command(
             candidate[0], tmp_path, PREFLIGHT_REVIEW_TIMEOUT, distribution.distribution_clean_environment(),
             wheel_cache=distribution.distribution_wheel_cache_path())
