@@ -36,6 +36,7 @@ install_domain_context_surface(globals(), {
     "codex_session_reap_settings": "spendguard.store.configuration.config:codex_session_reap_settings",
     "configured_agent_near_cap_threshold": "spendguard.store.configuration.config_schema:configured_agent_near_cap_threshold",
     "configured_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:configured_capability_catalog_directory",
+    "reclaim_owned_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:reclaim_owned_capability_catalog_directory",
     "resolved_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:resolved_capability_catalog_directory",
     "consumer_audit_settings": "spendguard.store.configuration.config:consumer_audit_settings",
     "consumer_declaration_for": "spendguard.store.configuration.config:consumer_declaration_for",

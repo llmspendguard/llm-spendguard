@@ -11,7 +11,7 @@ RECLAIM_CAPABILITY_SQLITE_SUFFIX = '.sqlite3'
 
 def report_reclaim_unreviewed_caches(report, home):
     """Account for cache locations outside the selected home's authority."""
-    from spendguard.store.configuration.capability_catalog_settings import reclaim_owned_capability_catalog_directory
+    from spendguard.store.configuration import reclaim_owned_capability_catalog_directory
     report['unreviewed'] = scan_reclaim_unreviewed_caches(home)
     if reclaim_owned_capability_catalog_directory(home) is None:
         report['unreviewed_reasons'] = {'capability_catalog': 'outside_reclaimed_home_or_symlink'}
@@ -24,7 +24,7 @@ def scan_reclaim_unreviewed_caches(home):
     from spendguard.store.configuration import (
         CONFIG_JSON, sections,
     )
-    from spendguard.store.configuration.capability_catalog_settings import reclaim_owned_capability_catalog_directory
+    from spendguard.store.configuration import reclaim_owned_capability_catalog_directory
 
     declaration = next(item for item in sections()['distribute'] if item['key'] == USER_SITE_RUNTIME_SETTING)
     runtime_default = home / Path(declaration['default']).relative_to(CONFIG_JSON.parent)

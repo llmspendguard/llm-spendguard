@@ -270,7 +270,7 @@ def capability_prune_catalog_signatures(key, directory):
 def prune_cold_capability_catalogs(home, max_age_days, now=None):
     """Prune noncurrent, cold catalog data within the selected home only."""
     from .capability_ast_source_extraction import capability_catalog_source_key
-    from spendguard.store.configuration.capability_catalog_settings import (
+    from spendguard.store.configuration import (
         configured_capability_catalog_directory, reclaim_owned_capability_catalog_directory,
     )
 

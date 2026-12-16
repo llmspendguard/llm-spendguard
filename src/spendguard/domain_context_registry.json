@@ -134,6 +134,7 @@
         "read_json_cache_entry",
         "recall_model",
         "reclaim_config_value",
+        "reclaim_owned_capability_catalog_directory",
         "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
