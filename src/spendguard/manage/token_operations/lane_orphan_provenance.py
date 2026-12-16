@@ -95,6 +95,8 @@ def read_lane_group_journal_ownership(record):
     try:
         from .delegate_execution_record_store import read_delegate_record_text
         state_path = Path(journal["state_path"])
+        if not state_path.parent.is_dir():
+            return LANE_JOURNAL_NOT_OWNED
         state = json.loads(read_delegate_record_text(state_path.parent, state_path.name))
     except FileNotFoundError:
         return LANE_JOURNAL_NOT_OWNED
@@ -114,10 +116,10 @@ def read_lane_group_journal_store_ownership(record, journal_store):
     unreadable state or store leaves it unknown, and only a fully read store says it is not owned.
     """
     try:
-        from .delegate_execution_record_store import delegate_record_member_exists, list_delegate_record_directories
+        from .delegate_execution_record_store import list_delegate_record_directories
         state_paths = [directory / journal_store["state_filename"]
                        for directory in list_delegate_record_directories(journal_store["root"])
-                       if delegate_record_member_exists(directory, journal_store["state_filename"])]
+                       if directory.is_dir() and (directory / journal_store["state_filename"]).exists()]
     except (OSError, ValueError, KeyError, EOFError, tarfile.TarError):
         return LANE_JOURNAL_UNKNOWN
     verdicts = set()
