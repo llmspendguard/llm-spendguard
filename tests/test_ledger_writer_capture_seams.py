@@ -12,10 +12,11 @@ from unittest.mock import patch
 
 from spendguard import config, ledger
 from spendguard.analyze.assurance.ledger_performance_benchmark import _populate_ledger_performance_fixture
-from spendguard.store.money_ledger import ledger_rollup_capture as capture
+from spendguard.store.money_ledger import ledger_daily_rollup as capture
 
 SEAM_DATABASE = "writer-seam.sqlite"
 SEAM_DAY = "2001-01-01"
+SEAM_OPEN_DAY = "9999-12-31"
 SEAM_PERIOD = "2001-01"
 SEAM_SOURCE = "writer-seam"
 SEAM_AMOUNT = "1"
@@ -26,9 +27,9 @@ SEAM_BENCHMARK_PROFILE = {"volume": 1, "call_mix": {"seam-model": 1}, "token_siz
 SEAM_INSERT_ID = "seam-insert"
 SEAM_TRIGGER_PROBE_TABLE = "seam_trigger_probe"
 SEAM_TRIGGER_PROBE_TRIGGER = "seam_trigger_probe_after"
-SEAM_CAPTURE_TRIGGER = {"record": "rollup_capture_insert", "update": "rollup_capture_update",
-                        "retag": "rollup_capture_update", "lock": "rollup_capture_update",
-                        "delete": "rollup_capture_delete"}
+SEAM_CAPTURE_TRIGGER = {"record": "rollup_dirty_event_insert", "update": "rollup_dirty_event_update",
+                        "retag": "rollup_dirty_event_update", "lock": "rollup_dirty_event_update",
+                        "delete": "rollup_dirty_event_delete"}
 SEAM_UNREVIEWED = ()
 
 
@@ -75,9 +76,10 @@ def seam_exercise_legacy_nano_repair():
         connection = writer._conn
         try:
             writer.record_event({"source": SEAM_SOURCE, "day": SEAM_DAY, "realtime_usd": SEAM_AMOUNT})
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (SEAM_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.execute("UPDATE spend_events SET realtime_usd_nano=NULL")
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.commit()
             traced = []
             connection.set_trace_callback(traced.append)
@@ -88,9 +90,9 @@ def seam_exercise_legacy_nano_repair():
             assert any(statement.upper().startswith("UPDATE SPEND_EVENTS SET REALTIME_USD_NANO=")
                        for statement in traced), traced
             seam_assert_plain_event_writes(traced)
-            expected = next(iter(seam_event_rows(connection).values()))[1]
-            assert expected in {tuple(row) for row in connection.execute(
-                f"SELECT day,org,team,project_primary FROM {capture.ROLLUP_CHANGE_TABLE}")}
+            expected = next(iter(seam_event_rows(connection).values()))[1][0]
+            assert expected in {row[0] for row in connection.execute(
+                f"SELECT day FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")}
         finally:
             connection.close()
 
@@ -106,7 +108,8 @@ def seam_exercise_ownership_rewrite():
             writer.record_event({"source": SEAM_SOURCE, "day": SEAM_DAY,
                                  "recon_marker": ownership.budget._RECONCILED,
                                  "invoice_id": f"{SEAM_SOURCE}:{SEAM_PERIOD}", "realtime_usd": SEAM_AMOUNT})
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (SEAM_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.commit()
             traced = []
             connection.set_trace_callback(traced.append)
@@ -120,9 +123,9 @@ def seam_exercise_ownership_rewrite():
             assert any(statement.upper().startswith("UPDATE SPEND_EVENTS SET PROVIDER=")
                        for statement in traced), traced
             seam_assert_plain_event_writes(traced)
-            expected = next(iter(seam_event_rows(connection).values()))[1]
-            assert expected in {tuple(row) for row in connection.execute(
-                f"SELECT day,org,team,project_primary FROM {capture.ROLLUP_CHANGE_TABLE}")}
+            expected = next(iter(seam_event_rows(connection).values()))[1][0]
+            assert expected in {row[0] for row in connection.execute(
+                f"SELECT day FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")}
         finally:
             connection.close()
 
@@ -183,9 +186,10 @@ def seam_exercise_cutover_rewrite():
             names = {row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='spend_events'")}
             assert set(SEAM_CAPTURE_TRIGGER.values()) <= names, names
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (SEAM_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)", (SEAM_INSERT_ID, SEAM_DAY))
-            assert connection.execute(f"SELECT 1 FROM {capture.ROLLUP_CHANGE_TABLE} WHERE day=?",
+            assert connection.execute(f"SELECT 1 FROM {capture.ROLLUP_DIRTY_DAY_TABLE} WHERE day=?",
                                       (SEAM_DAY,)).fetchone()
         finally:
             connection.close()
@@ -199,7 +203,8 @@ def seam_exercise_writer(case, suppress_capture=False):
         try:
             identifier = writer.record_event({"source": SEAM_SOURCE, "day": SEAM_DAY,
                                               "period": SEAM_PERIOD, "realtime_usd": SEAM_AMOUNT})
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (SEAM_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.commit()
             if suppress_capture:
                 connection.execute(f"DROP TRIGGER {SEAM_CAPTURE_TRIGGER[case]}")
@@ -230,9 +235,9 @@ def seam_exercise_writer(case, suppress_capture=False):
                 if before.get(key) != after.get(key):
                     for rows in (before, after):
                         if key in rows:
-                            changed.add(rows[key][1])
-            captured = {tuple(row) for row in connection.execute(
-                f"SELECT day,org,team,project_primary FROM {capture.ROLLUP_CHANGE_TABLE}")}
+                            changed.add(rows[key][1][0])
+            captured = {row[0] for row in connection.execute(
+                f"SELECT day FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")}
             expected_verb = {"record": "INSERT", "update": "UPDATE", "retag": "UPDATE",
                              "lock": "UPDATE", "delete": "DELETE", "backfill unchanged": "UPDATE",
                              "benchmark": "INSERT"}[case]

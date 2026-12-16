@@ -104,14 +104,19 @@ def prove_bookkeeping_cannot_settle_unrelated_pending_task():
 def prove_handoff_reads_the_acknowledged_retry_result():
     claim = lane_queue.enqueue_queue_claims("handoff-retry-race", ["task"], max_attempts=1)[0]
     row_id = claim["id"]
-    assert lane_queue.lease(1, row_ids=[row_id])
-    assert lane_queue.settle(row_id, {"error": "offload failure"})
+    leases = lane_queue.lease(1, row_ids=[row_id])
+    assert leases
+    lease = leases[0]
+    assert lane_queue.settle(row_id, {"error": "offload failure"},
+                             worker=lease["worker"], lease_until=lease["lease_until"])
     original = lane_queue.acknowledge_collected_results
     def retry_before_ack(handles, **kwargs):
         with lane_queue._queue_op() as connection:
-            connection.execute("UPDATE lane_queue SET state='leased' WHERE id=?", (row_id,))
+            connection.execute("UPDATE lane_queue SET state='pending' WHERE id=?", (row_id,))
             connection.commit()
-        assert lane_queue.settle(row_id, {"text": "retry succeeded"})
+        retry_lease = lane_queue.lease(1, row_ids=[row_id])[0]
+        assert lane_queue.settle(row_id, {"text": "retry succeeded"},
+                                 worker=retry_lease["worker"], lease_until=retry_lease["lease_until"])
         return original(handles, **kwargs)
     lane_queue.acknowledge_collected_results = retry_before_ack
     try:
@@ -152,7 +157,7 @@ def prove_sync_unsettled_claims_are_not_acknowledged():
                 return claims
             lane_queue._enqueue_leased = enqueue_with_retained_result if failure else original_enqueue
             lane_queue.routing_accessors.resolve_bulk_delegate = lambda *args, outcome=result, **kwargs: [outcome]
-            lane_queue.settle = (lambda *args: False) if failure else original_settle
+            lane_queue.settle = (lambda *args, **kwargs: False) if failure else original_settle
             def capture_acknowledgements(claims, **kwargs):
                 responses = original_ack(claims, **kwargs)
                 acknowledgements.extend(item for item in responses if item["reason"] == "acknowledged")

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded Anthropic legacy batch refresh",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 56.084763675829976
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 46.10371862265434
+      }
+    }
+  }
+}

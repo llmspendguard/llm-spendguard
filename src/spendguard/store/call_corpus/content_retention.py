@@ -5,6 +5,8 @@ size-capped replay sample, while this store is default-on, complete, and bounded
 No SaaS serializer imports this module or selects this table.
 """
 import datetime
+import hashlib
+import zlib
 import json
 import logging
 import threading
@@ -14,13 +16,20 @@ from ... import config
 from ...ledger_fork_locks import new_fork_reset_ledger_state
 from ...config_schema import SETTINGS
 from ...schema_indexes import ensure_ordered_index_coverage
-from .content_compression import compress_retained_text
+from .content_compression import decompress_retained_text
 
 
 CONTENT_RETENTION_CONFIG_SECTION = "content_retention"
 CONTENT_RETENTION_ENABLED_KEY = "enabled"
 CONTENT_RETENTION_DAYS_KEY = "retention_days"
 CONTENT_RETENTION_TABLE = "call_content"
+CONTENT_BODY_TABLE = "call_content_body"
+CONTENT_MIGRATION_TABLE = "call_content_migration"
+CONTENT_MIGRATION_PENDING_TABLE = "call_content_migration_pending"
+CONTENT_MIGRATION_INSERT_TRIGGER = "call_content_migration_reused_rowid"
+CONTENT_BODY_REFERENCE_PREFIX = "spendguard:sha256:v1:"
+CONTENT_MIGRATION_BATCH_ROWS = 250
+CONTENT_BODY_COMPRESSION_LEVEL = 9
 CONTENT_RETENTION_PURGE_BATCH_ROWS = 1000
 CONTENT_RETENTION_PURGE_SAVEPOINT = "content_retention_purge"
 CONTENT_RETENTION_PURGE_MIN_INTERVAL_SECONDS = 300
@@ -64,23 +73,145 @@ def _encode_complete_value(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+def _content_body_reference(connection, value):
+    """Intern a whole JSON value and acquire one row-field reference."""
+    value = decompress_retained_text(value)
+    data = value.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    connection.execute(
+        f"INSERT INTO {CONTENT_BODY_TABLE}(digest,body,refs) VALUES(?,?,1) "
+        "ON CONFLICT(digest) DO UPDATE SET refs=refs+1",
+        (digest, zlib.compress(data, CONTENT_BODY_COMPRESSION_LEVEL)),
+    )
+    return CONTENT_BODY_REFERENCE_PREFIX + digest
+
+
+def _resolve_content_body(connection, value):
+    value = decompress_retained_text(value)
+    if not value.startswith(CONTENT_BODY_REFERENCE_PREFIX):
+        return value
+    digest = value[len(CONTENT_BODY_REFERENCE_PREFIX):]
+    row = connection.execute(f"SELECT body FROM {CONTENT_BODY_TABLE} WHERE digest=?", (digest,)).fetchone()
+    if row is None:
+        raise ValueError(f"missing retained content body {digest}")
+    return zlib.decompress(row[0]).decode("utf-8")
+
+
+def read_retained_call_content(connection, call_id):
+    """Read the latest complete content, across legacy and interned rows."""
+    row = connection.execute(
+        f"SELECT prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
+        "WHERE call_id=? ORDER BY ts DESC LIMIT 1", (call_id,),
+    ).fetchone()
+    return None if row is None else tuple(_resolve_content_body(connection, value) for value in row)
+
+
+def _release_content_body(connection, value):
+    value = decompress_retained_text(value)
+    if value.startswith(CONTENT_BODY_REFERENCE_PREFIX):
+        digest = value[len(CONTENT_BODY_REFERENCE_PREFIX):]
+        connection.execute(f"UPDATE {CONTENT_BODY_TABLE} SET refs=refs-1 WHERE digest=?", (digest,))
+        connection.execute(f"DELETE FROM {CONTENT_BODY_TABLE} WHERE digest=? AND refs=0", (digest,))
+
+
 def _purge_expired_content_rows(connection, *, now=None):
-    """Delete one bounded batch atomically; roll back the entire batch on any failure."""
+    """Delete one bounded batch and its last-referenced bodies atomically."""
     current = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = current - datetime.timedelta(days=content_retention_days())
     connection.execute(f"SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
     try:
-        cursor = connection.execute(
-            f"DELETE FROM {CONTENT_RETENTION_TABLE} WHERE rowid IN ("
-            f"SELECT rowid FROM {CONTENT_RETENTION_TABLE} WHERE ts < ? LIMIT ?)",
-            (cutoff.isoformat(timespec="seconds"), CONTENT_RETENTION_PURGE_BATCH_ROWS),
-        )
+        rows = connection.execute(
+            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
+            "WHERE ts < ? LIMIT ?", (cutoff.isoformat(timespec="seconds"), CONTENT_RETENTION_PURGE_BATCH_ROWS),
+        ).fetchall()
+        for row in rows:
+            connection.execute(f"DELETE FROM {CONTENT_RETENTION_TABLE} WHERE rowid=?", (row[0],))
+            for value in row[1:]:
+                _release_content_body(connection, value)
         connection.execute(f"RELEASE SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
         connection.commit()
-        return cursor.rowcount
+        return len(rows)
     except Exception:
         connection.execute(f"ROLLBACK TO SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
         connection.execute(f"RELEASE SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
+        connection.rollback()
+        raise
+
+
+def _ensure_content_body_schema(connection):
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {CONTENT_BODY_TABLE} "
+                       "(digest TEXT PRIMARY KEY, body BLOB NOT NULL, refs INTEGER NOT NULL)")
+
+
+def _ensure_content_migration_schema(connection):
+    """Install migration state only in the background maintenance owner."""
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {CONTENT_MIGRATION_TABLE} "
+                       "(id INTEGER PRIMARY KEY CHECK(id=1), last_rowid INTEGER NOT NULL)")
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {CONTENT_MIGRATION_PENDING_TABLE} "
+                       "(row_id INTEGER PRIMARY KEY)")
+    connection.execute(
+        f"CREATE TRIGGER IF NOT EXISTS {CONTENT_MIGRATION_INSERT_TRIGGER} "
+        f"AFTER INSERT ON {CONTENT_RETENTION_TABLE} "
+        f"WHEN NEW.rowid <= COALESCE((SELECT last_rowid FROM {CONTENT_MIGRATION_TABLE} WHERE id=1),0) "
+        f"BEGIN INSERT OR IGNORE INTO {CONTENT_MIGRATION_PENDING_TABLE}(row_id) VALUES(NEW.rowid); END"
+    )
+
+
+def _take_content_migration_rows(connection, last_rowid, batch_rows):
+    """Take bounded pending rowids or the next forward-only rowid range."""
+    pending = connection.execute(
+        f"SELECT row_id FROM {CONTENT_MIGRATION_PENDING_TABLE} ORDER BY row_id LIMIT ?", (batch_rows,),
+    ).fetchall()
+    if pending:
+        rows = []
+        for (row_id,) in pending:
+            row = connection.execute(
+                f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
+                "WHERE rowid=?", (row_id,),
+            ).fetchone()
+            if row is not None:
+                rows.append(row)
+            connection.execute(f"DELETE FROM {CONTENT_MIGRATION_PENDING_TABLE} WHERE row_id=?", (row_id,))
+    else:
+        rows = connection.execute(
+            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
+            "WHERE rowid>? ORDER BY rowid LIMIT ?", (last_rowid, batch_rows),
+        ).fetchall()
+    return pending, rows
+
+
+def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_BATCH_ROWS):
+    """Convert at most batch_rows legacy rows atomically; resume from a durable cursor."""
+    if batch_rows <= 0:
+        raise ValueError("content migration batch_rows must be positive")
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                          (CONTENT_RETENTION_TABLE,)).fetchone() is None:
+        return 0
+    _ensure_content_body_schema(connection)
+    _ensure_content_migration_schema(connection)
+    connection.execute("SAVEPOINT content_body_migration")
+    try:
+        cursor = connection.execute(f"SELECT last_rowid FROM {CONTENT_MIGRATION_TABLE} WHERE id=1").fetchone()
+        last_rowid = cursor[0] if cursor else 0
+        pending, rows = _take_content_migration_rows(connection, last_rowid, batch_rows)
+        for row in rows:
+            values = tuple(value if decompress_retained_text(value).startswith(CONTENT_BODY_REFERENCE_PREFIX)
+                           else _content_body_reference(connection, value) for value in row[1:])
+            if any(not decompress_retained_text(value).startswith(CONTENT_BODY_REFERENCE_PREFIX)
+                   for value in row[1:]):
+                connection.execute(
+                    f"UPDATE {CONTENT_RETENTION_TABLE} SET prompt_json=?,system_json=?,response_json=? WHERE rowid=?",
+                    (*values, row[0]),
+                )
+        if rows and not pending:
+            connection.execute(f"INSERT INTO {CONTENT_MIGRATION_TABLE}(id,last_rowid) VALUES(1,?) "
+                               "ON CONFLICT(id) DO UPDATE SET last_rowid=excluded.last_rowid", (rows[-1][0],))
+        connection.execute("RELEASE SAVEPOINT content_body_migration")
+        connection.commit()
+        return len(pending) if pending else len(rows)
+    except Exception:
+        connection.execute("ROLLBACK TO SAVEPOINT content_body_migration")
+        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.rollback()
         raise
 
@@ -96,6 +227,7 @@ def _ensure_content_retention_schema(connection):
         system_json TEXT NOT NULL,
         response_json TEXT NOT NULL
     )""")
+    _ensure_content_body_schema(connection)
     ensure_ordered_index_coverage(connection, CONTENT_RETENTION_TABLE, ("ts",))
     ensure_ordered_index_coverage(connection, CONTENT_RETENTION_TABLE, ("call_id",))
     connection.commit()
@@ -127,13 +259,17 @@ def record_governed_call_content(call_id, prompt, system, response, *, timestamp
     retained_at = timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     connection = None
     try:
-        encoded_prompt = compress_retained_text(_encode_complete_value(prompt))
-        encoded_system = compress_retained_text(_encode_complete_value(system))
-        encoded_response = compress_retained_text(_encode_complete_value(response))
+        encoded_prompt = _encode_complete_value(prompt)
+        encoded_system = _encode_complete_value(system)
+        encoded_response = _encode_complete_value(response)
         # Schema setup may synchronously dispatch to the writer; admit it before
         # taking the retention lock, following the global writer lock order.
         connection = _content_retention_db()
         with _content_retention_lock:
+            encoded_prompt, encoded_system, encoded_response = (
+                _content_body_reference(connection, value)
+                for value in (encoded_prompt, encoded_system, encoded_response)
+            )
             connection.execute(
                 f"INSERT INTO {CONTENT_RETENTION_TABLE} "
                 "(id,call_id,ts,prompt_json,system_json,response_json) VALUES (?,?,?,?,?,?)",

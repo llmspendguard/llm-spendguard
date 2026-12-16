@@ -257,3 +257,15 @@ Partial evidence only, not executed or end-to-end proof: `tests/test_fell_from_l
 ## Other Context
 
 None.
+
+### Compact retained call bodies
+
+Owner 2026-12-15 12:45 requires compact, quickly readable records; the existing
+30-day content retention period remains unchanged. Owner 13:02 directs working
+behaviour and iterative simplification, and owner 15:06 requires bounded time
+and space. Each complete prompt, system and response JSON body is stored once
+by SHA-256 and zlib-compressed; retained rows reference those bodies. Reads
+resolve both legacy inline and interned representations without changing the
+content. A background owner migrates legacy rows in bounded, resumable
+transactions, including rows written by older processes. Purging a row releases
+its references and removes a body atomically when its final reference disappears.

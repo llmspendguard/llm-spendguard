@@ -341,5 +341,12 @@
     "callee": "tempfile.TemporaryFile",
     "verdict": "ephemeral_by_design",
     "reason": "Anonymous probe file created in the candidate's own directory (not the OS temp directory) only to read the filesystem's timestamp clock; it is unlinked on close and records nothing."
+  },
+  {
+    "module": "spendguard.manage.token_operations.delegate_execution_record_store",
+    "qualname": "ensure_verified_delegate_record_archive",
+    "callee": "tempfile.NamedTemporaryFile",
+    "verdict": "ephemeral_by_design",
+    "reason": "Same-directory temporary file for atomic publication of the archive; not OS temp."
   }
 ]

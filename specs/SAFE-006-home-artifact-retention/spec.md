@@ -10,6 +10,8 @@ Bound configured home artifact stores while preserving live state, unsettled wor
 
 A completed job's artifact directory is a closed unit. Nested files do not themselves make the unit live; age, owning job state, and external references determine eligibility. A candidate that cannot be evaluated is reported separately and is not deleted. Owner decision, 2026-12-14: reclaim must remove only the selected worktree's registration, retain locked worktrees, and distinguish decided refusals from incomplete evaluation or failed operations in its exit status.
 
+Owner decisions, 2026-12-15 at 12:32 and 12:45: records of past work are kept, compact and quick to read; age is never a reason to delete them. At 13:02 the owner directed shipping working behavior and simplifying complexity iteratively. Delegate execution records are therefore compacted, not deleted for age.
+
 The product home is private to its user. Concurrent actors in scope are that user's own processes and the user, acting at any moment, including by accident. Privacy is checked before deletion.
 
 ## Functional Requirements
@@ -27,10 +29,11 @@ The product home is private to its user. Concurrent actors in scope are that use
 
 - **SAFE-006-FR-10**: Retry every restore-blocked entry on every run without age, unchanged-tree or open-file checks. Return it only using an atomic exclusive rename; unavailable primitives or occupied destinations leave both paths reported and the entry blocked. A restored entry is protected from deletion during that run.
 - **SAFE-006-FR-11**: On Linux, snapshot the process mount table once per run and refuse candidates containing a mount point before walking them. An unreadable mount table makes candidates unevaluable. Retain per-entry device checks during the handle walk.
+- **SAFE-006-FR-13**: Preserve delegate execution records regardless of age. Reclaim may compact a record with a terminal event, or an owner-lost record with no writes for longer than the existing abandonment setting (otherwise the existing reclaim age bound), only after the applicable capture and open-file safeguards permit it. Write a compressed archive durably and verify every retained member against the captured directory before removing that directory. Resume interrupted compaction without losing or duplicating a record. Readers must handle both representations. Never compact a running record; report bytes before and after compaction.
 
 ## Acceptance Scenarios
 
-- **SAFE-006-AS-01** (FR-01, FR-02): Given an aged settled execution containing nested JSON and a dangling link, when reclaim applies, then it removes the closed unit. Oracle: unit absent. Entry point: `reclaim_home_artifacts`. Proving test: `closed_reclaim_checks` in `tests/test_home_reclaim_closed_units.py`. Core gate: yes; settled artifacts must be reclaimable without endangering live state.
+- **SAFE-006-AS-01** (FR-01, FR-02, FR-13): Given an eligible finished execution, when reclaim applies, then it preserves the closed unit in a verified compact archive. Oracle: the archive reproduces the record and the directory is absent. Entry point: `reclaim_home_artifacts`. Proof is outstanding; the existing `closed_reclaim_checks` in `tests/test_home_reclaim_closed_units.py` asserts the superseded deletion behavior. Core gate: yes; settled artifacts must remain readable without endangering live state.
 - **SAFE-006-AS-02** (FR-01, FR-07): Given live state, an unsettled job, dirty registered worktrees and an under-age artifact, when reclaim applies, then they remain with their refusal reasons. Oracle: paths and reasons in report. Entry point: `reclaim_home_artifacts`. Proving tests: `closed_reclaim_checks`, `closed_reclaim_dirty_worktree_check` in `tests/test_home_reclaim_closed_units.py`; `reclaim_reference_regression_checks` in `tests/test_home_reclaim_reference_regressions.py`; `proof_retained_worktree_preserves_execution` in `tests/test_home_reclaim_retained_and_allocated.py`.
 - **SAFE-006-AS-03** (FR-03, FR-04, FR-05): Given an unlink failure, when the CLI applies, then it reports the failure and removed allocation and exits nonzero. Oracle: CLI output and status. Entry point: `run_home_reclaim_cli`. Proving tests: `closed_reclaim_cli_failure_checks` in `tests/test_home_reclaim_closed_units.py`; `proof_partial_reclaim_reports_removed_blocks` in `tests/test_home_reclaim_retained_and_allocated.py`. Core gate: yes; operators must know what remains and why.
 - **SAFE-006-AS-04** (FR-02, FR-08): Given an unevaluable owner, reference, privacy check or open-file listing, when reclaim runs, then it preserves the candidate and counts it as unevaluated. Oracle: preserved path and report. Entry point: `reclaim_home_artifacts`. Proving tests: `closed_reclaim_checks` in `tests/test_home_reclaim_closed_units.py`; `reclaim_path_privacy_check` in `tests/test_home_reclaim_apply_regression.py`; `proof_reclaim_post_rename` in `tests/test_home_reclaim_post_rename.py`.
@@ -47,6 +50,7 @@ The product home is private to its user. Concurrent actors in scope are that use
 ## Known Gaps
 
 - **SAFE-006-GAP-02**: The delegate writer should write its terminal record last: `src/spendguard/manage/token_operations/delegate_router.py:140` records terminal state before subsequent result and worktree writes.
+- Owner decisions, 2026-12-15: unfinished owner-lost work older than the configured abandonment age (default 24 hours) moves on; its record remains and is compacted. Younger lost-owner items wait for that age. Open files and live locks still protect an item. A worktree containing uncommitted, untracked or unpushed work must be archived recoverably before removal; a clean worktree may be removed. The same checks apply after capture and rename.
 
 ## Open Questions
 

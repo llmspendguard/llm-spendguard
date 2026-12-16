@@ -23,7 +23,10 @@ def render_reclaim_cli_report(report, apply, json_output, verbose):
         print(f"spendguard reclaim {mode} (home artifacts only; ledger VACUUM is scripts/ops/ledger_reclaim.py)")
         for category, result in report["categories"].items():
             print(f"{category}: held {result['held_bytes']} bytes; eligible estimate {result['eligible_bytes']} bytes; "
-                  f"refused {result['refused_bytes']} bytes; could not evaluate {result['could_not_evaluate']}")
+                  f"refused {result['refused_bytes']} bytes; could not evaluate {result['could_not_evaluate']}; "
+                  f"abandoned {result.get('abandoned', 0)}")
+            for item in result.get('abandoned_items', []):
+                print(f"  {item['reason']}: {item['path']}")
             for reason, count in result["reasons"].items():
                 print(f"  {reason}: {count}")
         print(f"total: {report['total_count']} item(s), eligible estimate {report['total_bytes']} bytes; "

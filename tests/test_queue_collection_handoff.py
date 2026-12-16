@@ -152,8 +152,9 @@ def prove_sync_submit_runs_independently_of_finished():
     answer = "existing answer"
     original_claim = queue.enqueue_queue_claims(intent, [task])[0]
     row_id = original_claim["id"]
-    assert [row["id"] for row in queue.lease(1)] == [row_id]
-    assert queue.settle(row_id, {"text": answer, "lane": "offline"})
+    leased = queue.lease(1)
+    assert [row["id"] for row in leased] == [row_id]
+    assert queue.settle(leased[0]["id"], {"text": answer, "lane": "offline"})
     calls = []
     original = lane_balance.bulk_delegate
 
@@ -183,11 +184,12 @@ def prove_queue_collection_handoff():
     second_claim = queue.enqueue_queue_claims(intent, [task], system=system)[0]
     second = second_claim["id"]
     assert second == first  # C3 pending
-    assert [row["id"] for row in queue.lease(1)] == [first]
+    leased = queue.lease(1)
+    assert [row["id"] for row in leased] == [first]
     third_claim = queue.enqueue_queue_claims(intent, [task], system=system)[0]
     third = third_claim["id"]
     assert third == first  # C3 leased
-    assert queue.settle(first, {"text": answer, "lane": "offline"})
+    assert queue.settle(leased[0]["id"], {"text": answer, "lane": "offline"})
     fourth_claim = queue.enqueue_queue_claims(intent, [task], system=system)[0]
     fourth = fourth_claim["id"]
     assert fourth == first  # finished but still owed
@@ -226,8 +228,9 @@ def prove_queue_collection_handoff():
     again_claim = queue.enqueue_queue_claims(intent, [task], system=system)[0]
     again = again_claim["id"]
     assert again != first
-    assert [row["id"] for row in queue.lease(1)] == [again]
-    assert queue.settle(again, {"text": answer, "lane": "offline"})
+    leased = queue.lease(1)
+    assert [row["id"] for row in leased] == [again]
+    assert queue.settle(leased[0]["id"], {"text": answer, "lane": "offline"})
     depth = queue.queue_depth()
     assert depth["resubmitted_enqueues"] >= 1 and depth["total_enqueues"] >= depth["resubmitted_enqueues"]
     # C6: abort deletion after outcome insert; neither write commits.
@@ -250,8 +253,9 @@ def prove_queue_collection_handoff():
     # C5: failed outcome retains a countable reason.
     failed_claim = queue.enqueue_queue_claims("collection-failure", ["failed task"], max_attempts=1)[0]
     failed = failed_claim["id"]
-    assert [row["id"] for row in queue.lease(1)] == [failed]
-    assert queue.settle(failed, {"error": "payload_rejected", "outcome": "payload_rejected"})
+    leased = queue.lease(1)
+    assert [row["id"] for row in leased] == [failed]
+    assert queue.settle(leased[0]["id"], {"error": "payload_rejected", "outcome": "payload_rejected"})
     status = queue.queue_row_status(failed)
     assert status["disposition"] == "failed" and status["reason"]
     queue.acknowledge_collected_results([failed_claim])
@@ -263,8 +267,9 @@ def prove_queue_outcome_retention():
     """The existing retention purge expires compact outcomes using the injected clock."""
     retention_claim = queue.enqueue_queue_claims("outcome-retention", ["retention task"])[0]
     row_id = retention_claim["id"]
-    assert [row["id"] for row in queue.lease(1)] == [row_id]
-    assert queue.settle(row_id, {"text": "retention result"})
+    leased = queue.lease(1)
+    assert [row["id"] for row in leased] == [row_id]
+    assert queue.settle(leased[0]["id"], {"text": "retention result"})
     queue.acknowledge_collected_results([retention_claim])
     original_clock = queue._utcnow
     queue._utcnow = lambda: original_clock() + datetime.timedelta(days=2)

@@ -117,6 +117,26 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.69] — 2026-12-15
+
+### Changed
+
+- Delegate execution records are compacted into one verified archive each instead of being deleted for age; one
+  accessor reads a record whether it is a folder or an archive (#537).
+
+### Fixed
+
+- Reclaim archives the unsaved work of a delegate worktree whose job lost its owner more than 24 hours ago, then removes
+  it; a younger owner-lost item is reported as waiting instead of failing the run (#536).
+
+## [0.16.68] — 2026-12-15
+
+### Fixed
+
+- The lane queue stays small. A gate-blocked task's prompt is kept for one day by default (a declared setting); after that its body is cleared and the row becomes `prompt_expired` — the refusal record is kept, the row can never be released, leased, batched or collected, and a waiting caller is told to resubmit. Finished rows past retention are deleted with their outcomes kept. The background queue owner then shrinks the file in place (`auto_vacuum=INCREMENTAL`, bounded steps), never on a request path and never by swapping the file.
+- Only the worker holding a queue row's lease can change it: a late write from a worker whose lease expired changes nothing and is reported as a lost lease.
+- Batch submission re-reads each queue row and sends the row's stored text; an empty or non-sendable row is refused with its reason.
+
 ## [0.16.67] — 2026-12-15
 
 ### Fixed

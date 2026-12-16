@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import re
 import os
 from pathlib import Path
@@ -78,23 +79,55 @@ def _reclaim_job_states(database, execution_id):
         raise ReclaimReferenceUnknown(f"delegate job store unavailable: {error}") from error
 
 
-def _reclaim_execution_reference(database, execution_dir):
+def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, compact_record=False,
+                                 home=None, now=None):
     from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES
     from spendguard.manage.token_operations import EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES
 
-    for state in _reclaim_job_states(database, execution_dir.name):
-        if state == DELEGATE_JOB_LOST_STATE:
+    job_states = _reclaim_job_states(database, execution_id or execution_dir.name)
+    for state in job_states:
+        if state == DELEGATE_JOB_LOST_STATE and not compact_record:
             raise ReclaimReferenceUnknown("delegate job owner was lost")
-        if state not in DELEGATE_JOB_TERMINAL_STATES:
+        if state != DELEGATE_JOB_LOST_STATE and state not in DELEGATE_JOB_TERMINAL_STATES:
             raise ReclaimReferenceRefusal(f"unsettled delegate job: {state}")
+    from spendguard.manage.token_operations import (
+        delegate_record_member_exists, read_delegate_record_text,
+    )
     state_path = execution_dir / EXECUTION_STATE_FILENAME
-    if not state_path.exists():
+    if not delegate_record_member_exists(execution_dir, EXECUTION_STATE_FILENAME):
         raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
-    record = json.loads(state_path.read_text(encoding="utf-8"))
-    if record["state"] == DELEGATE_JOB_LOST_STATE:
+    record = json.loads(read_delegate_record_text(execution_dir, EXECUTION_STATE_FILENAME))
+    if record["state"] == DELEGATE_JOB_LOST_STATE and not compact_record:
         raise ReclaimReferenceUnknown("execution owner was lost")
-    if record["state"] not in EXECUTION_TERMINAL_STATES:
+    lost = DELEGATE_JOB_LOST_STATE in job_states or record["state"] == DELEGATE_JOB_LOST_STATE
+    if lost and compact_record:
+        from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandonment_age_reason, reclaim_waiting_label
+        if home is None or now is None:
+            raise ReclaimReferenceUnknown("abandonment age context missing")
+        if not reclaim_abandonment_age_reason(home, execution_dir, now, sys.modules[__name__]):
+            raise ReclaimReferenceRefusal(reclaim_waiting_label(home, sys.modules[__name__]))
+    if not lost and record["state"] not in EXECUTION_TERMINAL_STATES:
         raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
+    if compact_record:
+        from spendguard.manage.token_operations import (
+            EXECUTION_EVENTS_FILENAME, EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_has_live_process,
+        )
+        if durable_execution_has_live_process(record):
+            raise ReclaimReferenceRefusal('execution process is still live')
+        if lost:
+            return
+        if not delegate_record_member_exists(execution_dir, EXECUTION_EVENTS_FILENAME):
+            return
+        events = read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME)
+        terminal = [json.loads(line) for line in events.splitlines() if line.strip()]
+        end = next((event for event in terminal if event.get('phase') == 'end'), None)
+        if (end is None or end.get('state') != record['state']
+                or ('exit_code' in record and record['exit_code'] != end.get('exit_code'))
+                or ('terminal_authority' in record and record['terminal_authority'] !=
+                    end.get('terminal_authority', EXECUTION_INFERENTIAL_AUTHORITY))):
+            raise ReclaimReferenceUnknown('terminal event missing or inconsistent with execution state')
+
+
 
 
 def _reclaim_git_output(cwd, *args):
@@ -114,7 +147,7 @@ def reclaim_registered_worktree_locked(listing, path):
     return any(field == b"locked" or field.startswith(b"locked ") for field in matching[0])
 
 
-def _reclaim_registered_worktree(path):
+def _reclaim_registered_worktree(path, *, allow_dirty=False):
     from spendguard.manage.token_operations import delegate_worktree_primary_cwd
 
     gitfile = path / ".git"
@@ -132,24 +165,23 @@ def _reclaim_registered_worktree(path):
         raise ReclaimReferenceUnknown("could not evaluate: worktree registration unreadable")
     if locked:
         raise ReclaimReferenceRefusal("registered worktree is locked")
-    if _reclaim_git_output(path, "ls-files", "--others", "--exclude-standard", "-z") or _reclaim_git_output(
-        path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
-    ):
-        raise ReclaimReferenceRefusal("registered worktree has untracked or ignored content")
-    if _reclaim_git_output(path, "status", "--porcelain", "--untracked-files=all"):
-        raise ReclaimReferenceRefusal("registered worktree has uncommitted work")
-    if _reclaim_git_output(path, "rev-list", "HEAD", "--not", "--branches", "--tags", "--remotes"):
-        raise ReclaimReferenceRefusal("registered worktree has unpatched commits")
+    if allow_dirty:
+        return primary
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_registered_worktree_cleanliness
+    reclaim_registered_worktree_cleanliness(path, sys.modules[__name__])
     return primary
 
 
 
 
-def _reclaim_worktree_reference(database, journal, path, now):
-    from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
 
-    _reclaim_registered_worktree(path)
+
+def _reclaim_worktree_reference(home, database, journal, path, now):
+    from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandoned_worktree_owner_reference, reclaim_worktree_retention_reference
+
     if not journal.exists():
+        _reclaim_registered_worktree(path)
         raise ReclaimReferenceUnknown(f"worktree journal missing: {journal}")
     matched = False
     for sidecar in journal.glob(f"*/{DELEGATE_WORKTREE_METADATA_FILENAME}"):
@@ -157,21 +189,16 @@ def _reclaim_worktree_reference(database, journal, path, now):
         if Path(metadata["path"]).expanduser().resolve() != path.resolve():
             continue
         matched = True
-        _reclaim_execution_reference(database, sidecar.parent)
-        deadline = metadata.get("reclaim_not_before")
-        if metadata.get("retained") and not deadline:
-            raise ReclaimReferenceUnknown(f"retained worktree has no deadline: {sidecar}")
-        if deadline:
-            from datetime import datetime
-            parsed = datetime.fromisoformat(deadline)
-            if parsed.tzinfo is None:
-                raise ReclaimReferenceUnknown(f"worktree deadline lacks timezone: {sidecar}")
-            if now < parsed:
-                raise ReclaimReferenceRefusal("worktree retention deadline not reached")
-        if metadata.get("retained") and metadata.get("patch") is None:
-            raise ReclaimReferenceRefusal("worktree patch has not been captured")
+        abandoned = reclaim_abandoned_worktree_owner_reference(database, sidecar.parent, sys.modules[__name__], candidate=(home, path), now=now)
+        _reclaim_registered_worktree(path, allow_dirty=abandoned)
+        if abandoned:
+            continue
+        reclaim_worktree_retention_reference(metadata, sidecar, now, sys.modules[__name__])
     if not matched:
+        _reclaim_registered_worktree(path)
         raise ReclaimReferenceUnknown(f"worktree owner record missing: {path}")
+
+
 
 
 
@@ -198,9 +225,11 @@ def inspect_reclaim_candidate(home, category, path, now):
         database, journal = _reclaim_owner_locations(Path(home).resolve())
         location = classify_reclaim_delegate_location(home, path)
         if location == "delegate_executions":
-            _reclaim_execution_reference(database, path)
+            if path.is_file():
+                raise ReclaimReferenceRefusal('compacted execution archives are retained')
+            _reclaim_execution_reference(database, path, compact_record=True, home=home, now=now)
         elif location == "delegate_worktrees":
-            _reclaim_worktree_reference(database, journal, path, now)
+            _reclaim_worktree_reference(Path(home), database, journal, path, now)
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown):
         raise
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
