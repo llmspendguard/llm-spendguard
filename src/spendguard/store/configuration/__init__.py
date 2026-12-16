@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "iter_unique_tar_members": "spendguard.store.configuration.tar_member_index:iter_unique_tar_members",
     "home_dir": "spendguard.store.configuration.config_accessors:home_dir",
     "LOG": "spendguard.store.configuration.config:LOG",
     "sync_published_directory": "spendguard.store.configuration.config_store:sync_published_directory",

@@ -1722,6 +1722,7 @@ def maintain_queue_archive_index_batch(archive_path=None):
     building = pathlib.Path(str(index_path) + ".building")
     with open(str(index_path) + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        resumed_build = building.exists()
         try:
             splitting = _queue_legacy_split_in_progress(building)
         except sqlite3.OperationalError as error:
@@ -1737,7 +1738,7 @@ def maintain_queue_archive_index_batch(archive_path=None):
             return {"state": "reset", "complete": False, "indexed": 0, "cursor": None, "error": str(error)}
         oversized = os.path.exists(archive) and os.path.getsize(archive) > QUEUE_ACTIVE_ARCHIVE_MAX_BYTES
         if splitting:
-            return _queue_legacy_split_unit(archive, index_path, building)
+            return {**_queue_legacy_split_unit(archive, index_path, building), "resumed_build": resumed_build}
         if oversized and index_path.exists():
             index_path.unlink()
         if index_path.exists():
@@ -1752,7 +1753,7 @@ def maintain_queue_archive_index_batch(archive_path=None):
                 if building.exists():
                     building.unlink()
                 return {"state": "complete", "segments_indexed": 0, "indexed": 0,
-                        "cursor": cursor, "complete": True}
+                        "cursor": cursor, "complete": True, "resumed_build": resumed_build}
         try:
             remaining = _queue_archive_index_backfill_one(building, archive)
         except sqlite3.OperationalError as error:
@@ -1769,14 +1770,15 @@ def maintain_queue_archive_index_batch(archive_path=None):
                     "cursor": None, "error": str(error)}
         if remaining:
             return {"state": "backfill", "segments_indexed": 1, "indexed": 1,
-                    "cursor": os.path.basename(remaining[0]), "complete": False}
+                    "cursor": os.path.basename(remaining[0]), "complete": False, "resumed_build": resumed_build}
         if oversized:
-            return _queue_legacy_split_unit(archive, index_path, building)
+            return {**_queue_legacy_split_unit(archive, index_path, building), "resumed_build": resumed_build}
         with sqlite3.connect(building) as connection:
             cursor = _queue_archive_index_saved_cursor(connection, archive)
         os.replace(building, index_path)
         _queue_archive_index_sync_directory(index_path)
-        return {"state": "complete", "segments_indexed": 0, "indexed": 0, "cursor": cursor, "complete": True}
+        return {"state": "complete", "segments_indexed": 0, "indexed": 0, "cursor": cursor,
+                "complete": True, "resumed_build": resumed_build}
 
 
 def _queue_archive_index_backfill_one(building, archive):
@@ -2431,7 +2433,7 @@ def run_queue_background_maintenance():
         raise RuntimeError("queue maintenance writer lock unavailable")
     try:
         errors = []
-        from ...platform import maintain_gate_audit_index_batch, run_scheduled_home_reclaim
+        from ...platform import maintain_gate_audit_index_batch, maintain_legacy_submission_archive, run_scheduled_home_reclaim
         from ...store.configuration import LOG
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
@@ -2446,6 +2448,9 @@ def run_queue_background_maintenance():
                                     maintain_true_down_restore_index_batch, status_name="true_down_restore_index_backfill")),
                                 ("gate_audit_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     lambda: maintain_gate_audit_index_batch(LOG), status_name="gate_audit_index_backfill")),
+                                ("legacy_submission_archive_index", lambda: run_archive_index_maintenance_batches(
+                                    lambda: maintain_legacy_submission_archive(config.HOME),
+                                    status_name="legacy_submission_archive_index")),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
             try:

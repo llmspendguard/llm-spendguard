@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "maintain_legacy_submission_archive": "spendguard.platform.submission_audit_legacy_archive:maintain_legacy_submission_archive",
     "run_scheduled_home_reclaim": "spendguard.platform.home_reclaim:run_scheduled_home_reclaim",
     "publish_indexed_submission_audit": "spendguard.platform.home_reclaim_scan:publish_indexed_submission_audit",
     "retain_verified_full_snapshots": "spendguard.platform.full_snapshot_retention:retain_verified_full_snapshots",

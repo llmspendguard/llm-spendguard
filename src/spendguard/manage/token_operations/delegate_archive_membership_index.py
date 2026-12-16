@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 import time
 
-from spendguard.store.configuration import sync_published_directory
+from spendguard.store.configuration import iter_unique_tar_members, sync_published_directory
 
 from .delegate_archive_link_resolution import _resolve_indexed_delegate_member as _resolve_indexed_delegate_member
 
@@ -123,10 +123,8 @@ def maintain_delegate_archive_index_batch(root):
 
 
 def _delegate_archive_membership(archive, archive_path):
-    members = archive.getmembers()
+    members = list(iter_unique_tar_members(archive, archive_path))
     names = [member.name for member in members]
-    if len(names) != len(set(names)) or any(not (member.isfile() or member.issym()) for member in members):
-        raise ValueError(f"invalid delegate record archive members: {archive_path}")
     manifest_member = archive.getmember(DELEGATE_RECORD_MANIFEST_MEMBER)
     if not manifest_member.isfile():
         raise ValueError(f"invalid delegate record manifest: {archive_path}")

@@ -1,6 +1,6 @@
 """Maintain and query the catalog of retained submission audits."""
 
-GATE_AUDIT_MIGRATION_BATCH = 1000
+from spendguard.platform.submission_audit_record_encoding import GATE_AUDIT_MIGRATION_BATCH
 
 
 def maintain_submission_audit_catalog_batch(home, batch_size=GATE_AUDIT_MIGRATION_BATCH):

@@ -164,6 +164,21 @@ def verify_interrupted_empty_build_restarts():
         assert lane_queue.maintain_queue_archive_index_batch(str(archive))["complete"]
 
 
+def verify_queue_build_recovery_is_reported():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        archive = root / lane_queue.QUEUE_ARCHIVE_FILENAME
+        index = lane_queue._queue_archive_index_path(str(archive))
+        index.parent.mkdir(parents=True, exist_ok=True)
+        building = Path(str(index) + ".building")
+        lock = Path(str(index) + ".lock")
+        lane_queue._queue_archive_index_backfill_one(building, str(archive))
+        result = lane_queue.run_archive_index_maintenance_batches(
+            lambda: lane_queue.maintain_queue_archive_index_batch(str(archive)))
+        assert result["complete"] and result["resumed_build"]
+        assert index.exists() and lock.exists() and not building.exists()
+
+
 def verify_legacy_build_waits_for_active_owner():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -267,6 +282,7 @@ if __name__ == "__main__":
     verify_live_queue_archive_oversized_row()
     verify_oversized_metadata_fields_fit_segment()
     verify_interrupted_empty_build_restarts()
+    verify_queue_build_recovery_is_reported()
     verify_legacy_build_waits_for_active_owner()
     verify_legacy_oversized_copy_is_verified_before_source_removal()
     verify_legacy_queue_archive_cursor_during_verification()
