@@ -8,6 +8,8 @@ import tarfile
 import tempfile
 import time
 
+from .delegate_archive_link_resolution import _resolve_indexed_delegate_member as _resolve_indexed_delegate_member
+
 DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
 DELEGATE_RECORD_EMPTY_FILES_KEY = "empty_files"
 DELEGATE_RECORD_INDEX_SUFFIX = ".index.json"
@@ -103,27 +105,6 @@ def maintain_delegate_archive_index_batch(root):
         indexed = 1
     cursor_path.write_text(candidate.name)
     return {"complete": False, "indexed": indexed}
-
-
-def _resolve_indexed_delegate_member(directory, name, links):
-    visited = set()
-    while name not in visited:
-        visited.add(name)
-        parts = PurePosixPath(name).parts
-        for position in range(len(parts)):
-            prefix = "/".join(parts[:position + 1])
-            if prefix not in links:
-                continue
-            target = Path(os.path.abspath(directory / PurePosixPath(prefix).parent / links[prefix]))
-            target = target.joinpath(*parts[position + 1:])
-            try:
-                name = target.relative_to(Path(os.path.abspath(directory))).as_posix()
-            except ValueError:
-                return None, target
-            break
-        else:
-            return name, None
-    raise OSError(f"delegate record symlink cycle: {name}")
 
 
 def _delegate_archive_membership(archive, archive_path):
