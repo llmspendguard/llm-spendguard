@@ -320,8 +320,9 @@ Each absence below carries the registry's reviewed reason.
 | C294 | Render the catalog capability and surface parity scorecard. | surface-scorecard | spendguard.interface.capability_scorecard_rendering:render_capability_scorecard | capability_capability_scorecard_interface_capability_scorecard_rendering_render_capability_scorecard | [spendguard.interface.capability_scorecard_rendering:render_capability_scorecard](#core-1ad4821bf27eedf48ac38a5134522ddc8c229624f76800aeb4ecbc551c05e182) |
 | C295 | Refresh the current conversation residency summary cache. | residency-refresh | spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache | capability_residency_refresh_generate_spend_capture_claudecode_refresh_residency_summary_cache | [spendguard.generate.spend_capture.claudecode:refresh_residency_summary_cache](#core-b6b0988d4dfa71f1f42d4383dd56f3ef780fe58587b8efe3d8835f96504bc1b6) |
 | C296 | Restore ledger rows from a true-down restore point. | restore-true-down | spendguard.manage.admission.budget_true_down:restore_true_down_point | capability_restore_true_down_manage_admission_budget_true_down_restore_true_down_point | [spendguard.manage.admission.budget_true_down:restore_true_down_point](#core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6) |
+| C297 | Read recent background maintenance outcomes, including counts, rates, durations and errors. | maintenance-status | spendguard.manage.token_operations.lane_queue:read_background_maintenance_status | capability_background_maintenance_status_manage_token_operations_lane_queue_read_background_maintenance_status | [spendguard.manage.token_operations.lane_queue:read_background_maintenance_status](#core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 774
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 777
 
 ## Capability parameter contracts
 
@@ -2230,6 +2231,12 @@ Applies a durable row-level true-down restore point in a ledger transaction.
 | Parameter | Type | Required | Default | Contract |
 | --- | --- | --- | --- | --- |
 | path | str | yes | required | Path to a compressed true-down restore point. |
+
+### C297: Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Reads the bounded maintenance status stored under the spendguard home without scanning the ledger.
+
+Takes no parameters.
 
 ## Programmatic core contracts
 
@@ -6279,6 +6286,18 @@ Read warm Codex pool workers, leases and lifecycle events Reports startup and cu
 Takes no parameters.
 
 Returns: `dict`
+
+<a id="core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_background_maintenance_status`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read recent background maintenance outcomes, including counts, rates, durations and errors.
+
+Takes no parameters.
+
+Returns: `Any`
 
 <a id="core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d"></a>
 

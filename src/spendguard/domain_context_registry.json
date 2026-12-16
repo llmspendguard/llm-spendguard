@@ -93,6 +93,7 @@
         "get_config_value",
         "git_root_project",
         "grok_lane_concurrency",
+        "home_dir",
         "identity_path",
         "intent_cap",
         "intent_cap_window_s",
@@ -417,6 +418,7 @@
         "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
+        "retain_verified_full_snapshots",
         "route_headroom_threshold",
         "route_metered_readiness",
         "route_shed_lanes",
@@ -607,9 +609,11 @@
         "read_live_mcp_release_status",
         "release_version",
         "restart_and_verify_live_mcp",
+        "retain_verified_full_snapshots",
         "route_lane_cli_presence",
         "route_lane_headroom",
-        "route_probe_cache_path"
+        "route_probe_cache_path",
+        "run_scheduled_home_reclaim"
       ]
     },
     {
