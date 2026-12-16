@@ -1852,18 +1852,21 @@ def read_background_maintenance_status():
 
 def record_background_maintenance_outcome(name, result, duration, error=None):
     """Atomically retain the latest outcome and a bounded history under the home."""
+    import fcntl
     from ...store.configuration import home_dir
     path = pathlib.Path(home_dir()) / MAINTENANCE_STATUS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    status = read_background_maintenance_status()
-    outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
-               "result": result, "error": None if error is None else
-               {"class": type(error).__name__, "message": str(error)}}
-    status["latest"][name] = outcome
-    status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
-    temporary = path.with_suffix(path.suffix + ".new")
-    temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
-    os.replace(temporary, path)
+    with path.with_suffix(path.suffix + ".lock").open("a") as status_lock:
+        fcntl.flock(status_lock, fcntl.LOCK_EX)
+        status = read_background_maintenance_status()
+        outcome = {"name": name, "timestamp": _iso(_utcnow()), "duration_seconds": duration,
+                   "result": result, "error": error if isinstance(error, dict) or error is None else
+                   {"class": type(error).__name__, "message": str(error)}}
+        status["latest"][name] = outcome
+        status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
+        temporary = path.with_suffix(path.suffix + ".new")
+        temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
+        os.replace(temporary, path)
 
 
 def run_recorded_background_maintenance(name, operation):
@@ -1957,10 +1960,15 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
                                                     and not report["process"]["overloaded"])
         return report
     if background_maintenance:
+        maintenance_started = time.monotonic()
         try:
-            report["maintenance_errors"] = run_queue_background_maintenance()
+            maintenance_errors = run_queue_background_maintenance()
         except Exception as error:
-            report["maintenance_errors"] = [{"class": type(error).__name__, "message": str(error)}]
+            maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
+        report["maintenance_errors"] = maintenance_errors
+        record_background_maintenance_outcome(
+            "queue_maintenance", maintenance_errors, time.monotonic() - maintenance_started,
+            maintenance_errors[0] if maintenance_errors else None)
     report["reclaim"] = reclaim_expired_leases()
     if report["reclaim"].get("error"):
         report["error"] = report["reclaim"]["error"]

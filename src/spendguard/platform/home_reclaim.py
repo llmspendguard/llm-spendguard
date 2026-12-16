@@ -262,7 +262,7 @@ def reclaim_home_artifacts(
         raise HomeReclaimRefusal("now_utc must include a timezone")
     from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, verify_reclaim_private_roots
     from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal, reclaim_run_lock
-    from spendguard.platform.home_reclaim_processing import process_reclaim_selection
+    from spendguard.platform.home_reclaim_processing import process_reclaim_selection, select_reclaim_run_candidates
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
@@ -289,17 +289,9 @@ def reclaim_home_artifacts(
         recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
             policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
         protected.update(recovered_protected)
-        if _scheduled:
-            selected = select_scheduled_state_generations(reclaim_home, policy)
-        else:
-            selected = _selected_reclaim_units(reclaim_home, policy, now.astimezone(timezone.utc))
-        for entry in policy["_reclaim_journal"].entries:
-            category = entry.get("category")
-            pending = Path(entry["pending"])
-            if not _scheduled and category in (*policy["ephemeral"], *policy["caches"], "state_snapshots"):
-                units = selected.setdefault(category, [])
-                if pending not in units and (pending.exists() or pending.is_symlink()):
-                    units.append(pending)
+        selected = select_reclaim_run_candidates(
+            reclaim_home, policy, now.astimezone(timezone.utc), _scheduled,
+            select_scheduled_state_generations, _selected_reclaim_units)
         selected = {category: [path for path in paths if path not in protected]
                     for category, paths in selected.items()}
         report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,

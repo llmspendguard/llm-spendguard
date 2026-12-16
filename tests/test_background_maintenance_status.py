@@ -50,6 +50,46 @@ def test_maintenance_requires_existing_queue_lock():
         maintenance.assert_not_called()
 
 
+def test_tick_persists_maintenance_entry_failures():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch.object(lane_queue, "queue_management_plan", return_value={"ready_pending": 0}), \
+            patch.object(lane_queue, "_overloaded", return_value=False), \
+            patch.object(lane_queue, "reclaim_expired_leases", return_value={}), \
+            patch.object(lane_queue, "purge", return_value={}), \
+            patch.object(lane_queue, "queue_depth", return_value={}):
+        for failure in (None, OSError("lock failed")):
+            with patch.object(lane_queue, "_acquire_drain_lock", side_effect=([failure] if failure is None else failure)):
+                report = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
+            outcome = lane_queue.read_background_maintenance_status()["latest"]["queue_maintenance"]
+            assert outcome["error"] == report["maintenance_errors"][0]
+            assert outcome["timestamp"]
+
+
+def test_maintenance_step_failure_is_persisted():
+    from spendguard.manage import admission
+
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+            patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+            patch.object(lane_queue, "_release_drain_lock"), \
+            patch.object(lane_queue, "maintain_retired_ledger_storage", side_effect=ValueError("step failed")), \
+            patch("spendguard.platform.run_scheduled_home_reclaim", return_value={}), \
+            patch.object(admission, "retain_verified_full_snapshots", return_value={}), \
+            patch.object(lane_queue, "queue_management_plan", return_value={"ready_pending": 0}), \
+            patch.object(lane_queue, "_overloaded", return_value=False), \
+            patch.object(lane_queue, "reclaim_expired_leases", return_value={}), \
+            patch.object(lane_queue, "purge", return_value={}), \
+            patch.object(lane_queue, "queue_depth", return_value={}):
+        errors = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)["maintenance_errors"]
+        latest = lane_queue.read_background_maintenance_status()["latest"]
+        outcome = latest["ledger"]
+        assert outcome["error"] == errors[0] == {"class": "ValueError", "message": "step failed"}
+        assert outcome["timestamp"]
+        assert latest["queue_maintenance"]["error"] == errors[0]
+        assert latest["queue_maintenance"]["timestamp"]
+
+
 def test_queue_tick_can_skip_background_maintenance():
     plan = {"ready_pending": 0}
     with patch.object(lane_queue, "queue_management_plan", return_value=plan), \
@@ -78,5 +118,7 @@ if __name__ == "__main__":
     check_background_maintenance_status()
     test_maintenance_batches_stop_at_deadline()
     test_maintenance_requires_existing_queue_lock()
+    test_tick_persists_maintenance_entry_failures()
+    test_maintenance_step_failure_is_persisted()
     test_queue_tick_can_skip_background_maintenance()
     test_fleet_installation_disables_background_maintenance()
