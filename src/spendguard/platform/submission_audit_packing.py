@@ -4,18 +4,16 @@ import heapq
 import json
 import os
 from pathlib import Path
-import sqlite3
 import time
 
 from spendguard.platform.gate_audit_segment_index import gate_audit_lock
-from spendguard.platform.submission_audit_index_maintenance import maintain_packed_submission_audit_index
 from spendguard.platform.submission_audit_record_encoding import (
     SUBMISSION_PACK_ACTIVE, SUBMISSION_PACK_INDEX, SUBMISSION_PACK_SEGMENT_BYTES,
     SUBMISSION_PACK_BUILDING, SUBMISSION_PACK_REQUIRED, _submission_pack_connect,
-    _submission_pack_index_line, _submission_pack_line,
+    _submission_pack_line,
 )
 from spendguard.platform.submission_audit_segment_verification import (
-    _append_submission_pack_locked, lookup_packed_submission_audits, verify_submission_pack_segment,
+    _append_submission_pack_locked, verify_submission_pack_segment,
 )
 from spendguard.store.configuration import publish_verified_gzip_segment, sync_published_directory
 

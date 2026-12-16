@@ -5,7 +5,7 @@ from spendguard.platform.submission_audit_record_encoding import GATE_AUDIT_MIGR
 
 def maintain_submission_audit_catalog_batch(home, batch_size=GATE_AUDIT_MIGRATION_BATCH):
     """Repair the packed audit index in bounded background units."""
-    from spendguard.platform.submission_audit_packing import maintain_packed_submission_audit_index
+    from spendguard.platform.submission_audit_index_maintenance import maintain_packed_submission_audit_index
     return maintain_packed_submission_audit_index(home)
 
 
@@ -21,7 +21,7 @@ def publish_indexed_submission_audit(audit_path, record):
 
 def lookup_moved_submission_audits(home, *, batch_id=None, jsonl_name=None):
     """Find retained submission audit records by batch or JSONL name."""
-    from spendguard.platform.submission_audit_packing import lookup_packed_submission_audits
+    from spendguard.platform.submission_audit_segment_verification import lookup_packed_submission_audits
     return lookup_packed_submission_audits(home, batch_id=batch_id, jsonl_name=jsonl_name)
 
 
