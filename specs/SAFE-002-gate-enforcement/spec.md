@@ -163,3 +163,9 @@ Partial evidence: `tests/test_lazy_sdk_enforcement.py:39–88,260–270` checks 
 ### Deployment and interpreter ownership
 
 Owner 2026-12-15 12:45, 13:02 and 15:06: ship correct behavior within time bounds while retaining records and keeping maintenance off request paths. Default HEAD deployment must refuse a stale or unverifiable upstream rather than promote an older release. An editable install and its RECORD verification must select the same writable site scheme. A venv declaring itself hook-free must be reported as declared, never armed, and any spendguard-owned startup hook already present must be removed without removing another owner's hook.
+
+External interpreter distribution resolves the selected wheel's required dependency metadata for the target interpreter and stages compatible cached wheels in its private runtime, without installing packages into the interpreter's host sites. Offline cache misses must identify the missing requirement. Before arming, an isolated import probe must prove the selected runtime and applicable dependencies load from that runtime; the startup hook gives it precedence over host packages.
+
+The selected interpreter's configured probe deadline also applies to startup and SDK gate-state verification, so load does not silently replace that budget with a shorter default (Owner 2026-12-15 13:02 and 15:06).
+
+Installed runtime RECORD verification checks package-file hashes and coverage while allowing installer-owned `INSTALLER`, `REQUESTED`, `direct_url.json`, `RECORD`, and bytecode under `__pycache__` to be rewritten or recorded without hashes. Wheel payload authentication remains strict. This follows the [installed project recording specification](https://packaging.python.org/en/latest/specifications/recording-installed-packages/) and [pip wheel installation](https://github.com/pypa/pip/blob/main/src/pip/_internal/operations/install/wheel.py), consistent with Owner 2026-12-15 13:02 and 15:06.

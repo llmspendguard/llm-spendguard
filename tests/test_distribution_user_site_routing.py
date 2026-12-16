@@ -52,29 +52,24 @@ def verify_distribution_base_python_routing(externally_managed=True, fail_instal
             user_site.recorded_distribution_user_artifacts.return_value = [stale]
             dry = distribution.distribute_fleet(dry_run=True, settings={})
             row = next(row for row in dry['surfaces'] if row['surface'] == python)
-            assert row['action_taken'] == ('would-arm-user-hook-no-pip' if externally_managed else 'would-reinstall-editable'), row
+            assert row['action_taken'] == 'would-arm-user-hook-no-pip', row
             assert row['quarantine_plan'] == [str(stale)]
             assert row['arm_plan'] == str(site.resolve() / 'usercustomize.py')
             user_site.quarantine_distribution_user_artifacts.assert_not_called()
             arm.assert_not_called()
             assert stale.read_text() == 'old'
             if fail_install:
-                pip.side_effect = RuntimeError('injected install failure')
+                user_site.install_selected_distribution_user_hook.side_effect = RuntimeError('injected install failure')
             result = distribution.distribute_fleet(settings={})
             if fail_install:
                 assert user_site.restore_quarantined_distribution_user_artifacts.call_count == 1, result
             assert user_site.quarantine_distribution_user_artifacts.call_count == 1, result
-            if externally_managed:
-                arm.assert_not_called()
-                user_site.install_selected_distribution_user_hook.assert_called_once_with(
-                    python, root / 'selected.whl', target['version'], str(root / 'quarantine'),
-                    distribution.setup._install_hook_source_path, 5)
-                pip.assert_not_called()
-            else:
-                user_site.install_selected_distribution_user_hook.assert_not_called()
-                if not fail_install:
-                    arm.assert_called_once_with(user=True, python=python, install_pkg=False)
-                pip.assert_called_once()
+            arm.assert_not_called()
+            user_site.install_selected_distribution_user_hook.assert_called_once_with(
+                python, root / 'selected.whl', target['version'], str(root / 'quarantine'),
+                distribution.setup._install_hook_source_path, 5,
+                wheel_cache=distribution.distribution_wheel_cache_path())
+            pip.assert_not_called()
     print('distribution base-python routing: PASS')
 
 
