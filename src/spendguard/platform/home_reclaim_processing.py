@@ -321,9 +321,9 @@ def retain_verified_full_snapshots(directory=None):
     import sqlite3
     import time
 
-    from spendguard.store.configuration import config
+    from spendguard.store.configuration import home_dir
 
-    directory = Path(directory) if directory is not None else config.HOME / "snapshots"
+    directory = Path(directory) if directory is not None else home_dir() / "snapshots"
     if not directory.is_dir():
         return {"removed": 0}
     deadline = time.monotonic() + FULL_SNAPSHOT_VERIFY_SECONDS
