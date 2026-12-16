@@ -4,6 +4,7 @@ import threading
 
 import functools
 import importlib
+import os
 import sys
 import types
 
@@ -47,8 +48,7 @@ USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
 
 
 def _resolve_interpreter_record_site(path):
-    from pathlib import Path
-    return str(Path(path or ".").resolve())
+    return os.path.realpath(os.path.abspath(path or "."))
 
 
 def _order_interpreter_record_sites(sites):

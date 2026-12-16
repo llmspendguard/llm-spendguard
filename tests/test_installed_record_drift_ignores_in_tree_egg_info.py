@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 import venv
@@ -69,6 +70,29 @@ class InstalledRecordFixture:
                           else str(self.root / "quarantine")):
             setup.verify_refreshed_editable_records(self.python, self.root, self.code,
                                                     FIXTURE_REFRESH_TIMEOUT, self.env)
+
+
+def test_record_site_order_does_not_stat_unrelated_sys_path():
+    from spendguard.platform import platform_accessors
+    import site
+
+    with tempfile.TemporaryDirectory() as temporary:
+        unrelated = Path(temporary) / "unrelated"
+        unrelated.mkdir()
+        resolved_unrelated = Path(os.path.realpath(unrelated))
+        calls = []
+        original_stat = Path.stat
+
+        def record_path_stat(path, *args, **kwargs):
+            calls.append(path)
+            return original_stat(path, *args, **kwargs)
+
+        with patch.object(site, "getsitepackages", return_value=[]), \
+             patch.object(site, "ENABLE_USER_SITE", False), \
+             patch.object(sys, "path", [str(unrelated)]), \
+             patch.object(Path, "stat", record_path_stat):
+            assert platform_accessors._interpreter_record_site_order() == []
+        assert resolved_unrelated not in calls, f"unrelated sys.path entry was statted: {resolved_unrelated}"
 
 
 def test_installed_record_drift_pin():
@@ -175,6 +199,7 @@ def test_no_installed_record():
 
 
 if __name__ == "__main__":
+    test_record_site_order_does_not_stat_unrelated_sys_path()
     test_installed_record_drift_pin()
     test_installed_record_current_ignores_checkout_egg()
     test_base_user_site_records_refresh_order()
