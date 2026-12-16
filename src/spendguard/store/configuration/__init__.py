@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "sync_published_directory": "spendguard.store.configuration.config_store:sync_published_directory",
     "CONFIG_JSON": "spendguard.store.configuration.config:CONFIG_JSON",
     "BILLED_VIOLATION_REQUIRED_FIELDS": "spendguard.store.configuration.config:BILLED_VIOLATION_REQUIRED_FIELDS",
     "billed_audit_rendering_fallbacks": "spendguard.store.configuration.config:billed_audit_rendering_fallbacks",
