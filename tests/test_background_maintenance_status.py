@@ -6,6 +6,9 @@ align_test_startup_home(prefix=__name__)
 import tempfile
 import ast
 import inspect
+import sqlite3
+import threading
+import time
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -38,6 +41,74 @@ def test_maintenance_batches_stop_at_deadline():
     assert result["rows_per_second"] > 0
 
 
+
+def test_maintenance_yields_after_writer_contention():
+    with tempfile.TemporaryDirectory() as directory:
+        path = str(Path(directory) / "contention.sqlite")
+        with sqlite3.connect(path) as writer, sqlite3.connect(path, isolation_level=None) as maintenance:
+            writer.execute("CREATE TABLE items (value INTEGER)")
+            writer.execute("INSERT INTO items VALUES (1)")
+            budget_seconds = 0.05
+            deadline_tolerance_seconds = 1.0
+            started = time.monotonic()
+            result = lane_queue.run_maintenance_batches(
+                lambda: maintenance.execute("INSERT INTO items VALUES (2)").rowcount,
+                budget_seconds, connection=maintenance)
+            assert time.monotonic() - started < deadline_tolerance_seconds
+            assert result["status"] == "lock_contention"
+            assert result["moved"] == 0
+            writer.rollback()
+            assert maintenance.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+
+
+def test_maintenance_retries_immediate_locked_error():
+    error = sqlite3.OperationalError("locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+    connection = MagicMock(in_transaction=False)
+    operation = MagicMock(side_effect=[error, 1, 0])
+    result = lane_queue.run_maintenance_batches(operation, 1.0, connection=connection)
+    assert result["moved"] == 1
+    assert result["remaining"] == 0
+    assert operation.call_count == 3
+
+
+
+def test_maintenance_waits_for_concurrent_writer_then_succeeds():
+    with tempfile.TemporaryDirectory() as directory:
+        path = str(Path(directory) / "writer.sqlite")
+        with sqlite3.connect(path) as setup:
+            setup.execute("CREATE TABLE items (value INTEGER)")
+        writer_holds_lock = threading.Event()
+        release_writer = threading.Event()
+        def hold_writer_transaction():
+            with sqlite3.connect(path) as writer:
+                writer.execute("INSERT INTO items VALUES (1)")
+                writer_holds_lock.set()
+                release_writer.wait()
+        writer_thread = threading.Thread(target=hold_writer_transaction)
+        writer_thread.start()
+        budget_seconds = 2.0
+        release_delay_seconds = 0.05
+        try:
+            assert writer_holds_lock.wait(budget_seconds)
+            timer = threading.Timer(release_delay_seconds, release_writer.set)
+            timer.start()
+            with sqlite3.connect(path, isolation_level=None) as maintenance:
+                operations = iter((True, False))
+                def insert_after_writer():
+                    if next(operations):
+                        return maintenance.execute("INSERT INTO items VALUES (2)").rowcount
+                    return 0
+                result = lane_queue.run_maintenance_batches(insert_after_writer, budget_seconds, connection=maintenance)
+                assert result["moved"] == 1
+                assert result["remaining"] == 0
+                assert maintenance.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
+            timer.join()
+        finally:
+            release_writer.set()
+            writer_thread.join()
+
+
 def test_ledger_maintenance_records_bounded_metadata_backfill():
     from spendguard.store import call_corpus, money_ledger
 
@@ -58,8 +129,90 @@ def test_ledger_maintenance_records_bounded_metadata_backfill():
         assert status["call_io_metadata"]["result"]["moved"] == moved_rows
         assert status["call_io_metadata"]["result"]["remaining"] == 0
         assert backfill.call_count == 2
-        connection.execute.assert_called_once_with("PRAGMA wal_checkpoint(PASSIVE)")
+        assert connection.execute.call_args_list[-1].args == ("PRAGMA wal_checkpoint(PASSIVE)",)
         connection.close.assert_called_once_with()
+
+
+
+def test_ledger_failure_does_not_skip_later_maintenance():
+    from spendguard.store import call_corpus, money_ledger
+
+    with tempfile.TemporaryDirectory() as directory:
+        ledger_path = Path(directory) / "ledger.sqlite"
+        ledger_path.touch()
+        connection = MagicMock(in_transaction=True)
+        with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+                patch.object(lane_queue.config, "db_path", return_value=ledger_path), \
+                patch.object(lane_queue.config, "open_ledger_maintenance_connection", return_value=connection), \
+                patch.object(money_ledger, "drain_retired_rollup_journal_batch", return_value=0), \
+                patch.object(call_corpus, "migrate_retained_content_batch", side_effect=RuntimeError("content failure")), \
+                patch.object(call_corpus, "backfill_call_io_metadata_batch", return_value=0) as backfill:
+            try:
+                lane_queue.maintain_retired_ledger_storage()
+            except RuntimeError as error:
+                assert str(error) == "content failure"
+            else:
+                raise AssertionError("maintenance failure was hidden")
+            status = lane_queue.read_background_maintenance_status()["latest"]
+        backfill.assert_called_once_with(connection)
+        connection.rollback.assert_called_once_with()
+        assert status["retained_call_content"]["error"]["message"] == "content failure"
+        assert status["call_io_metadata"]["error"] is None
+
+
+def test_ledger_failed_transaction_is_rolled_back_before_next_step():
+    from spendguard.store import call_corpus, money_ledger
+
+    with tempfile.TemporaryDirectory() as directory:
+        ledger_path = Path(directory) / "ledger.sqlite"
+        connection = sqlite3.connect(ledger_path, isolation_level=None)
+        connection.execute("CREATE TABLE items (value INTEGER)")
+
+        def fail_with_open_transaction(_connection):
+            _connection.execute("BEGIN IMMEDIATE")
+            _connection.execute("INSERT INTO items VALUES (1)")
+            raise RuntimeError("interrupted migration")
+
+        def next_step(_connection):
+            _connection.execute("BEGIN IMMEDIATE")
+            _connection.execute("INSERT INTO items VALUES (2)")
+            _connection.commit()
+            return 0
+
+        with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+                patch.object(lane_queue.config, "db_path", return_value=ledger_path), \
+                patch.object(lane_queue.config, "open_ledger_maintenance_connection", return_value=connection), \
+                patch.object(money_ledger, "drain_retired_rollup_journal_batch", return_value=0), \
+                patch.object(call_corpus, "migrate_retained_content_batch", side_effect=fail_with_open_transaction), \
+                patch.object(call_corpus, "backfill_call_io_metadata_batch", side_effect=next_step):
+            try:
+                lane_queue.maintain_retired_ledger_storage()
+            except RuntimeError as error:
+                assert str(error) == "interrupted migration"
+            else:
+                raise AssertionError("maintenance failure was hidden")
+        with sqlite3.connect(ledger_path) as verification:
+            assert verification.execute("SELECT value FROM items").fetchall() == [(2,)]
+
+
+def test_archive_failure_preserves_previous_cursor():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
+        name = "queue_archive_index_backfill"
+        cursor = 42
+        lane_queue.record_background_maintenance_outcome(name, {"cursor": cursor}, 0)
+        calls = iter(({"cursor": None, "complete": False}, RuntimeError("index interrupted")))
+        def fail_archive_unit():
+            result = next(calls)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        try:
+            lane_queue.run_archive_index_maintenance_batches(fail_archive_unit, status_name=name)
+        except RuntimeError as error:
+            assert error.archive_maintenance_progress["cursor"] == cursor
+        else:
+            raise AssertionError("archive failure was hidden")
 
 
 def test_maintenance_requires_existing_queue_lock():
@@ -141,7 +294,13 @@ def test_fleet_installation_disables_background_maintenance():
 if __name__ == "__main__":
     check_background_maintenance_status()
     test_maintenance_batches_stop_at_deadline()
+    test_maintenance_yields_after_writer_contention()
+    test_maintenance_retries_immediate_locked_error()
+    test_maintenance_waits_for_concurrent_writer_then_succeeds()
     test_ledger_maintenance_records_bounded_metadata_backfill()
+    test_ledger_failure_does_not_skip_later_maintenance()
+    test_ledger_failed_transaction_is_rolled_back_before_next_step()
+    test_archive_failure_preserves_previous_cursor()
     test_maintenance_requires_existing_queue_lock()
     test_tick_persists_maintenance_entry_failures()
     test_maintenance_step_failure_is_persisted()

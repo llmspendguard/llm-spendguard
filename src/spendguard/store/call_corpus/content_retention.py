@@ -182,7 +182,10 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         return 0
     _ensure_content_body_schema(connection)
     _ensure_content_migration_schema(connection)
-    connection.execute("SAVEPOINT content_body_migration")
+    # Acquire the writer before reading the migration cursor. A deferred read
+    # snapshot cannot be upgraded after another WAL writer commits, regardless
+    # of SQLite's busy timeout.
+    connection.execute("BEGIN IMMEDIATE")
     try:
         cursor = connection.execute(f"SELECT last_rowid FROM {CONTENT_MIGRATION_TABLE} WHERE id=1").fetchone()
         last_rowid = cursor[0] if cursor else 0
@@ -199,12 +202,9 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         if rows and not pending:
             connection.execute(f"INSERT INTO {CONTENT_MIGRATION_TABLE}(id,last_rowid) VALUES(1,?) "
                                "ON CONFLICT(id) DO UPDATE SET last_rowid=excluded.last_rowid", (rows[-1][0],))
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.commit()
         return len(pending) if pending else len(rows)
     except Exception:
-        connection.execute("ROLLBACK TO SAVEPOINT content_body_migration")
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.rollback()
         raise
 

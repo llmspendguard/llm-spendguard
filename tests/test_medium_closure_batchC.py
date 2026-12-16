@@ -60,13 +60,17 @@ ck("an explicit confidence of 0 is NOT silently upgraded to 0.4", captured[1] ==
 # ── submit gate: same-named files in different dirs get distinct audit records ─────────────────────────────────
 line = json.dumps({"custom_id": "a", "body": {"model": "gpt-5.5",
                                               "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}}) + "\n"
+audit_sources = []
 for d in (tempfile.mkdtemp(), tempfile.mkdtemp()):
     p = os.path.join(d, "batch.jsonl")
     with open(p, "w") as f:
         f.write(line)
+    audit_sources.append(p)
     submit.guarded_submit(p, "gpt-5.5", None, submit=False)
-gate_files = [a for a in os.listdir(submit.AUDIT_DIR) if a.endswith(".gate.json")]
-ck("two same-named .jsonl in different dirs produce TWO distinct audit records", len(gate_files) == 2, f"got {gate_files}")
+from spendguard.platform.home_reclaim_scan import lookup_moved_submission_audits
+gate_records = lookup_moved_submission_audits(os.path.dirname(submit.AUDIT_DIR), jsonl_name="batch.jsonl")
+ck("two same-named .jsonl in different dirs produce TWO distinct audit records",
+   {row["jsonl"] for row in gate_records} == set(audit_sources), f"got {gate_records}")
 
 # ── trust.provider_truth: date-object keys don't crash ─────────────────────────────────────────────────────────
 import spendguard.report as _report          # noqa: E402

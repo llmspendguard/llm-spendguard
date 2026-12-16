@@ -5706,6 +5706,7 @@ Disposition for one enqueue handle, falling back to both bounded archive generat
 | --- | --- | --- | --- | --- |
 | row_id | Any | yes | required | Source parameter row_id at src/spendguard/lane_queue.py:1125; see complete callable contract. |
 | archive_path | Any | no | None | Source parameter archive_path at src/spendguard/lane_queue.py:1125; see complete callable contract. |
+| include_full | bool | no | False | Return the verified full original when an archived row was truncated. |
 
 Returns: `Any`
 

@@ -94,6 +94,7 @@ install_domain_context_surface(globals(), {
     "policy_caps": "spendguard.store.configuration.config:policy_caps",
     "pooled_ledger_conn": "spendguard.store.configuration.config:pooled_ledger_conn",
     "project_of_cwd": "spendguard.store.configuration.config:project_of_cwd",
+    "publish_verified_gzip_segment": "spendguard.store.configuration.compressed_segment:publish_verified_gzip_segment",
     "provider_key_status": "spendguard.store.configuration.config:provider_key_status",
     "read_json_cache_entry": "spendguard.store.configuration.config:read_json_cache_entry",
     "recall_model": "spendguard.store.configuration.config:recall_model",

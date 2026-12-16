@@ -132,6 +132,7 @@
         "pooled_ledger_conn",
         "project_of_cwd",
         "provider_key_status",
+        "publish_verified_gzip_segment",
         "read_json_cache_entry",
         "recall_model",
         "reclaim_config_value",

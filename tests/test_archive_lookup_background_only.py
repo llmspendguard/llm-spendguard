@@ -24,7 +24,7 @@ def check_archive_lookup_requires_background_repair():
                 assert "incomplete" in str(error)
             else:
                 raise AssertionError("missing queue index was treated as complete")
-        with patch.object(submission_audit_catalog.Path, "iterdir", side_effect=AssertionError("scan")):
+        with patch.object(Path, "iterdir", side_effect=AssertionError("scan")):
             try:
                 submission_audit_catalog.lookup_moved_submission_audits(home, batch_id="example")
             except RuntimeError as error:
@@ -41,10 +41,8 @@ def check_submission_audit_owner_batches():
         audits.mkdir()
         for name in ("first", "second"):
             (audits / (name + SUBMISSION_AUDIT_SUFFIX)).write_text(json.dumps({"batch_id": name}))
-        for _ in range(2):
-            assert submission_audit_catalog.maintain_submission_audit_catalog_batch(home, batch_size=1) == {
-                "complete": False, "indexed": 1}
-        assert submission_audit_catalog.maintain_submission_audit_catalog_batch(home, batch_size=1)["complete"]
+        assert submission_audit_catalog.migrate_legacy_submission_audits(home, batch_size=1) == 1
+        assert submission_audit_catalog.migrate_legacy_submission_audits(home, batch_size=1) == 1
         assert len(submission_audit_catalog.lookup_moved_submission_audits(home, batch_id="first")) == 1
 
 
@@ -55,12 +53,20 @@ def check_submission_rebuild_tracks_concurrent_publication():
         audits = home / SUBMISSION_AUDIT_DIRECTORY
         audits.mkdir()
         audit = audits / ("entry" + SUBMISSION_AUDIT_SUFFIX)
-        audit.write_text(json.dumps({"batch_id": "old"}))
-        submission_audit_catalog.maintain_submission_audit_catalog_batch(home, batch_size=1)
-        submission_audit_catalog.publish_indexed_submission_audit(audit, {"batch_id": "new"})
+        submission_audit_catalog.publish_indexed_submission_audit(audit, {"batch_id": "old"})
+        from spendguard.platform.submission_audit_packing import SUBMISSION_PACK_INDEX
+        (audits / SUBMISSION_PACK_INDEX).unlink()
+        assert not submission_audit_catalog.maintain_submission_audit_catalog_batch(home, batch_size=1)["complete"]
+        try:
+            submission_audit_catalog.publish_indexed_submission_audit(audit, {"batch_id": "new"})
+        except RuntimeError as error:
+            assert "rebuild" in str(error)
+        else:
+            raise AssertionError("publication during rebuild was not blocked")
         while not submission_audit_catalog.maintain_submission_audit_catalog_batch(home, batch_size=1)["complete"]:
             pass
-        assert submission_audit_catalog.lookup_moved_submission_audits(home, batch_id="new") == [audit]
+        submission_audit_catalog.publish_indexed_submission_audit(audit, {"batch_id": "new"})
+        assert submission_audit_catalog.lookup_moved_submission_audits(home, batch_id="new") == [{"batch_id": "new"}]
 
 
 if __name__ == "__main__":
