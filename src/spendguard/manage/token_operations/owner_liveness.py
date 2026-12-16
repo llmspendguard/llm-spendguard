@@ -1,9 +1,10 @@
-"""Version-aware process identity verification shared by owner registries."""
+"""Shared process identity verification and safe foreign-process field reads."""
 
 import math
 
 import psutil
 
+PROCARGS_DEFECT_MESSAGE = "psutil KERN_PROCARGS2 defect"
 WARM_OWNER_BOOT_EPSILON_S = 0.05
 OWNER_LIVENESS_ALIVE = "alive"
 OWNER_LIVENESS_DEAD = "dead"
@@ -26,3 +27,14 @@ def classify_recorded_owner_liveness(pid, recorded_create_time, recorded_psutil_
         return OWNER_LIVENESS_DEAD
     except Exception:
         return OWNER_LIVENESS_UNKNOWN
+
+
+def read_foreign_process_field(process, field_name):
+    """Translate the chained psutil procargs defect into a per-process access gap."""
+    try:
+        return getattr(process, field_name)()
+    except SystemError as error:
+        cause = error.__cause__ if error.__cause__ is not None else error.__context__
+        if isinstance(cause, (OSError, psutil.Error)):
+            raise psutil.AccessDenied(pid=process.pid, msg=f"{PROCARGS_DEFECT_MESSAGE}: {cause}") from error
+        raise

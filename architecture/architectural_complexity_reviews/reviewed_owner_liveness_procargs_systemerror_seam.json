@@ -1,0 +1,16 @@
+{
+  "justification": "owner decision 2026-12-15 (function first, complexity iteratively): owner_liveness.py gains read_foreign_process_field, the one seam that converts psutil 7.2.2's macOS KERN_PROCARGS2 SystemError into a per-process AccessDenied gap so reapers never crash on one exiting process; MI 55.78 -> 51.31, max CC unchanged at 8",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/owner_liveness.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 55.78
+      },
+      "new": {
+        "max_cc": 8,
+        "mi": 51.30910263483761
+      }
+    }
+  }
+}

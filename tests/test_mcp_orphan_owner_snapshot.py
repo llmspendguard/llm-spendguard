@@ -107,6 +107,61 @@ def test_lane_recheck_missing_process_tool_never_signals():
     assert "process tool missing" in result[0]["evidence"] and not signal.called
 
 
+
+def raise_procargs_systemerror():
+    import errno
+    try:
+        raise PermissionError(errno.EACCES, "force permission denied (originated from sysctl(KERN_PROCARGS2) -> errno 0)")
+    except PermissionError as cause:
+        raise SystemError("<built-in function proc_cmdline> returned a result with an exception set") from cause
+
+
+def test_snapshot_contains_procargs_systemerror_per_process():
+    from types import SimpleNamespace
+    output = SimpleNamespace(stdout=f"{TEST_ROOT} {TEST_OWNER} {TEST_ROOT} 1\n{TEST_CHILD} {TEST_OWNER} {TEST_CHILD} 1\n")
+    good = SimpleNamespace(pid=TEST_ROOT, cmdline=lambda: ["fixture"])
+    bad = SimpleNamespace(pid=TEST_CHILD, cmdline=raise_procargs_systemerror)
+    with patch("spendguard.manage.token_operations.mcp_orphan_inventory.subprocess.run", return_value=output), \
+         patch("spendguard.manage.token_operations.mcp_orphan_inventory.psutil.Process", side_effect=[good, bad]):
+        rows = read_mcp_process_snapshot()
+    assert set(rows) == {TEST_ROOT, TEST_CHILD}
+    assert rows[TEST_ROOT]["argv"] == ["fixture"]
+    assert rows[TEST_CHILD]["argv"] == []
+    assert "AccessDenied" in rows[TEST_CHILD]["argv_error"] and "KERN_PROCARGS2 defect" in rows[TEST_CHILD]["argv_error"]
+
+
+def test_lane_provenance_contains_procargs_systemerror():
+    from types import SimpleNamespace
+    from spendguard.manage.token_operations.lane_orphan_provenance import read_lane_process_provenance
+    process = SimpleNamespace(pid=TEST_ROOT, environ=raise_procargs_systemerror, cwd=lambda: "fixture cwd")
+    with patch("spendguard.manage.token_operations.lane_orphan_provenance.psutil.Process", return_value=process):
+        assert read_lane_process_provenance(TEST_ROOT) == (None, "fixture cwd")
+
+
+def test_foreign_process_field_exception_contract():
+    from types import SimpleNamespace
+    import psutil
+    from spendguard.manage.token_operations.owner_liveness import read_foreign_process_field
+    process = SimpleNamespace(pid=TEST_ROOT, field=raise_procargs_systemerror)
+    try:
+        read_foreign_process_field(process, "field")
+    except psutil.AccessDenied as error:
+        assert isinstance(error.__cause__, SystemError) and "force permission denied" in str(error)
+    else:
+        raise AssertionError("expected AccessDenied")
+    for original in (SystemError("x"), psutil.NoSuchProcess(TEST_ROOT)):
+        def raise_original():
+            raise original
+        process.field = raise_original
+        try:
+            read_foreign_process_field(process, "field")
+        except type(original) as error:
+            assert error is original
+        else:
+            raise AssertionError("expected original exception")
+    process.field = lambda: "value"
+    assert read_foreign_process_field(process, "field") == "value"
+
 if __name__ == "__main__":
     test_mcp_live_owner_is_never_a_leak()
     test_mcp_reparented_tree_requires_decisive_peer_proof()
@@ -115,4 +170,7 @@ if __name__ == "__main__":
     test_mcp_snapshot_preserves_kernel_argv_and_reports_unreadable()
     test_lane_recheck_ignores_rss_changes_but_rejects_identity_changes()
     test_lane_recheck_missing_process_tool_never_signals()
+    test_snapshot_contains_procargs_systemerror_per_process()
+    test_lane_provenance_contains_procargs_systemerror()
+    test_foreign_process_field_exception_contract()
     print("OK test_mcp_orphan_owner_snapshot")

@@ -10,6 +10,7 @@ import psutil
 from ...store.configuration import warn_once
 from ...store.configuration.codex_mcp_configuration import read_codex_mcp_configuration
 from .lane_orphan_provenance import classify_lane_orphan_provenance, sweep_stale_lane_group_records
+from .owner_liveness import read_foreign_process_field
 from .process_group_reaper import reap_process_group_bounded
 
 MCP_INVENTORY_COMMAND_TIMEOUT_S = 10
@@ -38,7 +39,7 @@ def read_mcp_process_snapshot():
             raise ValueError(f"invalid ps row: {line!r}")
         pid, ppid, pgid, rss = map(int, fields)
         try:
-            argv = psutil.Process(pid).cmdline()
+            argv = read_foreign_process_field(psutil.Process(pid), "cmdline")
             argv_error = None if argv else "empty argv (process may be a zombie)"
         except (psutil.Error, OSError) as exc:
             argv = []

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import psutil
 
-from .owner_liveness import classify_recorded_owner_liveness
+from .owner_liveness import classify_recorded_owner_liveness, read_foreign_process_field
 
 LANE_INIT_PID = 1
 LANE_CWD_PROBE_TIMEOUT_S = 10
@@ -67,7 +67,7 @@ def read_lane_process_provenance(pid):
     """Read the inherited marker and working directory; inaccessible fields remain unknown."""
     process = psutil.Process(pid)
     try:
-        marker = process.environ().get(LANE_OWNER_MARKER_ENV)
+        marker = read_foreign_process_field(process, "environ").get(LANE_OWNER_MARKER_ENV)
     except (psutil.Error, OSError):
         marker = None
     try:

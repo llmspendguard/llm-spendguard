@@ -111,7 +111,8 @@ def _captured_codex_stdio_is_reapable(proc, birth, policy):
     """
     import psutil
     signatures, ports = policy
-    argv = proc.cmdline()
+    from ...manage.token_operations.owner_liveness import read_foreign_process_field
+    argv = read_foreign_process_field(proc, "cmdline")
     if proc.create_time() != birth or not argv:
         return False
     from ...manage.token_operations.mcp_launcher_identity import configured_mcp_argv_matches

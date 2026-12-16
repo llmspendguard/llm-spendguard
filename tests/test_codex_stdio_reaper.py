@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-codex-stdio-reaper-")
 import os
+import errno
 import sys
 import tempfile
 import threading
@@ -28,6 +29,7 @@ REAPER_TEST_BOUND_PID = 103
 REAPER_TEST_OWNED_PID = 104
 REAPER_TEST_REUSED_PID = 105
 REAPER_TEST_DENIED_PID = 106
+REAPER_TEST_PROCARGS_PID = 107
 REAPER_TEST_ANSWER = "offline completed"
 REAPER_TEST_WAIT_S = 5
 
@@ -63,6 +65,13 @@ def reaper_fixture_communicate(observed_event, timeout):
     return "", ""
 
 
+def reaper_raise_procargs_systemerror():
+    try:
+        raise PermissionError(errno.EACCES, "force permission denied (originated from sysctl(KERN_PROCARGS2) -> errno 0)")
+    except PermissionError as cause:
+        raise SystemError("<built-in function proc_cmdline> returned a result with an exception set") from cause
+
+
 with tempfile.TemporaryDirectory() as config_home:
     config_path = Path(config_home) / ce.CODEX_CONFIG_FILENAME
     # Config is fixture input, including the transport and port, not production signatures.
@@ -81,7 +90,9 @@ with tempfile.TemporaryDirectory() as config_home:
     reused = reaper_fixture_process(REAPER_TEST_REUSED_PID, birth=REAPER_TEST_BIRTH + 1)
     denied = reaper_fixture_process(REAPER_TEST_DENIED_PID)
     denied.net_connections.side_effect = psutil.AccessDenied(REAPER_TEST_DENIED_PID)
-    processes = {proc.pid: proc for proc in (orphan, http, bound, owned, reused, denied)}
+    procargs_denied = reaper_fixture_process(REAPER_TEST_PROCARGS_PID)
+    procargs_denied.cmdline.side_effect = reaper_raise_procargs_systemerror
+    processes = {proc.pid: proc for proc in (orphan, http, bound, owned, reused, denied, procargs_denied)}
     captured = dict.fromkeys(processes, REAPER_TEST_BIRTH)
     from spendguard.manage.token_operations import mcp_orphan_inventory as inventory
 
@@ -93,6 +104,8 @@ with tempfile.TemporaryDirectory() as config_home:
         reaper_assert_safety("configured MCP port protected", not candidate_guard(bound.pid))
         reaper_assert_safety("PID reuse and inspection uncertainty protected",
                              not candidate_guard(reused.pid) and not candidate_guard(denied.pid))
+        reaper_assert_safety("psutil procargs SystemError contained as inspection uncertainty",
+                             not candidate_guard(procargs_denied.pid))
         reaper_assert_safety("uncaptured identity rejected", not candidate_guard(REAPER_TEST_ROOT_PID))
         return [{"killed": True}, {"killed": False}]
 
