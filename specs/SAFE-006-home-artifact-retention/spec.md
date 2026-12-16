@@ -60,7 +60,7 @@ The legacy submission index retains member locations and lookup fields, not copi
 
 Owner direction, 2026-12-15 at 12:45, distinguishes retained records, abandoned unfinished work and rebuildable caches; 13:02 directs working behavior with iterative simplification; 15:06 moves file-tree scans, migrations and whole-ledger reads off host request paths to an existing background owner. Each new behavior requires a regression proof that fails against the pre-change revision.
 
-The owner also rebuilds a legacy body-carrying submission index beside the immutable archive index, verifies each key and its exact record bytes, and atomically publishes only a verified replacement with file and directory synchronization. A mismatch preserves the old index and is recorded in C297. The build yields between bounded units to the owner deadline and resumes afterward (owner 2026-12-15 12:45, 13:02 and 15:06; immutable archive and single-writer clarification 2026-12-16).
+The owner also rebuilds a legacy body-carrying submission index beside the immutable archive index, verifies each key and its exact record bytes, and atomically publishes only a verified replacement with file and directory synchronization. A mismatch preserves the old index and is recorded in C297. Migration processes each archive in one complete pass, reserving a measured pass time with margin before it starts; insufficient remaining budget yields without partial work and records the deferral in C297. Catalog reconciliation resumes between bounded units (owner 2026-12-15 12:45, 13:02 and 15:06; immutable archive and single-writer clarification 2026-12-16).
 
 ## Acceptance Scenarios
 

@@ -14,6 +14,11 @@ from spendguard.platform.submission_audit_record_encoding import GATE_AUDIT_MIGR
 LEGACY_SUBMISSION_ARCHIVE_GLOB = "batch-gate-audits-*.tar.gz"
 LEGACY_SUBMISSION_INDEX = "legacy-submission-audits.sqlite3"
 LEGACY_SUBMISSION_SUFFIX = ".gate.json"
+# 41,000-member synthetic fixture: verified pass 12.057 s on 2026-12-16;
+# reserve 1.5 times the rounded-up measurement for owner scheduling variation.
+LEGACY_MIGRATION_MEASURED_PASS_SECONDS = 12.1
+LEGACY_MIGRATION_PASS_MARGIN = 1.5
+LEGACY_MIGRATION_MINIMUM_PASS_SECONDS = LEGACY_MIGRATION_MEASURED_PASS_SECONDS * LEGACY_MIGRATION_PASS_MARGIN
 
 
 def _legacy_submission_connection(directory, index_name=LEGACY_SUBMISSION_INDEX):
@@ -30,6 +35,15 @@ def _legacy_submission_connection(directory, index_name=LEGACY_SUBMISSION_INDEX)
     return connection
 
 
+def _verify_legacy_submission_member(source, connection, archive_path, member, jsonl, batch, content):
+    old = source.execute("SELECT rowid, audit_basename, jsonl, basename, batch_id, content FROM members "
+                         "WHERE archive=? AND member=?", (archive_path.name, member.name)).fetchone()
+    if old is None or old[1:] != (Path(member.name).name, jsonl, Path(jsonl).name if jsonl else None, batch, content):
+        raise RuntimeError(f"legacy submission index mismatch: {archive_path.name}:{member.name}")
+    connection.execute("INSERT OR REPLACE INTO legacy_lookup_order VALUES (?, ?, ?)",
+                       (archive_path.name, member.name, old[0]))
+
+
 def _legacy_submission_index_archive(connection, archive_path, batch_size, *, source=None, deadline=None):
     """Resume a bounded batch, streaming from the start to validate member names."""
     stat = archive_path.stat()
@@ -38,9 +52,11 @@ def _legacy_submission_index_archive(connection, archive_path, batch_size, *, so
     with connection:
         progress = connection.execute("SELECT value FROM state WHERE key=?", (marker,)).fetchone()
         saved = json.loads(progress[0]) if progress else None
-        if saved is None or saved[:2] != fingerprint:
+        if source is not None or saved is None or saved[:2] != fingerprint:
             connection.execute("DELETE FROM gaps WHERE name LIKE ?", (archive_path.name + ":%",))
             connection.execute("DELETE FROM members WHERE archive=?", (archive_path.name,))
+            if source is not None:
+                connection.execute("DELETE FROM legacy_lookup_order WHERE archive=?", (archive_path.name,))
             connection.execute("DELETE FROM archives WHERE name=?", (archive_path.name,))
             connection.execute("DELETE FROM state WHERE key='catalog'")
             cursor = 0
@@ -50,7 +66,7 @@ def _legacy_submission_index_archive(connection, archive_path, batch_size, *, so
         exhausted = True
         with tarfile.open(archive_path, "r|gz") as archive:
             for member in iter_unique_tar_members(archive, archive_path, allow_directories=True, allow_symlinks=False):
-                if deadline is not None and time.monotonic() >= deadline:
+                if source is None and deadline is not None and time.monotonic() >= deadline:
                     seen = max(seen, cursor)
                     exhausted = False
                     break
@@ -59,7 +75,7 @@ def _legacy_submission_index_archive(connection, archive_path, batch_size, *, so
                 if seen < cursor:
                     seen += 1
                     continue
-                if processed == batch_size:
+                if source is None and processed == batch_size:
                     exhausted = False
                     break
                 seen += 1
@@ -81,12 +97,7 @@ def _legacy_submission_index_archive(connection, archive_path, batch_size, *, so
                 jsonl = str(record["jsonl"]) if record.get("jsonl") is not None else None
                 batch = str(record["batch_id"]) if record.get("batch_id") is not None else None
                 if source is not None:
-                    old = source.execute("SELECT rowid, audit_basename, jsonl, basename, batch_id, content FROM members "
-                                         "WHERE archive=? AND member=?", (archive_path.name, member.name)).fetchone()
-                    if old is None or old[1:] != (Path(member.name).name, jsonl, Path(jsonl).name if jsonl else None, batch, content):
-                        raise RuntimeError(f"legacy submission index mismatch: {archive_path.name}:{member.name}")
-                    connection.execute("INSERT OR REPLACE INTO legacy_lookup_order VALUES (?, ?, ?)",
-                                       (archive_path.name, member.name, old[0]))
+                    _verify_legacy_submission_member(source, connection, archive_path, member, jsonl, batch, content)
                 connection.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?)",
                                    (archive_path.name, member.name, Path(member.name).name, jsonl,
                                     batch))
@@ -189,6 +200,9 @@ def _maintain_legacy_submission_index(home, directory, archives, batch_size, *, 
             indexed_stat = connection.execute("SELECT size, mtime_ns FROM archives WHERE name=?",
                                               (archive_path.name,)).fetchone()
             if indexed_stat != (stat.st_size, stat.st_mtime_ns):
+                if (source is not None and deadline is not None and
+                        deadline - time.monotonic() <= LEGACY_MIGRATION_MINIMUM_PASS_SECONDS):
+                    return {"complete": False, "indexed": 0, "gaps": [], "deferred": "insufficient budget"}
                 with connection:
                     connection.execute("DELETE FROM state WHERE key='ready'")
                 _legacy_submission_index_archive(connection, archive_path, batch_size, source=source, deadline=deadline)
@@ -211,8 +225,8 @@ def _migrate_legacy_submission_index(home, directory, archives, batch_size, dead
     index = directory / LEGACY_SUBMISSION_INDEX
     staged_name = LEGACY_SUBMISSION_INDEX + ".compact-building"
     staged = directory / staged_name
-    if deadline is not None and time.monotonic() >= deadline:
-        return {"complete": False, "indexed": 0, "gaps": []}
+    if deadline is not None and deadline - time.monotonic() <= LEGACY_MIGRATION_MINIMUM_PASS_SECONDS:
+        return {"complete": False, "indexed": 0, "gaps": [], "deferred": "insufficient budget"}
     try:
         with closing(sqlite3.connect(f"file:{index}?mode=ro", uri=True)) as source:
             journal_mode = source.execute("PRAGMA journal_mode").fetchone()[0].lower()

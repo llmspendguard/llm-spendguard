@@ -2366,10 +2366,11 @@ def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_
         elif (isinstance(old_cursor, int) and isinstance(new_cursor, int)
               and latest.get("state") == update.get("state") and new_cursor < old_cursor):
             update["cursor"] = old_cursor
+        latest.pop("deferred", None)
         latest.update(update)
         if latest.get("error"):
             raise RuntimeError(latest["error"])
-        count = int(not latest["complete"])
+        count = int(not latest["complete"] and not latest.get("deferred"))
         units_done += count
         return count
 

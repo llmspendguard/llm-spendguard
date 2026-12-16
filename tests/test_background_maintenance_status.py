@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 
 from spendguard.manage.token_operations import lane_queue
 
+DEFERRAL_TEST_BUDGET_SECONDS = 0.05
+
 
 def check_background_maintenance_status():
     with tempfile.TemporaryDirectory() as directory:
@@ -279,6 +281,19 @@ def test_archive_maintenance_passes_its_budget_deadline():
     assert before + 1 <= deadlines[0] <= after + 1
 
 
+def test_archive_maintenance_records_budget_deferral_once():
+    with tempfile.TemporaryDirectory() as directory, \
+            patch("spendguard.store.configuration.home_dir", return_value=Path(directory)):
+        operation = MagicMock(return_value={"complete": False, "deferred": "insufficient budget"})
+        result = lane_queue.run_archive_index_maintenance_batches(
+            operation, budget_seconds=DEFERRAL_TEST_BUDGET_SECONDS, status_name="fixture")
+        lane_queue.record_background_maintenance_outcome("fixture", result, 0)
+        saved = lane_queue.read_background_maintenance_status()["latest"]["fixture"]["result"]
+        assert saved["deferred"] == "insufficient budget"
+        assert saved["units_done"] == 0
+        operation.assert_called_once()
+
+
 def test_queue_tick_can_skip_background_maintenance():
     plan = {"ready_pending": 0}
     with patch.object(lane_queue, "queue_management_plan", return_value=plan), \
@@ -317,5 +332,6 @@ if __name__ == "__main__":
     test_tick_persists_maintenance_entry_failures()
     test_maintenance_step_failure_is_persisted()
     test_archive_maintenance_passes_its_budget_deadline()
+    test_archive_maintenance_records_budget_deferral_once()
     test_queue_tick_can_skip_background_maintenance()
     test_fleet_installation_disables_background_maintenance()

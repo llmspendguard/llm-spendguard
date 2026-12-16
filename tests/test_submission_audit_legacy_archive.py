@@ -21,6 +21,8 @@ from spendguard.platform.submission_audit_legacy_archive import (
 COMPACT_ARCHIVE_MEMBER_COUNT = 10_000
 COMPACT_ARCHIVE_BYTES_PER_MEMBER = 400
 COMPACT_ARCHIVE_PAYLOAD_LENGTH = 1200
+INSUFFICIENT_PASS_BUDGET_SECONDS = 0.001
+SUFFICIENT_PASS_BUDGET_SECONDS = 120
 
 
 def test_legacy_audit_index_resumes_bounded_member_batches():
@@ -110,6 +112,19 @@ def test_legacy_audit_index_migration_verifies_before_replacement():
         with sqlite3.connect(index) as connection:
             assert connection.execute("SELECT content FROM members").fetchone() == (b"different",)
             connection.execute("UPDATE members SET content=?", (payload,))
+        with patch("tarfile.open", wraps=tarfile.open) as open_archive:
+            deferred = maintain_legacy_submission_archive(
+                home, batch_size=1, deadline=time.monotonic() + INSUFFICIENT_PASS_BUDGET_SECONDS)
+            assert deferred["deferred"] == "insufficient budget"
+            assert open_archive.call_count == 0
+            assert not (directory / (LEGACY_SUBMISSION_INDEX + ".compact-building")).exists()
+            result = maintain_legacy_submission_archive(
+                home, batch_size=1, deadline=time.monotonic() + SUFFICIENT_PASS_BUDGET_SECONDS)
+            assert result["indexed"] == 1
+            assert open_archive.call_count == 1
+            with sqlite3.connect(directory / (LEGACY_SUBMISSION_INDEX + ".compact-building")) as staged:
+                assert staged.execute("SELECT count(*) FROM members").fetchone() == (1,)
+                assert not staged.execute("SELECT value FROM state WHERE key LIKE 'archive_progress:%'").fetchone()
         assert not maintain_legacy_submission_archive(home, deadline=time.monotonic() - 1)["complete"]
         with sqlite3.connect(index) as connection:
             assert connection.execute("SELECT content FROM members").fetchone() == (payload,)
@@ -178,6 +193,13 @@ def test_legacy_migration_keeps_lookup_order_and_keys():
             connection.execute("DROP INDEX extra_batch_index")
             connection.execute("CREATE INDEX legacy_submission_batch ON members(batch_id)")
         assert [lookup_legacy_submission_audits(directory, **query) for query in lookups] == expected
+        with patch("tarfile.open", wraps=tarfile.open) as open_archive:
+            maintain_legacy_submission_archive(home, batch_size=1,
+                deadline=time.monotonic() + SUFFICIENT_PASS_BUDGET_SECONDS)
+            assert open_archive.call_count == 1
+        with sqlite3.connect(directory / (LEGACY_SUBMISSION_INDEX + ".compact-building")) as staged:
+            assert staged.execute("SELECT count(*) FROM members").fetchone() == (len(entries),)
+            assert not staged.execute("SELECT value FROM state WHERE key LIKE 'archive_progress:%'").fetchone()
         while not maintain_legacy_submission_archive(home, batch_size=1)["complete"]:
             pass
         assert [lookup_legacy_submission_audits(directory, **query) for query in lookups] == expected
