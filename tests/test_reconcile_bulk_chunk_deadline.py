@@ -1,4 +1,4 @@
-"""Prove offline chunks avoid VM callbacks and refuse adverse late completion."""
+"""Prove offline chunks enforce deadlines within queries and between chunks."""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -25,9 +25,13 @@ BULK_CHUNK_GUARD_TIGHT_BUDGET_S = 0.02
 BULK_CHUNK_GUARD_ABANDON_DELAY_S = 0.03
 BULK_CHUNK_GUARD_PROFILE_EVENT = "call"
 BULK_CHUNK_GUARD_CALLBACK_NAME = "ledger_read_progress"
+BULK_CHUNK_GUARD_AGGREGATE_ROWS = 1000000
 BULK_CHUNK_GUARD_SQL = """WITH RECURSIVE counter(value) AS
     (SELECT 1 UNION ALL SELECT value + 1 FROM counter WHERE value < ?)
     SELECT value FROM counter"""
+BULK_CHUNK_GUARD_AGGREGATE_SQL = """WITH RECURSIVE counter(value) AS
+    (SELECT 1 UNION ALL SELECT value + 1 FROM counter WHERE value < ?)
+    SELECT sum(value) FROM counter"""
 
 
 def run_reconcile_bulk_chunk_deadline_guards():
@@ -62,8 +66,19 @@ def run_reconcile_bulk_chunk_deadline_guards():
                 sys.setprofile(previous_profiler)
             observed_counts[bulk_mode] = callback_count
         assert observed_counts[False] > 0, observed_counts
-        assert observed_counts[True] == 0, observed_counts
+        assert observed_counts[True] > 0, observed_counts
         print(f"bulk callback count before={observed_counts[False]} after={observed_counts[True]}")
+
+        aggregate_returned = False
+        try:
+            with ledger_read._ledger_read_connection(
+                    path, BULK_CHUNK_GUARD_TIGHT_BUDGET_S, bulk_chunked=True) as connection:
+                connection.execute(BULK_CHUNK_GUARD_AGGREGATE_SQL, (BULK_CHUNK_GUARD_AGGREGATE_ROWS,))
+                aggregate_returned = True
+        except ledger_read.LedgerReadTimeout:
+            assert not aggregate_returned, "deadline was checked only after the aggregate returned"
+        else:
+            raise AssertionError("aggregate completed without enforcing the query deadline")
 
         try:
             with ledger_read._ledger_read_connection(
