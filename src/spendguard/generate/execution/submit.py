@@ -29,7 +29,9 @@ from .execution_accessors import (
 )
 
 from ...config import HOME as _HOME, api_key as _api_key
-AUDIT_DIR = str(_HOME)
+SUBMISSION_AUDIT_DIRECTORY = "batch-gate-audits"
+SUBMISSION_AUDIT_SUFFIX = ".gate.json"
+AUDIT_DIR = str(_HOME / SUBMISSION_AUDIT_DIRECTORY)
 CHAT_BATCH_REQUEST_FILENAME = "requests.jsonl"
 CHAT_BATCH_REQUEST_DIRECTORY_PREFIX = "spendguard-batch-req-"
 PREFLIGHT_OUTPUT_TOKEN_CAP = 16
@@ -423,8 +425,9 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     # directories mapped to one audit file and silently overwrote each other's trail. Append a short hash of the
     # absolute path (parsing, not a decision) so each source file keeps its own gate record.
     import hashlib as _hashlib
+    import uuid as _uuid
     _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
-    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.gate.json")
+    audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
     config.update_json(audit_path, lambda _d: rec,      # a gate AUDIT record; losing it loses the trail
                        quarantine_unparseable=True)     # so a corrupt prior audit is moved aside (kept .corrupt) and the
     #                                                     current record STILL persists before submission — never a silent decline

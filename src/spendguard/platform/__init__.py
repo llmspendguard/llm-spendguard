@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "gate_audit_lock": "spendguard.platform.home_reclaim_scan:gate_audit_lock",
     "route_lane_cli_presence": "spendguard.platform.lanes:_lane_cli_presence",
     "route_probe_cache_path": "spendguard.platform.lanes:_probe_cache_path",
     "route_lane_headroom": "spendguard.platform.platform_accessors:resolve_lane_headroom",

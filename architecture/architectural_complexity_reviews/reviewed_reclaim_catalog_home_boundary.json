@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; restrict catalog reclamation to the selected home",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 36.02967064399735
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 35.95440501418158
+      }
+    },
+    "src/spendguard/store/configuration/capability_catalog_settings.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 57.905821450298085
+      },
+      "new": {
+        "max_cc": 7,
+        "mi": 50.65914471845011
+      }
+    }
+  }
+}

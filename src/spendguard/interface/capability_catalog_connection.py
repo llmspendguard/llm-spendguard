@@ -26,11 +26,16 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
 import warnings
 
 
 CAPABILITY_CATALOG_RESOURCE = "capability_catalog.sqlite3"
 CAPABILITY_SIGNATURE_SUFFIX = ".signature.json"
+CAPABILITY_CATALOG_SUFFIX = ".sqlite3"
+CAPABILITY_CATALOG_DIGEST_LENGTH = hashlib.sha256().digest_size * 2
+CAPABILITY_CATALOG_SECONDS_PER_DAY = 24 * 60 * 60
+CAPABILITY_HEX_DIGITS = "0123456789abcdef"
 
 
 class CapabilityCatalogCacheError(RuntimeError):
@@ -117,21 +122,33 @@ def capability_open_indexed_catalog(record, key):
         connection = capability_open_matching_catalog(shipped, key)
     if connection is not None or record.get("shipped"):
         return connection
-    return capability_open_matching_catalog(capability_catalog_cache_path(key), key)
+    return capability_open_cached_catalog(key)
+
+
+@contextmanager
+def capability_signature_publication_lock(destination):
+    """Serialize index publication and deletion without removing its lock inode."""
+    import fcntl
+
+    lock = destination.with_name(destination.name + ".lock")
+    with lock.open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
 
 
 def capability_publish_signature(key, signature, shipped=False):
     """Atomically publish the index only after its catalogue is available."""
     destination = capability_signature_index_path()
-    descriptor, temporary = tempfile.mkstemp(prefix=destination.name, dir=destination.parent)
-    try:
-        with os.fdopen(descriptor, "w") as stream:
-            json.dump({"key": key, "signature": signature,
-                       "shipped": shipped}, stream)
-        os.replace(temporary, destination)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    with capability_signature_publication_lock(destination):
+        descriptor, temporary = tempfile.mkstemp(prefix=destination.name, dir=destination.parent)
+        try:
+            with os.fdopen(descriptor, "w") as stream:
+                json.dump({"key": key, "signature": signature,
+                           "shipped": shipped}, stream)
+            os.replace(temporary, destination)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def capability_open_matching_catalog(path, key):
@@ -190,13 +207,100 @@ def capability_cached_catalog_resource(key):
     return resource
 
 
+def capability_open_cached_catalog(key):
+    """Open and timestamp a cache hit while excluding concurrent pruning."""
+    import fcntl
+
+    resource = capability_catalog_cache_path(key)
+    if not resource.is_file():
+        return None
+    lock = capability_catalog_auxiliary_directory(key) / (key + ".lock")
+    with lock.open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_SH)
+        connection = capability_open_matching_catalog(resource, key)
+        if connection is not None:
+            try:
+                os.utime(resource, None)
+            except OSError:
+                connection.close()
+                raise
+        return connection
+
+
+def capability_prune_cache_entry(resource, key, cutoff, auxiliary):
+    """Remove a cold entry only under its nonblocking exclusive lock."""
+    import fcntl
+
+    lock = auxiliary / (key + ".lock")
+    with lock.open("a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        try:
+            info = resource.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if max(info.st_atime, info.st_mtime) >= cutoff:
+            return False
+        resource.unlink()
+        capability_prune_catalog_signatures(key, auxiliary)
+        return True
+
+
+def capability_prune_catalog_signatures(key, directory):
+    """Delete signature indexes referring to a removed cache entry."""
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not entry.name.endswith(CAPABILITY_SIGNATURE_SUFFIX) or not entry.is_file(follow_symlinks=False):
+                continue
+            signature = Path(entry.path)
+            with capability_signature_publication_lock(signature):
+                try:
+                    with signature.open() as stream:
+                        record = json.load(stream)
+                except FileNotFoundError:
+                    continue
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(record, dict) and record.get("key") == key and not record.get("shipped"):
+                    signature.unlink()
+
+
+def prune_cold_capability_catalogs(home, max_age_days, now=None):
+    """Prune noncurrent, cold catalog data within the selected home only."""
+    from .capability_ast_source_extraction import capability_catalog_source_key
+    from spendguard.store.configuration import (
+        configured_capability_catalog_directory, reclaim_owned_capability_catalog_directory,
+    )
+
+    configured = configured_capability_catalog_directory()
+    directory = reclaim_owned_capability_catalog_directory(home)
+    if directory is None or directory.is_symlink() or not directory.is_dir():
+        return 0
+    auxiliary = directory if configured is not None else directory.parent
+    current_key = capability_catalog_source_key()
+    cutoff = (time.time() if now is None else now) - float(max_age_days) * CAPABILITY_CATALOG_SECONDS_PER_DAY
+    removed = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            name = entry.name
+            key = name.removesuffix(CAPABILITY_CATALOG_SUFFIX)
+            if (not name.endswith(CAPABILITY_CATALOG_SUFFIX) or len(key) != CAPABILITY_CATALOG_DIGEST_LENGTH
+                    or any(char not in CAPABILITY_HEX_DIGITS for char in key) or key == current_key
+                    or not entry.is_file(follow_symlinks=False)):
+                continue
+            removed += capability_prune_cache_entry(Path(entry.path), key, cutoff, auxiliary)
+    return removed
+
+
 def capability_open_or_compile_cache(key):
     """Open the current entry, compiling it under its lock if absent."""
     resource = capability_catalog_cache_path(key)
-    connection = capability_open_matching_catalog(resource, key)
+    connection = capability_open_cached_catalog(key)
     if connection is None:
         resource = capability_cached_catalog_resource(key)
-        connection = capability_open_matching_catalog(resource, key)
+        connection = capability_open_cached_catalog(key)
         if connection is None:
             raise CapabilityCatalogCacheError(f"compiled capability catalog has an invalid source key: {resource}")
     return connection

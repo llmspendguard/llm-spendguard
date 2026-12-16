@@ -118,7 +118,8 @@ def journal_state_blocked_proof():
             assert home_reclaim.run_home_reclaim_cli(home=str(home), apply=True) != 0
         original.joinpath('user').unlink()
         original.rmdir()
-        independent = home / 'lane_queue_archive.jsonl.1'
+        independent = home / 'distribution-wheels' / 'candidate'
+        independent.parent.mkdir()
         independent.write_text('discard')
         wait_for_filesystem_clock_past_tree(home, independent)
         with patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value={pending}):

@@ -32,6 +32,8 @@ def render_reclaim_cli_report(report, apply, json_output, verbose):
         print(f"total: {report['total_count']} item(s), eligible estimate {report['total_bytes']} bytes; "
               f"allocated bytes of removed files {report['allocated_bytes_of_removed_files']}; "
               f"filesystem free space change {report['filesystem_free_space_change_bytes']} bytes")
+        for category, count in report.get('unreviewed', {}).items():
+            print(f"UNREVIEWED {category}: {count if count is not None else 'unknown'}")
         if report['free_space_discrepancy']:
             print("Allocated bytes of removed files and observed free-space change differ beyond the configured tolerance.")
         for path in report['registrations_pruned']:

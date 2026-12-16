@@ -48,12 +48,13 @@ def resume_proof_case(change, independent=False):
             wait_for_filesystem_clock_past_tree(home, pending, journal.path)
             (pending / "new").write_text("new")
             assert (pending / "new").stat().st_ctime_ns > journal.entries[0]["rename_time_ns"]
-        accepted = home / "lane_queue_archive.jsonl.1"
+        accepted = home / "distribution-wheels" / "candidate"
         if change == "replace" and "rename_time_ns" in journal.entries[0] and hasattr(pending.lstat(), "st_birthtime"):
             earlier = journal.entries[0]["rename_time_ns"] - RECLAIM_NANOSECONDS_PER_SECOND
             for path in (pending, pending / "new"):
                 os.utime(path, ns=(earlier, earlier))
         if independent:
+            accepted.parent.mkdir()
             accepted.write_text("reclaimable")
             wait_for_filesystem_clock_past_tree(home, accepted)
         with patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):

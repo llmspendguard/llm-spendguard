@@ -70,8 +70,7 @@ PURGE_CHUNK_DEFAULT = 2000      # purge deletes terminal rows in bounded chunks 
 #                                 fetches the whole match-set into memory (the 2.7GB-under-lock scan, measured 2026-10-08)
 PURGE_MIN_INTERVAL_S_DEFAULT = 3600.0   # purge is O(terminal rows), leasing is O(batch) — so DECOUPLE them: run purge at
 #                                 most once/hour, not every drain cycle (every 300s was the 4-min-CPU cause)
-ARCHIVE_MAX_MB_DEFAULT = 64.0   # lane_queue_archive.jsonl is append-only; rotate (keep one .1 generation) past this so it
-#                                 cannot grow unbounded (it had reached 820MB, 2026-10-08)
+ARCHIVE_MAX_MB_DEFAULT = 64.0   # Rotate the live queue archive into retained compressed segments.
 QUEUE_MIGRATION_TIMEOUT_S = 30
 _RESULT_CAP = 4000            # bytes of result JSON retained per row (audit/debug, not the whole payload)
 QUEUE_PURGE_STAMP_KEY = "last_purge_ts"
@@ -1418,8 +1417,29 @@ def queue_depth():
         return {}
 
 
+def _queue_archive_segments(path):
+    """Yield retained numbered segments in creation order, followed by the live archive."""
+    import glob
+    import gzip
+    segments = []
+    for candidate in glob.glob(glob.escape(path) + ".*"):
+        suffix = candidate[len(path) + 1:]
+        number = suffix.removesuffix(".gz")
+        if number.isascii() and number.isdigit() and int(number) > 0 and suffix in (number, number + ".gz"):
+            segments.append((int(number), candidate))
+    for _, candidate in sorted(segments):
+        opener = gzip.open if candidate.endswith(".gz") else open
+        with opener(candidate, "rt", encoding="utf-8") as stream:
+            yield from stream
+    try:
+        with open(path, encoding="utf-8") as stream:
+            yield from stream
+    except FileNotFoundError:
+        pass
+
+
 def queue_row_status(row_id, archive_path=None):
-    """Disposition for one enqueue handle, falling back to both bounded archive generations."""
+    """Disposition for one enqueue handle, including all retained archive segments."""
     try:
         row_id = int(row_id)
     except (TypeError, ValueError):
@@ -1449,19 +1469,17 @@ def queue_row_status(row_id, archive_path=None):
     archive = archive_path or str(config.HOME / "lane_queue_archive.jsonl")
     archived_record = None
     archive_undecodable_lines = 0
-    for candidate in (archive + ".1", archive):
-        try:
-            with open(candidate, encoding="utf-8") as stream:
-                for line in stream:
-                    try:
-                        record = json.loads(line)
-                    except (ValueError, TypeError):
-                        archive_undecodable_lines += 1
-                        continue
-                    if record.get("id") == row_id:
-                        archived_record = record
-        except (FileNotFoundError, OSError):
-            continue
+    try:
+        for line in _queue_archive_segments(archive):
+            try:
+                record = json.loads(line)
+            except (ValueError, TypeError):
+                archive_undecodable_lines += 1
+                continue
+            if record.get("id") == row_id:
+                archived_record = record
+    except (OSError, EOFError, UnicodeError) as error:
+        return {"id": row_id, "disposition": "indeterminate", "reason": "archive_unreadable", "detail": str(error)}
     if archived_record is None:
         if outcome:
             return outcome
@@ -1505,15 +1523,42 @@ def pending_counts(realtime_only=True):
 
 
 def _bound_archive(path, max_mb=None):
-    """Keep lane_queue_archive.jsonl bounded: when it exceeds max_mb, rotate it to `<path>.1` (replacing a prior .1)
-    and start fresh — one generation retained, never unbounded growth. Best-effort; never raises."""
+    """Publish a verified compressed segment before removing the live archive.
+
+    Call under the queue write transaction, which serializes archive writers and rotation.
+    A crash after publishing can duplicate records but cannot discard them.
+    """
+    import gzip
+    import hashlib
+    import shutil
+    import tempfile
+    cap = float(max_mb if max_mb is not None else _qcfg("queue_archive_max_mb", ARCHIVE_MAX_MB_DEFAULT))
+    if cap <= 0 or not os.path.exists(path) or os.path.getsize(path) <= cap * 1024 * 1024:
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=os.path.basename(path) + ".segment-")
     try:
-        cap = float(max_mb if max_mb is not None else _qcfg("queue_archive_max_mb", ARCHIVE_MAX_MB_DEFAULT))
-        if cap <= 0 or not os.path.exists(path) or os.path.getsize(path) <= cap * 1024 * 1024:
-            return
-        os.replace(path, path + ".1")                      # atomic; keeps exactly one prior generation for review
-    except OSError:
-        pass
+        with os.fdopen(fd, "wb") as raw:
+            with gzip.GzipFile(fileobj=raw, mode="wb") as compressed, open(path, "rb") as source:
+                shutil.copyfileobj(source, compressed)
+            raw.flush()
+            os.fsync(raw.fileno())
+        with open(path, "rb") as source, gzip.open(temporary, "rb") as compressed:
+            if hashlib.file_digest(source, "sha256").digest() != hashlib.file_digest(compressed, "sha256").digest():
+                raise OSError("queue archive segment verification failed")
+        number = 1
+        while os.path.exists(f"{path}.{number}") or os.path.exists(f"{path}.{number}.gz"):
+            number += 1
+        os.link(temporary, f"{path}.{number}.gz")
+        directory_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+            os.unlink(path)
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.unlink(temporary)
 
 
 def _queue_meta_get(key, default=None):
@@ -1589,6 +1634,7 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
                     queue_connection.execute("COMMIT")
                     break
                 _append_durable_queue_archive(archive_path, [dict(zip(cols, row)) for row in rows])
+                _bound_archive(archive_path)
                 from .lane_queue_collection import retain_expired_queue_outcomes
                 retain_expired_queue_outcomes(queue_connection, [row[0] for row in rows], _iso(_utcnow()))
                 queue_connection.executemany("DELETE FROM lane_queue WHERE id=?", [(row[0],) for row in rows])
@@ -1598,7 +1644,6 @@ def _archive_then_delete_queue_pass(where_sql, where_parameters, archive_path, c
                 raise
         archived += len(rows)
         deleted += len(rows)
-        _bound_archive(archive_path)
         if len(rows) < chunk:
             break
     return {"archived": archived, "deleted": deleted}
@@ -1691,6 +1736,7 @@ def _archive_then_retire_stale_queue_pass(where_sql, where_parameters, archive_p
                     records.append({**record, "retired_state": "retired", "retired_reason": reason})
                     updates.append((reason, now, now, row[0]))
                 _append_durable_queue_archive(archive_path, records)
+                _bound_archive(archive_path)
                 queue_connection.executemany(
                     "UPDATE lane_queue SET state='retired',terminal_reason=?,terminal_ts=?,updated_ts=?,"
                     "lease_until=NULL,worker=NULL,task=NULL,result=NULL,result_payload=NULL "
@@ -1701,7 +1747,6 @@ def _archive_then_retire_stale_queue_pass(where_sql, where_parameters, archive_p
                 raise
         archived += len(rows)
         retired += len(rows)
-        _bound_archive(archive_path)
         if len(rows) < chunk:
             break
     return {"archived": archived, "retired": retired, "deleted": 0}

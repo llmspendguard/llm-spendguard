@@ -47,6 +47,7 @@
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
+        "LOG",
         "LedgerConnectionLimitError",
         "LedgerHomeIsolationError",
         "SingleInstanceLockUnavailableError",
@@ -133,6 +134,7 @@
         "read_json_cache_entry",
         "recall_model",
         "reclaim_config_value",
+        "reclaim_owned_capability_catalog_directory",
         "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
@@ -331,6 +333,8 @@
       "surface_module": "spendguard.generate.execution",
       "layer": "L1",
       "published_names": [
+        "SUBMISSION_AUDIT_DIRECTORY",
+        "SUBMISSION_AUDIT_SUFFIX",
         "cacheable_system",
         "embed_collection_cli_exit_code",
         "exact_lane_state_gates",
@@ -596,6 +600,7 @@
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
         "RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
+        "gate_audit_lock",
         "inspect_live_mcp_service",
         "print_declared_lane_catalog",
         "publish_distribution_stream_exclusive",
@@ -617,6 +622,7 @@
       "published_names": [
         "print_realized_routing_cli_result",
         "project_capability_result_disclosure",
+        "prune_cold_capability_catalogs",
         "registered_cli_command_name",
         "render_call_time_disclosure_text",
         "route_capability_thread_streams"
