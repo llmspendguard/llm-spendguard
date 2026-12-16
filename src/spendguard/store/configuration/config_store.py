@@ -243,10 +243,9 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     # every os.replace promote a COMPLETE file — last writer wins, every intermediate state parses.
     tmp = path.parent / f"{path.name}.{os.getpid()}.{uid(8)}.tmp"
     try:
-        with tmp.open("w") as staged:
-            staged.write(_json.dumps(out, indent=2))
-            if rotate_previous:
-                staged.flush()
+        tmp.write_text(_json.dumps(out, indent=2))
+        if rotate_previous:
+            with tmp.open("rb") as staged:
                 os.fsync(staged.fileno())
         if rotate_previous:
             _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
