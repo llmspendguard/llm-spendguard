@@ -16,6 +16,7 @@
 ## Functional Requirements
 
 - **Reconciliation read efficiency** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Retain historical spend records while reading the reconciliation period through the existing day index. Bound SQLite execution as well as chunk processing by the read deadline, and retain per-read elapsed time and row counts for inspection across processes.
+- **Anthropic legacy repair** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Within the bounded refresh, attempt pending legacy batches in the reconciliation period before out-of-period records, in creation order. If in-period work exceeds the limit, continue across refreshes and report the remaining in-period count. An ended batch without a results URL is a named `legacy_results_unavailable` gap and is not retried. Preserve historical records; provider results unavailable for repair are not evidence of zero cost.
 
 - **TRUTH-001-FR-01**: Reconciliation must compare recorded spend against provider billing across batch and remote compute; for realtime the promise is an estimate where provider billing evidence is unavailable. (INTENT.md:54–55; docs/AGENTIC.md:21–35)
 - **TRUTH-001-FR-02**: The comparison must show the residual between provider truth and accounted spend rather than absorbing it silently. (README.md:31–32; docs/ACCURACY.md:27–35)
@@ -32,10 +33,13 @@
 
 ## Acceptance Scenarios
 
+- **TRUTH-001-AS-31** (Owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Given more old pending legacy batches than the refresh limit and pending in-period batches, the first bounded refresh attempts the in-period batches first. When those exceed the limit, subsequent refreshes progress in creation order and report the remaining in-period count. Proving test: `tests/test_anthropic_legacy_refresh.py`.
+- **TRUTH-001-AS-32** (Owner decisions, 2026-12-15 12:45, 13:02 and 15:06): An ended legacy batch without a results URL becomes a `legacy_results_unavailable` named gap and subsequent refreshes do not retry it. Proving test: `tests/test_anthropic_legacy_refresh.py`.
+
 - **TRUTH-001-AS-26** (Owner decision, 2026-12-11; Owner decision, 2026-12-12): Anthropic succeeded results are verified only when every succeeded result is priced; missing results are unaccounted and missing counts or absent cached batches are coverage unverified. Proving test: `tests/test_anthropic_coverage_check.py`.
 - **TRUTH-001-AS-27** (Owner decision, 2026-12-11): Anthropic gaps use the OpenAI UTC creation-day placement: in-period gaps make the verdict incomplete, outside gaps remain named, and unplaceable timestamps fail closed. Proving test: `tests/test_anthropic_coverage_check.py`.
 - **TRUTH-001-AS-28** (Owner decision, 2026-12-11): The stored and rendered verdict names Anthropic evaluated when its list was read, otherwise not evaluated with a reason. Proving test: `tests/test_anthropic_coverage_check.py`.
-- **TRUTH-001-AS-29** (Owner decision, 2026-12-12): Measured Anthropic dollars remain counted when coverage is unverified, and existing reconciliation dollar writes retain their values. Proving test: `tests/test_anthropic_coverage_check.py` and `tests/test_reconcile_anthropic.py`.
+- **TRUTH-001-AS-29** (Owner decision, 2026-12-12): Measured Anthropic dollars remain counted when coverage is unverified, and existing reconciliation dollar writes retain their values. Proving test: `tests/test_anthropic_coverage_check.py` and `tests/test_anthropic_legacy_refresh.py`.
 - **TRUTH-001-AS-30** (Owner decision, 2026-12-11): A batch whose results cannot be read is named unaccounted when it has succeeded requests; strict fetch still raises. Proving test: `tests/test_anthropic_coverage_check.py`.
 
 - **TRUTH-001-AS-21** (Owner decision, 2026-12-11): Given a completed batch without usage and priced provider dollars equal to ledger dollars, reconcile-ledger names the in-period unaccounted batch or out-of-period standing gap and agrees with saas reconcile and saas audit for the same period. Unknown cost is never added to a total.

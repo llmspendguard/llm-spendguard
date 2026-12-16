@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prioritize in-period Anthropic legacy repair and retain unavailable results as a named gap",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/ledger_sync.py": {
+      "old": {
+        "max_cc": 33,
+        "mi": 5.078902901170847
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 4.886816969605116
+      }
+    },
+    "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 46.10371862265434
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 44.01111020328758
+      }
+    }
+  }
+}
