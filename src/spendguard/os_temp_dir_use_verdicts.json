@@ -385,10 +385,10 @@
     "reason": "The rebuild stages its index beside the archive under the configured home and publishes it atomically; the archive remains the durable source."
   },
   {
-    "module": "spendguard.manage.token_operations.lane_queue",
-    "qualname": "_queue_legacy_split_write",
+    "module": "spendguard.store.configuration.compressed_segment",
+    "qualname": "publish_verified_gzip_segment",
     "callee": "tempfile.mkstemp",
     "verdict": "ephemeral_by_design",
-    "reason": "A segment is staged beside its archive, verified and durably linked before its source can be removed."
+    "reason": "A compressed segment is staged beside its destination, verified and durably linked before its source can be removed."
   }
 ]

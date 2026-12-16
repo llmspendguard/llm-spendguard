@@ -24,7 +24,13 @@ def test_scheduled_home_reclaim_batch():
             report = home_reclaim.run_scheduled_home_reclaim(home=home)
         assert report["audit_rows_moved"] == 1, report
         assert report["state_generations_removed"] == 1, report
-        assert (home / SUBMISSION_AUDIT_DIRECTORY / audit.name).read_text() == "audit"
+        import base64
+        import gzip
+        import json
+        segment = next((home / SUBMISSION_AUDIT_DIRECTORY).glob("segment-*.jsonl.gz"))
+        with gzip.open(segment, "rt") as stream:
+            assert base64.b64decode(json.loads(stream.readline())["source_b64"]) == b"audit"
+        assert not audit.exists()
         assert not generation.exists()
         assert (home / "claudecode_state.json~").exists()
 

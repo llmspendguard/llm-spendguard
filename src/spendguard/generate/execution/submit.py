@@ -429,10 +429,10 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
     audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
     from spendguard.platform import publish_indexed_submission_audit
-    publish_indexed_submission_audit(audit_path, rec)
+    audit_segment = publish_indexed_submission_audit(audit_path, rec)
 
     if not submit:
-        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_path}")
+        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_segment}")
         return None
 
     # MANDATORY PRE-FLIGHT — a gate whose purpose is preventing wasted spend must not submit N requests that cannot

@@ -266,7 +266,7 @@ def manage_lane_queue_cli(argv):
             print(f"  skipped: {process_report['skipped']}")
         if report.get("error"):
             print(f"  error: {report['error']}")
-    return 1 if report.get("error") else 0
+    return 1 if report.get("error") or report.get("maintenance_errors") else 0
 
 
 def lane_leak_check_cli(argv):

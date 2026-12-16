@@ -247,6 +247,10 @@ def test_queue_manager_cli_exit_contract(monkeypatch):
     monkeypatch.setattr(lane_queue, "manage_queue_tick",
                         lambda **kwargs: {"mode": "dry-run", "plan": {}, "process": {}, "error": "real failure"})
     assert cli.manage_lane_queue_cli(["--json"]) == 1
+    monkeypatch.setattr(lane_queue, "manage_queue_tick",
+                        lambda **kwargs: {"mode": "execute", "plan": {}, "process": {},
+                                          "maintenance_errors": [{"class": "RuntimeError", "message": "failure"}]})
+    assert cli.manage_lane_queue_cli(["--json"]) == 1
 
 
 def test_periodic_registry_contains_both_bounded_log_jobs():

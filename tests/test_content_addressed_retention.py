@@ -7,6 +7,8 @@ import json
 import random
 import string
 import sqlite3
+import tempfile
+from pathlib import Path
 
 from spendguard.store.call_corpus import content_retention as retention
 from spendguard.store.call_corpus.content_compression import compress_retained_text
@@ -108,6 +110,40 @@ def measure_varied_content_fixture():
           f"ratio={(body_bytes + reference_bytes)/previous_storage_bytes:.6f}")
 
 
+def verify_content_migration_acquires_writer_before_snapshot():
+    """A competing WAL writer cannot invalidate the migration's read snapshot."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "ledger.sqlite3"
+        connection = sqlite3.connect(path, isolation_level=None)
+        connection.execute("PRAGMA journal_mode=WAL")
+        retention._ensure_content_retention_schema(connection)
+        retention._ensure_content_migration_schema(connection)
+        connection.execute("CREATE TABLE competing_writer(value INTEGER)")
+        connection.execute("INSERT INTO call_content VALUES(?,?,?,?,?,?)",
+                           ("id", "call", "recent", '"prompt"', '"system"', '"response"'))
+        writer = sqlite3.connect(path, timeout=0, isolation_level=None)
+        blocked = []
+
+        def race_migration_cursor(statement):
+            # The cursor read has established the migration's WAL snapshot.
+            if statement.startswith("SELECT row_id FROM call_content_migration_pending"):
+                try:
+                    writer.execute("INSERT INTO competing_writer VALUES(1)")
+                except sqlite3.OperationalError as error:
+                    blocked.append(error.sqlite_errorcode == sqlite3.SQLITE_BUSY)
+
+        connection.set_trace_callback(race_migration_cursor)
+        try:
+            assert retention.migrate_retained_content_batch(connection) == 1
+            assert blocked == [True]
+            assert retention.read_retained_call_content(connection, "call") == (
+                '"prompt"', '"system"', '"response"')
+        finally:
+            writer.close()
+            connection.close()
+
+
 if __name__ == "__main__":
     verify_content_addressed_retention()
     measure_varied_content_fixture()
+    verify_content_migration_acquires_writer_before_snapshot()

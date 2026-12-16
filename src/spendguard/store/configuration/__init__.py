@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "iter_unique_tar_members": "spendguard.store.configuration.tar_member_index:iter_unique_tar_members",
     "home_dir": "spendguard.store.configuration.config_accessors:home_dir",
     "LOG": "spendguard.store.configuration.config:LOG",
     "sync_published_directory": "spendguard.store.configuration.config_store:sync_published_directory",
@@ -94,6 +95,7 @@ install_domain_context_surface(globals(), {
     "policy_caps": "spendguard.store.configuration.config:policy_caps",
     "pooled_ledger_conn": "spendguard.store.configuration.config:pooled_ledger_conn",
     "project_of_cwd": "spendguard.store.configuration.config:project_of_cwd",
+    "publish_verified_gzip_segment": "spendguard.store.configuration.compressed_segment:publish_verified_gzip_segment",
     "provider_key_status": "spendguard.store.configuration.config:provider_key_status",
     "read_json_cache_entry": "spendguard.store.configuration.config:read_json_cache_entry",
     "recall_model": "spendguard.store.configuration.config:recall_model",
