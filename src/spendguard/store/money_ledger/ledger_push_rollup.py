@@ -2,7 +2,9 @@
 import sqlite3
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import contextmanager
+
+from .ledger_writer_accessors import reserve_wired_ledger_writer_connection
 from decimal import Decimal
 
 from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
@@ -72,18 +74,32 @@ def _push_rollup_rebuild_day(connection, day, money):
     connection.execute(f"DELETE FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (day_bound,))
 
 
+@contextmanager
+def _projection_writer_transaction(path, deadline):
+    """Borrow the writer for one deadline-bounded projection transaction."""
+    with reserve_wired_ledger_writer_connection(path, deadline_at=deadline) as connection:
+        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), PUSH_ROLLUP_PROGRESS_STEPS)
+        try:
+            yield connection
+        except BaseException:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
+        finally:
+            connection.set_progress_handler(None, 0)
+
+
 def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table):
     """Advance a projection's sweep and dirty repair in bounded day transactions."""
-    settings = context._daily_rollup_settings
     money = context._daily_rollup_money_columns
-    with closing(settings.open_ledger_maintenance_connection(context.db_path, read_only=False, isolation_level='', timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as connection:
-        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), PUSH_ROLLUP_PROGRESS_STEPS)
+    with _projection_writer_transaction(context.db_path, deadline) as connection:
         connection.execute('BEGIN IMMEDIATE')
         initialize(connection, money)
         connection.commit()
-        for _ in range(day_limit):
-            if time.monotonic() >= deadline:
-                return False
+    for _ in range(day_limit):
+        if time.monotonic() >= deadline:
+            return False
+        with _projection_writer_transaction(context.db_path, deadline) as connection:
             connection.execute('BEGIN IMMEDIATE')
             cursor, frontier, last_was_dirty = connection.execute(
                 f"SELECT cursor,frontier,last_was_dirty FROM {state_table} WHERE singleton=1").fetchone()

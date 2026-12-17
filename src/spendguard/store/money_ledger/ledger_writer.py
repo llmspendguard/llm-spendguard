@@ -408,7 +408,7 @@ class _LedgerWriteOwner:
             _ledger_writer_local.owner = None
 
     @contextlib.contextmanager
-    def cross_process_write_lease(self):
+    def cross_process_write_lease(self, *, blocking=True):
         """Hold OS admission until the complete transaction or maintenance scope ends.
 
         Owner admission serializes callers and its worker, allowing a bulk scope
@@ -434,6 +434,8 @@ class _LedgerWriteOwner:
                                 fcntl.flock(self.write_lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                                 break
                             except BlockingIOError:
+                                if not blocking:
+                                    raise
                                 time.sleep(max(0, scope.deadline_at - time.monotonic())
                                            / LEDGER_WRITER_DEADLINE_POLL_DIVISOR)
                     except LedgerQueryDeadline as contended_admission:
@@ -545,7 +547,7 @@ def _run_admitted_ledger_write(callback, path=None):
 
 
 @contextlib.contextmanager
-def exclusive_ledger_writer_connection(path=None):
+def exclusive_ledger_writer_connection(path=None, *, blocking=True, deadline_at=None):
     """Reserve the sole owner handle for bounded caller-driven maintenance.
 
     Admission excludes every queued callback. A barrier finishes earlier jobs
@@ -555,23 +557,66 @@ def exclusive_ledger_writer_connection(path=None):
     if current_ledger_writer_connection(ledger_path) is not None:
         yield current_ledger_writer_connection(ledger_path)
         return
-    with admit_live_ledger_writer(ledger_path) as owner:
-        run_ledger_write(lambda: None, ledger_path)
-        previous_owner = getattr(_ledger_writer_local, "owner", None)
-        _ledger_writer_local.owner = owner
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_serialized_write_scope as ledger_serialized_write_scope
+    if not blocking:
+        if not _ledger_writer_registry_lock.acquire(blocking=False):
+            yield None
+            return
         try:
-            with owner.cross_process_write_lease():
-                yield owner.connection
+            owner = _ledger_writer_registry.get(ledger_path)
+            if owner is None:
+                owner = _LedgerWriteOwner(ledger_path)
+                _ledger_writer_registry[ledger_path] = owner
+                owner.thread.start()
+            acquired = owner.admission.acquire(blocking=False)
         finally:
+            _ledger_writer_registry_lock.release()
+        if not acquired:
+            yield None
+            return
+        try:
+            if (owner.retired or not owner.ready.is_set() or owner.failure is not None
+                    or owner.connection is None or owner.jobs.unfinished_tasks != 0
+                    or owner.write_lock_depth != 0):
+                yield None
+                return
             try:
-                if owner.connection is not None and not owner.defer_commit:
-                    if getattr(owner.connection, "_ledger_writer_transaction_aborted", False):
-                        abort_current_ledger_writer_transaction()
-                    if getattr(owner.connection, "_ledger_writer_reset_pending", False):
-                        owner.connection.close()
-                        owner.connection = None
+                lease = owner.cross_process_write_lease(blocking=False)
+                lease.__enter__()
+            except BlockingIOError:
+                yield None
+                return
+            previous_owner = getattr(_ledger_writer_local, "owner", None)
+            _ledger_writer_local.owner = owner
+            try:
+                yield owner.connection
             finally:
                 _ledger_writer_local.owner = previous_owner
+                lease.__exit__(None, None, None)
+        finally:
+            owner.last_activity = time.monotonic()
+            owner.admission.release()
+        return
+    scope = (ledger_serialized_write_scope(deadline_at=deadline_at)
+             if deadline_at is not None else contextlib.nullcontext())
+    with scope:
+        with admit_live_ledger_writer(ledger_path) as owner:
+            run_ledger_write(lambda: None, ledger_path)
+            previous_owner = getattr(_ledger_writer_local, "owner", None)
+            _ledger_writer_local.owner = owner
+            try:
+                with owner.cross_process_write_lease():
+                    yield owner.connection
+            finally:
+                try:
+                    if owner.connection is not None and not owner.defer_commit:
+                        if getattr(owner.connection, "_ledger_writer_transaction_aborted", False):
+                            abort_current_ledger_writer_transaction()
+                        if getattr(owner.connection, "_ledger_writer_reset_pending", False):
+                            owner.connection.close()
+                            owner.connection = None
+                finally:
+                    _ledger_writer_local.owner = previous_owner
 
 
 @contextlib.contextmanager
@@ -657,5 +702,5 @@ ledger_write_decorators.set_decorator_is_deliberate_stop_provider(
 ledger_writer_accessors.set_ledger_writer_accessors(
     current_ledger_writer_connection, run_ledger_write, deadline_ledger_writer_lock,
     abort_current_ledger_writer_transaction, ledger_connection_commit_deferred,
-    require_ledger_writer_request_live, isolate_nested_ledger_write,
+    require_ledger_writer_request_live, isolate_nested_ledger_write, exclusive_ledger_writer_connection,
 )

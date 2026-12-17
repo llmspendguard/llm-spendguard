@@ -5,6 +5,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 import contextlib
 import datetime
+import math
 import os
 import pathlib
 import sqlite3
@@ -345,25 +346,22 @@ def check_daily_rollup_audit_runs_off_hot_path():
         writer._conn.execute(f"UPDATE {DAILY_GUARD_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?",
                              (ledger_daily_rollup.spend_daily_rollup_digest(corrupted_rows), days[-1]))
         writer._conn.commit()
-        from spendguard.store.configuration import ledger_connection
-        maintenance_open = config.open_ledger_maintenance_connection
+        from spendguard.store.money_ledger import ledger_writer_accessors
+        original_reserve = ledger_writer_accessors.reserve_wired_ledger_writer_connection
         ceiling_checks = []
 
-        def daily_guard_open_at_admission_ceiling(*args, **kwargs):
-            ceiling = ledger_connection._LEDGER_ADMISSION.live_count
-            with patch.object(ledger_connection, "ledger_connection_limit", return_value=ceiling):
-                connection = maintenance_open(*args, **kwargs)
-            ceiling_checks.append(ceiling)
-            return connection
+        def daily_guard_observe_writer_reservation(*args, **kwargs):
+            ceiling_checks.append(True)
+            return original_reserve(*args, **kwargs)
 
-        with patch.object(config, "open_ledger_maintenance_connection",
-                          side_effect=daily_guard_open_at_admission_ceiling), \
+        with patch.object(ledger_writer_accessors, "reserve_wired_ledger_writer_connection",
+                          side_effect=daily_guard_observe_writer_reservation), \
                 patch.object(ledger_daily_rollup, "recompute_rollup_day",
                           side_effect=daily_guard_observe_audit_snapshot) as recompute, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "warning") as warning_log, \
                 patch.object(ledger_daily_rollup._DAILY_ROLLUP_LOG, "info") as info_log:
             ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
-            assert ceiling_checks, "repair did not open raw maintenance at admission ceiling"
+            assert ceiling_checks, "repair did not reserve the ledger writer"
             assert observed_snapshots and all(observed_snapshots), observed_snapshots
             assert days[-1] in [call.args[1] for call in recompute.call_args_list]
             assert warning_log.called or info_log.called, "audit mismatch was not logged"
@@ -495,6 +493,7 @@ def check_daily_rollup_cold_rebuild_removes_aggregate_only_orphans():
 
 
 def check_daily_rollup_snapshot_semantics_preserved():
+    from spendguard import ledger_daily_rollup
     for pin_before_first_rollup in (False, True):
         with daily_guard_fixture() as (writer, days):
             daily_guard_verified_cache(writer, days[-1])
@@ -518,25 +517,16 @@ def check_daily_rollup_snapshot_semantics_preserved():
         baseline = daily_guard_expected(writer)[0]
         interleaved_commits = []
 
-        original_opener = config.open_ledger_maintenance_connection
+        original_publish = ledger_daily_rollup._publish_spend_daily_memo
 
-        def daily_guard_open_publish_race(*args, **kwargs):
-            connection = original_opener(*args, **kwargs)
-            proxy = Mock(wraps=connection)
+        def daily_guard_publish_then_backdated_writer(*args, **kwargs):
+            original_publish(*args, **kwargs)
+            interleaved_commits.append(writer.record_event({
+                "source": DAILY_GUARD_SOURCE, "day": days[-1],
+                "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT}))
 
-            def daily_guard_commit_then_backdated_writer():
-                connection.commit()
-                if not interleaved_commits:
-                    interleaved_commits.append(writer.record_event({
-                        "source": DAILY_GUARD_SOURCE, "day": days[-1],
-                        "realtime_usd": DAILY_GUARD_MUTATION_AMOUNT}))
-
-            proxy.commit.side_effect = daily_guard_commit_then_backdated_writer
-            return proxy
-
-        with patch.object(config, "open_ledger_maintenance_connection", daily_guard_open_publish_race):
-            # Force the first cold read to publish; interleave after its actual
-            # COMMIT but before the publication helper can stamp verification.
+        with patch.object(ledger_daily_rollup, "_publish_spend_daily_memo",
+                          daily_guard_publish_then_backdated_writer):
             assert budget.spent_since(None) == baseline
         assert interleaved_commits, "publication COMMIT interleave did not execute"
         after_publish = daily_guard_expected(writer)[0]
@@ -957,7 +947,7 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
         key = str(pathlib.Path(writer.db_path).resolve())
         context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[key]
         original_snapshot = context._daily_rollup_snapshot_connection
-        clock = [0.0]
+        clock = [time.monotonic()]
         snapshots = []
         active = []
 
@@ -987,7 +977,7 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
             assert tuple(writer._conn.execute(
                 f"SELECT day,status FROM {ledger_daily_rollup.ROLLUP_AUDIT_CURSOR_TABLE}").fetchone()) == (None, "complete")
         assert len(snapshots) == len(days)
-        assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS for budget in snapshots)
+        assert all(math.isclose(budget, DAILY_GUARD_AUDIT_TICK_SECONDS) for budget in snapshots)
 
 
 RECEIPT_ROLLUP_TEST_DAYS = 20

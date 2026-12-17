@@ -14,15 +14,16 @@ _abort_current_ledger_writer_transaction = None
 _ledger_connection_commit_deferred = None
 _require_ledger_writer_request_live = None
 _isolate_nested_ledger_write = None
+_exclusive_ledger_writer_connection = None
 
 
 def set_ledger_writer_accessors(current_connection, run_write, deadline_lock,
                                 abort_transaction, commit_deferred,
-                                require_request_live, isolate_nested_write):
+                                require_request_live, isolate_nested_write, exclusive_connection):
     """Injected once by ledger_writer with its connection/lock/commit surface."""
     global _current_ledger_writer_connection, _run_ledger_write, _deadline_ledger_writer_lock
     global _abort_current_ledger_writer_transaction, _ledger_connection_commit_deferred
-    global _require_ledger_writer_request_live, _isolate_nested_ledger_write
+    global _require_ledger_writer_request_live, _isolate_nested_ledger_write, _exclusive_ledger_writer_connection
     _current_ledger_writer_connection = current_connection
     _run_ledger_write = run_write
     _deadline_ledger_writer_lock = deadline_lock
@@ -30,6 +31,7 @@ def set_ledger_writer_accessors(current_connection, run_write, deadline_lock,
     _ledger_connection_commit_deferred = commit_deferred
     _require_ledger_writer_request_live = require_request_live
     _isolate_nested_ledger_write = isolate_nested_write
+    _exclusive_ledger_writer_connection = exclusive_connection
 
 
 def resolve_active_ledger_writer_connection(*args, **kwargs):
@@ -72,3 +74,9 @@ def enter_isolated_nested_ledger_write(*args, **kwargs):
     if _isolate_nested_ledger_write is None:
         raise RuntimeError("import spendguard before isolating a nested ledger write so ledger_writer can wire its accessors")
     return _isolate_nested_ledger_write(*args, **kwargs)
+
+
+def reserve_wired_ledger_writer_connection(*args, **kwargs):
+    if _exclusive_ledger_writer_connection is None:
+        raise RuntimeError("import spendguard before reserving the ledger writer connection")
+    return _exclusive_ledger_writer_connection(*args, **kwargs)

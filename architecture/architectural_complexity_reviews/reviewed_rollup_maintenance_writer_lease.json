@@ -1,0 +1,46 @@
+{
+  "justification": "Owner decision 2026-12-15 (function first, complexity iteratively): the rollup maintenance writers now take the ledger writer lease (exclusive_ledger_writer_connection, non-blocking mode for memo publication) to fix the intermittent 'database is locked' in test_mcp_server.py; simplification of these four touched files is queued as follow-up.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 17.89387929050253
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 16.791267229102743
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 30.47189931224419
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 29.115610723874145
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 24.45057858321519
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 21.333730265161627
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer_accessors.py": {
+      "old": {
+        "max_cc": 2,
+        "mi": 69.64428952198836
+      },
+      "new": {
+        "max_cc": 2,
+        "mi": 66.89937573878393
+      }
+    }
+  }
+}
