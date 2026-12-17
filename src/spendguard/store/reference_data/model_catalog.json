@@ -3561,10 +3561,12 @@
       "price": {
         "in_": 2.0,
         "out": 10.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. Batch input/output: https://developers.openai.com/api/docs/pricing?image-pricing-expanded=true&latest-pricing-expanded=true (verified 2026-12-16).",
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. Standard and Batch table short-context input/output and cached input: https://developers.openai.com/api/docs/pricing (verified 2026-12-16).",
         "verified": "2026-12-16",
-        "batch_in": 2.0,
-        "batch_out": 10.0
+        "batch_in": 1.0,
+        "batch_out": 5.0,
+        "cached_in": 0.1,
+        "batch_cached_in": 0.05
       },
       "price_error": null,
       "capabilities": {
