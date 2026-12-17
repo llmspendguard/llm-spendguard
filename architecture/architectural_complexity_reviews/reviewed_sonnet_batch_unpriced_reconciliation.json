@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; name Anthropic unpriced models and prevent unpriced provider totals",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/anthropic_coverage_evidence.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 49.09923555801065
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 49.79946664738135
+      }
+    },
+    "src/spendguard/analyze/reconciliation/ledger_sync.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 4.886816969605116
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 4.673505783092187
+      }
+    },
+    "src/spendguard/analyze/reconciliation/reconcile_anthropic.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 42.77172984134678
+      },
+      "new": {
+        "max_cc": 21,
+        "mi": 41.87740650963385
+      }
+    }
+  }
+}
