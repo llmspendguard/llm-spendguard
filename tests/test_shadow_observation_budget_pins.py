@@ -19,6 +19,52 @@ from scripts.test import prepush_ci_parity_gate as gate, shadow_test_selection a
 BUDGET = 0.3
 
 
+def verify_deadline_enforcer_publishes_timeout():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        parent = os.getpid()
+        read_fd, write_fd = os.pipe()
+        append = shadow.shadow_append_observation
+
+        def parent_only_append(*args, **kwargs):
+            if os.getpid() != parent:
+                os.read(read_fd, 1)
+            return append(*args, **kwargs)
+
+        def blocked_observer(*args):
+            os.read(read_fd, 1)
+
+        try:
+            with (patch.object(gate, 'prepush_observe_results', side_effect=blocked_observer),
+                  patch.object(shadow, 'shadow_append_observation', side_effect=parent_only_append),
+                  patch.object(shadow, 'shadow_state_directory', return_value=root),
+                  patch.dict(os.environ, {gate.PREPUSH_SHADOW_BUDGET_ENV: str(BUDGET)}),
+                  redirect_stdout(io.StringIO())):
+                gate.prepush_bounded_observation([], 'deadline-enforcer-test')
+            records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
+            assert len(records) == 1 and records[0]['error'] == 'shadow observation timed out'
+        finally:
+            os.close(write_fd)
+            os.close(read_fd)
+
+
+def verify_deadline_record_respects_published_results():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        run_id = 'completed-observation-test'
+        with patch.object(shadow, 'shadow_state_directory', return_value=root):
+            for mode in shadow.SHADOW_MODES:
+                shadow.shadow_append_observation(root, {'run_id': run_id, 'mode': mode})
+            gate.prepush_record_observation_timeout(run_id, None, shadow.SHADOW_MODES)
+            records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
+            assert [item['mode'] for item in records] == list(shadow.SHADOW_MODES)
+            run_id = 'interrupted-observation-test'
+            gate.prepush_record_observation_timeout(run_id, None, shadow.SHADOW_MODES)
+            gate.prepush_record_observation_timeout(run_id, None, shadow.SHADOW_MODES)
+            records = [json.loads(line) for line in (root / shadow.SHADOW_LOG_NAME).read_text().splitlines()]
+            assert sum(item['run_id'] == run_id for item in records) == 1
+
+
 def verify_shadow_log_is_complete_when_writer_locks():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -99,6 +145,11 @@ def verify_gate_observation_lock_timeout():
                   patch.dict(os.environ, {gate.PREPUSH_SHADOW_BUDGET_ENV: str(BUDGET)}, clear=False),
                   redirect_stdout(output)):
                 assert gate.prepush_parity_main() == 0
+                assert gate.prepush_parity_main() == 0
+            summary = io.StringIO()
+            with patch.object(shadow, 'shadow_state_directory', return_value=root), redirect_stdout(summary):
+                shadow.shadow_print_summary()
+            assert summary.getvalue().count('shadow observation timed out') == 2
         assert 'shadow observation timed out' in output.getvalue()
 
 
@@ -131,6 +182,8 @@ def verify_observation_interrupt_preserves_verdict():
 
 
 if __name__ == '__main__':
+    verify_deadline_enforcer_publishes_timeout()
+    verify_deadline_record_respects_published_results()
     verify_shadow_log_is_complete_when_writer_locks()
     verify_gate_observation_budget()
     verify_gate_observation_lock_timeout()

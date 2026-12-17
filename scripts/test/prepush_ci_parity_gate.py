@@ -119,7 +119,7 @@ def prepush_observe_results(results, run_id, deadline):
             print(f'[shadow {label}] {type(error).__name__}: {error}', flush=True)
 
 
-def prepush_record_observation_timeout(run_id, deadline):
+def prepush_record_observation_timeout(run_id, deadline, completed_modes):
     from datetime import datetime, timezone
     if __package__:
         from . import shadow_test_selection as shadow
@@ -128,7 +128,8 @@ def prepush_record_observation_timeout(run_id, deadline):
     try:
         shadow.shadow_append_observation(shadow.shadow_state_directory(), {
             'time': datetime.now(timezone.utc).isoformat(), 'run_id': run_id,
-            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': 'shadow observation timed out'}, deadline=deadline)
+            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': 'shadow observation timed out'},
+            deadline=deadline, completed_modes=completed_modes)
     except Exception as error:
         print(f'[shadow] timeout record unavailable: {type(error).__name__}: {error}', flush=True)
 
@@ -160,7 +161,7 @@ def prepush_observation_child(target, arguments, deadline):
                 os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            os.waitpid(child, os.WNOHANG)
+            os.waitpid(child, 0)
 
 
 def prepush_bounded_observation(results, run_id):
@@ -173,7 +174,7 @@ def prepush_bounded_observation(results, run_id):
     status = prepush_observation_child(prepush_observe_results, (results, run_id, deadline), cutoff)
     if status is None:
         print('shadow observation timed out', flush=True)
-        prepush_observation_child(prepush_record_observation_timeout, (run_id, deadline), deadline)
+        prepush_record_observation_timeout(run_id, deadline, [label for label, _ in results])
     elif status:
         print(f'shadow observation failed: process exit {status}', flush=True)
 
