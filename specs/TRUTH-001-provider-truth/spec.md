@@ -15,7 +15,7 @@
 
 ## Functional Requirements
 
-- **Provider GET resilience** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Bound provider GET retries and body reads by a deadline, retry transient transport failures while preserving named provider errors on exhaustion, and reuse the same reconciliation listing for true-down.
+- **Provider GET resilience** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Bound provider GET retries, DNS resolution, connection setup and body reads by a deadline; allow at most one in-flight resolution per host, retry transient transport failures while preserving named provider errors on exhaustion, and reuse the same reconciliation listing for true-down.
 - **Reconciliation read efficiency** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Retain historical spend records while reading the reconciliation period through the existing day index. Bound SQLite execution as well as chunk processing by the read deadline, and retain per-read elapsed time and row counts for inspection across processes.
 - **Anthropic legacy repair** (owner decisions, 2026-12-15 12:45, 13:02 and 15:06): Within the bounded refresh, attempt pending legacy batches in the reconciliation period before out-of-period records, in creation order. If in-period work exceeds the limit, continue across refreshes and report the remaining in-period count. An ended batch without a results URL is a named `legacy_results_unavailable` gap and is not retried. Preserve historical records; provider results unavailable for repair are not evidence of zero cost.
 
