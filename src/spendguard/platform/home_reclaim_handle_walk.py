@@ -4,6 +4,7 @@ import stat
 import time
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 
 RECLAIM_HANDLE_OPERATIONS_AVAILABLE = (
@@ -34,7 +35,7 @@ def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, e
             opened = os.fstat(child_fd)
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
-            for child in os.listdir(child_fd):
+            for child in reclaim_walk_entries(child_fd, directory_handle=True):
                 reclaim_handle_entry(child_fd, child, device, remove, credit, block_bytes, deadline_at=deadline_at)
         finally:
             os.close(child_fd)
@@ -69,4 +70,3 @@ def reclaim_handle_tree(pending, remove, block_bytes, journal=None, *, deadline_
     finally:
         os.close(parent_fd)
     return credit[0], None
-

@@ -6,6 +6,7 @@ import stat
 import tempfile
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 RECLAIM_SECONDS_PER_DAY = 24 * 60 * 60
 
@@ -95,7 +96,7 @@ def reclaim_capture_tree_changed(pending, evidence):
         return False
     def raise_capture_walk_error(error):
         raise error
-    for root, directories, files in os.walk(pending, followlinks=False, onerror=raise_capture_walk_error):
+    for root, directories, files in reclaim_walk_entries(pending, onerror=raise_capture_walk_error):
         for name in (*directories, *files):
             child = (Path(root) / name).lstat()
             if ((evidence.threshold is not None and child.st_mtime >= evidence.threshold)

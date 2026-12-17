@@ -9,6 +9,8 @@ import sqlite3
 import stat
 import uuid
 
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+
 
 RECLAIM_WALK_MANIFEST_PREFIX = ".reclaim-walk-"
 RECLAIM_WALK_MANIFEST_SUFFIX = ".sqlite3"
@@ -104,7 +106,7 @@ class ReclaimWalkManifest:
         position, relative = queued
         descriptor = self._open_manifest_directory(relative)
         try:
-            with os.scandir(descriptor) as listing:
+            with reclaim_walk_entries(descriptor, directory_handle=True, with_metadata=True) as listing:
                 discovered = [(str(Path(relative) / entry.name), entry.stat(follow_symlinks=False))
                               for entry in listing]
         finally:

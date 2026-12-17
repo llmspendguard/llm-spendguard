@@ -13,6 +13,7 @@ import stat
 import time
 
 from spendguard.platform.home_reclaim_references import RECLAIM_PENDING_PREFIX, ReclaimReferenceUnknown
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 RECLAIM_STAT_BLOCK_BYTES = 512
 RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -190,7 +191,7 @@ def check_reclaim_open_paths(path, snapshot):
         raise error
     entries = [path]
     if path.is_dir() and not path.is_symlink():
-        for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_open_walk_error):
+        for root, directories, files in reclaim_walk_entries(path, onerror=raise_reclaim_open_walk_error):
             entries.extend(Path(root) / name for name in (*directories, *files))
     for entry in entries:
         info = entry.lstat()
@@ -234,7 +235,7 @@ def reclaim_pending_tree_entries(pending):
         raise error
     paths = []
     if pending.is_dir():
-        for root, directories, files in os.walk(pending, followlinks=False, onerror=walk_error):
+        for root, directories, files in reclaim_walk_entries(pending, onerror=walk_error):
             paths.extend(Path(root) / name for name in (*directories, *files))
     return paths
 

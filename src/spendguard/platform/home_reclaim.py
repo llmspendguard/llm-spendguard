@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import re
 import sys
@@ -21,6 +20,7 @@ import time
 from typing import Any
 
 from spendguard.store.configuration import active_spendguard_home
+from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
@@ -142,7 +142,7 @@ def _contained_tree_size(
     def raise_reclaim_walk_error(error: OSError) -> None:
         raise error
 
-    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_walk_error):
+    for root, directories, files in reclaim_walk_entries(path, onerror=raise_reclaim_walk_error):
         root_path = Path(root)
         for name in (*directories, *files):
             child = root_path / name
