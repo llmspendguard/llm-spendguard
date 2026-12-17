@@ -17,6 +17,7 @@ FIXTURE_RETAINED_ROWS = 8
 FIXTURE_PAYLOAD_BYTES = 4096
 MEASUREMENT_BUDGET_SECONDS = 10.0
 EXPIRED_BUDGET_SECONDS = 1e-12
+MAX_INTERRUPTED_UNIT_ATTEMPTS = 3
 
 
 def build_ledger_space_fixture(path):
@@ -45,6 +46,87 @@ def test_ledger_space_accounts_for_allocated_and_free_pages():
         assert report["reclaim_label"] == "ESTIMATE"
 
 
+def test_ledger_space_progress_publishes_free_pages_and_resumes_each_object():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "fixture.sqlite"
+        build_ledger_space_fixture(path)
+        measure_object = ledger_read._measure_ledger_space_object
+        reports = []
+        with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
+             patch.object(lane_queue.config, "db_path", return_value=path):
+            while True:
+                calls = 0
+
+                def interrupt_after_one(*args, **kwargs):
+                    nonlocal calls
+                    calls += 1
+                    if calls > 1:
+                        raise ledger_read.LedgerReadTimeout(MEASUREMENT_BUDGET_SECONDS)
+                    return measure_object(*args, **kwargs)
+
+                with patch.object(ledger_read, "_measure_ledger_space_object", side_effect=interrupt_after_one):
+                    lane_queue.maintain_ledger_space_report(budget_seconds=MEASUREMENT_BUDGET_SECONDS)
+                report = lane_queue.read_ledger_space_report()
+                reports.append(report)
+                if report["status"] == "complete":
+                    break
+                assert report["status"] == "in progress"
+                assert report["cycle"]["cursor"] == len(reports)
+                assert len(reports) <= report["object_count"]
+        first = reports[0]
+        assert len(reports) > 1
+        assert first["free_bytes"] > 0
+        assert first["free_share"] == first["free_bytes"] / (first["page_count"] * first["page_size"])
+        assert first["measured_count"] == 1
+        assert first["object_count"] > first["measured_count"]
+        assert sum(table["bytes"] for table in report["tables"].values()) + report["free_bytes"] == (
+            report["page_count"] * report["page_size"])
+        assert report["tables"]["entries"]["rows"] == FIXTURE_RETAINED_ROWS
+
+
+def complete_ledger_space_with_interrupted_unit(path, unit_name):
+    measure_unit = getattr(ledger_read, unit_name)
+
+    def interrupt_entries(ledger_path, descriptor, budget):
+        if descriptor["name"] == "entries":
+            raise ledger_read.LedgerReadTimeout(budget)
+        return measure_unit(ledger_path, descriptor, budget)
+
+    cycle = None
+    attempts = 0
+    with patch.object(ledger_read, unit_name, side_effect=interrupt_entries):
+        while True:
+            attempts += 1
+            report = ledger_read.measure_ledger_space(path, MEASUREMENT_BUDGET_SECONDS, cycle=cycle)
+            if report["status"] == "complete":
+                return report
+            assert report["status"] == "in progress"
+            assert attempts <= report["object_count"] * MAX_INTERRUPTED_UNIT_ATTEMPTS
+            cycle = report["cycle"]
+
+
+def test_ledger_space_oversized_object_has_named_gap():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "fixture.sqlite"
+        build_ledger_space_fixture(path)
+        report = complete_ledger_space_with_interrupted_unit(path, "_measure_ledger_space_object")
+        assert "entries (size): exceeds tick budget" in report["gaps"]
+        assert all(item["name"] != "entries" for item in report["objects"])
+        assert report["tables"]["entries"]["rows"] == FIXTURE_RETAINED_ROWS
+
+
+def test_ledger_space_row_timeout_retains_measured_object_size():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "fixture.sqlite"
+        build_ledger_space_fixture(path)
+        report = complete_ledger_space_with_interrupted_unit(path, "_measure_ledger_space_rows")
+        assert "entries (rows): exceeds tick budget" in report["gaps"]
+        assert next(item for item in report["objects"] if item["name"] == "entries")["bytes"] > 0
+        assert report["tables"]["entries"]["rows"] is None
+        assert sum(table["bytes"] for table in report["tables"].values()) + report["free_bytes"] == (
+            report["page_count"] * report["page_size"])
+
+
 def test_ledger_space_report_read_never_opens_ledger():
     with tempfile.TemporaryDirectory() as directory:
         with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
@@ -67,18 +149,16 @@ def test_ledger_space_expired_budget_records_deferred():
             assert "tables" not in result
 
 
-def test_ledger_space_deferred_attempt_respects_interval():
+def test_ledger_space_deferred_attempt_resumes_next_tick():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "fixture.sqlite"
         build_ledger_space_fixture(path)
         with patch("spendguard.store.configuration.home_dir", return_value=Path(directory)), \
              patch.object(lane_queue.config, "db_path", return_value=path):
             lane_queue.maintain_ledger_space_report(budget_seconds=EXPIRED_BUDGET_SECONDS)
-            first = lane_queue.read_background_maintenance_status()["latest"]["ledger_space"]
-            lane_queue.maintain_ledger_space_report(budget_seconds=EXPIRED_BUDGET_SECONDS)
-            second = lane_queue.read_background_maintenance_status()["latest"]["ledger_space"]
-            assert first["result"]["status"] == "deferred"
-            assert second == first
+            assert lane_queue.read_ledger_space_report()["status"] == "deferred"
+            lane_queue.maintain_ledger_space_report(budget_seconds=MEASUREMENT_BUDGET_SECONDS)
+            assert lane_queue.read_ledger_space_report()["status"] == "complete"
 
 
 def test_ledger_space_deferred_retains_previous_measurement():
@@ -134,14 +214,18 @@ def test_ledger_space_runs_only_during_background_owner_tick():
         measure.assert_not_called()
         report = lane_queue.manage_queue_tick(execute=True, process=False, background_maintenance=True)
         assert not report["maintenance_errors"], report["maintenance_errors"]
-        measure.assert_called_once_with()
+        measure.assert_called_once()
+        assert 0 < measure.call_args.kwargs["budget_seconds"] <= lane_queue.QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT
 
 
 if __name__ == "__main__":
     test_ledger_space_accounts_for_allocated_and_free_pages()
+    test_ledger_space_progress_publishes_free_pages_and_resumes_each_object()
+    test_ledger_space_oversized_object_has_named_gap()
+    test_ledger_space_row_timeout_retains_measured_object_size()
     test_ledger_space_report_read_never_opens_ledger()
     test_ledger_space_expired_budget_records_deferred()
-    test_ledger_space_deferred_attempt_respects_interval()
+    test_ledger_space_deferred_attempt_resumes_next_tick()
     test_ledger_space_deferred_retains_previous_measurement()
     test_ledger_space_reports_unavailable_dbstat()
     test_ledger_space_runs_only_during_background_owner_tick()

@@ -2336,23 +2336,28 @@ def read_ledger_space_report() -> dict:
     return result
 
 
-def maintain_ledger_space_report(budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS):
-    """Attempt a deadline-bounded ledger measurement at most once per configured interval."""
+def maintain_ledger_space_report(budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS, *, full_tick_available=True):
+    """Advance a bounded measurement; schedule new cycles from the last completion."""
     from ...store.spend_search import LedgerReadTimeout, measure_ledger_space
-    latest = read_background_maintenance_status()["latest"].get("ledger_space")
+    status = read_background_maintenance_status()
+    latest = status["latest"].get("ledger_space")
+    previous = (latest or {}).get("result") or {}
+    cycle = previous.get("cycle")
+    complete = status.get("ledger_space_last_complete")
     interval = float(_qcfg("ledger_space_interval_seconds", config.LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT))
-    if latest and (_utcnow() - datetime.datetime.fromisoformat(latest["timestamp"])).total_seconds() < interval:
+    if not cycle and complete and (_utcnow() - datetime.datetime.fromisoformat(complete["timestamp"])).total_seconds() < interval:
         return {"status": "not due"}
     started = time.monotonic()
     try:
         if budget_seconds <= 0:
-            result = {"status": "deferred"}
+            result = previous if cycle else {"status": "deferred"}
         elif not pathlib.Path(config.db_path()).exists():
             result = {"status": "UNAVAILABLE", "reason": "ledger absent"}
         else:
-            result = measure_ledger_space(config.db_path(), budget_seconds)
+            result = measure_ledger_space(config.db_path(), budget_seconds, cycle=cycle,
+                                          full_tick_available=full_tick_available)
     except LedgerReadTimeout:
-        result = {"status": "deferred"}
+        result = previous if cycle else {"status": "deferred"}
     except Exception as error:
         record_background_maintenance_outcome("ledger_space", None, time.monotonic() - started, error)
         raise
@@ -2494,10 +2499,12 @@ def run_queue_background_maintenance(*, deadline_at=None):
         last_refresh = latest.get("timestamp")
         interval = float(_qcfg("receipt_refresh_interval_seconds", RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT))
         receipt_due = not last_refresh or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval
-        for name, operation in (("ledger", maintain_retired_ledger_storage),
+        for name, operation in (("ledger_space", lambda: maintain_ledger_space_report(
+                                    budget_seconds=max(0.0, deadline_at - time.monotonic()),
+                                    full_tick_available=True)),
+                                ("ledger", maintain_retired_ledger_storage),
                                 ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
                                     deadline_s=max(0.0, deadline_at - time.monotonic()))),
-                                ("ledger_space", maintain_ledger_space_report),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
