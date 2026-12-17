@@ -1,0 +1,33 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; add bounded receipt estimate daily projection",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 21.212514115868327
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 20.095138301889037
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 33.28172571497775
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 32.681382004037424
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": null,
+      "new": {
+        "max_cc": 5,
+        "mi": 50.25438164594886
+      }
+    }
+  }
+}

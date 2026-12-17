@@ -990,6 +990,89 @@ def check_daily_rollup_audit_elapsed_budget_and_snapshot_lifetimes():
         assert all(budget == DAILY_GUARD_AUDIT_TICK_SECONDS for budget in snapshots)
 
 
+RECEIPT_ROLLUP_TEST_DAYS = 20
+RECEIPT_ROLLUP_TEST_ROWS = 120
+RECEIPT_ROLLUP_TICK_DAYS = 1
+
+
+def check_daily_rollup_receipt_est_parity_and_resumption():
+    """Closed-day projection and bounded live reads match every full-scan cell."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_receipt_est_rollup
+
+    with daily_guard_fixture(RECEIPT_ROLLUP_TEST_ROWS) as (writer, days):
+        today = datetime.date.fromisoformat(days[0])
+        for index, (event_id,) in enumerate(writer._conn.execute("SELECT id FROM spend_events")):
+            day = (today - datetime.timedelta(days=index % (RECEIPT_ROLLUP_TEST_DAYS + 1))).isoformat()
+            writer._conn.execute(
+                "UPDATE spend_events SET day=?,source=?,org=?,team=?,project_primary=?,"
+                "est_chat_usd=?,est_chat_usd_nano=?,billed=?,is_meta=?,reconciled=?,status=? WHERE id=?",
+                (day, f"source-{index % 3}", f"org-{index % 2}", f"team-{index % 4}",
+                 f"project-{index % 5}", "0.125", 125000000, int(index % 11 == 0),
+                 int(index % 13 == 0), int(index % 17 == 0),
+                 "void" if index % 19 == 0 else "posted", event_id))
+        writer._conn.commit()
+        daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        start = (today - datetime.timedelta(days=RECEIPT_ROLLUP_TEST_DAYS)).isoformat()
+        end = (today + datetime.timedelta(days=1)).isoformat()
+        expected = writer._conn.execute(
+            "SELECT source,day,org,team,project_primary,"
+            f"SUM(COALESCE(est_chat_usd_nano,0))/{ledger.NANO_USD_PER_USD}.0 FROM spend_events "
+            "WHERE day>=? AND day<=? AND est_chat_usd IS NOT NULL AND billed=0 AND "
+            f"{writer._LIVE_FILTER} GROUP BY source,day,org,team,project_primary", (start, end)).fetchall()
+        completed = ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS)
+        assert not completed
+        first_cursor = tuple(writer._conn.execute(
+            f"SELECT cursor,frontier FROM {ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE}").fetchone())
+        assert first_cursor[0] is not None
+        ticks = 1
+        while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS):
+            ticks += 1
+        assert ticks >= RECEIPT_ROLLUP_TEST_DAYS
+        closed_end = (datetime.date.fromisoformat(boundary) - datetime.timedelta(days=1)).isoformat()
+        expected_basis = writer.sum_by("cost_basis", since=start, until=closed_end,
+                                       where={"is_meta": 0, "reconciled": 0}, filt=writer._NOT_UNPRICED)
+        money_columns = writer._daily_rollup_money_columns
+        measures = ",".join(f"dec_sum(basis_{money_columns[column]})"
+                            for column in ledger_receipt_est_rollup.RECEIPT_EST_MONEY)
+        basis_rows = writer._conn.execute(
+            f"SELECT cost_basis,{measures},SUM(basis_count) "
+            f"FROM {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE} "
+            "WHERE day>=? AND day<=? AND basis_count>0 GROUP BY cost_basis", (start, closed_end)).fetchall()
+        actual_basis = {row[0]: (sum((writer._daily_rollup_nano_to_decimal(int(value or 0))
+                                       for value in row[1:-1]), Decimal(0)), row[-1]) for row in basis_rows}
+        assert actual_basis == {key: (Decimal(value["usd"]), value["n"])
+                                for key, value in expected_basis.items()}
+        statements = []
+        writer._conn.set_trace_callback(statements.append)
+        try:
+            actual = ledger_receipt_est_rollup.read_receipt_est_rollup(writer, start, end, boundary, lambda _: None)
+        finally:
+            writer._conn.set_trace_callback(None)
+        assert sorted(map(tuple, actual), key=repr) == sorted(map(tuple, expected), key=repr)
+        heap_reads = [statement.lower() for statement in statements if "from spend_events" in statement.lower()]
+        assert heap_reads
+        assert all("day" in statement.partition(" where ")[2] for statement in heap_reads), heap_reads
+        corrupt_day = writer._conn.execute("SELECT MIN(day) FROM spend_events WHERE day<?", (boundary,)).fetchone()[0]
+        writer._conn.execute(f"UPDATE {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE} "
+                             "SET est_nano=est_nano+1 WHERE day=?", (corrupt_day,))
+        writer._conn.commit()
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and mismatch
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        assert writer._conn.execute(f"SELECT 1 FROM {ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE} WHERE day=?",
+                                    (corrupt_day,)).fetchone()
+        while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS):
+            pass
+        assert sorted(ledger_receipt_est_rollup.read_receipt_est_rollup(
+            writer, start, end, boundary, lambda _: None), key=repr) == sorted(map(tuple, expected), key=repr)
+
+
 def run_daily_rollup_guards():
     spendguard.require()
     failures = []

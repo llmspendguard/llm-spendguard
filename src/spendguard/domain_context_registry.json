@@ -8,6 +8,7 @@
       "surface_module": "spendguard.store.reference_data",
       "layer": "L0",
       "published_names": [
+        "NANO_USD_PER_USD",
         "UnboundedRequestCost",
         "all_lanes",
         "apply_model_call_params",
