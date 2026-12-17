@@ -44,7 +44,8 @@ def snapshot_regeneration_outputs(tree, environment, destination):
 
 
 def copy_regeneration_checkout(tree):
-    tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=REPOSITORY_ROOT, check=True,
+    tracked = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                             cwd=REPOSITORY_ROOT, check=True,
                              capture_output=True).stdout.split(b'\0')
     copied = []
     for encoded in filter(None, tracked):

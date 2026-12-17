@@ -71,6 +71,8 @@ def distribution_pin_run(dependency_available):
             probe['gate_enforcing'] = True
             return probe
         patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
+             # This disposable venv stands in for a persistent deployment target.
+             patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
              patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'),
              patch.object(distribution.release, '_git_src', side_effect=distribution_pin_git),
              patch.object(distribution, 'distribution_policy', return_value=policy),
