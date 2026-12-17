@@ -16,7 +16,8 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+from spendguard.store.spend_search import (bind_ledger_time_bound, ledger_serialized_write_scope,
+                                          normalize_ledger_time_bound)
 
 SPEND_DAILY_ROLLUP_TABLE = "spend_daily_rollup"
 ROLLUP_DAY_FINGERPRINT_TABLE = "rollup_day_fingerprint"
@@ -27,7 +28,6 @@ ROLLUP_TRIGGER_SCHEMA_REVISION = 1
 _ROLLUP_AUDIT_ATTEMPTS = {}
 _ROLLUP_AUDIT_THREADS = set()
 _ROLLUP_AUDIT_CONTEXTS = {}
-_ROLLUP_MEMO_PENDING = {}
 _ROLLUP_AUDIT_UNTRUSTED = set()
 DAILY_ROLLUP_DIMENSIONS = ("is_meta", "reconciled", "status", "cost_basis", "currency")
 _DAILY_ROLLUP_LOCK = threading.RLock()
@@ -149,7 +149,7 @@ def recompute_rollup_day(ledger, day):
 
 def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisions=None,
                               completed_boundary=None):
-    """Queue one coalesced snapshot for the existing background maintenance owner."""
+    """Publish the snapshot through the admitted writer before returning."""
     observer = ledger._budget_projection_generation_observer
     if observer() != generation:
         return
@@ -157,30 +157,18 @@ def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisio
     watch = settings.open_ledger_connection(
         Path(ledger.db_path).resolve().as_uri() + "?mode=ro", uri=True, tune=False,
         timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
-    retained = False
     try:
         version = watch.execute("PRAGMA data_version").fetchone()[0]
-        if observer() != generation or not _DAILY_ROLLUP_LOCK.acquire(blocking=False):
-            return
-        try:
-            target = str(Path(ledger.db_path).resolve())
-            if target not in _ROLLUP_AUDIT_CONTEXTS:
-                return
-            previous = _ROLLUP_MEMO_PENDING.get(target)
-            _ROLLUP_MEMO_PENDING[target] = (ledger, grouped_rows, dirty_revisions or {},
-                                             completed_boundary, watch, version)
-            retained = True
-            if previous is not None:
-                previous[4].close()
-            schedule_rollup_fingerprint_audit(target, memo_only=True)
-        finally:
-            _DAILY_ROLLUP_LOCK.release()
-    finally:
-        if not retained:
+        if observer() != generation:
             watch.close()
+            return
+    except BaseException:
+        watch.close()
+        raise
+    _apply_spend_daily_memo(ledger, grouped_rows, dirty_revisions or {}, completed_boundary, watch, version)
 
 
-def _apply_background_spend_daily_memo(ledger, grouped_rows, revisions, completed_boundary, watch, version,
+def _apply_spend_daily_memo(ledger, grouped_rows, revisions, completed_boundary, watch, version,
                                        *, deadline=None, retry=True):
     """Publish only while the dedicated observer still sees the original snapshot."""
     from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
@@ -188,7 +176,6 @@ def _apply_background_spend_daily_memo(ledger, grouped_rows, revisions, complete
     path = ledger.db_path
     watch_lock = threading.Lock()
     watch_closed = False
-    deadline = deadline or time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
 
     def apply_daily_memo_on_writer():
         connection = resolve_active_ledger_writer_connection(path)
@@ -226,14 +213,15 @@ def _apply_background_spend_daily_memo(ledger, grouped_rows, revisions, complete
         connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1")
         return True
 
-    try:
-        published = run_wired_ledger_write(apply_daily_memo_on_writer, path, deadline_at=deadline)
-    finally:
-        with watch_lock:
-            watch_closed = True
-            watch.close()
-    if not published and retry and time.monotonic() < deadline:
-        _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline)
+    with ledger_serialized_write_scope(deadline_at=deadline) as scope:
+        try:
+            published = run_wired_ledger_write(apply_daily_memo_on_writer, path, deadline_at=scope.deadline_at)
+        finally:
+            with watch_lock:
+                watch_closed = True
+                watch.close()
+        if not published and retry and time.monotonic() < scope.deadline_at:
+            _retry_stale_daily_memo(ledger, revisions, completed_boundary, scope.deadline_at)
 
 
 def _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline):
@@ -265,7 +253,7 @@ def _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline):
             refreshed = {day: current.get(day) for day in days}
             boundary_value = (boundary, settings.spend_daily_rollup_reporting_timezone()) if completed_boundary else None
         handed_off = True
-        _apply_background_spend_daily_memo(ledger, rows, refreshed, boundary_value, watch, version,
+        _apply_spend_daily_memo(ledger, rows, refreshed, boundary_value, watch, version,
                                            deadline=deadline, retry=False)
     finally:
         if not handed_off:
@@ -561,7 +549,7 @@ def request_push_rollup_maintenance(path):
     schedule_rollup_fingerprint_audit(path)
 
 
-def schedule_rollup_fingerprint_audit(path=None, *, memo_only=False):
+def schedule_rollup_fingerprint_audit(path=None):
     """Admit at most one maintenance worker per database, never sweep inline."""
     if path is None:
         return
@@ -573,7 +561,7 @@ def schedule_rollup_fingerprint_audit(path=None, *, memo_only=False):
         if context is None:
             return
         previous = _ROLLUP_AUDIT_ATTEMPTS.get(target)
-        if target in _ROLLUP_AUDIT_THREADS or (target not in _ROLLUP_MEMO_PENDING and target not in _ROLLUP_AUDIT_PENDING and previous is not None
+        if target in _ROLLUP_AUDIT_THREADS or (target not in _ROLLUP_AUDIT_PENDING and previous is not None
                 and time.monotonic() - previous < context._daily_rollup_settings.spend_daily_rollup_audit_interval_seconds()):
             return
         _ROLLUP_AUDIT_THREADS.add(target)
@@ -582,12 +570,6 @@ def schedule_rollup_fingerprint_audit(path=None, *, memo_only=False):
 
     def run_rollup_fingerprint_maintenance():
         try:
-            with _DAILY_ROLLUP_LOCK:
-                memo = _ROLLUP_MEMO_PENDING.pop(target, None)
-            if memo is not None:
-                _apply_background_spend_daily_memo(*memo)
-            if memo_only:
-                return
             rollup_fingerprint_audit(context)
             from .ledger_push_rollup import maintain_push_rollup
             from .ledger_receipt_est_rollup import maintain_receipt_est_rollup
@@ -605,9 +587,6 @@ def schedule_rollup_fingerprint_audit(path=None, *, memo_only=False):
         finally:
             with _DAILY_ROLLUP_LOCK:
                 _ROLLUP_AUDIT_THREADS.discard(target)
-                reschedule = target in _ROLLUP_MEMO_PENDING
-            if reschedule:
-                schedule_rollup_fingerprint_audit(target, memo_only=True)
 
     threading.Thread(target=run_rollup_fingerprint_maintenance, daemon=True,
                      name="spendguard-rollup-fingerprint-audit").start()
