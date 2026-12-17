@@ -8,6 +8,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,6 +33,65 @@ with patch.object(lane_queue.config, 'db_path', return_value=sys.argv[1]), \\
     assert not errors, errors
     print(json.dumps(lane_queue.read_background_maintenance_status()['latest']['closed_day_rollup_backfill']['result']))
 """
+
+ROLLUP_EXIT_PROOF_CHILD = """
+import sys, threading, time
+from unittest.mock import patch
+from spendguard import config, ledger
+from spendguard.analyze import spend_reporting
+from spendguard.manage.token_operations import lane_queue
+from spendguard.store.money_ledger import ledger_daily_rollup as daily
+
+database, day, source, amount, timeout, audit_thread_name = sys.argv[1:]
+writer = ledger.SpendLedger(database, owned_connection=config.open_ledger_connection(database))
+writer.record_event({'source': source, 'day': day, 'realtime_usd': amount})
+entered = threading.Event()
+release = threading.Event()
+original_audit = daily.rollup_fingerprint_audit
+def blocked_daemon_audit(context, **kwargs):
+    if threading.current_thread() is not threading.main_thread():
+        entered.set()
+        release.wait()
+    return original_audit(context, **kwargs)
+def schedule_receipt(**_kwargs):
+    daily.schedule_rollup_fingerprint_audit(database)
+    workers = [worker for worker in threading.enumerate() if worker.name == audit_thread_name]
+    if workers:
+        assert entered.wait(float(timeout)), 'daemon never entered audit'
+    return {}
+def run_proof_operations(name, operation):
+    if name in ('closed_day_rollup_backfill', 'receipt_render_snapshot'):
+        return operation()
+with patch.object(daily, 'rollup_fingerprint_audit', side_effect=blocked_daemon_audit), \\
+     patch.object(spend_reporting, 'refresh_receipt_render_snapshot', side_effect=schedule_receipt), \\
+     patch.object(lane_queue.config, 'db_path', return_value=database), \\
+     patch.object(lane_queue, '_acquire_drain_lock', return_value=1), \\
+     patch.object(lane_queue, '_release_drain_lock'), \\
+     patch.object(lane_queue, 'read_background_maintenance_status', return_value={}), \\
+     patch.object(lane_queue, 'maintain_ledger_space_report'), \\
+     patch.object(lane_queue, 'run_recorded_background_maintenance', side_effect=run_proof_operations):
+    assert not lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + float(timeout))
+"""
+
+ROLLUP_PROOF_EVENT_SOURCE = "daemon-tick-proof"
+ROLLUP_PROOF_CLOSED_DAY = "2000-01-01"
+ROLLUP_PROOF_EVENT_AMOUNT = "1"
+ROLLUP_PROOF_AUDIT_CURSOR_TABLE = "rollup_audit_cursor"
+ROLLUP_PROOF_AUDIT_THREAD_NAME = "spendguard-rollup-fingerprint-audit"
+
+
+def test_rollup_owner_audit_survives_tick_process_exit():
+    with tempfile.TemporaryDirectory() as scratch:
+        database = os.path.join(scratch, 'ledger.sqlite')
+        subprocess.run([sys.executable, '-c', ROLLUP_EXIT_PROOF_CHILD, database, ROLLUP_PROOF_CLOSED_DAY,
+                        ROLLUP_PROOF_EVENT_SOURCE, ROLLUP_PROOF_EVENT_AMOUNT, str(ROLLUP_TICK_SECONDS),
+                        ROLLUP_PROOF_AUDIT_THREAD_NAME],
+                       env=os.environ.copy(), check=True)
+        with sqlite3.connect(database) as connection:
+            persisted = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (ROLLUP_PROOF_AUDIT_CURSOR_TABLE,)).fetchone()
+        assert persisted, 'audit progress was lost when the tick process exited'
 
 
 def test_rollup_tick_persists_progress_after_process_exit():
@@ -109,6 +169,7 @@ def test_receipt_rollup_scope_accepts_empty_uninitialized_ledger():
 
 
 if __name__ == "__main__":
+    test_rollup_owner_audit_survives_tick_process_exit()
     test_rollup_tick_persists_progress_after_process_exit()
     test_rollup_owner_repairs_a_dirty_daily_memo()
     test_rollup_owner_defers_wrapped_audit_deadline()
