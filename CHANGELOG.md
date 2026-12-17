@@ -117,6 +117,51 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.73] — 2026-12-17
+
+### Fixed
+- **Hourly sync can complete again (#557).** Anthropic legacy cache repair now tries the reconcile window's batches
+  first, in creation order, and reports how many are left. Before, it took 20 per run from all 1,638 pending records,
+  oldest first, so December's 15 batches ($194.74), the only ones blocking completion, were never tried. Anthropic
+  keeps batch results for 29 days. An ended batch with no results URL is now recorded as `legacy_results_unavailable`,
+  a named gap that is never retried, instead of failing every run.
+- **The sync's roll-up push no longer reads all of `spend_events` (#560).** Closed days come from the existing per-day
+  rollup. Only open days are read from `spend_events`, with a day bound, and the result is identical. The rollup
+  fingerprint audit keeps a cursor and checks a bounded number of days per tick, so an interrupted tick resumes
+  instead of starting again.
+- **The receipt renders in milliseconds (#561).** Rendering reads only a small snapshot that background maintenance
+  writes. It does no ledger scan, takes no queue writer lease, writes nothing and starts no subprocess: 0.18 ms on the
+  test fixture, against 3–11 s before. The refresh runs within the tick's deadline. If it runs out of time it records
+  `deferred` and keeps the previous snapshot, which the receipt shows with its as-of time. A new snapshot replaces the
+  old one atomically. The numbers match the old live receipt cell by cell, with billed $ and est-value still separate.
+  The Stop-hook compaction warning works without a snapshot, keeps its per-turn cost, and does not re-warn a
+  conversation after upgrade.
+- **Distribution install targets make sense (#558).**
+  - Declared test venvs are never armed, and spendguard hooks found in them are removed.
+  - Only the configured dev venv gets dev treatment, not every venv inside the checkout.
+  - Temporary, scratchpad and linked-worktree interpreters are skipped before probing, never armed, and lose hooks
+    distribution put there earlier. Gate self-registration is not refused by path.
+  - A shared user site is one target. A launchd service's superseded venv is skipped when the service references it
+    directly.
+  - Every row names the rule that decided it.
+- **The legacy batch-audit index is compact (#556).** It stores lookup keys and archive member names, not record
+  bodies: 21.9 MB → 1.1 MB per 10,000 records. An existing body-carrying index is rebuilt beside the old one,
+  verified record by record and swapped in atomically, in one pass that starts only when the tick has the time.
+- **`comprehend` (#555).**
+  - Lanes use their configured `advisor.lane_models` model.
+  - Refusals are grouped by reason, and a run that serves nothing exits non-zero and says why.
+  - The deadline scales with item size, up to a declared cap.
+  - Failures are written to `--out`, and an empty `--question` is refused.
+  - `--gate` / `--gate-sig` are bound to the question and template.
+  - A too-big item names the prompt size, the estimated tokens and the fix.
+
+### Added
+- **Ledger space report (#559): `spendguard ledger-space` (also API and MCP).**
+  - Background maintenance measures, at most once per interval and within its deadline: free pages, bytes per table
+    with its indexes, rows, and an estimated compaction reclaim.
+  - Reading the report never opens the ledger.
+  - It says `not yet measured` until the first measurement, and `deferred` when a tick ran out of time.
+
 ## [0.16.72] — 2026-12-16
 
 ### Fixed
