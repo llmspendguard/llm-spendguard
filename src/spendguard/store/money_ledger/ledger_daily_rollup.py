@@ -17,6 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
 
 SPEND_DAILY_ROLLUP_TABLE = "spend_daily_rollup"
 ROLLUP_DAY_FINGERPRINT_TABLE = "rollup_day_fingerprint"
@@ -142,7 +143,8 @@ def recompute_rollup_day(ledger, day):
     dimensions = ",".join(DAILY_ROLLUP_DIMENSIONS)
     return [tuple(row) for row in ledger._conn.execute(
         f"SELECT day,{dimensions},{projections},COUNT(*),MAX(rowid) FROM spend_events "
-        f"WHERE day=? GROUP BY day,{dimensions}", (day,))]
+        f"WHERE day=? GROUP BY day,{dimensions}",
+        (bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label")),))]
 
 
 def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisions=None,
@@ -175,14 +177,15 @@ def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisio
                        *money.values(), "event_count", "max_event_rowid")
             days = {row[0] for row in grouped_rows} | set(revisions)
             for day in days:
+                day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
                 revision = revisions.get(day)
                 if revision is not None:
                     current = connection.execute(f"SELECT revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?",
-                                                 (day,)).fetchone()
+                                                 (day_bound,)).fetchone()
                     if current is None or current[0] != revision:
                         continue
                 day_rows = [row for row in grouped_rows if row[0] == day]
-                connection.execute(f"DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day,))
+                connection.execute(f"DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day_bound,))
                 for row in day_rows:
                     grain_key = json.dumps(row[1:1 + len(DAILY_ROLLUP_DIMENSIONS)], separators=(",", ":"))
                     connection.execute(f"INSERT INTO {SPEND_DAILY_ROLLUP_TABLE} ({','.join(columns)}) "
@@ -191,7 +194,7 @@ def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisio
                                    (day, spend_daily_rollup_digest(day_rows)))
                 if revision is not None:
                     connection.execute(f"DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?",
-                                       (day, revision))
+                                       (day_bound, revision))
             if completed_boundary is not None:
                 connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=?,timezone=? WHERE singleton=1",
                                    completed_boundary)
@@ -212,6 +215,7 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
             or set(where or {}) - set(DAILY_ROLLUP_DIMENSIONS)):
         return None
     open_day = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+    open_day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(open_day, "open_day", "<"))
     boundary = (open_day, settings.spend_daily_rollup_reporting_timezone())
     generation = getattr(ledger, "_daily_rollup_snapshot_generation", None)
     observer = ledger._budget_projection_generation_observer
@@ -224,14 +228,15 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
         state = ledger._conn.execute(
             f"SELECT open_day,timezone FROM {ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
         revisions = dict(ledger._conn.execute(
-            f"SELECT day,revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day < ?", (open_day,)))
+            f"SELECT day,revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day < ?", (open_day_bound,)))
         cold = state is None or tuple(state) != boundary
         if cold:
             # Bootstrap, a reporting-zone change, and rollover close new days.
             # No mutation generation can select this full population branch.
             if state is not None and state[0] is not None and state[1] == boundary[1]:
                 new_days = [row[0] for row in ledger._conn.execute(
-                    "SELECT DISTINCT day FROM spend_events WHERE day>=? AND day<?", (state[0], open_day))]
+                    "SELECT DISTINCT day FROM spend_events WHERE day>=? AND day<?",
+                    (bind_ledger_time_bound(normalize_ledger_time_bound(state[0], "frontier", ">=", precision="day_label")), open_day_bound))]
             else:
                 # A partial memo loss can retain aggregate-only days whose
                 # heap rows were deleted while no valid frontier existed.
@@ -241,7 +246,7 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
                     "SELECT day FROM spend_events WHERE day<? UNION "
                     f"SELECT day FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day<? UNION "
                     f"SELECT day FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day<?",
-                    (open_day, open_day, open_day))]
+                    (open_day_bound, open_day_bound, open_day_bound))]
             dirty_days = sorted(set(new_days) | set(revisions))
         else:
             dirty_days = sorted(revisions)
@@ -277,13 +282,13 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
     spend_event_nano_sum_to_decimal = ledger._daily_rollup_nano_to_decimal
     try:
         predicates = ["day < ?"]
-        parameters = [open_day]
+        parameters = [bind_ledger_time_bound(normalize_ledger_time_bound(open_day, "open_day", "<"))]
         if since:
             predicates.append("day >= ?")
-            parameters.append(since)
+            parameters.append(bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=")))
         if until:
             predicates.append("day <= ?")
-            parameters.append(until)
+            parameters.append(bind_ledger_time_bound(normalize_ledger_time_bound(until, "until", "<=")))
         if filt:
             predicates.append(filt)
         for column, value in (where or {}).items():
@@ -300,7 +305,9 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
             cache_select = f"SELECT {source_columns} FROM {SPEND_DAILY_ROLLUP_TABLE}"
             if days:
                 cache_select += f" WHERE day NOT IN ({','.join('?' for _ in days)})"
-                overlay_parameters.extend(days)
+                overlay_parameters.extend(
+                    bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
+                    for day in days)
             rollup_source = "effective_daily_rollup"
             if overlay_rows:
                 row_values = ",".join("(" + ",".join("?" for _ in row) + ")" for row in overlay_rows)
@@ -314,12 +321,16 @@ def _read_verified_daily_category(ledger, cols, filt, since, until, where, days,
                 prefix_sql = f"WITH {rollup_source}({source_columns}) AS (" + cache_select + ") "
         closed = ledger._conn.execute(prefix_sql + f"SELECT {sums} FROM {rollup_source} WHERE " +
                                       " AND ".join(predicates), [*overlay_parameters, *parameters]).fetchone()
-        w, args = ledger._where(since, until, where)
+        w, args = ledger._where(
+            bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">=", precision="day")),
+            bind_ledger_time_bound(normalize_ledger_time_bound(until, "until", "<=", precision="day")),
+            where)
         if filt:
             w += " AND " + filt
         live_sums = ','.join(f"dec_sum({spend_event_nano_expression(column)})" for column in cols)
         live = ledger._conn.execute(f"SELECT {live_sums} FROM spend_events WHERE "
-                                    "(day >= ? OR day IS NULL)" + w, [open_day, *args]).fetchone()
+                                    "(day >= ? OR day IS NULL)" + w,
+                                    [bind_ledger_time_bound(normalize_ledger_time_bound(open_day, "open_day", ">=")), *args]).fetchone()
         nano_totals = [int(a or 0) + int(b or 0) for a, b in zip(closed, live)]
         result = sum((spend_event_nano_sum_to_decimal(value) for value in nano_totals), Decimal(0))
         if not result.is_finite():
@@ -366,7 +377,8 @@ def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
             tables += (RECEIPT_EST_ROLLUP_TABLE,)
         candidates = [connection.execute(
             f"SELECT day FROM {table} WHERE day>? AND day<? ORDER BY day LIMIT 1",
-            (cursor or "", boundary)).fetchone() for table in tables]
+            (bind_ledger_time_bound(normalize_ledger_time_bound(cursor or "", "cursor", ">", precision="day_label")),
+             bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")))).fetchone() for table in tables]
         days = [row[0] for row in candidates if row is not None]
         if not days:
             return None, False
@@ -389,9 +401,11 @@ def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
         money = snapshot._daily_rollup_money_columns
         cached = [tuple(row) for row in connection.execute(
             f"SELECT day,{','.join(DAILY_ROLLUP_DIMENSIONS)},{','.join(money.values())},"
-            f"event_count,max_event_rowid FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day,))]
+            f"event_count,max_event_rowid FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?",
+            (bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label")),))]
         fingerprint = connection.execute(
-            f"SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?", (day,)).fetchone()
+            f"SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?",
+            (bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label")),)).fetchone()
         digest = spend_daily_rollup_digest(rows)
         return day, ((daily_covered and (fingerprint is None or fingerprint[0] != digest
                                         or spend_daily_rollup_digest(cached) != digest))
@@ -404,18 +418,19 @@ def _persist_rollup_audit_progress(state, key, day, mismatch):
     """Record a discovered mismatch and advance the cursor atomically."""
     from .ledger_push_rollup import PUSH_ROLLUP_DIRTY_TABLE
     from .ledger_receipt_est_rollup import RECEIPT_EST_DIRTY_TABLE
+    bound_day = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
     if mismatch:
         _ROLLUP_AUDIT_UNTRUSTED.add(key)
     state.execute("BEGIN IMMEDIATE")
     if mismatch:
         _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit mismatch; recomputing day %s", day)
         state.execute(f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1) "
-                      "ON CONFLICT(day) DO UPDATE SET revision=revision+1", (day,))
+                      "ON CONFLICT(day) DO UPDATE SET revision=revision+1", (bound_day,))
         for dirty_table in (PUSH_ROLLUP_DIRTY_TABLE, RECEIPT_EST_DIRTY_TABLE):
             if state.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                              (dirty_table,)).fetchone():
-                state.execute(f"INSERT OR IGNORE INTO {dirty_table}(day) VALUES (?)", (day,))
-    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=?,status='deferred' WHERE singleton=1", (day,))
+                state.execute(f"INSERT OR IGNORE INTO {dirty_table}(day) VALUES (?)", (bound_day,))
+    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=?,status='deferred' WHERE singleton=1", (bound_day,))
     state.commit()
     _ROLLUP_AUDIT_UNTRUSTED.discard(key)
 

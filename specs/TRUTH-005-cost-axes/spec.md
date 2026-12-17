@@ -12,6 +12,8 @@ Owner decision, 2026-12-14: a receipt section shows its content or a visible una
 
 Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliver working space and time improvements, and move bounded live-data maintenance off request paths. The daily rollup keeps exact dirty-day recomputation and compare-and-clear publication; the unused change journal is retired and drained in bounded background batches.
 
+Owner decision, 2026-12-16 23:16: the time-binding guard follows receipt-refresh comparisons into the shared daily, push and receipt rollup readers. Their bounds use normalized SQL parameters, preserving stored legacy day labels for cursor comparisons.
+
 Owner requirement, 2026-12-12: the receipt is a glance and renders in milliseconds without ledger scans or writes. Its background owner materialises the receipt's aggregates in the existing cache. The 2026-12-15 decisions above also apply to snapshot maintenance: it belongs off the request path, and the historical ledger remains intact.
 
 The sync rollup reads closed days from the daily rollup and bounds event reads to unclosed days. The background owner migrates and refreshes the projection in resumable batches; sync must not replace missing projection data with a whole-ledger scan. Fingerprint auditing persists its progress, processes a bounded number of days per tick with a separate short read for each day, and records deferral on interruption. These requirements implement the same owner decisions of 2026-12-15 12:45, 13:02 and 15:06.

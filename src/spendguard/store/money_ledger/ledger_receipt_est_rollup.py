@@ -5,6 +5,7 @@ from decimal import Decimal
 import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
+from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
 from .ledger_push_rollup import daily_projection_is_ready, initialize_daily_projection_state, maintain_daily_projection
 
 RECEIPT_EST_ROLLUP_TABLE = "spend_daily_receipt_est_rollup"
@@ -55,22 +56,24 @@ def _receipt_activity_day_aggregate(money, countable):
 
 def receipt_est_rollup_day_mismatch(connection, day, money, countable):
     """Compare all daily measures with the authoritative event snapshot."""
-    expected = Counter(tuple(row) for row in connection.execute(_receipt_est_day_aggregate(money), (day,)))
-    cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day,)))
+    day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "="))
+    expected = Counter(tuple(row) for row in connection.execute(_receipt_est_day_aggregate(money), (day_bound,)))
+    cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day_bound,)))
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_ACTIVITY_ROLLUP_TABLE,)).fetchone() is None:
         return True
-    activity = Counter(tuple(row) for row in connection.execute(_receipt_activity_day_aggregate(money, countable), (day,)))
-    activity_cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,)))
+    activity = Counter(tuple(row) for row in connection.execute(_receipt_activity_day_aggregate(money, countable), (day_bound,)))
+    activity_cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day_bound,)))
     return expected != cached or activity != activity_cached
 
 
 def _rebuild_receipt_est_rollup_day(connection, day, money, countable):
     """Replace one day atomically with its dirty marker."""
-    connection.execute(f"DELETE FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day,))
-    connection.execute(f"INSERT INTO {RECEIPT_EST_ROLLUP_TABLE} {_receipt_est_day_aggregate(money)}", (day,))
-    connection.execute(f"DELETE FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,))
-    connection.execute(f"INSERT INTO {RECEIPT_ACTIVITY_ROLLUP_TABLE} {_receipt_activity_day_aggregate(money, countable)}", (day,))
-    connection.execute(f"DELETE FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day=?", (day,))
+    day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "="))
+    connection.execute(f"DELETE FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day_bound,))
+    connection.execute(f"INSERT INTO {RECEIPT_EST_ROLLUP_TABLE} {_receipt_est_day_aggregate(money)}", (day_bound,))
+    connection.execute(f"DELETE FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day_bound,))
+    connection.execute(f"INSERT INTO {RECEIPT_ACTIVITY_ROLLUP_TABLE} {_receipt_activity_day_aggregate(money, countable)}", (day_bound,))
+    connection.execute(f"DELETE FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day=?", (day_bound,))
 
 
 def maintain_receipt_est_rollup(context, boundary, deadline, day_limit):
@@ -89,7 +92,9 @@ def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_ma
     if ready:
         rows.extend(connection.execute(
             f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day>=? AND day<=? AND day<?",
-            (month_start, month_end, boundary)))
+            (bind_ledger_time_bound(normalize_ledger_time_bound(month_start, "month_start", ">=")),
+             bind_ledger_time_bound(normalize_ledger_time_bound(month_end, "month_end", "<=")),
+             bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")))))
     else:
         request_maintenance(ledger.db_path)
         day = date.fromisoformat(month_start)
@@ -98,21 +103,26 @@ def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_ma
         try:
             state = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
             dirty = {row[0] for row in connection.execute(
-                f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day>=? AND day<=?", (month_start, last_closed.isoformat()))}
+                f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day>=? AND day<=?",
+                (bind_ledger_time_bound(normalize_ledger_time_bound(month_start, "month_start", ">=")),
+                 bind_ledger_time_bound(normalize_ledger_time_bound(last_closed.isoformat(), "last_closed", "<="))))}
         except sqlite3.OperationalError:
             state, dirty = None, set()
         while day <= last_closed:
             day_string = day.isoformat()
+            day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day_string, "day", "="))
             covered = state and ((state[0] is not None and day_string <= state[0])
                                  or (state[1] is not None and day_string < state[1]))
             if covered and day_string not in dirty:
-                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day_string,)))
+                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day_bound,)))
             else:
-                rows.extend(connection.execute(query, (day_string,)))
+                rows.extend(connection.execute(query, (day_bound,)))
             day += timedelta(days=1)
     live_query = _receipt_est_day_aggregate(ledger._daily_rollup_money_columns).replace(
         "WHERE day=?", "WHERE day>=? AND day<=?")
-    rows.extend(connection.execute(live_query, (max(month_start, boundary), month_end)))
+    rows.extend(connection.execute(live_query,
+        (bind_ledger_time_bound(normalize_ledger_time_bound(max(month_start, boundary), "live_start", ">=")),
+         bind_ledger_time_bound(normalize_ledger_time_bound(month_end, "month_end", "<=")))))
     if basis:
         totals = {}
         for row in rows:
@@ -144,12 +154,12 @@ def read_receipt_activity_rollup(ledger, boundary, request_maintenance):
         state_missing = False
     rows = []
     if ready:
-        rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day>'' AND day<?", (boundary,)))
+        rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day>'' AND day<?", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),)))
     else:
         request_maintenance(ledger.db_path)
         try:
             state = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
-            dirty = {row[0] for row in connection.execute(f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?", (boundary,))}
+            dirty = {row[0] for row in connection.execute(f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),))}
         except sqlite3.OperationalError:
             state, dirty = None, set()
         if state_missing:
@@ -159,19 +169,21 @@ def read_receipt_activity_rollup(ledger, boundary, request_maintenance):
         while True:
             candidate = connection.execute(
                 "SELECT day FROM spend_events WHERE day>? AND day<? ORDER BY day LIMIT 1",
-                (next_day, boundary)).fetchone()
+                (bind_ledger_time_bound(normalize_ledger_time_bound(next_day, "next_day", ">", precision="day_label")),
+                 bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")))).fetchone()
             if candidate is None:
                 break
             day = candidate[0]
+            day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "="))
             next_day = day
             covered = state and ((state[0] is not None and day <= state[0])
                                  or (state[1] is not None and day < state[1]))
             if covered and day not in dirty:
-                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,)))
+                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day_bound,)))
             else:
-                rows.extend(connection.execute(query, (day,)))
+                rows.extend(connection.execute(query, (day_bound,)))
     query = _receipt_activity_day_aggregate(ledger._daily_rollup_money_columns, ledger._COUNTABLE)
-    rows.extend(connection.execute(query.replace("WHERE day=?", "WHERE (day>=? OR day='' OR day IS NULL)"), (boundary,)))
+    rows.extend(connection.execute(query.replace("WHERE day=?", "WHERE (day>=? OR day='' OR day IS NULL)"), (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", ">=")),)))
     projects = set()
     totals = {}
     for day, project, intent, project_count, batch, realtime, count in rows:

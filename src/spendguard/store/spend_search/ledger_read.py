@@ -151,10 +151,16 @@ def normalize_ledger_time_bound(value, parameter, operator=">=", precision="seco
 
     Timestamp strings compare as text, including offsets, Z and fractional seconds;
     numeric and aware datetime bounds are converted. Day bounds use the ledger's
-    canonical date validation. None and empty strings retain their usual meanings.
+    canonical date validation. Stored day labels retain their original lexical
+    spelling, including legacy labels. None and empty strings retain their usual meanings.
     """
     if operator not in (">=", ">", "<=", "<", "="):
         raise ValueError("unsupported time comparison operator")
+    if precision == "day_label":
+        # Existing ledger day labels are compared lexically, including legacy labels.
+        if value is not None and not isinstance(value, str):
+            raise TypeError("stored day bound must be a string or None")
+        return None if value is None else _LedgerNormalizedTimeBound(value, operator, _LEDGER_TIME_BOUND_TOKEN)
     if precision == "day":
         from spendguard.store.money_ledger.ledger import validate_ledger_date_bounds
         validate_ledger_date_bounds(since=value)
