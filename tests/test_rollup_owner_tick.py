@@ -138,6 +138,58 @@ def test_rollup_owner_defers_wrapped_audit_deadline():
         assert result['seconds'] == ROLLUP_TICK_SECONDS, result
 
 
+def test_rollup_owner_defers_writer_deadline():
+    from spendguard.store.money_ledger import (maintain_closed_day_rollups, ledger_daily_rollup,
+                                               ledger_push_rollup, ledger_receipt_est_rollup)
+    from spendguard.store.spend_search import LedgerQueryDeadline
+    with daily_guard_fixture() as (writer, _days), \
+            patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup',
+                         side_effect=LedgerQueryDeadline(ROLLUP_TICK_SECONDS)):
+        result = maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        assert result['status'] == 'deferred', result
+    with daily_guard_fixture() as (writer, _days):
+        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        with patch.object(ledger_receipt_est_rollup, 'maintain_receipt_est_rollup', return_value=True), \
+                patch.object(ledger_push_rollup, 'maintain_push_rollup', return_value=True), \
+                patch.object(ledger_daily_rollup, 'rollup_fingerprint_audit',
+                             side_effect=LedgerQueryDeadline(ROLLUP_TICK_SECONDS)):
+            result = maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+            assert result['status'] == 'deferred', result
+
+
+def test_rollup_audit_writer_admissions_share_tick_deadline():
+    from spendguard.store.money_ledger import ledger_daily_rollup as daily
+    from spendguard.store.money_ledger import ledger_writer_accessors
+    with daily_guard_fixture() as (writer, days):
+        deadline = time.monotonic() + ROLLUP_TICK_SECONDS
+        original_write = ledger_writer_accessors.run_wired_ledger_write
+        with patch.object(daily, '_next_rollup_audit_day', side_effect=[(days[-1], False), (None, False)]), \
+                patch.object(ledger_writer_accessors, 'run_wired_ledger_write', wraps=original_write) as writes:
+            assert daily.rollup_fingerprint_audit(writer, force=True, deadline_at=deadline)
+        deadlines = [call.kwargs['deadline_at'] for call in writes.call_args_list]
+        assert len(deadlines) == 3, deadlines
+        assert deadlines[0] <= deadline and all(value == deadlines[0] for value in deadlines)
+
+
+def test_rollup_backfills_use_admitted_writer_with_tick_deadline():
+    from spendguard.store.money_ledger import ledger_daily_rollup as daily, ledger_push_rollup as push
+    from spendguard.store.money_ledger import ledger_writer_accessors
+    from spendguard.store.money_ledger.ledger import _DecSum
+    with daily_guard_fixture() as (writer, _days):
+        context = daily._ROLLUP_AUDIT_CONTEXTS[os.path.realpath(writer.db_path)]
+        boundary = daily.reporting_rollup_open_day(writer._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        deadline = time.monotonic() + ROLLUP_TICK_SECONDS
+        original_write = ledger_writer_accessors.run_wired_ledger_write
+        with patch.object(ledger_writer_accessors, 'run_wired_ledger_write', wraps=original_write) as writes:
+            push.maintain_push_rollup(context, boundary, deadline, daily.ROLLUP_AUDIT_DAYS_PER_TICK)
+            assert writes.call_count >= 2
+            assert all(call.kwargs['deadline_at'] == deadline for call in writes.call_args_list)
+            writes.reset_mock()
+            daily.rebuild_dirty_daily_rollup_days(context, boundary, deadline, _DecSum)
+            assert writes.call_count >= 1
+            assert all(call.kwargs['deadline_at'] == deadline for call in writes.call_args_list)
+
+
 def test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness():
     from spendguard.store.money_ledger import (ReceiptRollupNotReady, maintain_closed_day_rollups,
                                                 receipt_closed_days_ready, require_ready_receipt_rollups)
@@ -173,5 +225,8 @@ if __name__ == "__main__":
     test_rollup_tick_persists_progress_after_process_exit()
     test_rollup_owner_repairs_a_dirty_daily_memo()
     test_rollup_owner_defers_wrapped_audit_deadline()
+    test_rollup_owner_defers_writer_deadline()
+    test_rollup_audit_writer_admissions_share_tick_deadline()
+    test_rollup_backfills_use_admitted_writer_with_tick_deadline()
     test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness()
     test_receipt_rollup_scope_accepts_empty_uninitialized_ledger()
