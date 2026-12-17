@@ -32,6 +32,8 @@ The legacy submission index retains member locations and lookup fields, not copi
 
 ## Functional Requirements
 
+- Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, a scheduled reclaim tick reaching its handle-walk deadline reports `deferred` with reason `tick deadline`, without a maintenance error. A confirmed partially removed tree retains its REMOVING journal entry and is resumed by a later tick.
+
 - **Resumable directory manifest (proof outstanding)**: Under the owner directions of 2026-12-15 at 12:45, 13:02 and 15:06, the existing reclaim owner must durably persist a cycle identifier, root, ordered directory queue and discovered entry identities. Each directory listing is consumed as a whole before the deadline is checked again; a deferred tick resumes the queue. Verification and deletion use only a completed manifest and recheck identity immediately before acting. Changed or vanished entries and entries added after their directory was listed survive for a later cycle. Capture-time filesystem clock evidence must also exclude later changes in directories that have not yet been listed. Existing capture, open-file, mount, archive and partial-removal recovery checks remain mandatory. Prove bounded ticks on at least 50,000 entries, equivalence to an unbounded walk without mutation, and safe behavior when entries change between ticks. Archive verification/indexing and audit maintenance are separate follow-up work.
 
 - Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.

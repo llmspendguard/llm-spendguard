@@ -267,6 +267,7 @@ def reclaim_home_artifacts(
     from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, verify_reclaim_private_roots
     from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal, reclaim_run_lock
     from spendguard.platform.home_reclaim_processing import process_reclaim_selection, select_reclaim_run_candidates
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
@@ -304,8 +305,11 @@ def reclaim_home_artifacts(
             select_scheduled_state_generations, _selected_reclaim_units)
         selected = {category: [path for path in paths if path not in protected]
                     for category, paths in selected.items()}
-        report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
-                                           _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        try:
+            report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
+                                               _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        except ReclaimTickDeferred:
+            return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
         if _scheduled:
             report["audit_rows_moved"] = audit_rows_moved
             report["audit_rows_per_second"] = audit_rows_moved / audit_duration if audit_duration else 0.0

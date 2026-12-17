@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from spendguard.manage.token_operations import lane_queue
 from spendguard.platform import home_reclaim_handle_walk as walk
 from spendguard.platform.home_reclaim_processing import select_reclaim_run_candidates
 from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership
@@ -88,7 +89,47 @@ def test_scheduled_reclaim_resumes_confirmed_pending_tree():
         assert not ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal).entries
 
 
+def test_scheduled_reclaim_defers_and_resumes_slow_confirmed_tree():
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        original = home / "distribution-wheels" / "unit"
+        original.mkdir(parents=True)
+        for number in range(TREE_FILE_COUNT):
+            (original / str(number)).write_text(str(number))
+        now = datetime.now(timezone.utc)
+        policy = home_reclaim._resolved_reclaim_policy(home)
+        journal = ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal)
+        journal.capture_evidence = capture_reclaim_eligibility(original, "distribution_wheels", policy, now, home)
+        pending = journal.pending_path(original)
+        journal.record_reclaim_intent(original, pending, "distribution_wheels")
+        original.rename(pending)
+        journal.entries[0]["confirmed"] = True
+        journal.set_reclaim_state(pending, RECLAIM_REMOVING)
+        unlink = os.unlink
+
+        def slow_unlink(*args, **kwargs):
+            time.sleep(UNIT_SECONDS)
+            return unlink(*args, **kwargs)
+
+        with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()), \
+                patch.object(walk.os, "unlink", side_effect=slow_unlink):
+            report = lane_queue.run_recorded_background_maintenance(
+                "home_reclaim", lambda: home_reclaim.run_scheduled_home_reclaim(
+                    home=home, deadline_at=time.monotonic() + TICK_SECONDS))
+            outcome = lane_queue.read_background_maintenance_status()["latest"]["home_reclaim"]
+            assert report["status"] == "deferred"
+            assert outcome["result"]["status"] == "deferred" and outcome["error"] is None
+            assert ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal).entries[0]["state"] == RECLAIM_REMOVING
+            assert 0 < len(list(pending.iterdir())) < TREE_FILE_COUNT
+        with patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):
+            home_reclaim.run_scheduled_home_reclaim(home=home)
+        assert not pending.exists()
+        assert not ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal).entries
+
+
 if __name__ == "__main__":
     test_reclaim_tree_stops_and_resumes_after_deadline()
     test_scheduled_reclaim_selects_confirmed_pending_tree()
     test_scheduled_reclaim_resumes_confirmed_pending_tree()
+    test_scheduled_reclaim_defers_and_resumes_slow_confirmed_tree()

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusal_detail
+from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 
 RECLAIM_CAPABILITY_SQLITE_SUFFIX = '.sqlite3'
 RECLAIM_CLAUDECODE_STATE_MODULE = "claudecode"
@@ -122,6 +123,8 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
             record_reclaim_scan_abandonment(path, reclaim_home, policy, now, worktree_category,
                                             abandoned_items, reclaim_refs)
             accepted.append((path, size))
+        except ReclaimTickDeferred:
+            raise
         except (HomeReclaimRefusal, ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
             detail = reclaim_refusal_detail(error)
             reason = detail.replace(str(path), "<candidate>")

@@ -15,6 +15,7 @@ from spendguard.platform.home_reclaim_allocation_ownership import (
     reclaim_worktree_retention_reason,
 )
 from spendguard.platform.reclaim_candidate_capture import reclaim_prepare_candidate_capture
+from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import (
     RECLAIM_PENDING_PREFIX, RECLAIM_REGISTRATION_PENDING, RECLAIM_REMOVING, ReclaimReferenceUnknown,
 )
@@ -190,6 +191,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
                 classify_reclaim_delegate_location(reclaim_home, path) or category,
                 path, policy['_reclaim_journal'], policy['lsof_executable'])
             freed_bytes += credited
+            if isinstance(error, ReclaimTickDeferred):
+                raise error
             if error:
                 if isinstance(error, ReclaimRegistrationRemovalError):
                     report_categories[category]["deleted"] += 1
@@ -209,6 +212,8 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
             already_removed.append({'path': str(path), 'reason': 'already removed by its owner'})
         except (ReclaimReferenceRefusal, ReclaimReferenceUnknown) as error:
             reclaim_record_apply_refusal(report_categories[category], refusals, path, size, error)
+        except ReclaimTickDeferred:
+            raise
         except (HomeReclaimRefusal, OSError) as error:
             failures.append({"path": str(path), "reason": str(error)})
 
