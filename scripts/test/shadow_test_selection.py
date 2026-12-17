@@ -34,6 +34,7 @@ SHADOW_RUNNER_FILENAME = 'test_runner.py'
 SHADOW_CHAOS_DIRECTORY = 'chaos'
 SHADOW_MANIFEST_NAME = 'manifest.json'
 SHADOW_LOG_NAME = 'observations.jsonl'
+SHADOW_LOG_LOCK_NAME = 'observations.lock'
 SHADOW_DIAGNOSTIC_MODE = 'observation'
 SHADOW_MODES = ('hook-less CI', 'hooked development')
 SHADOW_MAP_TEMPLATE = '{commit}-{mode}.json'
@@ -143,7 +144,7 @@ def shadow_changed_trees(commit, head):
 def shadow_append_observation(state, record, deadline=None):
     import fcntl
     state.mkdir(parents=True, exist_ok=True)
-    with (state / SHADOW_LOG_NAME).open('a+b', buffering=0) as stream:
+    with (state / SHADOW_LOG_LOCK_NAME).open('a+b', buffering=0) as stream:
         while True:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -155,15 +156,14 @@ def shadow_append_observation(state, record, deadline=None):
                 if remaining <= 0:
                     raise TimeoutError('shadow observation timed out')
                 time.sleep(min(SHADOW_LOCK_RETRY_SECONDS, remaining))
-        stream.seek(0, os.SEEK_END)
-        size = stream.tell()
-        if size:
-            stream.seek(-1, os.SEEK_END)
-        prefix = b'\n' if size and stream.read(1) != b'\n' else b''
-        payload = prefix + (json.dumps(record, sort_keys=True) + '\n').encode()
-        if os.write(stream.fileno(), payload) != len(payload):
-            raise OSError('partial shadow observation write')
-        os.fsync(stream.fileno())
+        log = state / SHADOW_LOG_NAME
+        try:
+            previous = log.read_bytes()
+        except FileNotFoundError:
+            previous = b''
+        prefix = b'\n' if previous and not previous.endswith(b'\n') else b''
+        payload = previous + prefix + (json.dumps(record, sort_keys=True) + '\n').encode()
+        shadow_atomic_publish(log, payload)
         fcntl.flock(stream, fcntl.LOCK_UN)
 
 
@@ -234,6 +234,8 @@ def shadow_atomic_publish(path, content):
         with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         if temporary is not None:

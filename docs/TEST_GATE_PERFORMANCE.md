@@ -50,6 +50,13 @@ one case dominates a shard.
 
 ## Local iteration tiers and deferred work
 
+Shadow observations run after the gate verdict in a bounded child. Writers use
+a separate lock and publish a complete log through a same-directory atomic
+replacement, preserving prior records even when publication is interrupted.
+Timeout diagnostics are best-effort within that budget. This follows the owner’s
+2026-12-15 12:45 record-retention rule and 13:02 instruction to ship working
+behavior and simplify iteratively.
+
 T2 is the complete gate above, retained on both Python versions. Until the
 in-process migration below is complete, use the existing isolated focused loop:
 

@@ -19,6 +19,31 @@ from scripts.test import prepush_ci_parity_gate as gate, shadow_test_selection a
 BUDGET = 0.3
 
 
+def verify_shadow_log_is_complete_when_writer_locks():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        log = root / shadow.SHADOW_LOG_NAME
+        original_flock = fcntl.flock
+        inspected = []
+
+        def inspect_locked_publication(stream, operation):
+            result = original_flock(stream, operation)
+            if operation & fcntl.LOCK_EX:
+                inspected.append(True)
+                if log.exists():
+                    for line in log.read_text().splitlines():
+                        json.loads(line)
+                    assert log.stat().st_size > 0
+            return result
+
+        with patch.object(fcntl, 'flock', side_effect=inspect_locked_publication):
+            shadow.shadow_append_observation(root, {'mode': 'observation'})
+            shadow.shadow_append_observation(root, {'mode': 'second'})
+        assert len(inspected) == 2
+        assert [json.loads(line) for line in log.read_text().splitlines()] == [
+            {'mode': 'observation'}, {'mode': 'second'}]
+
+
 @patch.dict(os.environ, {'SPENDGUARD_TEST_SHADOW_DISABLED': ''})
 def verify_gate_observation_budget():
     with tempfile.TemporaryDirectory() as directory:
@@ -65,7 +90,7 @@ def verify_gate_observation_lock_timeout():
         def leg(label, python, env):
             Path(env['SPENDGUARD_TEST_SHADOW_RESULT']).write_text(json.dumps({'failing_files': []}))
             return 0
-        with (root / shadow.SHADOW_LOG_NAME).open('a') as lock:
+        with (root / shadow.SHADOW_LOG_LOCK_NAME).open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with (patch.object(gate, 'prepare_prepush_clean_interpreter', return_value=Path(sys.executable)),
                   patch.object(gate, 'prepare_prepush_armed_development_interpreter', return_value=Path(sys.executable)),
@@ -106,6 +131,7 @@ def verify_observation_interrupt_preserves_verdict():
 
 
 if __name__ == '__main__':
+    verify_shadow_log_is_complete_when_writer_locks()
     verify_gate_observation_budget()
     verify_gate_observation_lock_timeout()
     verify_failed_first_leg_observed_after_verdict()
