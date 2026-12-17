@@ -117,6 +117,30 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.74] — 2026-12-17
+
+### Fixed
+- **The receipt renders real figures on a large ledger.** On the 5.3 GB live ledger the 0.16.73 background snapshot
+  never completed: each maintenance tick spent its whole 20 s budget re-totalling the month and deferred, so
+  `spendguard receipt` printed "Receipt not yet computed". The refresh now reads closed days from per-day rollups and
+  only the open day from the ledger, with a day bound. The rollups are kept by the background owner: resumable
+  backfill, a fingerprint audit, and dirty-day rebuild for corrections. On a 900k-event/930k-call synthetic ledger the
+  refresh takes about 0.4 s, and a full backfill takes 46 ticks at about 0.15 s each. A closed day not yet backfilled is
+  read as one bounded day, never by scanning the whole history. (#566)
+- **`spendguard ledger-space` completes on a large ledger.** Free space (file bytes, free pages and their share) is
+  published on the first tick. Per-table and per-index sizes are measured one object at a time across ticks, resuming
+  where they stopped. An object too large for any tick is reported as a named gap. A deferred tick resumes on the next
+  tick, not 24 hours later. (#564)
+- **Batch spend on Claude Sonnet 5.5 is priced.** The catalog entries for `claude-sonnet-5-5`, `claude-opus-5-5` and
+  `gpt-6.2-sol` lacked batch and cache rates. Batch results from them counted as unpriced, which kept reconciliation
+  `complete=False` (two December Anthropic batches). Sourced rates are added, each citing its provider pricing page,
+  read 2026-12-16. A catalog test now fails when an Anthropic or OpenAI chat model lacks batch rates, or when its batch
+  rates are not below standard. An unpriced model is reported as a named gap and never adds $0 to a reconciled
+  total. (#565)
+
+### Removed
+- A temporary test directory (`tests/tmpycjnbqk3/`) committed by mistake in 0.16.73. It was not in the wheel. (#563)
+
 ## [0.16.73] — 2026-12-17
 
 ### Fixed
