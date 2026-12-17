@@ -48,6 +48,7 @@ def exercise_distribution_fixture():
             state.update(version=FIXTURE_CURRENT_VERSION, metadata_version=FIXTURE_CURRENT_VERSION)
 
         with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None))
             stack.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
             stack.enter_context(patch.object(distribution, "resolve_distribution_target", return_value=target))
             stack.enter_context(patch.object(distribution.config, "consumer_audit_settings", return_value={}))
@@ -157,6 +158,7 @@ def exercise_distribution_wheel_live_probe_gate():
                              sha=None, confirmed=True, dirty=True)
 
             with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None))
                 stack.enter_context(patch("spendguard.platform.host_scheduler_boundary.require_host_installation_consistency"))
                 stack.enter_context(patch.object(distribution, "resolve_distribution_target", return_value=target))
                 stack.enter_context(patch.object(distribution.config, "consumer_audit_settings", return_value={}))

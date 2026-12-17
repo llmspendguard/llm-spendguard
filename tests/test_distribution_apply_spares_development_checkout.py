@@ -137,6 +137,7 @@ def exercise_distribution_apply_spares_development_checkout():
         policy = {'probe_timeout_s': APPLY_FIXTURE_TIMEOUT, 'install_timeout_s': APPLY_FIXTURE_TIMEOUT}
         audit = {'consumers': [], 'pruned_at_depth': []}
         with patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home), \
+             patch.object(fleet, 'interpreter_registration_refusal', return_value=None), \
              patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'), \
              patch.object(distribution.release, '_git_src', side_effect=apply_fixture_git), \
              patch.object(distribution, 'distribution_policy', return_value=policy), \
@@ -202,7 +203,8 @@ def verify_distribution_consumer_refusal_containment():
             site = venv / "lib" / "site-packages"
             return {"confirmed": True, "import_path": str(site / "package.py"), "site_packages": [str(site)]}
         settings = {"workspace_roots": (root,), "workspace_extra_venv_dirs": (), "workspace_scan_depth": 1, "consumer_audit_exempt": ()}
-        with patch.object(distribution.consumer_audit, "enumerate_consumer_repositories", return_value={"repositories": [repo], "pruned_at_depth": []}), \
+        with patch.object(fleet, "interpreter_registration_refusal", return_value=None), \
+             patch.object(distribution.consumer_audit, "enumerate_consumer_repositories", return_value={"repositories": [repo], "pruned_at_depth": []}), \
              patch.object(distribution.consumer_audit, "enumerate_consumer_venvs", return_value=venvs), \
              patch.object(distribution.consumer_audit, "repository_import_facts", return_value={"sdk": (), "spendguard_import": True}), \
              patch.object(distribution.consumer_audit, "_audit_consumer_venv", side_effect=audit_fixture), \

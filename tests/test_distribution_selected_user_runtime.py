@@ -168,6 +168,7 @@ def verify_selected_runtime_carries_isolated_dependencies_and_precedes_host():
     print('selected runtime isolated dependencies and precedence: PASS')
 
 
+@mock.patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def verify_distribution_external_interpreter_converges_without_host_dependencies():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -238,6 +239,7 @@ def verify_distribution_external_interpreter_converges_without_host_dependencies
     print('external interpreter full distribution convergence: PASS')
 
 
+@mock.patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def verify_selected_runtime_real_base_startup():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
