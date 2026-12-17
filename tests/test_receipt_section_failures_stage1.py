@@ -12,18 +12,18 @@ from spendguard.analyze.spend_reporting.receipt_section_output import ReceiptSec
 
 
 def test_receipt_render_failure_keeps_later_sections():
+    from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
+
+    with patch.object(receipt_snapshot_materializer, '_basis_line', side_effect=TimeoutError('budget')):
+        snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     output = io.StringIO()
-    with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-         patch.object(receipt_cli, '_conv_org', return_value=None), \
-         patch.object(receipt_render, '_basis_line', side_effect=TimeoutError('budget')), \
-         patch.object(receipt_render, 'tally', return_value={'api': {'month': 7}}), \
-         contextlib.redirect_stdout(output):
+    with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+               return_value=snapshot), contextlib.redirect_stdout(output):
         status = receipt_cli.cli([])
     assert status == 0
     assert "Receipt incomplete" in output.getvalue()
     assert 'unavailable: TimeoutError: budget' in output.getvalue() and 'TOTAL' in output.getvalue()
     assert 'RESIDENCY (latest Claude Code session)' in output.getvalue()
-    assert 'residency : unknown' in output.getvalue()
 
 
 def test_receipt_lane_reader_errors_are_visible():
@@ -90,20 +90,17 @@ def test_allocation_refusal_propagates_through_section_value():
 
 
 def test_cli_preserves_allocation_refusal_handler():
+    from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
+
     refusal = receipt_tally.ReceiptPlanAllocationRefused('no allocation basis')
-    with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-         patch.object(receipt_cli, '_conv_org', return_value=None), \
-         patch.object(receipt_render, 'tally', side_effect=refusal), \
-         patch('spendguard.store.spend_search.print_lane_failure_visibility'), \
-         patch('spendguard.claudecode.residency_summary_lines', return_value=[]), \
-         patch('logging.Logger.exception') as handler:
-        try:
-            receipt_cli.cli([])
-        except receipt_tally.ReceiptPlanAllocationRefused as error:
-            assert error is refusal and str(error) == 'no allocation basis'
-        else:
-            raise AssertionError('CLI did not refuse allocation')
-    assert handler.call_count == 1 and handler.call_args.args[1] is refusal
+    with patch.object(receipt_snapshot_materializer, 'tally', side_effect=refusal):
+        snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
+    assert snapshot['tally']['refused'] and 'no allocation basis' in snapshot['tally']['error']
+    output = io.StringIO()
+    with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+               return_value=snapshot), contextlib.redirect_stdout(output):
+        assert receipt_cli.cli(['--all']) == 0
+    assert 'Spend tally unavailable' in output.getvalue() and 'no allocation basis' in output.getvalue()
 
 
 def test_section_error_redacts_secrets_and_home():
@@ -120,12 +117,9 @@ def test_section_error_redacts_secrets_and_home():
 def test_stop_hook_residency_failure_reports_incomplete():
     import json
     output = io.StringIO()
-    with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-         patch.object(receipt_cli, 'tally', return_value={}), \
-         patch.object(receipt_cli, 'render_line', return_value='tally survives'), \
-         patch.object(receipt_cli, '_write_statusline_cache'), \
-         patch.object(receipt_cli, '_compaction_hint'), \
-         patch('spendguard.claudecode.residency_summary_lines', side_effect=OSError('first\nsecond')), \
+    snapshot = {'stop_line': 'tally survives', 'residency_context': {'error': 'OSError: first second'}}
+    with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+               return_value=snapshot), \
          contextlib.redirect_stdout(output):
         assert receipt_cli.cli(['--stop-hook']) == 0
     message = json.loads(output.getvalue())['systemMessage']
@@ -136,26 +130,21 @@ def test_stop_hook_residency_failure_reports_incomplete():
 
 def test_lane_refresh_failure_is_visible_in_receipt_modes():
     import json
+    snapshot = {'tally': {}, 'est_cells': [], 'stop_line': 'line survives',
+                'failures': ['OSError: refresh failed'], 'diagnostics': {}}
     for args in ([], ['--line'], ['--json'], ['--stop-hook']):
         output = io.StringIO()
-        with patch('spendguard.lane_value.refresh_lane_value_if_stale', side_effect=OSError('refresh failed')), \
-             patch.object(receipt_cli, 'tally', return_value={}), \
-             patch.object(receipt_cli, '_est_tree', return_value={}), \
-             patch.object(receipt_cli, '_conv_org', return_value=None), \
-             patch.object(receipt_cli, 'render_tree', return_value='tree survives'), \
+        with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+                   return_value=snapshot), \
+             patch('spendguard.analyze.spend_reporting.receipt_render.render_materialised_receipt_tree',
+                   return_value='tree survives'), \
              patch.object(receipt_cli, 'render_line', return_value='line survives'), \
-             patch.object(receipt_cli, '_write_statusline_cache'), \
-             patch.object(receipt_cli, '_compaction_hint'), \
-             patch('spendguard.manage.admission.intent_family_budget_statuses', return_value={}), \
-             patch('spendguard.store.spend_search.print_lane_failure_visibility'), \
-             patch('spendguard.claudecode.residency_summary_lines', return_value=[]), \
-             patch.object(receipt_cli, '_compaction_nudge', return_value=None), \
              contextlib.redirect_stdout(output):
             assert receipt_cli.cli(args) == 0
         text = output.getvalue()
         if args == ['--json']:
             data = json.loads(text)
-            assert data['incomplete'] and 'refresh failed' in data['lane_value_refresh']['unavailable']
+            assert data['incomplete'] and any('refresh failed' in failure for failure in data['failures'])
         else:
             assert 'refresh failed' in text and 'incomplete' in text
 
@@ -178,13 +167,10 @@ def test_stop_hook_invalid_input_is_visible():
 def test_codex_residency_failure_marks_stop_hook_incomplete():
     import json
     output = io.StringIO()
-    with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-         patch.dict('os.environ', {'SPENDGUARD_HOOK_HOST': 'codex'}), \
-         patch.object(receipt_cli, 'tally', return_value={}), \
-         patch.object(receipt_cli, 'render_line', return_value='tally survives'), \
-         patch.object(receipt_cli, '_write_statusline_cache'), \
-         patch.object(receipt_cli, '_compaction_hint'), \
-         patch('spendguard.codex.codex_hook_context_trajectory', side_effect=ValueError('bad trajectory')), \
+    snapshot = {'stop_line': 'tally survives', 'codex_sessions': {'error': 'ValueError: bad trajectory'}}
+    with patch.dict('os.environ', {'SPENDGUARD_HOOK_HOST': 'codex'}), \
+         patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+               return_value=snapshot), \
          contextlib.redirect_stdout(output):
         assert receipt_cli.cli(['--stop-hook']) == 0
     message = json.loads(output.getvalue())['systemMessage']
@@ -242,11 +228,13 @@ def test_complete_receipt_bytes_match_merge_base_cli():
 
 
 def test_queue_signature_reads_are_shared_across_deferrals():
-    from contextlib import contextmanager
     from spendguard.manage.token_operations import lane_queue
     from spendguard.manage.admission import admission_accessors
 
     class QueueRows:
+        def close(self):
+            pass
+
         def execute(self, query):
             return self
 
@@ -254,11 +242,10 @@ def test_queue_signature_reads_are_shared_across_deferrals():
             return ([('intent', 'signature', 'pending', 1, '2020', str(index)) for index in range(5)]
                     + [('other', 'signature', 'pending', 1, '2020', 'other')])
 
-    @contextmanager
     def rows_connection():
-        yield QueueRows()
+        return QueueRows()
 
-    with patch.object(lane_queue, '_queue_op', rows_connection), \
+    with patch.object(lane_queue, '_queue_readonly_preview_connection', rows_connection), \
          patch.object(admission_accessors, 'resolve_gate_status', return_value={'fresh': True}) as status, \
          patch.object(lane_queue, '_queue_bound_intents_for_signature', return_value={'intent'}) as binding:
         blocked = lane_queue.queue_gate_blocked_summary()

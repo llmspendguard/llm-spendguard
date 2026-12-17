@@ -18,10 +18,6 @@ QUEUE_FUNCTIONS = frozenset(('_queue_op', '_ensure_queue_schema', 'queue_depth',
 JUSTIFIED_HANDLERS = {
     ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(ValueError, OSError)', 1):
         'Invalid or unreadable hook input uses an empty payload and session identifier.',
-    ('stop_receipt_renderer.py', 'render_stop_receipt_cached', '(OSError, ValueError, KeyError, TypeError)', 1):
-        'An unreadable or missing cache produces the visible warming message and requests refresh.',
-    ('stop_receipt_renderer.py', 'render_stop_receipt_cached', 'BlockingIOError', 1):
-        'A held refresh lock means another refresh is already in progress.',
     ('receipt_tally.py', '_receipt_est_records', 'FileNotFoundError', 1):
         'A cache that has never been built is absent; ledger records remain available.',
     ('receipt_tally.py', '_est_tally', 'FileNotFoundError', 1):
@@ -194,27 +190,37 @@ def test_receipt_hook_settings_error_is_single_line():
     assert 'OSError: first second' in result
 
 
-def test_stop_refresh_error_is_scrubbed_single_line_and_bounded():
+def test_stop_captured_error_is_scrubbed_single_line_and_bounded():
+    import json
     import os
     import subprocess
     import sys
     import tempfile
     import shutil
+    from datetime import datetime, timezone
     from spendguard.egress.receipt_unavailability import RECEIPT_ERROR_DISPLAY_LENGTH
+    from spendguard.analyze.spend_reporting.receipt_section_output import ReceiptSectionUnavailable
 
     secret = 'private@example.com\n' + 'x' * (RECEIPT_ERROR_DISPLAY_LENGTH * 2)
+    reason = ReceiptSectionUnavailable(ValueError(secret)).reason
     with tempfile.TemporaryDirectory() as home:
         installed = Path(home) / 'stop_receipt_renderer.py'
         shutil.copyfile(RECEIPT_DIR / installed.name, installed)
+        shutil.copyfile(RECEIPT_DIR / 'receipt_snapshot_reader.py', Path(home) / 'receipt_snapshot_reader.py')
+        snapshot = {'as_of': datetime.now(timezone.utc).isoformat(), 'failures': [reason]}
+        (Path(home) / 'receipt_cache.json').write_text(
+            '{"render_snapshot":' + json.dumps(snapshot) + ',\n"history":{}}', encoding='utf-8')
         result = subprocess.run(
-            [sys.executable, '-S', '-I', str(installed), secret],
+            [sys.executable, '-S', '-I', str(installed)],
             input='{}', text=True, capture_output=True,
             env={**os.environ, 'SPENDGUARD_HOME': home}, check=True,
         )
-    assert secret not in result.stderr
-    assert 'private@example.com' not in result.stderr
-    assert len(result.stderr.splitlines()) == 1
-    assert len(result.stderr.rstrip('\n')) <= len('Receipt refresh could not start: ') + RECEIPT_ERROR_DISPLAY_LENGTH
+    message = json.loads(result.stdout)['systemMessage']
+    failure_line = next(line for line in message.splitlines() if line.startswith('Receipt section unavailable:'))
+    assert 'private@example.com' not in message
+    assert '\n' not in reason
+    assert len(reason) <= RECEIPT_ERROR_DISPLAY_LENGTH + len('ValueError: ')
+    assert failure_line.endswith(reason)
 
 
 if __name__ == '__main__':
@@ -223,6 +229,6 @@ if __name__ == '__main__':
     test_receipt_hook_settings_error_is_single_line()
     test_receipt_queue_segment_reports_read_failure()
     test_receipt_tally_exception_reprs_are_not_rendered()
-    test_stop_refresh_error_is_scrubbed_single_line_and_bounded()
+    test_stop_captured_error_is_scrubbed_single_line_and_bounded()
     test_receipt_exception_structure_guard()
     print('receipt exception structure: passed')

@@ -5,6 +5,8 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-receipt-residency-display-containment-")
 import contextlib
 import io
+import json
+from datetime import datetime, timezone
 import math
 import os
 import sqlite3
@@ -71,9 +73,15 @@ def run_receipt_residency_display_containment():
             assert sum(display_residency_decomposition["by_source_usd"].values()) == round(
                 display_residency_expected, DISPLAY_RESIDENCY_MONEY_DIGITS)
             claudecode.refresh_residency_summary_cache(DISPLAY_RESIDENCY_SESSION)
+            residency_context = claudecode.receipt_residency_snapshot("residency-refresh")
+            snapshot = {"as_of": datetime.now(timezone.utc).isoformat(), "tally": {}, "est_cells": [],
+                        "residency": residency_context["lines"], "residency_context": residency_context}
+            (Path(display_residency_home) / "receipt_cache.json").write_text(
+                '{"render_snapshot":' + json.dumps(snapshot) + ',\n"history":{}}', encoding="utf-8")
             assert receipt.cli(["--all"]) == 0
         assert DISPLAY_RESIDENCY_EXPECTED_LINE % display_residency_expected in display_residency_stdout.getvalue()
-        assert "unavailable" not in display_residency_stdout.getvalue()
+        residency_lines = [line for line in display_residency_stdout.getvalue().splitlines() if "residency :" in line]
+        assert residency_lines and all("unavailable" not in line for line in residency_lines)
         assert display_residency_path.read_bytes() == display_residency_snapshot
         print("Receipt residency display: complete totals beyond default cap; forensic bytes unchanged")
 

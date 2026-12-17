@@ -19,6 +19,7 @@ install_domain_context_surface(globals(), {
     "read_flow_project_scope": "spendguard.analyze.spend_reporting.receipt_flow_reads:read_flow_project_scope",
     "read_flow_spend": "spendguard.analyze.spend_reporting.receipt_flow_reads:read_flow_spend",
     "refresh_flow_lane_value": "spendguard.analyze.spend_reporting.receipt_flow_reads:refresh_flow_lane_value",
+    "refresh_receipt_render_snapshot": "spendguard.analyze.spend_reporting.receipt_snapshot_materializer:refresh_receipt_render_snapshot",
     "render_flow": "spendguard.analyze.spend_reporting.receipt:render_flow",
     "render_intent_spend_receipt": "spendguard.analyze.spend_reporting.receipt:render_intent_spend_receipt",
     "render_line": "spendguard.analyze.spend_reporting.receipt:render_line",

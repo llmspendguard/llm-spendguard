@@ -2537,10 +2537,10 @@ def lane_failure_visibility_lines():
     return lines
 
 
-def print_lane_failure_visibility(indent=""):
+def print_lane_failure_visibility(indent="", *, output=None):
     """Print lane failure diagnostics on operator surfaces."""
     for line in lane_failure_visibility_lines():
-        print(indent + line)
+        print(indent + line, file=output)
 
 _ledger_read_accessors.set_stream_advisor_evidence_resolver(lambda *a, **k: stream_advisor_evidence(*a, **k))
 

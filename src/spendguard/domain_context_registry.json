@@ -181,6 +181,7 @@
       "surface_module": "spendguard.store.money_ledger",
       "layer": "L0",
       "published_names": [
+        "LLM_USD_COLS",
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
         "drain_retired_rollup_journal_batch",
@@ -341,7 +342,9 @@
       "package": "spendguard.generate.spend_capture",
       "surface_module": "spendguard.generate.spend_capture",
       "layer": "L1",
-      "published_names": []
+      "published_names": [
+        "residency_summary_lines"
+      ]
     },
     {
       "id": "execution",
@@ -434,6 +437,9 @@
         "planned_true_down_audit_ids",
         "receipt_flow_project",
         "receipt_flow_spent_total",
+        "receipt_snapshot_basis",
+        "receipt_snapshot_intent_days",
+        "receipt_snapshot_projects",
         "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
@@ -482,8 +488,13 @@
         "durable_execution_store_root",
         "ensure_verified_delegate_record_archive",
         "maintain_delegate_archive_index_batch",
+        "queue_depth",
+        "queue_gate_blocked_summary",
+        "queue_overload_warning_lines",
+        "queue_receipt_visibility_lines",
         "read_delegate_record_members",
         "read_delegate_record_text",
+        "read_overload_skip",
         "record_background_maintenance_outcome",
         "run_owned_lane_subprocess"
       ]
@@ -522,6 +533,7 @@
       "published_names": [
         "format_retired_successor_line",
         "item_id",
+        "launchd_receipt_health",
         "observed_lane_models",
         "record_decision",
         "retired_successor_disclosure",
@@ -576,6 +588,7 @@
         "read_flow_project_scope",
         "read_flow_spend",
         "refresh_flow_lane_value",
+        "refresh_receipt_render_snapshot",
         "render_flow",
         "render_intent_spend_receipt",
         "render_line",
