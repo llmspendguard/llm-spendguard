@@ -7,7 +7,6 @@ import io
 import json
 import ssl
 import tempfile
-import urllib.request
 import os
 from functools import partial
 from unittest.mock import patch
@@ -17,6 +16,7 @@ from spendguard.analyze.reconciliation import reconcile_openai
 from spendguard.analyze.reconciliation.anthropic_coverage_evidence import anthropic_coverage_capture
 from spendguard.analyze.spend_reporting import spend_reporting_accessors
 from spendguard.egress import saas_accessors
+from spendguard.store.configuration import config_store
 from _script_checks import seed_test_spend_event
 
 CACHE_RESIDUAL_DAY = "2026-06-03"
@@ -123,7 +123,7 @@ def run_anthropic_transport_recovery(fail_listing):
     with tempfile.TemporaryDirectory(dir=os.environ["SPENDGUARD_HOME"]) as scratch, \
          patch.object(reconcile_anthropic, "CACHE_PATH", os.path.join(scratch, "cache.json")), \
          patch.object(reconcile_anthropic, "_anthropic_key", return_value="fixture"), \
-         patch.object(urllib.request, "urlopen", side_effect=fake_provider_open), \
+         patch.object(config_store, "provider_get_open", side_effect=fake_provider_open), \
          patch("time.sleep"), \
          patch.object(reconcile_openai, "load_key", return_value=None), \
          patch.object(reconcile_openai, "fetch_batches", return_value=[]), \
