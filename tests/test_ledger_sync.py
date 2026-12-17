@@ -367,6 +367,8 @@ os.environ["SPENDGUARD_ADMIN_ORACLE"] = "1"
 ro_r = LS.reconcile_realtime(since="2026-06-01")
 os.environ.pop("SPENDGUARD_ADMIN_ORACLE", None)
 check("admin-oracle path REMOVED: reconcile_realtime never reports source=admin-oracle", ro_r.get("source") != "admin-oracle")
+from _script_checks import complete_test_push_rollup
+complete_test_push_rollup(budget._ledger())
 _oracle_rows = [row for row in budget.by_dims() if row.get("model") == "(realtime-oracle)"]
 check("admin NEVER writes the ledger: 0 (realtime-oracle) rows even with SPENDGUARD_ADMIN_ORACLE set", len(_oracle_rows) == 0)
 

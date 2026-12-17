@@ -93,7 +93,8 @@ def converge_rollup_dirty_trigger_schema(connection):
     managed_tables, statements = _declared_rollup_dirty_trigger_statements()
     placeholders = ",".join("?" for _ in managed_tables)
     stale_names = tuple(row[0] for row in connection.execute(
-        f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders})",
+        f"SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ({placeholders}) "
+        "AND name NOT LIKE 'push_rollup_event_%'",
         managed_tables))
     for trigger in stale_names:
         connection.execute(f'DROP TRIGGER IF EXISTS "{trigger.replace(chr(34), chr(34) * 2)}"')
@@ -347,6 +348,57 @@ ROLLUP_AUDIT_TICK_SECONDS = 1.0
 _ROLLUP_AUDIT_PENDING = set()
 
 
+def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
+    """Compare the next closed day against its memo on one short snapshot."""
+    from .ledger_push_rollup import PUSH_ROLLUP_TABLE, push_rollup_day_mismatch
+    with context._daily_rollup_snapshot_connection(path, time_budget=time_budget) as connection:
+        connection.execute("BEGIN")
+        has_push = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                      (PUSH_ROLLUP_TABLE,)).fetchone() is not None
+        tables = ("spend_events", ROLLUP_DAY_FINGERPRINT_TABLE, SPEND_DAILY_ROLLUP_TABLE)
+        if has_push:
+            tables += (PUSH_ROLLUP_TABLE,)
+        candidates = [connection.execute(
+            f"SELECT day FROM {table} WHERE day>? AND day<? ORDER BY day LIMIT 1",
+            (cursor or "", boundary)).fetchone() for table in tables]
+        days = [row[0] for row in candidates if row is not None]
+        if not days:
+            return None, False
+        day = min(days)
+        snapshot = SimpleNamespace(**vars(context))
+        snapshot._conn = connection
+        snapshot._budget_projection_snapshot = True
+        rows = recompute_rollup_day(snapshot, day)
+        money = snapshot._daily_rollup_money_columns
+        cached = [tuple(row) for row in connection.execute(
+            f"SELECT day,{','.join(DAILY_ROLLUP_DIMENSIONS)},{','.join(money.values())},"
+            f"event_count,max_event_rowid FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day,))]
+        fingerprint = connection.execute(
+            f"SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?", (day,)).fetchone()
+        digest = spend_daily_rollup_digest(rows)
+        return day, (fingerprint is None or fingerprint[0] != digest
+                     or spend_daily_rollup_digest(cached) != digest
+                     or (has_push and push_rollup_day_mismatch(connection, day, money)))
+
+
+def _persist_rollup_audit_progress(state, key, day, mismatch):
+    """Record a discovered mismatch and advance the cursor atomically."""
+    from .ledger_push_rollup import PUSH_ROLLUP_DIRTY_TABLE
+    if mismatch:
+        _ROLLUP_AUDIT_UNTRUSTED.add(key)
+    state.execute("BEGIN IMMEDIATE")
+    if mismatch:
+        _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit mismatch; recomputing day %s", day)
+        state.execute(f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1) "
+                      "ON CONFLICT(day) DO UPDATE SET revision=revision+1", (day,))
+        if state.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                         (PUSH_ROLLUP_DIRTY_TABLE,)).fetchone():
+            state.execute(f"INSERT OR IGNORE INTO {PUSH_ROLLUP_DIRTY_TABLE}(day) VALUES (?)", (day,))
+    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=?,status='deferred' WHERE singleton=1", (day,))
+    state.commit()
+    _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+
+
 def rollup_fingerprint_audit(ledger, force=False):
     """Audit bounded closed-day units, persisting each completed cursor."""
     settings = ledger._daily_rollup_settings
@@ -376,46 +428,15 @@ def rollup_fingerprint_audit(ledger, force=False):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                with context._daily_rollup_snapshot_connection(ledger.db_path, time_budget=remaining) as connection:
-                    connection.execute("BEGIN")
-                    boundary = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
-                    # Each branch is an indexed range lookup, including orphaned cache days.
-                    candidates = [connection.execute(
-                        f"SELECT day FROM {table} WHERE day>? AND day<? ORDER BY day LIMIT 1",
-                        (cursor or "", boundary)).fetchone() for table in
-                        ("spend_events", ROLLUP_DAY_FINGERPRINT_TABLE, SPEND_DAILY_ROLLUP_TABLE)]
-                    days = [row[0] for row in candidates if row is not None]
-                    if not days:
-                        state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=NULL,status='complete' WHERE singleton=1")
-                        state.commit()
-                        _ROLLUP_AUDIT_PENDING.discard(key)
-                        _ROLLUP_AUDIT_UNTRUSTED.discard(key)
-                        return True
-                    day = min(days)
-                    snapshot = SimpleNamespace(**vars(context))
-                    snapshot._conn = connection
-                    snapshot._budget_projection_snapshot = True
-                    rows = recompute_rollup_day(snapshot, day)
-                    money = snapshot._daily_rollup_money_columns
-                    cached = [tuple(row) for row in connection.execute(
-                        f"SELECT day,{','.join(DAILY_ROLLUP_DIMENSIONS)},{','.join(money.values())},"
-                        f"event_count,max_event_rowid FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day,))]
-                    fingerprint = connection.execute(
-                        f"SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?", (day,)).fetchone()
-                    digest = spend_daily_rollup_digest(rows)
-                    mismatch = (fingerprint is None or fingerprint[0] != digest
-                                or spend_daily_rollup_digest(cached) != digest)
-                # Refuse cached reads until discovered drift is durably marked.
-                if mismatch:
-                    _ROLLUP_AUDIT_UNTRUSTED.add(key)
-                state.execute("BEGIN IMMEDIATE")
-                if mismatch:
-                    _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit mismatch; recomputing day %s", day)
-                    state.execute(f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1) "
-                                  "ON CONFLICT(day) DO UPDATE SET revision=revision+1", (day,))
-                state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=?,status='deferred' WHERE singleton=1", (day,))
-                state.commit()
-                _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+                boundary = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+                day, mismatch = _next_rollup_audit_day(context, ledger.db_path, cursor, boundary, remaining)
+                if day is None:
+                    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=NULL,status='complete' WHERE singleton=1")
+                    state.commit()
+                    _ROLLUP_AUDIT_PENDING.discard(key)
+                    _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+                    return True
+                _persist_rollup_audit_progress(state, key, day, mismatch)
                 cursor = day
                 if time.monotonic() >= deadline:
                     break
@@ -423,6 +444,14 @@ def rollup_fingerprint_audit(ledger, force=False):
             state.rollback()
             raise
     return True
+
+
+def request_push_rollup_maintenance(path):
+    """Request a prompt background retry when push data is untrusted."""
+    target = str(Path(path).resolve())
+    with _DAILY_ROLLUP_LOCK:
+        _ROLLUP_AUDIT_PENDING.add(target)
+    schedule_rollup_fingerprint_audit(path)
 
 
 def schedule_rollup_fingerprint_audit(path=None):
@@ -447,6 +476,14 @@ def schedule_rollup_fingerprint_audit(path=None):
     def run_rollup_fingerprint_maintenance():
         try:
             rollup_fingerprint_audit(context)
+            from .ledger_push_rollup import maintain_push_rollup
+            boundary = reporting_rollup_open_day(context._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+            audit_pending = target in _ROLLUP_AUDIT_PENDING
+            _ROLLUP_AUDIT_PENDING.add(target)
+            completed = maintain_push_rollup(context, boundary, time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS,
+                                             ROLLUP_AUDIT_DAYS_PER_TICK)
+            if completed and not audit_pending:
+                _ROLLUP_AUDIT_PENDING.discard(target)
         except (sqlite3.Error, OSError, ValueError, TimeoutError, RuntimeError) as failure:
             _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit deferred: %s", failure)
         finally:

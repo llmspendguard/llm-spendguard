@@ -165,7 +165,7 @@ KWARGS = {"by_provider_day": {"kind": "batch"}, "gate_by_project_day": {"kind": 
 
 # A SpendLedger method that returns a DOLLAR sum. budget is a facade over these now, so a $-aggregator is a
 # budget function that CALLS one of them (detected structurally from the AST, not a substring scan).
-_DOLLAR_PRIMITIVES = {"sum_by", "spent_dec", "meta_dec", "remote_dec", "est_value_dec", "subscription_dec",
+_DOLLAR_PRIMITIVES = {"sum_by", "push_rollup_groups", "spent_dec", "meta_dec", "remote_dec", "est_value_dec", "subscription_dec",
                       "running_llm_total_dec"}
 # sum_by also backs COUNT-only readers that total tokens/counts, not dollars, so the DOLLAR decomposition below
 # does not apply to them: unpriced_since reads its 'n' (the dollars are precisely what is unknown there);

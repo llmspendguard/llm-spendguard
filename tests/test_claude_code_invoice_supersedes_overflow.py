@@ -21,7 +21,7 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="spendguard-ovinv-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
-from _script_checks import record_script_check  # noqa: E402
+from _script_checks import complete_test_push_rollup, record_script_check  # noqa: E402
 
 from spendguard import claudecode, budget
 
@@ -30,6 +30,7 @@ fails = []
 
 def _actual_usd():
     """The actual-$ total by_dims would push (billed rows only, in the isolated home = just our seeds)."""
+    complete_test_push_rollup(budget._ledger())
     return round(sum(r["cost"] for r in budget.by_dims()), 2)
 
 

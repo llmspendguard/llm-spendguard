@@ -589,10 +589,35 @@ DAILY_PUSH_CLOSED_DAYS = 64
 DAILY_PUSH_ROWS_PER_DAY = 2
 
 
+def check_daily_rollup_push_open_only_before_initialization():
+    """An uninitialized projection serves only after proving no closed day exists."""
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup
+
+    with daily_guard_fixture(DAILY_GUARD_ROWS) as (writer, days):
+        writer._conn.execute("UPDATE spend_events SET day=?", (days[0],))
+        writer._conn.commit()
+        expected = writer.sum_by(
+            list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+            filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+            int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
+        with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance") as requested:
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == expected
+            requested.assert_called_once_with(writer.db_path)
+            writer._conn.execute("UPDATE spend_events SET day=? WHERE id=(SELECT id FROM spend_events LIMIT 1)", (days[-1],))
+            writer._conn.commit()
+            try:
+                writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("closed events require the initialized projection")
+
+
 def check_daily_rollup_push_uses_bounded_heap_and_matches_full_grouping():
     """The push keeps exact grouped values without scanning the closed heap."""
     from spendguard.egress import saas
     from spendguard.store.spend_search import ledger_read, ledger_read_accessors
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup
 
     with daily_guard_fixture(DAILY_PUSH_CLOSED_DAYS * DAILY_PUSH_ROWS_PER_DAY) as (writer, days):
         today = datetime.date.fromisoformat(days[0])
@@ -612,6 +637,12 @@ def check_daily_rollup_push_uses_bounded_heap_and_matches_full_grouping():
                          cache_read_tok=values["cache_read_tok"])
                     for (day, provider, model, cost_type, is_meta, project), values in grouped.items()]
         daily_guard_verified_cache(writer, None)
+        context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(writer.db_path).resolve())]
+        boundary = ledger_daily_rollup.reporting_rollup_open_day(config.spend_daily_rollup_reporting_timezone())
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
         statements = []
         original_reader = ledger_read_accessors.resolve__ledger_read_connection
         original_direct_reader = ledger_read._ledger_read_connection
@@ -646,6 +677,59 @@ def check_daily_rollup_push_uses_bounded_heap_and_matches_full_grouping():
         assert heap_reads, "query spy did not observe the live-day heap read"
         assert all("day" in statement.partition(" where ")[2].partition(" group by ")[0]
                    for statement in heap_reads), heap_reads
+        corrupt_day = writer._conn.execute("SELECT MIN(day) FROM spend_events WHERE day<?", (boundary,)).fetchone()[0]
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and not mismatch
+        writer._conn.execute(f"UPDATE {ledger_push_rollup.PUSH_ROLLUP_TABLE} SET n=n+1 WHERE day=?", (corrupt_day,))
+        writer._conn.commit()
+        audit_day, mismatch = ledger_daily_rollup._next_rollup_audit_day(
+            context, writer.db_path, None, boundary, DAILY_GUARD_HOT_READ_BOUND_SECONDS)
+        assert audit_day == corrupt_day and mismatch
+        ledger_daily_rollup.rollup_fingerprint_audit(writer, force=True)
+        assert writer._conn.execute(
+            f"SELECT 1 FROM {ledger_push_rollup.PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (corrupt_day,)).fetchone()
+        with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance"):
+            try:
+                writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("corrupt push projection must fail closed after audit")
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
+        assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == grouped
+        event_id = writer._conn.execute("SELECT id FROM spend_events WHERE day=? LIMIT 1", (days[-1],)).fetchone()[0]
+        for mutation in ("UPDATE spend_events SET in_tok=NULL WHERE id=?", "DELETE FROM spend_events WHERE id=?"):
+            writer._conn.execute(mutation, (event_id,))
+            writer._conn.commit()
+            with patch.object(ledger_daily_rollup, "request_push_rollup_maintenance"):
+                try:
+                    writer.push_rollup_groups(ledger.BILLED_USD_COLS)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("dirty push projection must fail closed")
+            while not ledger_push_rollup.maintain_push_rollup(
+                    context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                    ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+                pass
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == writer.sum_by(
+                list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+                filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+                int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
+        next_boundary = (datetime.date.fromisoformat(boundary) + datetime.timedelta(days=1)).isoformat()
+        while not ledger_push_rollup.maintain_push_rollup(
+                context, next_boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS,
+                ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+            pass
+        with patch.object(ledger_daily_rollup, "reporting_rollup_open_day", return_value=next_boundary):
+            assert writer.push_rollup_groups(ledger.BILLED_USD_COLS) == writer.sum_by(
+                list(ledger_push_rollup.PUSH_ROLLUP_DIMENSIONS), cols=ledger.BILLED_USD_COLS,
+                filt=writer._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
+                int_cols=list(ledger_push_rollup.PUSH_ROLLUP_TOKENS))
 
 
 def daily_grid_raw_total(connection, since=None, where=None):
