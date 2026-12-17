@@ -220,6 +220,36 @@ def test_receipt_rollup_scope_accepts_empty_uninitialized_ledger():
             assert writer.receipt_activity_groups() == ([], {})
 
 
+def test_receipt_rollup_scope_accepts_open_day_without_maintenance():
+    from spendguard.store.money_ledger import receipt_closed_days_ready, require_ready_receipt_rollups
+    from spendguard.store.money_ledger.ledger_daily_rollup import reporting_rollup_open_day
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import RECEIPT_EST_STATE_TABLE
+    with daily_guard_fixture() as (writer, _days):
+        writer._conn.execute("DELETE FROM spend_events")
+        writer._conn.execute(f"DROP TABLE IF EXISTS {RECEIPT_EST_STATE_TABLE}")
+        writer._conn.commit()
+        today = reporting_rollup_open_day(writer._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        writer.record_event({'source': ROLLUP_PROOF_EVENT_SOURCE, 'day': today,
+                             'realtime_usd': ROLLUP_PROOF_EVENT_AMOUNT})
+        assert receipt_closed_days_ready(writer)
+        with require_ready_receipt_rollups():
+            projects, intents = writer.receipt_activity_groups()
+            assert projects or intents
+
+
+def test_receipt_rollup_scope_accepts_fully_covered_cursor():
+    from spendguard.store.money_ledger import maintain_closed_day_rollups, receipt_closed_days_ready, require_ready_receipt_rollups
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import RECEIPT_EST_STATE_TABLE
+    with daily_guard_fixture() as (writer, days):
+        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        expected = writer.receipt_activity_groups()
+        writer._conn.execute(f"UPDATE {RECEIPT_EST_STATE_TABLE} SET cursor=?, frontier=NULL WHERE singleton=1", (days[1],))
+        writer._conn.commit()
+        assert receipt_closed_days_ready(writer)
+        with require_ready_receipt_rollups():
+            assert writer.receipt_activity_groups() == expected
+
+
 if __name__ == "__main__":
     test_rollup_owner_audit_survives_tick_process_exit()
     test_rollup_tick_persists_progress_after_process_exit()
@@ -230,3 +260,5 @@ if __name__ == "__main__":
     test_rollup_backfills_use_admitted_writer_with_tick_deadline()
     test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness()
     test_receipt_rollup_scope_accepts_empty_uninitialized_ledger()
+    test_receipt_rollup_scope_accepts_open_day_without_maintenance()
+    test_receipt_rollup_scope_accepts_fully_covered_cursor()

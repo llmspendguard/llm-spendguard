@@ -7,7 +7,6 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,7 +20,7 @@ from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING
 TREE_FILE_COUNT = 12
 UNIT_SECONDS = 0.04
 TICK_SECONDS = 0.12
-MAX_OVERRUN_SECONDS = 0.3
+DELETIONS_BEFORE_DEADLINE = 3
 BLOCK_BYTES = 512
 
 
@@ -34,17 +33,18 @@ def test_reclaim_tree_stops_and_resumes_after_deadline():
         journal = SimpleNamespace(entries=[{"pending": str(pending), "confirmed": True}])
         unlink = os.unlink
 
-        def slow_unlink(*args, **kwargs):
-            time.sleep(UNIT_SECONDS)
+        clock = SimpleNamespace(deletions=0)
+
+        def timed_unlink(*args, **kwargs):
+            clock.deletions += 1
             return unlink(*args, **kwargs)
 
-        started = time.monotonic()
-        with patch.object(walk.os, "unlink", side_effect=slow_unlink):
+        with (patch.object(walk.os, "unlink", side_effect=timed_unlink),
+              patch.object(walk.time, "monotonic", side_effect=lambda: clock.deletions * UNIT_SECONDS)):
             _, error = walk.reclaim_handle_tree(pending, True, BLOCK_BYTES, journal,
-                                                deadline_at=started + TICK_SECONDS)
-        elapsed = time.monotonic() - started
+                                                deadline_at=TICK_SECONDS)
         assert error is not None
-        assert elapsed <= TICK_SECONDS + MAX_OVERRUN_SECONDS
+        assert clock.deletions == DELETIONS_BEFORE_DEADLINE
         remaining = list(pending.iterdir())
         assert 0 < len(remaining) < TREE_FILE_COUNT
         for item in remaining:

@@ -42,7 +42,17 @@ def daily_projection_is_ready(connection, state_table, dirty_table, boundary):
     try:
         state = connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
         dirty = connection.execute(f"SELECT day FROM {dirty_table} WHERE day<? LIMIT 1", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),)).fetchone()
-        return state is not None and state[0] is None and state[1] == boundary and not dirty
+        if state is None or dirty:
+            return False
+        cursor, frontier = state
+        if cursor is None and frontier == boundary:
+            return True
+        start = cursor if cursor is not None else frontier
+        operator = '>' if cursor is not None or start is None else '>='
+        start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start or '', "start", operator, precision="day_label"))
+        boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+        return connection.execute(f"SELECT 1 FROM spend_events WHERE day{operator}? AND day<? LIMIT 1",
+                                  (start_bound, boundary_bound)).fetchone() is None
     except sqlite3.OperationalError:
         return False
 
