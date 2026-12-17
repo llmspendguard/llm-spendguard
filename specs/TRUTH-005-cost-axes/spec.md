@@ -16,7 +16,7 @@ Owner requirement, 2026-12-12: the receipt is a glance and renders in millisecon
 
 The sync rollup reads closed days from the daily rollup and bounds event reads to unclosed days. The background owner migrates and refreshes the projection in resumable batches; sync must not replace missing projection data with a whole-ledger scan. Fingerprint auditing persists its progress, processes a bounded number of days per tick with a separate short read for each day, and records deferral on interruption. These requirements implement the same owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
 
-The receipt est-value projection retains closed-day source and attribution groups, alongside cost-basis measures. The existing background owner backfills and repairs it in resumable, bounded day batches with fingerprint auditing; month reads combine those groups with day-bounded open events. This is an incremental foundation and does not change receipt wiring. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
+The receipt est-value projection retains closed-day source and attribution groups, alongside cost-basis measures. The existing background owner backfills and repairs it in resumable, bounded day batches with fingerprint auditing; snapshot estimates and basis combine those groups with day-bounded open events. Missing closed days are read individually with a day bound until background backfill completes. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
 
 ## Functional Requirements
 

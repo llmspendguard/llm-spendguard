@@ -442,6 +442,7 @@
         "receipt_flow_project",
         "receipt_flow_spent_total",
         "receipt_snapshot_basis",
+        "receipt_snapshot_est_records",
         "receipt_snapshot_intent_days",
         "receipt_snapshot_projects",
         "resolve__ensure_budget_auxiliary_read_schema",

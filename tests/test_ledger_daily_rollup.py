@@ -1027,7 +1027,30 @@ def check_daily_rollup_receipt_est_parity_and_resumption():
         first_cursor = tuple(writer._conn.execute(
             f"SELECT cursor,frontier FROM {ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE}").fetchone())
         assert first_cursor[0] is not None
-        ticks = 1
+        assert not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
+            context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS)
+        writer._conn.execute("UPDATE spend_events SET est_chat_usd=est_chat_usd WHERE day=?", (first_cursor[0],))
+        writer._conn.commit()
+        expected_full_basis = writer.sum_by("cost_basis", since=start, until=end,
+                                            where={"is_meta": 0, "reconciled": 0}, filt=writer._NOT_UNPRICED)
+        expected_full_basis = {(key or ""): {"cost": float(value["usd"]), "n": value["n"]}
+                               for key, value in expected_full_basis.items()}
+        partial_statements = []
+        writer._conn.set_trace_callback(partial_statements.append)
+        try:
+            partial_est = ledger_receipt_est_rollup.read_receipt_est_rollup(writer, start, end, boundary, lambda _: None)
+            partial_basis = ledger_receipt_est_rollup.read_receipt_est_rollup(
+                writer, start, end, boundary, lambda _: None, basis=True)
+        finally:
+            writer._conn.set_trace_callback(None)
+        assert sorted(partial_est, key=repr) == sorted(map(tuple, expected), key=repr)
+        assert partial_basis == expected_full_basis
+        assert any(f"FROM {ledger_receipt_est_rollup.RECEIPT_EST_ROLLUP_TABLE}" in statement
+                   for statement in partial_statements)
+        assert all("day=" in statement.lower().partition(" where ")[2] or
+                   "day>=" in statement.lower().partition(" where ")[2]
+                   for statement in partial_statements if "from spend_events" in statement.lower())
+        ticks = 2
         while not ledger_receipt_est_rollup.maintain_receipt_est_rollup(
                 context, boundary, time.monotonic() + DAILY_GUARD_HOT_READ_BOUND_SECONDS, RECEIPT_ROLLUP_TICK_DAYS):
             ticks += 1
@@ -1050,6 +1073,8 @@ def check_daily_rollup_receipt_est_parity_and_resumption():
         writer._conn.set_trace_callback(statements.append)
         try:
             actual = ledger_receipt_est_rollup.read_receipt_est_rollup(writer, start, end, boundary, lambda _: None)
+            assert ledger_receipt_est_rollup.read_receipt_est_rollup(
+                writer, start, end, boundary, lambda _: None, basis=True) == expected_full_basis
         finally:
             writer._conn.set_trace_callback(None)
         assert sorted(map(tuple, actual), key=repr) == sorted(map(tuple, expected), key=repr)

@@ -21,6 +21,11 @@ def receipt_snapshot_basis(since):
     return budget.by_basis(since)
 
 
+def receipt_snapshot_est_records(month_start, month_end):
+    from . import budget
+    return budget._receipt_snapshot_rollup(month_start, month_end)
+
+
 def receipt_snapshot_intent_days():
     from . import budget
     from ...store.money_ledger import LLM_USD_COLS

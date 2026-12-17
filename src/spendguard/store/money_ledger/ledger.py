@@ -1363,6 +1363,21 @@ class SpendLedger:
             connection.execute("BEGIN")
             return read_push_rollup(snapshot, cols, boundary, request_push_rollup_maintenance, since)
 
+    def receipt_rollup_groups(self, since, until, *, basis=False):
+        """Read receipt measures from this ledger's pinned connection."""
+        from .ledger_daily_rollup import reporting_rollup_open_day, request_push_rollup_maintenance
+        from .ledger_receipt_est_rollup import read_receipt_est_rollup
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        if self._conn is not None:
+            return read_receipt_est_rollup(self, since, until, boundary, request_push_rollup_maintenance, basis=basis)
+        import copy
+        from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+        with resolve__ledger_read_connection(path=self.db_path) as connection:
+            snapshot = copy.copy(self)
+            snapshot._conn = connection
+            connection.execute("BEGIN")
+            return read_receipt_est_rollup(snapshot, since, until, boundary, request_push_rollup_maintenance, basis=basis)
+
     #    `filt` is a facade-authored predicate over spend_events COLUMNS (never user input); `where` is exact-eq. ──
     def sum_by(self, group_cols, cols=None, filt="", since=None, until=None, where=None, include_void=False,
                int_cols=None):

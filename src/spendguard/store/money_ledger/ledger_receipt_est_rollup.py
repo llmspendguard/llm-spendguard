@@ -1,5 +1,8 @@
 """Background-maintained daily receipt estimates and basis measures."""
 from collections import Counter
+from datetime import date, timedelta
+from decimal import Decimal
+import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
 from .ledger_push_rollup import daily_projection_is_ready, initialize_daily_projection_state, maintain_daily_projection
@@ -57,15 +60,53 @@ def maintain_receipt_est_rollup(context, boundary, deadline, day_limit):
                                      _rebuild_receipt_est_rollup_day, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE)
 
 
-def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance):
-    """Return receipt estimate groups for an inclusive date window on a pinned snapshot."""
+def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False):
+    """Read receipt groups on a pinned snapshot, bounding unready closed days individually."""
     connection = ledger._conn
     ready = daily_projection_is_ready(connection, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
-    if not ready:
+    rows = []
+    if ready:
+        rows.extend(connection.execute(
+            f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day>=? AND day<=? AND day<?",
+            (month_start, month_end, boundary)))
+    else:
         request_maintenance(ledger.db_path)
-        if connection.execute("SELECT day FROM spend_events WHERE day>=? AND day<=? AND day<? LIMIT 1", (month_start, month_end, boundary)).fetchone():
-            raise RuntimeError('daily receipt estimate rollup is awaiting background maintenance')
-    dimensions = ','.join(RECEIPT_EST_DIMENSIONS[:-1])
-    closed = (connection.execute(f"SELECT {dimensions},SUM(est_nano)/{NANO_USD_PER_USD}.0 FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day>=? AND day<=? AND day<? AND est_count>0 GROUP BY {dimensions}", (month_start, month_end, boundary)).fetchall() if ready else ())
-    live = connection.execute(f"SELECT {dimensions},SUM(COALESCE(est_chat_usd_nano,0))/{NANO_USD_PER_USD}.0 FROM spend_events WHERE day>=? AND day<=? AND day>=? AND {RECEIPT_EST_FILTER} GROUP BY {dimensions}", (month_start, month_end, boundary)).fetchall()
-    return [tuple(row) for row in (*closed, *live)]
+        day = date.fromisoformat(month_start)
+        last_closed = min(date.fromisoformat(month_end), date.fromisoformat(boundary) - timedelta(days=1))
+        query = _receipt_est_day_aggregate(ledger._daily_rollup_money_columns)
+        try:
+            state = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
+            dirty = {row[0] for row in connection.execute(
+                f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day>=? AND day<=?", (month_start, last_closed.isoformat()))}
+        except sqlite3.OperationalError:
+            state, dirty = None, set()
+        while day <= last_closed:
+            day_string = day.isoformat()
+            covered = state and ((state[0] is not None and day_string <= state[0])
+                                 or (state[1] is not None and day_string < state[1]))
+            if covered and day_string not in dirty:
+                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day_string,)))
+            else:
+                rows.extend(connection.execute(query, (day_string,)))
+            day += timedelta(days=1)
+    live_query = _receipt_est_day_aggregate(ledger._daily_rollup_money_columns).replace(
+        "WHERE day=?", "WHERE day>=? AND day<=?")
+    rows.extend(connection.execute(live_query, (max(month_start, boundary), month_end)))
+    if basis:
+        totals = {}
+        for row in rows:
+            if not row[-1]:
+                continue
+            key = row[5]
+            entry = totals.setdefault(key, {"nano": 0, "n": 0})
+            entry["nano"] += sum(value or 0 for value in row[8:-1])
+            entry["n"] += row[-1]
+        return {(key or ""): {"cost": float(Decimal(totals[key]["nano"]) / NANO_USD_PER_USD),
+                              "n": totals[key]["n"]}
+                for key in sorted(totals, key=lambda item: (item is not None, item or ""))}
+    totals = {}
+    for row in rows:
+        if row[7]:
+            key = tuple(row[:5])
+            totals[key] = totals.get(key, 0) + row[6]
+    return [(*key, float(Decimal(value) / NANO_USD_PER_USD)) for key, value in totals.items()]
