@@ -18,6 +18,10 @@ The sync rollup reads closed days from the daily rollup and bounds event reads t
 
 The receipt est-value projection retains closed-day source and attribution groups, alongside cost-basis measures. The existing background owner backfills and repairs it in resumable, bounded day batches with fingerprint auditing; snapshot estimates and basis combine those groups with day-bounded open events. Missing closed days are read individually with a day bound until background backfill completes. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
 
+The same projection retains the project set and countable intent/day groups for snapshot refresh, preserving their distinct source filters. Every spend-event and call read during refresh is bounded by day or timestamp; closed days use the projection, with missing or dirty days read individually until repaired. The existing owner performs resumable backfill and fingerprint audits under its maintenance budget, in accordance with the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+Projection maintenance shares its bounded work fairly between forward backfill and dirty-day repair. Audits compare a projection only for days it has already covered, so unbuilt days do not repeatedly generate repair work; covered corruption remains repairable.
+
 ## Functional Requirements
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.

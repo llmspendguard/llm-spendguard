@@ -217,7 +217,7 @@ def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where
     observer = ledger._budget_projection_generation_observer
     if generation is None or observer() != generation:
         return None
-    ledger._conn.execute("SELECT day FROM spend_events LIMIT 1").fetchone()
+    ledger._conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
     if observer() != generation:
         return None
     try:
@@ -334,7 +334,7 @@ def register_rollup_audit_context(ledger, snapshot_connection):
     """Inject money and snapshot contracts without retaining a mutable writer."""
     context = SimpleNamespace(
         db_path=str(Path(ledger.db_path).resolve()), _daily_rollup_settings=ledger._daily_rollup_settings,
-        _daily_rollup_money_columns=ledger._daily_rollup_money_columns,
+        _daily_rollup_money_columns=ledger._daily_rollup_money_columns, _COUNTABLE=ledger._COUNTABLE,
         _daily_rollup_nano_expression=ledger._daily_rollup_nano_expression,
         _daily_rollup_snapshot_connection=snapshot_connection)
     with _DAILY_ROLLUP_LOCK:
@@ -350,8 +350,9 @@ _ROLLUP_AUDIT_PENDING = set()
 
 def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
     """Compare the next closed day against its memo on one short snapshot."""
-    from .ledger_push_rollup import PUSH_ROLLUP_TABLE, push_rollup_day_mismatch
-    from .ledger_receipt_est_rollup import RECEIPT_EST_ROLLUP_TABLE, receipt_est_rollup_day_mismatch
+    from .ledger_push_rollup import PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_TABLE, push_rollup_day_mismatch
+    from .ledger_receipt_est_rollup import (RECEIPT_ACTIVITY_ROLLUP_TABLE, RECEIPT_EST_STATE_TABLE,
+                                           RECEIPT_EST_ROLLUP_TABLE, receipt_est_rollup_day_mismatch)
     with context._daily_rollup_snapshot_connection(path, time_budget=time_budget) as connection:
         connection.execute("BEGIN")
         has_push = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
@@ -370,6 +371,17 @@ def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
         if not days:
             return None, False
         day = min(days)
+        def covered(state_table):
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (state_table,)).fetchone() is None:
+                return False
+            state = connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
+            return state and ((state[0] is not None and day <= state[0])
+                              or (state[1] is not None and day < state[1]))
+
+        daily_state = connection.execute(f"SELECT open_day FROM {ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
+        daily_covered = daily_state and daily_state[0] is not None and day < daily_state[0]
+        receipt_complete = has_receipt and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_ACTIVITY_ROLLUP_TABLE,)).fetchone()
         snapshot = SimpleNamespace(**vars(context))
         snapshot._conn = connection
         snapshot._budget_projection_snapshot = True
@@ -381,10 +393,11 @@ def _next_rollup_audit_day(context, path, cursor, boundary, time_budget):
         fingerprint = connection.execute(
             f"SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?", (day,)).fetchone()
         digest = spend_daily_rollup_digest(rows)
-        return day, (fingerprint is None or fingerprint[0] != digest
-                     or spend_daily_rollup_digest(cached) != digest
-                     or (has_push and push_rollup_day_mismatch(connection, day, money))
-                     or (has_receipt and receipt_est_rollup_day_mismatch(connection, day, money)))
+        return day, ((daily_covered and (fingerprint is None or fingerprint[0] != digest
+                                        or spend_daily_rollup_digest(cached) != digest))
+                     or (has_push and covered(PUSH_ROLLUP_STATE_TABLE) and push_rollup_day_mismatch(connection, day, money))
+                     or (receipt_complete and covered(RECEIPT_EST_STATE_TABLE)
+                         and receipt_est_rollup_day_mismatch(connection, day, money, snapshot._COUNTABLE)))
 
 
 def _persist_rollup_audit_progress(state, key, day, mismatch):

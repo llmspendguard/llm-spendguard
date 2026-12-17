@@ -28,7 +28,9 @@ def initialize_daily_projection_state(connection, dirty_table, state_table, trig
     """Install a projection's cursor and transactional day invalidation stream."""
     connection.execute(f"CREATE TABLE IF NOT EXISTS {dirty_table} (day TEXT PRIMARY KEY)")
     connection.execute(f"CREATE TABLE IF NOT EXISTS {state_table} (singleton INTEGER PRIMARY KEY, cursor TEXT, frontier TEXT)")
-    connection.execute(f"INSERT OR IGNORE INTO {state_table} VALUES (1,NULL,NULL)")
+    connection.execute(f"INSERT OR IGNORE INTO {state_table}(singleton,cursor,frontier) VALUES (1,NULL,NULL)")
+    if "last_was_dirty" not in {row[1] for row in connection.execute(f"PRAGMA table_info({state_table})")}:
+        connection.execute(f"ALTER TABLE {state_table} ADD COLUMN last_was_dirty INTEGER NOT NULL DEFAULT 0")
     for action, references in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
         body = ' '.join(f"INSERT OR IGNORE INTO {dirty_table}(day) SELECT {ref}.day WHERE {ref}.day IS NOT NULL;" for ref in references)
         connection.execute(f"CREATE TRIGGER IF NOT EXISTS {trigger_prefix}_{action.lower()} AFTER {action} ON spend_events BEGIN {body} END")
@@ -79,7 +81,8 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
             if time.monotonic() >= deadline:
                 return False
             connection.execute('BEGIN IMMEDIATE')
-            cursor, frontier = connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
+            cursor, frontier, last_was_dirty = connection.execute(
+                f"SELECT cursor,frontier,last_was_dirty FROM {state_table} WHERE singleton=1").fetchone()
             start = cursor if cursor is not None else frontier
             operator = '>' if cursor is not None or start is None else '>='
             candidate = connection.execute(f"SELECT day FROM spend_events WHERE day{operator}? AND day<? ORDER BY day LIMIT 1", (start or '', boundary)).fetchone()
@@ -88,10 +91,12 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
                 connection.execute(f"UPDATE {state_table} SET cursor=NULL,frontier=? WHERE singleton=1", (boundary,))
                 connection.commit()
                 return True
-            day = min(row[0] for row in (candidate, dirty) if row)
+            use_dirty = bool(dirty and (not candidate or (dirty[0] < candidate[0] and not last_was_dirty)))
+            day = dirty[0] if use_dirty else candidate[0]
             rebuild(connection, day, money)
             if candidate and day == candidate[0]:
                 connection.execute(f"UPDATE {state_table} SET cursor=? WHERE singleton=1", (day,))
+            connection.execute(f"UPDATE {state_table} SET last_was_dirty=? WHERE singleton=1", (int(use_dirty),))
             connection.commit()
     return False
 

@@ -8,6 +8,7 @@ from spendguard.store.reference_data import NANO_USD_PER_USD
 from .ledger_push_rollup import daily_projection_is_ready, initialize_daily_projection_state, maintain_daily_projection
 
 RECEIPT_EST_ROLLUP_TABLE = "spend_daily_receipt_est_rollup"
+RECEIPT_ACTIVITY_ROLLUP_TABLE = "spend_daily_receipt_activity_rollup"
 RECEIPT_EST_DIRTY_TABLE = "spend_daily_receipt_est_dirty"
 RECEIPT_EST_STATE_TABLE = "spend_daily_receipt_est_state"
 RECEIPT_EST_DIMENSIONS = ("source", "day", "org", "team", "project_primary", "cost_basis")
@@ -18,13 +19,15 @@ RECEIPT_BASIS_FILTER = "is_meta=0 AND reconciled=0 AND COALESCE(status,'') NOT I
 
 def _initialize_receipt_est_rollup(connection, money):
     """Install the projection and its transactionally maintained dirty stream."""
-    required = (RECEIPT_EST_ROLLUP_TABLE, RECEIPT_EST_DIRTY_TABLE, RECEIPT_EST_STATE_TABLE)
+    required = (RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE, RECEIPT_EST_DIRTY_TABLE, RECEIPT_EST_STATE_TABLE)
     missing = any(connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                                      (table,)).fetchone() is None for table in required)
     dimensions = ','.join(RECEIPT_EST_DIMENSIONS)
     measures = ','.join(f"basis_{money[column]}" for column in RECEIPT_EST_MONEY)
     connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_EST_ROLLUP_TABLE} ({dimensions},est_nano,est_count INTEGER,{measures},basis_count INTEGER)")
     connection.execute(f"CREATE INDEX IF NOT EXISTS {RECEIPT_EST_ROLLUP_TABLE}_day ON {RECEIPT_EST_ROLLUP_TABLE}(day)")
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_ACTIVITY_ROLLUP_TABLE} (day,project_primary,intent,project_count INTEGER,batch_nano INTEGER,realtime_nano INTEGER,call_count INTEGER)")
+    connection.execute(f"CREATE INDEX IF NOT EXISTS {RECEIPT_ACTIVITY_ROLLUP_TABLE}_day ON {RECEIPT_ACTIVITY_ROLLUP_TABLE}(day)")
     initialize_daily_projection_state(connection, RECEIPT_EST_DIRTY_TABLE, RECEIPT_EST_STATE_TABLE, "receipt_est_rollup_event")
     if missing:
         connection.execute(f"UPDATE {RECEIPT_EST_STATE_TABLE} SET cursor=NULL,frontier=NULL WHERE singleton=1")
@@ -40,24 +43,42 @@ def _receipt_est_day_aggregate(money):
             f"FROM spend_events WHERE day=? GROUP BY {dimensions}")
 
 
-def receipt_est_rollup_day_mismatch(connection, day, money):
+def _receipt_activity_day_aggregate(money, countable):
+    """Aggregate the exact project and countable intent populations for a day."""
+    return ("SELECT day,project_primary,intent,"
+            "SUM(CASE WHEN is_meta=0 AND reconciled=0 THEN 1 ELSE 0 END),"
+            f"SUM(CASE WHEN {countable} THEN {money['batch_usd']} END),"
+            f"SUM(CASE WHEN {countable} THEN {money['realtime_usd']} END),"
+            f"SUM(CASE WHEN {countable} THEN 1 ELSE 0 END) "
+            "FROM spend_events WHERE day=? GROUP BY day,project_primary,intent")
+
+
+def receipt_est_rollup_day_mismatch(connection, day, money, countable):
     """Compare all daily measures with the authoritative event snapshot."""
     expected = Counter(tuple(row) for row in connection.execute(_receipt_est_day_aggregate(money), (day,)))
     cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day,)))
-    return expected != cached
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_ACTIVITY_ROLLUP_TABLE,)).fetchone() is None:
+        return True
+    activity = Counter(tuple(row) for row in connection.execute(_receipt_activity_day_aggregate(money, countable), (day,)))
+    activity_cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,)))
+    return expected != cached or activity != activity_cached
 
 
-def _rebuild_receipt_est_rollup_day(connection, day, money):
+def _rebuild_receipt_est_rollup_day(connection, day, money, countable):
     """Replace one day atomically with its dirty marker."""
     connection.execute(f"DELETE FROM {RECEIPT_EST_ROLLUP_TABLE} WHERE day=?", (day,))
     connection.execute(f"INSERT INTO {RECEIPT_EST_ROLLUP_TABLE} {_receipt_est_day_aggregate(money)}", (day,))
+    connection.execute(f"DELETE FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,))
+    connection.execute(f"INSERT INTO {RECEIPT_ACTIVITY_ROLLUP_TABLE} {_receipt_activity_day_aggregate(money, countable)}", (day,))
     connection.execute(f"DELETE FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day=?", (day,))
 
 
 def maintain_receipt_est_rollup(context, boundary, deadline, day_limit):
     """Advance the closed-day backfill and repairs under the owner's budget."""
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_receipt_est_rollup,
-                                     _rebuild_receipt_est_rollup_day, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE)
+                                     lambda connection, day, money: _rebuild_receipt_est_rollup_day(
+                                         connection, day, money, context._COUNTABLE),
+                                     RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE)
 
 
 def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_maintenance, *, basis=False):
@@ -110,3 +131,60 @@ def read_receipt_est_rollup(ledger, month_start, month_end, boundary, request_ma
             key = tuple(row[:5])
             totals[key] = totals.get(key, 0) + row[6]
     return [(*key, float(Decimal(value) / NANO_USD_PER_USD)) for key, value in totals.items()]
+
+
+def read_receipt_activity_rollup(ledger, boundary, request_maintenance):
+    """Read all-time project and intent groups, falling back one closed day at a time."""
+    connection = ledger._conn
+    ready = daily_projection_is_ready(connection, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECEIPT_ACTIVITY_ROLLUP_TABLE,)).fetchone() is None:
+        ready = False
+        state_missing = True
+    else:
+        state_missing = False
+    rows = []
+    if ready:
+        rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day>'' AND day<?", (boundary,)))
+    else:
+        request_maintenance(ledger.db_path)
+        try:
+            state = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
+            dirty = {row[0] for row in connection.execute(f"SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?", (boundary,))}
+        except sqlite3.OperationalError:
+            state, dirty = None, set()
+        if state_missing:
+            state = None
+        query = _receipt_activity_day_aggregate(ledger._daily_rollup_money_columns, ledger._COUNTABLE)
+        next_day = ""
+        while True:
+            candidate = connection.execute(
+                "SELECT day FROM spend_events WHERE day>? AND day<? ORDER BY day LIMIT 1",
+                (next_day, boundary)).fetchone()
+            if candidate is None:
+                break
+            day = candidate[0]
+            next_day = day
+            covered = state and ((state[0] is not None and day <= state[0])
+                                 or (state[1] is not None and day < state[1]))
+            if covered and day not in dirty:
+                rows.extend(connection.execute(f"SELECT * FROM {RECEIPT_ACTIVITY_ROLLUP_TABLE} WHERE day=?", (day,)))
+            else:
+                rows.extend(connection.execute(query, (day,)))
+    query = _receipt_activity_day_aggregate(ledger._daily_rollup_money_columns, ledger._COUNTABLE)
+    rows.extend(connection.execute(query.replace("WHERE day=?", "WHERE (day>=? OR day='' OR day IS NULL)"), (boundary,)))
+    projects = set()
+    totals = {}
+    for day, project, intent, project_count, batch, realtime, count in rows:
+        if project_count and project:
+            projects.add(project)
+        if count:
+            key = (day, intent)
+            value = totals.setdefault(key, [0, 0])
+            value[0] += (batch or 0) + (realtime or 0)
+            value[1] += count
+    intents = {}
+    # Preserve the former raw-intent grouping and its subsequent label mapping.
+    for (day, intent), (amount, count) in sorted(totals.items(), key=lambda item: ((item[0][0] is not None, item[0][0] or ""), (item[0][1] is not None, item[0][1] or ""))):
+        intents.setdefault(day, {})[intent or "(unlabelled)"] = {
+            "cost": float(Decimal(amount) / NANO_USD_PER_USD), "calls": count}
+    return sorted(projects), intents

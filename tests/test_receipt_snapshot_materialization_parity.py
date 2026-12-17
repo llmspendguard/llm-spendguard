@@ -10,6 +10,7 @@ from spendguard.analyze.spend_reporting import receipt_render, receipt_tally  # 
 
 FIXTURE_PROJECTS = ("snapshot-parity-alpha", "snapshot-parity-beta")
 FIXTURE_VALUES = ("12.50", "7.25")
+FIXTURE_CLOSED_DAY_OFFSET = 35
 
 
 def test_receipt_snapshot_matches_live_ledger_cells():
@@ -122,7 +123,47 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
         assert "day=" in predicate or ("day>=" in predicate and "day<=" in predicate), sql
 
 
+def test_receipt_snapshot_all_ledger_reads_are_bounded_and_cells_match():
+    """Trace every SQLite connection through the complete background refresh."""
+    import datetime
+    import re
+    import sqlite3
+    from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    from spendguard.store.money_ledger import LLM_USD_COLS
+
+    day = (datetime.datetime.now(datetime.timezone.utc).date()
+           - datetime.timedelta(days=FIXTURE_CLOSED_DAY_OFFSET)).isoformat()
+    budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost=FIXTURE_VALUES[0],
+                               source="fixture", project=FIXTURE_PROJECTS[1], intent="fixture-intent",
+                               dedup_key="snapshot-complete-spy", occurred_at=day + "T12:00:00+00:00")
+    with budget.budget_projection_reader() as ledger:
+        expected_projects = set(ledger.distinct("project_primary", where={"is_meta": 0, "reconciled": 0}))
+        raw_intents = ledger.sum_by(["day", "intent"], cols=LLM_USD_COLS, filt=ledger._COUNTABLE)
+    expected_intents = {}
+    for (intent_day, intent), value in raw_intents.items():
+        expected_intents.setdefault(intent_day, {})[intent or "(unlabelled)"] = {
+            "cost": float(value["usd"]), "calls": value["n"]}
+    statements = []
+    original_connect = sqlite3.connect
+
+    def trace_complete_snapshot_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    with patch.object(sqlite3, "connect", side_effect=trace_complete_snapshot_connect):
+        snapshot = refresh_receipt_render_snapshot()
+    assert expected_projects <= set(snapshot["project_tallies"])
+    assert snapshot["intent_by_day"] == expected_intents
+    reads = [sql for sql in statements if re.search(
+        r'\b(?:from|join)\s+(?:(?:"?\w+"?)\s*\.\s*)?["`\[]?(?:spend_events|calls)\b', sql, re.I)]
+    assert reads, "the complete refresh query spy observed no ledger reads"
+    for sql in reads:
+        assert re.search(r"\bwhere\b[\s\S]*\b(?:day|ts)\s*(?:[<>=]|between\b)", sql, re.I), sql
+
+
 if __name__ == "__main__":
     test_receipt_snapshot_matches_live_ledger_cells()
     test_queue_background_owner_refreshes_receipt_snapshot()
     test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads()
+    test_receipt_snapshot_all_ledger_reads_are_bounded_and_cells_match()
