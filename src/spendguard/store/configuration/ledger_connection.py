@@ -550,7 +550,7 @@ _LEDGER_SCHEMA_LOCK = threading.RLock()
 _LEDGER_JOURNAL_MODE_LOCK = threading.RLock()
 
 
-def ensure_ledger_schema(c, schema):
+def ensure_ledger_schema(c, schema, *, acquire_sqlite_writer=True, sqlite_busy_timeout_ms=None):
     """Run complete idempotent setup on every open, including same-file DDL repair.
 
     File identity cannot prove tables, additive columns or indexes still exist.
@@ -561,12 +561,22 @@ def ensure_ledger_schema(c, schema):
     native_connection = getattr(c, "_native_reconcile_connection", c)
     if database_path and owner_connection is not native_connection:
         return run_wired_ledger_write(lambda: ensure_ledger_schema(
-            resolve_active_ledger_writer_connection(database_path), schema), database_path)
+            resolve_active_ledger_writer_connection(database_path), schema,
+            acquire_sqlite_writer=acquire_sqlite_writer, sqlite_busy_timeout_ms=sqlite_busy_timeout_ms), database_path)
     with acquire_ledger_writer_deadline_lock(_LEDGER_SCHEMA_LOCK):
         preserve_transaction = native_connection.in_transaction or probe_ledger_connection_commit_deferred(native_connection)
         if owner_connection is native_connection:
-            with enter_isolated_nested_ledger_write(native_connection, sql_connection=c):
-                result = schema(c)
+            previous_timeout = c.execute("PRAGMA busy_timeout").fetchone()[0]
+            try:
+                if sqlite_busy_timeout_ms is not None:
+                    c.execute(f"PRAGMA busy_timeout={int(sqlite_busy_timeout_ms)}")
+                with enter_isolated_nested_ledger_write(native_connection, sql_connection=c,
+                                                         acquire_sqlite_writer=acquire_sqlite_writer,
+                                                         sqlite_busy_timeout_ms=sqlite_busy_timeout_ms):
+                    result = schema(c)
+            finally:
+                if sqlite_busy_timeout_ms is not None:
+                    c.execute(f"PRAGMA busy_timeout={previous_timeout}")
         else:
             result = schema(c)
         if not preserve_transaction:
@@ -870,14 +880,14 @@ def with_ledger_read_lease(pool_key, schema_fn, *, path_provider=None):
     return decorate_ledger_read_entrypoint
 
 
-def fresh_ledger_conn(ensure_schema, path=None):
+def fresh_ledger_conn(ensure_schema, path=None, *, sqlite_busy_timeout_ms=None):
     """A FRESH, closeable connection to the ledger — for occasional EXTERNAL/one-off use (a test's manual setup, a CLI
     inspection) opened `with contextlib.closing(...)` and CLOSED. Deliberately NOT the pooled connection, so closing it
     can never corrupt the pool. `path` selects the file (default: the shared ledger, db_path())."""
     path = path or db_path()
     c = open_ledger_connection(path)
     try:
-        ensure_ledger_schema(c, ensure_schema)
+        ensure_ledger_schema(c, ensure_schema, sqlite_busy_timeout_ms=sqlite_busy_timeout_ms)
     except BaseException:
         c.close()
         raise
