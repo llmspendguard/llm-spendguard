@@ -176,13 +176,21 @@ def test_distribution_alias_installs_shared_target_once():
     assert all(rows[python]['on_version'] for python in pythons), rows
 
 
+def test_distribution_refusal_does_not_block_other_workspace_arming():
+    arm_decisions = []
+    result, rows, pythons, _, _, _ = distribution_fleet_real_venv_case(
+        [{0, 1}, {0}], arm_decisions=arm_decisions)
+    assert arm_decisions == [True, False], (arm_decisions, result)
+    assert rows[pythons[1]]['straggler_reason']
+
+
 def test_distribution_refused_consumer_is_not_restarted():
     result, rows, pythons, _, _, _, restarts = distribution_fleet_real_venv_case(
         [{0, 1}, {0}], consumer_restarts=True)
     requested = [call.kwargs['consumer_id'] for call in restarts]
     assert requested == ['1'], (requested, result)
     assert rows['api:2']['straggler_reason'] == rows[pythons[1]]['straggler_reason']
-    assert 'auto-arm pass skipped' in rows['consumer-arming']['straggler_reason']
+    assert rows[pythons[1]]['straggler_reason']
 
 
 def test_distribution_mixed_runtime_preflight_proof():
@@ -246,6 +254,7 @@ def test_distribution_all_preflights_pass_pin():
 if __name__ == '__main__':
     test_distribution_proof_template_copy_isolation()
     test_distribution_missing_interpreter_holds_no_target()
+    test_distribution_refusal_does_not_block_other_workspace_arming()
     test_distribution_refused_consumer_is_not_restarted()
     test_distribution_unproved_alias_holds_shared_target()
     test_distribution_alias_installs_shared_target_once()
