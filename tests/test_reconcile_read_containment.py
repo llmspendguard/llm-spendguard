@@ -1,9 +1,9 @@
 """Full-ledger reconciliation and late malformed-row containment, entirely offline."""
 
-from _script_checks import capture_fake_anthropic_cache
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-reconcile-read-containment-")
+from _script_checks import capture_fake_anthropic_cache
 import os
 import sys
 import tempfile

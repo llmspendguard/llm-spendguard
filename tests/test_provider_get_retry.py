@@ -4,8 +4,6 @@ align_test_startup_home(prefix="sg-provider-get-retry-")
 
 import io
 import socket
-import threading
-import time
 import ssl
 import urllib.error
 from unittest.mock import patch
@@ -137,58 +135,73 @@ def test_provider_retry_non_transport_url_error_once():
 
 
 PROVIDER_DEADLINE_TEST_SECONDS = 0.4
-PROVIDER_DEADLINE_TEST_EPSILON = 0.07
-PROVIDER_RESOLVER_WAIT_SECONDS = 2.0
 PROVIDER_TEST_SOCKET_ADDRESS = ('127.0.0.1', 1)
 PROVIDER_RESOLUTION_DELAY_FRACTION = 0.9
 
 
+class ProviderDeadlineFakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
 def test_provider_retry_resolver_deadline():
-    release = threading.Event()
-    entered = threading.Event()
-    calls = []
+    clock = ProviderDeadlineFakeClock()
+    waits = []
 
-    def stalled_resolver(*args, **kwargs):
-        calls.append(args)
-        entered.set()
-        release.wait(PROVIDER_RESOLVER_WAIT_SECONDS)
-        raise socket.gaierror('offline resolver')
+    class PendingResolution:
+        def wait(self, timeout):
+            waits.append(timeout)
+            clock.advance(timeout)
+            return False
 
-    start = time.monotonic()
-    try:
-        with patch('socket.getaddrinfo', side_effect=stalled_resolver), \
-             patch('urllib.request.getproxies', return_value={}), \
-             patch('random.uniform', return_value=0):
-            try:
-                config_store.api_get_text(reconcile_anthropic.ANTHROPIC_BATCH_ENDPOINT, {},
-                                          timeout=PROVIDER_DEADLINE_TEST_SECONDS)
-            except (TimeoutError, urllib.error.URLError) as error:
-                reason = error.reason if isinstance(error, urllib.error.URLError) else error
-                assert isinstance(reason, TimeoutError)
-            else:
-                raise AssertionError('resolver stall was hidden')
-            assert entered.is_set()
-            assert len(calls) == 1
-            assert time.monotonic() - start < PROVIDER_DEADLINE_TEST_SECONDS + PROVIDER_DEADLINE_TEST_EPSILON
-    finally:
-        release.set()
+    host = 'offline-resolver.invalid'
+    pending = {host: {'done': PendingResolution()}}
+    with patch.object(config_store, '_PROVIDER_RESOLUTIONS', pending), \
+         patch('time.monotonic', clock.monotonic), patch('time.sleep', clock.advance), \
+         patch('random.uniform', return_value=0):
+        try:
+            config_store.provider_get_resolve_host(host, PROVIDER_DEADLINE_TEST_SECONDS,
+                                                   PROVIDER_DEADLINE_TEST_SECONDS)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError('resolver stall was hidden')
+    assert waits == [PROVIDER_DEADLINE_TEST_SECONDS]
+    assert clock.now == PROVIDER_DEADLINE_TEST_SECONDS
 
 
 def test_provider_retry_connect_deadline():
+    clock = ProviderDeadlineFakeClock()
     connections = []
 
-    def delayed_resolution(*args, **kwargs):
-        time.sleep(PROVIDER_DEADLINE_TEST_SECONDS * PROVIDER_RESOLUTION_DELAY_FRACTION)
+    def delayed_resolution(host, deadline, per_operation):
+        clock.advance(per_operation * PROVIDER_RESOLUTION_DELAY_FRACTION)
         return [(socket.AF_INET, socket.SOCK_STREAM, 0, '', PROVIDER_TEST_SOCKET_ADDRESS)]
 
-    def stalled_connect(sock, address):
-        connections.append(address)
-        time.sleep(sock.gettimeout())
-        raise socket.timeout('offline connect')
+    class DeadlineTestSocket:
+        def __init__(self, *args):
+            self.timeout = None
 
-    start = time.monotonic()
-    with patch('socket.getaddrinfo', side_effect=delayed_resolution), \
-         patch('socket.socket.connect', stalled_connect), \
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def connect(self, address):
+            connections.append((address, self.timeout))
+            clock.advance(self.timeout)
+            raise socket.timeout('offline connect')
+
+        def close(self):
+            pass
+
+    with patch.object(config_store, 'provider_get_resolve_host', side_effect=delayed_resolution), \
+         patch('time.monotonic', clock.monotonic), patch('time.sleep', clock.advance), \
+         patch('socket.socket', DeadlineTestSocket), \
          patch('urllib.request.getproxies', return_value={}), \
          patch('random.uniform', return_value=0):
         try:
@@ -200,7 +213,9 @@ def test_provider_retry_connect_deadline():
         else:
             raise AssertionError('connect stall was hidden')
     assert connections
-    assert time.monotonic() - start < PROVIDER_DEADLINE_TEST_SECONDS + PROVIDER_DEADLINE_TEST_EPSILON
+    assert clock.now <= PROVIDER_DEADLINE_TEST_SECONDS
+    assert all(timeout < PROVIDER_DEADLINE_TEST_SECONDS / config_store.PROVIDER_GET_MAX_ATTEMPTS
+               for _, timeout in connections)
 
 
 if __name__ == '__main__':

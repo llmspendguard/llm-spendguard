@@ -6,10 +6,10 @@ provider whose billed fetch failed is never trued down (unknown must not read as
 rows are passed in / monkeypatched; provider fetchers are stubbed in the integration case.
 """
 
-from _script_checks import capture_fake_anthropic_cache
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-true-down-")
+from _script_checks import capture_fake_anthropic_cache
 import os, sys, tempfile
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_TEST_ISOLATED"] = "1"

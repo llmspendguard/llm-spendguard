@@ -5,10 +5,10 @@ batch rows via the budget ledger under an isolated SPENDGUARD_HOME, feed canned 
 totals, and assert the diff / leak / coverage figures.
 """
 
-from _script_checks import capture_fake_anthropic_cache
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-ledger-sync-")
+from _script_checks import capture_fake_anthropic_cache
 import os, sys, tempfile
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
