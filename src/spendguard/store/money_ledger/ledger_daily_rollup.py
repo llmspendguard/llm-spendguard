@@ -522,6 +522,7 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
     """Repair dirty daily memos in independently committed, deadline-bound days."""
     from .ledger_push_rollup import PUSH_ROLLUP_PROGRESS_STEPS
     settings = context._daily_rollup_settings
+    boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
     with closing(settings.open_ledger_maintenance_connection(
             context.db_path, read_only=False, isolation_level='',
             timeout=max(0.0, min(settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S,
@@ -536,21 +537,22 @@ def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
                 return False
             connection.execute('BEGIN IMMEDIATE')
             row = connection.execute(f'SELECT day,revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day<? ORDER BY day LIMIT 1',
-                                     (boundary,)).fetchone()
+                                     (boundary_bound,)).fetchone()
             if row is None:
                 connection.commit()
                 return True
             day, revision = row
+            day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
             rows = recompute_rollup_day(snapshot, day)
             connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=1 WHERE singleton=1')
-            connection.execute(f'DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?', (day,))
+            connection.execute(f'DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?', (day_bound,))
             for item in rows:
                 grain = json.dumps(item[1:1 + len(DAILY_ROLLUP_DIMENSIONS)], separators=(',', ':'))
                 connection.execute(f"INSERT INTO {SPEND_DAILY_ROLLUP_TABLE} ({','.join(columns)}) "
                                    f"VALUES ({','.join('?' for _ in columns)})", (day, grain, *item[1:]))
             connection.execute(f'INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)',
                                (day, spend_daily_rollup_digest(rows)))
-            connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day, revision))
+            connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day_bound, revision))
             connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1')
             connection.commit()
     return False
@@ -592,10 +594,12 @@ def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, de
                 cursor, frontier = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
                 start = cursor if cursor is not None else frontier
                 operator = '>' if cursor is not None or start is None else '>='
+                start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start or '', "start", operator, precision="day_label"))
+                boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
                 progress["days_remaining"] = connection.execute(
                     f"SELECT COUNT(*) FROM (SELECT day FROM spend_events WHERE day{operator}? AND day<? "
                     f"UNION SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?)",
-                    (start or '', boundary, boundary)).fetchone()[0]
+                    (start_bound, boundary_bound, boundary_bound)).fetchone()[0]
             except sqlite3.OperationalError:
                 if time.monotonic() < deadline_at:
                     raise

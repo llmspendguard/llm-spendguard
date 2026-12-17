@@ -46,6 +46,7 @@ TIME_BINDING_INVENTORY = {
     "recompute_rollup_day": 1, "_publish_spend_daily_memo": 1,
     "read_daily_rollup_category": 2, "_read_verified_daily_category": 7,
     "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
+    "rebuild_dirty_daily_rollup_days": 2, "advance_closed_day_rollup_maintenance": 2,
 }
 TIME_COMPARISON_PATTERN = re.compile(
     r"(?:(?:\b(?:ts|day|occurred_at|adopted_ts)|COALESCE\s*\(\s*(?:ts|day|occurred_at|adopted_ts)\s*,\s*''\s*\))\s*(?:(?:>=|<=|>|<|=)\s*\?|BETWEEN\s+\?)"
@@ -70,6 +71,7 @@ TIME_COMPARISON_INVENTORY = {
     "recompute_rollup_day": 1, "_publish_spend_daily_memo": 3,
     "read_daily_rollup_category": 6, "_read_verified_daily_category": 4,
     "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
+    "rebuild_dirty_daily_rollup_days": 3, "advance_closed_day_rollup_maintenance": 2,
 }
 DYNAMIC_SQL_INVENTORY = {
     "read_intent_day_token_costs": 1, "read_intent_routing_calls": 1,
@@ -88,6 +90,7 @@ DYNAMIC_SQL_INVENTORY = {
     "recompute_rollup_day": 1, "_publish_spend_daily_memo": 6,
     "read_daily_rollup_category": 2, "_read_verified_daily_category": 3,
     "_next_rollup_audit_day": 3, "_persist_rollup_audit_progress": 3,
+    "rebuild_dirty_daily_rollup_days": 5, "advance_closed_day_rollup_maintenance": 1,
     "_git_commits": 1, "cmd": 1,
 }
 SQL_PARAMETER_ARGUMENTS = {
@@ -324,6 +327,7 @@ def test_ledger_time_binding_structure():
                         and node.func.id == "bind_ledger_time_bound" and function.name in TIME_BINDING_INVENTORY):
                     node.func.id = "unbound_time_parameter"
                     assert not inspect_ledger_time_binding_sites(trees), function.name
+                    assert any(function.name in problem for problem in diagnose_ledger_time_binding_sites(trees, TIME_BINDING_MODULES)), function.name
                     node.func.id = "bind_ledger_time_bound"
                     mutations += 1
     assert mutations == sum(TIME_BINDING_INVENTORY.values())
