@@ -144,6 +144,8 @@ def _accumulate_anthropic_result(msg, by_model, cost):
     m["cread"] += u.get("cache_read_input_tokens", 0)
     m["ccreate"] += u.get("cache_creation_input_tokens", 0)
     m["cost"] += c
+    if not usable:
+        m["unpriced_results"] = m.get("unpriced_results", 0) + 1
     return cost + c, usable
 
 
@@ -179,7 +181,9 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
     if not isinstance(succeeded, int) or isinstance(succeeded, bool) or succeeded < 0:
         raise ValueError("provider batch lacks a usable succeeded count")
     if coverage != succeeded or priced != coverage:
-        raise ValueError(f"legacy results incomplete: {succeeded} succeeded, {priced} received, {coverage} priced")
+        unpriced_models = [model for model, usage in by_model.items() if usage.get("unpriced_results")]
+        raise ValueError(f"legacy results incomplete: {succeeded} succeeded, {priced} received, {coverage} priced; "
+                         f"unpriced models: {', '.join(unpriced_models) or 'none identified'}")
     repaired = timestamp_contract.creation_cache_record(batch["created_at"], cost, by_model)
     coverage_metadata = {key: batch.get(key) for key in ("id", "created_at", "processing_status", "request_counts")}
     repaired.update(priced_results=priced, coverage_priced_results=coverage,

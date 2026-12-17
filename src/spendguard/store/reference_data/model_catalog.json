@@ -3306,8 +3306,12 @@
       "price": {
         "in_": 4.0,
         "out": 20.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
-        "verified": "2026-12-11"
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. https://platform.claude.com/docs/en/about-claude/pricing (verified 2026-12-16): 5m/1h cache writes $5/$8 per MTok; cache hits and batch input/output per published table; batch cache hits apply the documented stacking rule.",
+        "verified": "2026-12-16",
+        "cached_in": 0.2,
+        "batch_in": 2.0,
+        "batch_out": 10.0,
+        "batch_cached_in": 0.1
       },
       "price_error": null,
       "capabilities": {
@@ -3342,8 +3346,12 @@
       "price": {
         "in_": 2.0,
         "out": 10.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
-        "verified": "2026-12-11"
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. OpenRouter uses a dot in the version where Anthropic/LiteLLM uses a dash; same provider, family and version identify the same model. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. https://platform.claude.com/docs/en/about-claude/pricing (verified 2026-12-16): 5m/1h cache writes $2.50/$4 per MTok; cache hits and batch input/output per published table; batch cache hits apply the documented stacking rule.",
+        "verified": "2026-12-16",
+        "cached_in": 0.1,
+        "batch_in": 1.0,
+        "batch_out": 5.0,
+        "batch_cached_in": 0.05
       },
       "price_error": null,
       "capabilities": {
@@ -3553,8 +3561,10 @@
       "price": {
         "in_": 2.0,
         "out": 10.0,
-        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence.",
-        "verified": "2026-12-11"
+        "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json + https://openrouter.ai/api/v1/models. Reasoning settings are absent: LiteLLM supplies no reasoning configuration; omitted rather than guessed. Alias completeness exemption: no distinct alias was established by supplied evidence. Batch input/output: https://developers.openai.com/api/docs/pricing?image-pricing-expanded=true&latest-pricing-expanded=true (verified 2026-12-16).",
+        "verified": "2026-12-16",
+        "batch_in": 2.0,
+        "batch_out": 10.0
       },
       "price_error": null,
       "capabilities": {

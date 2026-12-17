@@ -925,7 +925,10 @@ def _provider_total(since):
         err = True
     try:
         from . import reconcile_anthropic as anth
+        _unpriced_before = sum(pricing.UNPRICED_SEEN.values())
         an, _ = anth.cost_by_day(since=since)
+        if sum(pricing.UNPRICED_SEEN.values()) > _unpriced_before:
+            err = True
         total += sum(v for d, v in an.items() if d >= since)
     except Exception as e:
         if _g.resolve_is_deliberate_stop(e):

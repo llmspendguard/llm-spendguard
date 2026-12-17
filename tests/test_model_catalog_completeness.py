@@ -18,6 +18,8 @@ CATALOG_AUDIT_NON_CHAT_MODES = ("embedding",)
 CATALOG_AUDIT_CHAT_FIELDS = ("output_ceiling", "reasoning", "vision")
 CATALOG_AUDIT_EXEMPT_FIELDS = ("metered_id", "price", "output_ceiling", "context_window", "reasoning", "vision")
 CATALOG_AUDIT_ZERO = 0
+# Each exemption must be a reviewed model ID mapped to its dated provider evidence.
+CATALOG_BATCH_API_EXEMPTIONS = {}
 
 
 def read_catalog_audit_inputs():
@@ -142,6 +144,26 @@ def inspect_catalog_audit_cells(records, contract):
 
 
 class ModelCatalogCompletenessProof(unittest.TestCase):
+    def test_chat_batch_prices_are_complete_or_reviewed_exempt(self):
+        _, authored, runtime = read_catalog_audit_inputs()
+        for label, records in (("authored", authored), ("runtime", runtime)):
+            gaps = []
+            for model_id, record in records.items():
+                if record.get("provider") not in ("anthropic", "openai"):
+                    continue
+                if record.get("capabilities", {}).get("mode") not in ("chat", "text"):
+                    continue
+                exemption = CATALOG_BATCH_API_EXEMPTIONS.get(model_id)
+                if exemption:
+                    self.assertTrue(all(exemption.get(field) for field in ("reason", "source", "verified")))
+                    datetime.date.fromisoformat(exemption["verified"])
+                    continue
+                price = record.get("price") or {}
+                missing = [field for field in ("batch_in", "batch_out") if price.get(field) is None]
+                if missing:
+                    gaps.append(f"{model_id}: {', '.join(missing)}")
+            self.assertEqual(gaps, [], f"{label}: " + "; ".join(gaps))
+
     def test_catalog_audit_shapes_and_floor_parity(self):
         contract, authored, runtime = read_catalog_audit_inputs()
         self.assertTrue(authored, "empty catalog is not completeness")

@@ -25,6 +25,7 @@ Source: INTENT.md:129–130.
 
 - **TRUTH-004-FR-04** Source current model price, token bounds and capabilities from verifiable LiteLLM facts; consult server `/v1/models` first and fail open to local sync if unavailable. Keep payload `as_of`, fetch and server-ingest clocks distinct; advance row `as_of` only on tracked payload change. Unknown capabilities remain unknown (INTENT.md § What it does).
 - **TRUTH-004-FR-05** Expose the same global facts to human users at anonymous `/catalog` and to agent/code consumers. A generated pricing projection derives from the sourced record; the physical form of a generated copy is not specified (INTENT.md § What it does and § Load-bearing guarantees).
+- **TRUTH-004-FR-06** Catalogued Anthropic and OpenAI text/chat models have sourced batch input and output rates or a reviewed no-batch exemption. Reconciliation names missing prices as gaps and excludes those results from priced counts. Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
 
 ## Acceptance Scenarios
 
