@@ -842,6 +842,12 @@ def distribution_enclosing_working_tree(venv_path):
         return None, "venv_working_tree_unknown"
 
 
+def distribution_configured_dev_venv(canonical_checkout):
+    """The one development venv distribute arms: `distribute.dev_venv` under the canonical checkout unless absolute."""
+    configured_venv = Path(str(distribution_config_value("dev_venv"))).expanduser()
+    return (Path(canonical_checkout) / configured_venv).resolve()
+
+
 def distribution_dev_venv_status(install, target, venv_path):
     """Classify an editable by its source checkout and shared git metadata."""
     from . import manifest
@@ -866,8 +872,7 @@ def distribution_dev_venv_status(install, target, venv_path):
     if venv_tree == enclosing_working_tree:
         if venv_tree != canonical_checkout:
             return "development_checkout", None
-        configured_venv = Path(str(distribution_config_value("dev_venv"))).expanduser()
-        return (Path(venv_path).resolve() == (canonical_checkout / configured_venv).resolve()), None
+        return (Path(venv_path).resolve() == distribution_configured_dev_venv(canonical_checkout)), None
     if enclosing_working_tree == canonical_checkout:
         if venv_error or venv_tree is None:
             return False, venv_error
