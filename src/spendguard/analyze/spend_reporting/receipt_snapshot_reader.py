@@ -29,18 +29,27 @@ def stop_compaction_should_fire(home, session, context, threshold):
     with (state_dir / (key + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state_path = state_dir / key
+        migrating = False
         try:
             previous = state_path.read_text().strip()
             if not previous:
                 raise ValueError("empty compaction state")
         except FileNotFoundError:
-            previous = "0"
+            migrating = True
+            try:
+                legacy = json.loads((Path(home) / "compaction_nudge_state.json").read_text())
+                previous = str(legacy.get(session) or 0)
+            except FileNotFoundError:
+                previous = "0"
         last = int(previous) or None
         if context < threshold:
             value = "0"
             fire = False
         elif last is not None and context < last * (1 + STOP_RENUDGE_GROWTH_FRACTION):
-            return False
+            if not migrating:
+                return False
+            value = previous
+            fire = False
         else:
             value = str(context)
             fire = True
@@ -67,7 +76,8 @@ def _live_stop_compaction(info, home):
         context = 0
         for line in reversed(lines):
             try:
-                usage = (json.loads(line).get("message") or {}).get("usage") or {}
+                message = json.loads(line).get("message") or {}
+                usage = message.get("usage") or {}
             except (ValueError, AttributeError):
                 continue
             if usage:
@@ -89,8 +99,17 @@ def _live_stop_compaction(info, home):
         session = str(info.get("session_id") or info.get("sessionId") or os.path.basename(transcript))
         if not stop_compaction_should_fire(home, session, context, threshold):
             return ""
-        return f"⚠ {context // 1000}K tok/turn · /compact (guided)"
-    except (OSError, ValueError, TypeError, ImportError):
+        dollar = ""
+        try:
+            from spendguard.store.reference_data import route_model_price
+            price = route_model_price(message.get("model")) if message.get("model") else None
+            rate = (price or {}).get("cached_in")
+            if rate is not None:
+                dollar = " (~$%.2f/turn re-read)" % (context * float(rate) / 1e6)
+        except Exception:
+            pass
+        return f"⚠ {context // 1000}K tok/turn{dollar} · /compact (guided)"
+    except (OSError, ValueError, TypeError, AttributeError, ImportError):
         return ""
 
 

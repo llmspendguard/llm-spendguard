@@ -59,14 +59,41 @@ def test_stop_warning_uses_live_transcript_without_snapshot():
         write_context(110)
         assert "hookSpecificOutput" in reader.receipt_stop_snapshot_output(None, info)
 
-        legacy_info = {**info, "session_id": "old-session"}
+
+def test_stop_warning_restores_transcript_per_turn_cost():
+    from spendguard.analyze.spend_reporting.receipt_emit import _compaction_nudge
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"SPENDGUARD_HOME": directory}):
+        home = Path(directory)
+        transcript = home / "transcript.jsonl"
+        (home / "compaction_hint.json").write_text(json.dumps({"threshold_tokens": 100}))
+        transcript.write_text(json.dumps({"message": {"model": "claude-sonnet-4-5", "usage": {
+            "input_tokens": 100000, "cache_read_input_tokens": 50000, "cache_creation_input_tokens": 10000}}}) + "\n")
+        info = {"session_id": "cost-session", "transcript_path": str(transcript)}
+        expected = _compaction_nudge(info, directory)
+        assert "/turn re-read)" in expected
+        output = reader.receipt_stop_snapshot_output(None, info)
+        assert expected in output["systemMessage"]
+        assert expected in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_stop_warning_migrates_legacy_session_state():
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"SPENDGUARD_HOME": directory}):
+        home = Path(directory)
+        transcript = home / "transcript.jsonl"
+        (home / "compaction_hint.json").write_text(json.dumps({"threshold_tokens": 100}))
+        transcript.write_text(json.dumps({"message": {"usage": {"input_tokens": 110}}}) + "\n")
         legacy_path = home / "compaction_nudge_state.json"
         legacy_content = json.dumps({"old-session": 110})
         legacy_path.write_text(legacy_content)
-        assert "hookSpecificOutput" in reader.receipt_stop_snapshot_output(None, legacy_info)
+        info = {"session_id": "old-session", "transcript_path": str(transcript)}
+        assert "hookSpecificOutput" not in reader.receipt_stop_snapshot_output(None, info)
         assert legacy_path.read_text() == legacy_content
+        legacy_path.unlink()
+        assert "hookSpecificOutput" not in reader.receipt_stop_snapshot_output(None, info)
 
 
 if __name__ == "__main__":
     test_receipt_snapshot_reader_bounded_and_refresh_visible()
     test_stop_warning_uses_live_transcript_without_snapshot()
+    test_stop_warning_restores_transcript_per_turn_cost()
+    test_stop_warning_migrates_legacy_session_state()
