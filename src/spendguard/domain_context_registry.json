@@ -343,6 +343,8 @@
       "surface_module": "spendguard.generate.spend_capture",
       "layer": "L1",
       "published_names": [
+        "receipt_codex_session_snapshots",
+        "receipt_residency_snapshot",
         "residency_summary_lines"
       ]
     },

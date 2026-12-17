@@ -6,12 +6,15 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-queue-readonly-")
 sys.dont_write_bytecode = True
 
-from spendguard import config
-from spendguard.manage.admission import admission_accessors
-from spendguard.manage.admission import bulkgate
-from spendguard.manage.token_operations import lane_queue
+from spendguard import config  # noqa: E402
+from spendguard.manage.admission import admission_accessors  # noqa: E402
+from spendguard.manage.admission import bulkgate  # noqa: E402
+from spendguard.manage.token_operations import lane_queue  # noqa: E402
 
 QUEUE_FIXTURE_INTENT = "receipt-queue-readonly-fixture"
 QUEUE_FIXTURE_TIMESTAMP = "2026-01-01T00:00:00+00:00"
@@ -92,8 +95,22 @@ def test_receipt_gate_missing_or_old_schema_stays_unavailable():
             assert path.read_bytes() == before
 
 
+def test_receipt_queue_missing_or_old_schema_is_not_initialized():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "uninitialized-queue.db"
+        with mock.patch.object(config, "lane_queue_db_path", return_value=str(path)):
+            assert "unavailable" in lane_queue.queue_receipt_segment()
+            assert not path.exists()
+            sqlite3.connect(path).close()
+            before = path.read_bytes()
+            assert "unavailable" in lane_queue.queue_receipt_segment()
+            assert path.read_bytes() == before
+            assert {entry.name for entry in path.parent.iterdir()} == {path.name}
+
+
 if __name__ == "__main__":
     test_receipt_queue_summaries_do_not_acquire_writer_or_mutate()
     test_receipt_queue_fresh_gate_bindings_do_not_acquire_writer()
     test_receipt_queue_actual_gate_status_does_not_acquire_ledger_writer()
     test_receipt_gate_missing_or_old_schema_stays_unavailable()
+    test_receipt_queue_missing_or_old_schema_is_not_initialized()

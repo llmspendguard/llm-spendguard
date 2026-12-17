@@ -2437,10 +2437,12 @@ def run_queue_background_maintenance():
         errors = []
         from ...platform import maintain_gate_audit_index_batch, maintain_legacy_submission_archive, run_scheduled_home_reclaim
         from ...store.configuration import LOG
+        from ...analyze.spend_reporting import refresh_receipt_render_snapshot
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
         for name, operation in (("ledger", maintain_retired_ledger_storage),
+                                ("receipt_render_snapshot", refresh_receipt_render_snapshot),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(

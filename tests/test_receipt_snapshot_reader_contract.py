@@ -4,7 +4,11 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from spendguard.analyze.spend_reporting import receipt_snapshot_reader as reader
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-snapshot-reader-")
+
+from spendguard.analyze.spend_reporting import receipt_snapshot_reader as reader  # noqa: E402
 
 
 def test_receipt_snapshot_reader_bounded_and_refresh_visible():

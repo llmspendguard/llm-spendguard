@@ -179,52 +179,29 @@ def test_codex_residency_failure_marks_stop_hook_incomplete():
 
 def test_receipt_refresh_and_stop_hook_preserve_refusal():
     refusal = receipt_tally.ReceiptPlanAllocationRefused('no allocation basis')
-    for target in ('spendguard.lane_value.refresh_lane_value_if_stale',
-                   'spendguard.claudecode.residency_summary_lines'):
-        with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-             patch.object(receipt_cli, 'tally', return_value={}), \
-             patch.object(receipt_cli, 'render_line', return_value='line'), \
-             patch.object(receipt_cli, '_write_statusline_cache'), \
-             patch.object(receipt_cli, '_compaction_hint'), \
-             patch(target, side_effect=refusal):
-            try:
-                receipt_cli.cli(['--stop-hook'])
-            except receipt_tally.ReceiptPlanAllocationRefused as error:
-                assert error is refusal
-            else:
-                raise AssertionError('allocation refusal was swallowed')
+    from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
+    with patch.object(receipt_snapshot_materializer, 'tally', side_effect=refusal):
+        snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
+    assert snapshot['tally']['refused'] and 'no allocation basis' in snapshot['tally']['error']
+    output = io.StringIO()
+    with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+               return_value=snapshot), patch.object(receipt_cli.sys, 'stdin', io.StringIO('{}')), \
+         contextlib.redirect_stdout(output):
+        assert receipt_cli.cli(['--stop-hook']) == 0
+    assert 'no allocation basis' in output.getvalue() and 'Receipt incomplete' in output.getvalue()
 
 
-def test_complete_receipt_bytes_match_merge_base_cli():
-    import importlib.util
-    from pathlib import Path
-
-    fixture = Path(__file__).parent / 'fixtures' / 'receipt_cli_ed5dafc0.py'
-    spec = importlib.util.spec_from_file_location('spendguard.analyze.spend_reporting.receipt_cli_reference', fixture)
-    reference = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reference)
-    for args in ([], ['--line'], ['--json'], ['--stop-hook']):
-        results = []
-        for module in (reference, receipt_cli):
-            output = io.StringIO()
-            with patch('spendguard.lane_value.refresh_lane_value_if_stale'), \
-                 patch.object(module, 'tally', return_value={'api': {'month': 7}}), \
-                 patch.object(module, '_est_tree', return_value={}), \
-                 patch.object(module, '_conv_org', return_value=None), \
-                 patch.object(module, 'render_tree', return_value='tree with $7'), \
-                 patch.object(module, 'render_line', return_value='line with $7'), \
-                 patch.object(module, '_write_statusline_cache'), \
-                 patch.object(module, '_compaction_hint'), \
-                 patch.object(module, '_compaction_nudge', return_value=None), \
-                 patch('spendguard.manage.admission.intent_family_budget_statuses', return_value={}), \
-                 patch('spendguard.manage.admission.admission_accessors.resolve__project', return_value=None), \
-                 patch('spendguard.store.spend_search.print_lane_failure_visibility'), \
-                 patch('spendguard.claudecode.residency_summary_lines', return_value=[]), \
-                 patch.object(module.sys, 'stdin', io.StringIO('{}')), \
-                 contextlib.redirect_stdout(output):
-                status = module.cli(args)
-            results.append((status, output.getvalue().encode()))
-        assert results[0] == results[1], (args, results)
+def test_receipt_modes_show_snapshot_value_and_timestamp():
+    snapshot = {'as_of': '2000-01-01T00:00:00+00:00', 'tally': {'api': {'month': 7}},
+                'stop_line': 'line with $7', 'failures': []}
+    for args in (['--line'], ['--json'], ['--stop-hook']):
+        output = io.StringIO()
+        with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
+                   return_value=snapshot), patch.object(receipt_cli, 'render_line', return_value='line with $7'), \
+             patch.object(receipt_cli, 'tally', side_effect=AssertionError('live tally called')), \
+             patch.object(receipt_cli.sys, 'stdin', io.StringIO('{}')), contextlib.redirect_stdout(output):
+            assert receipt_cli.cli(args) == 0
+        assert '7' in output.getvalue() and '2000-01-01' in output.getvalue(), (args, output.getvalue())
 
 
 def test_queue_signature_reads_are_shared_across_deferrals():
@@ -273,7 +250,7 @@ if __name__ == '__main__':
     test_stop_hook_invalid_input_is_visible()
     test_codex_residency_failure_marks_stop_hook_incomplete()
     test_receipt_refresh_and_stop_hook_preserve_refusal()
-    test_complete_receipt_bytes_match_merge_base_cli()
+    test_receipt_modes_show_snapshot_value_and_timestamp()
     test_queue_signature_reads_are_shared_across_deferrals()
     test_queue_warning_signature_matches_reference()
     print('receipt section failures: passed')

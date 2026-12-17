@@ -3,7 +3,11 @@ import json
 import tempfile
 from pathlib import Path
 
-from spendguard.store.configuration.config_store import update_json
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-snapshot-json-")
+
+from spendguard.store.configuration.config_store import update_json  # noqa: E402
 
 
 def test_receipt_snapshot_first_line_and_roundtrip():

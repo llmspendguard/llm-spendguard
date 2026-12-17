@@ -24,21 +24,21 @@ def test_components():
     with contextlib.ExitStack() as stack:
         for item in base:
             stack.enter_context(item)
-        result = receipt_render.render_tree()
+        result = receipt_render._render_tree_with_failures()
         assert 'TOTAL' in result and 'savings real' in result and 'org' in result and 'unavailable' in result
     with contextlib.ExitStack() as stack:
         for item in base[:1] + base[2:4] + base[5:]:
             stack.enter_context(item)
         stack.enter_context(patch.object(receipt_render, '_routed_lane_value', return_value={'lane': 2}))
         stack.enter_context(patch.object(receipt_render, '_saved_lines', side_effect=ValueError('savings')))
-        result = receipt_render.render_tree()
+        result = receipt_render._render_tree_with_failures()
         assert 'TOTAL' in result and 'lane' in result and 'org' in result and 'savings' in result
     with contextlib.ExitStack() as stack:
         for item in base[:1] + base[2:5]:
             stack.enter_context(item)
         stack.enter_context(patch.object(receipt_render, '_routed_lane_value', return_value={'lane': 2}))
         stack.enter_context(patch.object(receipt_render, '_est_tree', return_value={'org': {}}))
-        result = receipt_render.render_tree()
+        result = receipt_render._render_tree_with_failures()
         assert 'TOTAL' in result and 'lane' in result and 'savings real' in result and 'unavailable' in result
 
 
@@ -63,9 +63,12 @@ def test_reason():
 
 
 def test_json_modes():
+    from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
+    with patch.object(receipt_snapshot_materializer, 'tally', side_effect=ValueError('bad')):
+        receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     for flag in ('--json', '--stop-hook'):
         output = io.StringIO()
-        with patch('spendguard.lane_value.refresh_lane_value_if_stale'), patch.object(receipt_cli, 'tally', side_effect=ValueError('bad')), contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output):
             receipt_cli.cli([flag])
         data = json.loads(output.getvalue())
         assert 'unavailable' in str(data).lower() and 'ValueError: bad' in str(data)
@@ -77,7 +80,7 @@ def test_json_modes():
 
 def test_failed_tally_cache():
     with patch.object(receipt_render, 'tally', side_effect=ValueError('bad')), patch.object(receipt_render, '_est_tree', return_value={}):
-        result = receipt_render.render_tree()
+        result = receipt_render._render_tree_with_failures()
     assert 'cache split could not be read' in result and 'no measured token data' not in result
 
 

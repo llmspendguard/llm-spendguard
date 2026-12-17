@@ -8,10 +8,13 @@ import sys
 import time
 from pathlib import Path
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-render-snapshot-")
 sys.dont_write_bytecode = True
 
-from spendguard import budget, config
-from spendguard.analyze.spend_reporting import receipt_cli, receipt_tally
+from spendguard import budget, config  # noqa: E402
+from spendguard.analyze.spend_reporting import receipt_cli, receipt_tally  # noqa: E402
 
 RECEIPT_FIXTURE_RENDER_BOUND_SECONDS = 0.1
 RECEIPT_FIXTURE_OLD_TIMESTAMP = "2000-01-01T00:00:00+00:00"

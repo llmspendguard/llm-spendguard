@@ -1,7 +1,11 @@
 """Receipt projection changes survive maintenance until its frontier advances."""
 import sqlite3
 
-from spendguard.store.money_ledger import ledger_rollup_capture as capture
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-change-journal-")
+
+from spendguard.store.money_ledger import ledger_rollup_capture as capture  # noqa: E402
 
 DAY_ONE = "2026-01-01"
 DAY_TWO = "2026-01-02"

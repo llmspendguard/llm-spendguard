@@ -1,9 +1,13 @@
 """A resumable event projection handles corrections without losing its old image."""
 import sqlite3
 
-from spendguard.store.money_ledger import ledger_rollup_capture as capture
-from spendguard.store.money_ledger import receipt_event_image_projection as projection
-from spendguard.store.money_ledger import receipt_basis_projection as basis
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-event-image-")
+
+from spendguard.store.money_ledger import ledger_rollup_capture as capture  # noqa: E402
+from spendguard.store.money_ledger import receipt_event_image_projection as projection  # noqa: E402
+from spendguard.store.money_ledger import receipt_basis_projection as basis  # noqa: E402
 
 BATCH_ROWS = 1
 

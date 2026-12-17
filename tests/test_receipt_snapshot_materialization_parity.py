@@ -39,5 +39,24 @@ def test_receipt_snapshot_matches_live_ledger_cells():
     assert "all project" in rendered.lower() or "all-project" in rendered.lower(), rendered
 
 
+def test_queue_background_owner_refreshes_receipt_snapshot():
+    from spendguard.manage.token_operations import lane_queue
+    from spendguard.analyze import spend_reporting
+
+    refreshed = []
+
+    def run_snapshot_operation(name, operation):
+        if name == "receipt_render_snapshot":
+            operation()
+
+    with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+         patch.object(lane_queue, "_release_drain_lock"), \
+         patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_snapshot_operation), \
+         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda: refreshed.append(True)):
+        assert lane_queue.run_queue_background_maintenance() == []
+    assert refreshed == [True]
+
+
 if __name__ == "__main__":
     test_receipt_snapshot_matches_live_ledger_cells()
+    test_queue_background_owner_refreshes_receipt_snapshot()
