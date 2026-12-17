@@ -52,7 +52,7 @@ def test_queue_background_owner_refreshes_receipt_snapshot():
     with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
          patch.object(lane_queue, "_release_drain_lock"), \
          patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_snapshot_operation), \
-         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda: refreshed.append(True)):
+         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kwargs: refreshed.append(True)):
         assert lane_queue.run_queue_background_maintenance() == []
     assert refreshed == [True]
 

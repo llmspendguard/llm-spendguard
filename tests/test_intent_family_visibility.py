@@ -87,12 +87,14 @@ NOHOOK_MARKER = NOHOOK_PATH / "startup-marker"
 NOHOOK_ENV = dict(os.environ, PYTHONPATH=str(NOHOOK_PATH), PYTHONNOUSERSITE="1",
                   SG_NOHOOK_MARKER=str(NOHOOK_MARKER), GATE_DISABLE="1")
 STATE_CASES = ((0, "OK"), (WARN, "NEAR"), (CAP, "EXHAUSTED"))
+from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
 for amount, expected in STATE_CASES:
     config_store.CONFIG_JSON.write_text(json.dumps({"caps": {"intent_caps": {FAMILY: CAP},
         "intent_cap_window_s": WINDOW, "intent_cap_warn_fraction": WARN}}))
     with calls._lock:
         db.execute("UPDATE calls SET cost=? WHERE id=?", (amount, "metered"))
         db.commit()
+    refresh_receipt_render_snapshot()
     for command in ("receipt", "doctor"):
         NOHOOK_MARKER.unlink(missing_ok=True)
         completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False, env=NOHOOK_ENV)
@@ -103,6 +105,7 @@ for amount, expected in STATE_CASES:
             assert "🔴" not in family_lines[0], family_lines
         assert "Intent family caps unavailable" not in completed.stdout, completed.stdout
 config_store.CONFIG_JSON.write_text(json.dumps({"caps": {"intent_caps": {}}}))
+refresh_receipt_render_snapshot()
 for command in ("receipt", "doctor"):
     completed = subprocess.run([str(CLI_EXECUTABLE), command], capture_output=True, text=True, check=False, env=NOHOOK_ENV)
     assert "Intent family caps: none configured" in completed.stdout, (command, completed.returncode, completed.stdout, completed.stderr)

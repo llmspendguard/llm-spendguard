@@ -48,6 +48,8 @@ LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
+RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
+QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
@@ -1421,6 +1423,10 @@ def queue_depth():
         from ... import provider_tokens as _pt
         if _RECEIPT_QUEUE_READ_STRICT.get() or _pt._stop_or_locked(error):
             raise
+        if not pathlib.Path(config.lane_queue_db_path()).exists():
+            return dict.fromkeys(("pending", "leased", "queued_batch", "done", "failed", "retired", "parked",
+                                  "total_enqueues", "coalesced_enqueues", "claim_inflight_joins",
+                                  "claim_finished_joins", "resubmitted_enqueues"), 0)
         return {}
 
 
@@ -2428,7 +2434,7 @@ def maintain_retired_ledger_storage():
         connection.close()
 
 
-def run_queue_background_maintenance():
+def run_queue_background_maintenance(*, deadline_at=None):
     """Serialize background work using the queue owner's existing drain lock."""
     lock_fd = _acquire_drain_lock()
     if lock_fd is None or lock_fd < 0:
@@ -2441,8 +2447,16 @@ def run_queue_background_maintenance():
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
+        if deadline_at is None:
+            deadline_at = time.monotonic() + float(_qcfg(
+                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
+        latest = read_background_maintenance_status().get("latest", {}).get("receipt_render_snapshot", {})
+        last_refresh = latest.get("timestamp")
+        interval = float(_qcfg("receipt_refresh_interval_seconds", RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT))
+        receipt_due = not last_refresh or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval
         for name, operation in (("ledger", maintain_retired_ledger_storage),
-                                ("receipt_render_snapshot", refresh_receipt_render_snapshot),
+                                ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
+                                    deadline_s=max(0.0, deadline_at - time.monotonic()))),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
@@ -2457,6 +2471,8 @@ def run_queue_background_maintenance():
                                     status_name="legacy_submission_archive_index", pass_deadline=True)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
+            if name == "receipt_render_snapshot" and not receipt_due:
+                continue
             try:
                 run_recorded_background_maintenance(name, operation)
             except Exception as error:
@@ -2484,7 +2500,8 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
     if background_maintenance:
         maintenance_started = time.monotonic()
         try:
-            maintenance_errors = run_queue_background_maintenance()
+            maintenance_errors = run_queue_background_maintenance(deadline_at=maintenance_started + float(_qcfg(
+                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT)))
         except Exception as error:
             maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
         report["maintenance_errors"] = maintenance_errors

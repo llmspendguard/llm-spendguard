@@ -15,6 +15,7 @@ from spendguard import config  # noqa: E402
 from spendguard.manage.admission import admission_accessors  # noqa: E402
 from spendguard.manage.admission import bulkgate  # noqa: E402
 from spendguard.manage.token_operations import lane_queue  # noqa: E402
+from spendguard.store.spend_search import LedgerReadError  # noqa: E402
 
 QUEUE_FIXTURE_INTENT = "receipt-queue-readonly-fixture"
 QUEUE_FIXTURE_TIMESTAMP = "2026-01-01T00:00:00+00:00"
@@ -79,7 +80,7 @@ def test_receipt_gate_missing_or_old_schema_stays_unavailable():
         with mock.patch.object(config, "db_path", return_value=str(path)):
             try:
                 bulkgate.gate_status(QUEUE_FIXTURE_SIGNATURE, readonly=True)
-            except sqlite3.OperationalError:
+            except (sqlite3.OperationalError, LedgerReadError):
                 pass
             else:
                 raise AssertionError("missing ledger was reported as available")
@@ -88,7 +89,7 @@ def test_receipt_gate_missing_or_old_schema_stays_unavailable():
             before = path.read_bytes()
             try:
                 bulkgate.gate_status(QUEUE_FIXTURE_SIGNATURE, readonly=True)
-            except sqlite3.OperationalError:
+            except (sqlite3.OperationalError, LedgerReadError):
                 pass
             else:
                 raise AssertionError("old schema was reported as available")
@@ -108,9 +109,19 @@ def test_receipt_queue_missing_or_old_schema_is_not_initialized():
             assert {entry.name for entry in path.parent.iterdir()} == {path.name}
 
 
+def test_queue_depth_missing_store_exposes_empty_counts_without_creating_it():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "uninitialized-queue.db"
+        with mock.patch.object(config, "lane_queue_db_path", return_value=str(path)):
+            depth = lane_queue.queue_depth()
+        assert depth["parked"] == 0 and depth["pending"] == 0
+        assert not path.exists()
+
+
 if __name__ == "__main__":
     test_receipt_queue_summaries_do_not_acquire_writer_or_mutate()
     test_receipt_queue_fresh_gate_bindings_do_not_acquire_writer()
     test_receipt_queue_actual_gate_status_does_not_acquire_ledger_writer()
     test_receipt_gate_missing_or_old_schema_stays_unavailable()
     test_receipt_queue_missing_or_old_schema_is_not_initialized()
+    test_queue_depth_missing_store_exposes_empty_counts_without_creating_it()

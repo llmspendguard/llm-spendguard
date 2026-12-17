@@ -2,6 +2,7 @@
 
 import datetime as _dt
 import io
+import time
 from types import SimpleNamespace
 
 from ...store import configuration as config
@@ -12,8 +13,19 @@ from .receipt_tally import (
 )
 
 
-def refresh_receipt_render_snapshot():
-    """Materialize receipt aggregates for the scheduled background owner."""
+def refresh_receipt_render_snapshot(*, deadline_s=None):
+    """Build one complete snapshot within the caller's relative time budget."""
+    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout, ledger_query_work_scope
+    try:
+        with ledger_query_work_scope(deadline_s=deadline_s) as scope:
+            return _materialize_receipt_snapshot(scope)
+    except (LedgerQueryDeadline, LedgerReadTimeout):
+        return {"status": "deferred"}
+
+
+def _materialize_receipt_snapshot(scope):
+    """Collect receipt projections under one interruptible ledger budget."""
+    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
     from ...manage.admission import (intent_family_budget_lines, intent_family_budget_statuses,
                                      receipt_flow_project, receipt_snapshot_basis,
                                      receipt_snapshot_intent_days, receipt_snapshot_projects)
@@ -29,11 +41,15 @@ def refresh_receipt_render_snapshot():
 
     def capture(operation):
         try:
+            if time.monotonic() >= scope.deadline_at:
+                raise LedgerQueryDeadline(scope.deadline_s)
             result = operation()
             if isinstance(result, ReceiptSectionUnavailable):
                 failures.append(result.reason)
                 return {"error": result.reason}
             return result
+        except (LedgerQueryDeadline, LedgerReadTimeout):
+            raise
         except Exception as error:
             refused = isinstance(error, ReceiptPlanAllocationRefused)
             reason = ReceiptSectionUnavailable(ValueError(str(error)) if refused else error).reason
@@ -111,7 +127,12 @@ def refresh_receipt_render_snapshot():
     snapshot["project_diagnostics"] = {
         name: diagnostics_for_tally(value) for name, value in snapshot["project_tallies"].items()}
     snapshot["failures"] = failures + [failure.reason for failure in tail_failures]
+    def require_receipt_publication_budget():
+        if time.monotonic() >= scope.deadline_at:
+            raise LedgerQueryDeadline(scope.deadline_s)
+
     config.update_json(_receipt_aggregate_cache_path(),
                        lambda data: data.update({"render_snapshot": snapshot}),
-                       reason="receipt render snapshot", first_line_key="render_snapshot")
+                       reason="receipt render snapshot", first_line_key="render_snapshot",
+                       required=True, durable=True, before_replace=require_receipt_publication_budget)
     return snapshot

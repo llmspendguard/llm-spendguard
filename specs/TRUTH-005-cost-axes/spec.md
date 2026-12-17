@@ -18,6 +18,7 @@ Owner requirement, 2026-12-12: the receipt is a glance and renders in millisecon
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.
 - **TRUTH-005-FR-12** Receipt rendering consumes a compact background-materialised snapshot, including its as-of time, without opening the spend or queue databases, writing files, refreshing lane values, or starting subprocesses. A missing or stale snapshot is identified explicitly; rendering never falls back to a live scan. Snapshot queue reads use read-only connections without writer leases, schema or migration writes, or lock-holder files.
+- **TRUTH-005-FR-13** The existing background queue owner attempts the receipt refresh at most once per configured interval, using the remaining maintenance tick budget and deadline-interruptible ledger reads. Expiry records `deferred` and leaves the previous snapshot byte-identical. A complete snapshot is staged in the same directory, fsynced and atomically replaced, with the directory synced. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
 - **TRUTH-005-FR-02** Report legacy rows over the ceiling without cache evidence as unknown and name the missing evidence.
 
 - **TRUTH-005-FR-03** Distinguish measured savings from counterfactual savings and avoided-overage dollars from quota-preserved value (INTENT.md § What it does).

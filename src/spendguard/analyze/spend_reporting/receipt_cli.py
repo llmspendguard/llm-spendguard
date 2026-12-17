@@ -299,6 +299,48 @@ def _receipt_lane_refresh():
     return _load_receipt_lane_refresh()
 
 
+def _print_snapshot_intent_cli(args, snapshot, marker, has):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}) if has("--json") else marker)
+        return 0
+    since_flag = registered_cli_option_token("receipt/--since")
+    since = args[args.index(since_flag) + 1] if since_flag in args and args.index(since_flag) + 1 < len(args) else None
+    if not has("--json"):
+        print(marker)
+    return _render_intent_receipt_to_stream(today_only=has("--today"), week_only=has("--week"),
+                                            all_time=has("--all"), since_override=since,
+                                            as_json=has("--json"), snapshot=snapshot)
+
+
+def _print_snapshot_json_cli(snapshot, marker, stamp, stale):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}))
+    else:
+        cells = snapshot.get("est_cells")
+        tree = _est_tree(cells=cells) if isinstance(cells, list) else None
+        print(json.dumps({"tally": snapshot.get("tally"), "tree": tree,
+                          "intent_family_caps": snapshot.get("intent_family_caps"), "as_of": stamp,
+                          "stale": stale, "incomplete": bool(snapshot.get("failures")),
+                          "failures": snapshot.get("failures") or []}, indent=2))
+    return 0
+
+
+def _print_snapshot_statusline_cli(line):
+    from .receipt_cli_availability import _receipt_hook_input
+    info, _ = _receipt_hook_input()
+    cwd = (info.get("workspace") or {}).get("current_dir") or info.get("cwd") or ""
+    model = (info.get("model") or {}).get("display_name")
+    cw = info.get("context_window") or info.get("contextWindow") or {}
+    pct = cw.get("used_percentage") if isinstance(cw, dict) else None
+    bits = [os.path.basename(str(cwd).rstrip("/"))] if cwd else []
+    if model:
+        bits.append(str(model))
+    if isinstance(pct, (int, float)):
+        bits.append(f"{pct:.0f}% ctx")
+    print(("  ·  ".join(bits) + "  ·  " if bits else "") + line)
+    return 0
+
+
 def _render_receipt_snapshot_cli(args):
     """Render the materialised receipt without opening its source databases."""
     from .receipt_cli_availability import _receipt_hook_input
@@ -333,27 +375,9 @@ def _render_receipt_snapshot_cli(args):
             print(message)
         return 0
     if has("--by-intent"):
-        if snapshot is None:
-            print(json.dumps({"incomplete": True, "reason": marker}) if has("--json") else marker)
-            return 0
-        since_flag = registered_cli_option_token("receipt/--since")
-        since = args[args.index(since_flag) + 1] if since_flag in args and args.index(since_flag) + 1 < len(args) else None
-        if not has("--json"):
-            print(marker)
-        return _render_intent_receipt_to_stream(today_only=has("--today"), week_only=has("--week"),
-                                                all_time=has("--all"), since_override=since,
-                                                as_json=has("--json"), snapshot=snapshot)
+        return _print_snapshot_intent_cli(args, snapshot, marker, has)
     if has("--json"):
-        if snapshot is None:
-            print(json.dumps({"incomplete": True, "reason": marker}))
-        else:
-            cells = snapshot.get("est_cells")
-            tree = _est_tree(cells=cells) if isinstance(cells, list) else None
-            print(json.dumps({"tally": snapshot.get("tally"), "tree": tree,
-                              "intent_family_caps": snapshot.get("intent_family_caps"), "as_of": stamp,
-                              "stale": stale, "incomplete": bool(snapshot.get("failures")),
-                              "failures": snapshot.get("failures") or []}, indent=2))
-        return 0
+        return _print_snapshot_json_cli(snapshot, marker, stamp, stale)
     t = snapshot.get("tally") if snapshot else None
     diagnostics = snapshot.get("diagnostics") or {} if snapshot else {}
     health = diagnostics.get("reliability_health")
@@ -372,18 +396,7 @@ def _render_receipt_snapshot_cli(args):
                                                       os.getenv("SPENDGUARD_HOOK_HOST"))))
         return 0
     if has("--statusline"):
-        info, _ = _receipt_hook_input()
-        cwd = (info.get("workspace") or {}).get("current_dir") or info.get("cwd") or ""
-        model = (info.get("model") or {}).get("display_name")
-        cw = info.get("context_window") or info.get("contextWindow") or {}
-        pct = cw.get("used_percentage") if isinstance(cw, dict) else None
-        bits = [os.path.basename(str(cwd).rstrip("/"))] if cwd else []
-        if model:
-            bits.append(str(model))
-        if isinstance(pct, (int, float)):
-            bits.append(f"{pct:.0f}% ctx")
-        print(("  ·  ".join(bits) + "  ·  " if bits else "") + line)
-        return 0
+        return _print_snapshot_statusline_cli(line)
     if has("--line"):
         print(line)
         for failure in snapshot.get("failures", []) if snapshot else []:

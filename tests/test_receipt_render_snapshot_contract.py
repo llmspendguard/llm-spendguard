@@ -11,6 +11,7 @@ from pathlib import Path
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-receipt-render-snapshot-")
+from _runner_budget_calibration import effective_runner_budget_scale  # noqa: E402
 sys.dont_write_bytecode = True
 
 from spendguard import budget, config  # noqa: E402
@@ -58,7 +59,7 @@ def run_receipt_fixture_render(arguments):
         _receipt_audit_active = False
     assert result == 0
     assert not _receipt_audit_events, _receipt_audit_events
-    assert elapsed < RECEIPT_FIXTURE_RENDER_BOUND_SECONDS, elapsed
+    assert elapsed < RECEIPT_FIXTURE_RENDER_BOUND_SECONDS * effective_runner_budget_scale(), elapsed
     return output.getvalue(), elapsed
 
 

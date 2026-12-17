@@ -4,6 +4,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-receipt-refresh-deadline-")
 
 from pathlib import Path  # noqa: E402
+import time  # noqa: E402
+import os  # noqa: E402
+import sqlite3  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
 from spendguard.analyze.spend_reporting import receipt_snapshot_materializer, receipt_tally  # noqa: E402
@@ -11,7 +14,9 @@ from spendguard.store.spend_search import LedgerQueryDeadline  # noqa: E402
 
 RECEIPT_EXPIRED_BUDGET_SECONDS = 0.0
 RECEIPT_ADEQUATE_BUDGET_SECONDS = 60.0
+RECEIPT_ACTIVE_QUERY_BUDGET_SECONDS = 0.25
 RECEIPT_PREVIOUS_BYTES = b'{"render_snapshot":{"as_of":"previous"}}\n'
+RECEIPT_INTERRUPTIBLE_LEDGER_NAME = "interruptible-query.db"
 
 
 def test_receipt_refresh_deadline_preserves_previous_snapshot():
@@ -36,6 +41,31 @@ def test_receipt_refresh_interrupted_read_preserves_previous_snapshot():
     assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
 
 
+def test_receipt_refresh_interrupts_active_ledger_query():
+    from spendguard.store.spend_search import ledger_read
+
+    path = Path(receipt_tally._receipt_aggregate_cache_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(RECEIPT_PREVIOUS_BYTES)
+    ledger_path = path.parent / RECEIPT_INTERRUPTIBLE_LEDGER_NAME
+    with sqlite3.connect(ledger_path):
+        pass
+    started = []
+
+    def query_until_interrupted():
+        with ledger_read._ledger_read_connection(path=ledger_path) as connection:
+            started.append(True)
+            connection.execute("WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL "
+                               "SELECT n + 1 FROM counter) SELECT sum(n) FROM counter").fetchone()
+
+    with patch.object(receipt_snapshot_materializer, "_est_cells", side_effect=query_until_interrupted):
+        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
+            deadline_s=RECEIPT_ACTIVE_QUERY_BUDGET_SECONDS)
+    assert started
+    assert result == {"status": "deferred"}
+    assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
+
+
 def test_receipt_refresh_adequate_budget_publishes_complete_snapshot():
     path = Path(receipt_tally._receipt_aggregate_cache_path())
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,7 +76,80 @@ def test_receipt_refresh_adequate_budget_publishes_complete_snapshot():
     assert path.read_bytes() != RECEIPT_PREVIOUS_BYTES
 
 
+def test_receipt_maintenance_obeys_interval_and_passes_remaining_budget():
+    from spendguard.manage.token_operations import lane_queue
+    from spendguard.analyze import spend_reporting
+
+    calls = []
+    def run_receipt(name, operation):
+        if name == "receipt_render_snapshot":
+            return operation()
+    with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+         patch.object(lane_queue, "_release_drain_lock"), \
+         patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}), \
+         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
+        lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    assert len(calls) == 1 and 0 < calls[0]["deadline_s"] <= RECEIPT_ADEQUATE_BUDGET_SECONDS
+    calls.clear()
+    recent = {"latest": {"receipt_render_snapshot": {"timestamp": lane_queue._iso(lane_queue._utcnow())}}}
+    with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+         patch.object(lane_queue, "_release_drain_lock"), \
+         patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt), \
+         patch.object(lane_queue, "read_background_maintenance_status", return_value=recent), \
+         patch.object(spend_reporting, "refresh_receipt_render_snapshot", side_effect=lambda **kw: calls.append(kw)):
+        lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    assert calls == []
+
+
+def test_receipt_maintenance_records_deadline_deferral():
+    from spendguard.manage.token_operations import lane_queue
+
+    real_run = lane_queue.run_recorded_background_maintenance
+    def run_receipt_only(name, operation):
+        if name == "receipt_render_snapshot":
+            return real_run(name, operation)
+    with patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+         patch.object(lane_queue, "_release_drain_lock"), \
+         patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_receipt_only):
+        lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() - RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    outcome = lane_queue.read_background_maintenance_status()["latest"]["receipt_render_snapshot"]
+    assert outcome["result"] == {"status": "deferred"}
+    assert outcome["error"] is None
+
+
+def test_receipt_publication_stages_and_syncs_before_replacement():
+    from spendguard.store.configuration import config_store
+    path = Path(receipt_tally._receipt_aggregate_cache_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(RECEIPT_PREVIOUS_BYTES)
+    real_replace = os.replace
+    real_sync = os.fsync
+    events = []
+    def observe_sync(fd):
+        events.append("fsync")
+        return real_sync(fd)
+    def observe_replace(source, destination):
+        if Path(destination) == path:
+            assert Path(source).parent == path.parent
+            assert "fsync" in events
+            assert path.read_bytes() == RECEIPT_PREVIOUS_BYTES
+            events.append("replace")
+        return real_replace(source, destination)
+    with patch.object(config_store.os, "fsync", side_effect=observe_sync), \
+         patch.object(config_store.os, "replace", side_effect=observe_replace):
+        result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
+            deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
+    assert result.get("as_of")
+    assert "replace" in events
+    assert "fsync" in events[events.index("replace") + 1:]
+
+
 if __name__ == "__main__":
     test_receipt_refresh_deadline_preserves_previous_snapshot()
     test_receipt_refresh_interrupted_read_preserves_previous_snapshot()
+    test_receipt_refresh_interrupts_active_ledger_query()
     test_receipt_refresh_adequate_budget_publishes_complete_snapshot()
+    test_receipt_maintenance_obeys_interval_and_passes_remaining_budget()
+    test_receipt_maintenance_records_deadline_deferral()
+    test_receipt_publication_stages_and_syncs_before_replacement()

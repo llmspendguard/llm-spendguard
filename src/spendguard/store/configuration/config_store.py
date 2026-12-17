@@ -150,7 +150,8 @@ def _rotate_json_previous_generation(path, staging_path):
 
 
 def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False,
-                replace_existing=False, rotate_previous=False, first_line_key=None):
+                replace_existing=False, rotate_previous=False, first_line_key=None,
+                durable=False, before_replace=None):
     """The ONE way this package rewrites a whole JSON file. Every such write goes through here.
 
     A SWEEP ON 2026-08-10 FOUND 29 WHOLE-FILE JSON WRITES ACROSS 20 MODULES, exactly ONE of them atomic and
@@ -259,12 +260,15 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         else:
             encoded = _json.dumps(out, indent=2)
         tmp.write_text(encoded)
-        if rotate_previous:
+        if rotate_previous or durable:
             with tmp.open("rb") as staged:
                 os.fsync(staged.fileno())
+        if before_replace is not None:
+            before_replace()
+        if rotate_previous:
             _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
         os.replace(tmp, path)                    # atomic: readers never see a half-written file
-        if rotate_previous:
+        if rotate_previous or durable:
             sync_published_directory(path.parent)
     finally:
         try:

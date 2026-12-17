@@ -5,7 +5,8 @@ spend across ALL processes before allowing more. Default `backend = memory` keep
 real-time cap only (this module is then never touched). Per-call SQLite I/O is fine for moderate
 real-time volume; very high-volume loops should stay on the in-process cap.
 """
-import contextlib, datetime, pathlib, sqlite3, threading
+import contextlib, datetime, threading
+import pathlib
 import sys
 import time
 from ... import config
@@ -1032,20 +1033,21 @@ def resolve_gate_ledger_status(sig, contract, data_sig, config, ensure_schema, l
     Pass the CURRENT `contract` / `data_sig` and freshness additionally requires that they MATCH what was
     tested. A test proves something about a shape and a data distribution; carrying it over to a different
     shape or a different corpus is the "tested v1, ran v2" hole the sig already closes for the prompt."""
-    if readonly:
-        uri = pathlib.Path(config.db_path()).expanduser().resolve().as_uri() + "?mode=ro"
-        operation = contextlib.closing(sqlite3.connect(uri, uri=True))
-    else:
-        operation = config.ledger_op("bulkgate", ensure_schema)
-    with operation as db, lock:
-        r = db.execute("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
+    query = ("SELECT model,estimated_at,est_usd,est_count,tested_at,test_n,verified,"
                           "contract,contract_hash,data_sig,test_parsed,test_salvaged,test_failed,test_failure,"
                           "eval_at,eval_bar,eval_verdict,eval_score,eval_note,eval_model,eval_method,eval_calls,eval_failure,"
                           "test_identity,eval_test_identity,eval_approved_billed_usd,eval_planned_strict_usd,"
                           "eval_scope_settled_usd,eval_scope_outstanding_usd,eval_scope_admitted,eval_scope_refused,"
                           "test_sample_hash,eval_sample_hash,eval_shared_context_hash,eval_binding,eval_exempt_count,"
                           "eval_scope_bound_violation_count,eval_scope_bound_violations,eval_scope_label,eval_scope_id "
-                          "FROM gate_ledger WHERE sig=?", (sig,)).fetchone()
+                          "FROM gate_ledger WHERE sig=?")
+    if readonly:
+        from ...store.spend_search import LedgerSQLReadRequest, read_ledger_sql
+        rows = read_ledger_sql(LedgerSQLReadRequest(query, (sig,)), config.db_path())
+        r = rows[0].values if rows else None
+    else:
+        with config.ledger_op("bulkgate", ensure_schema) as db, lock:
+            r = db.execute(query, (sig,)).fetchone()
     if readonly:
         return (_derive_gate_ledger_status(sig, r, contract, data_sig, fresh_timestamp, require_eval, contract_hash)
                 if r else {"sig": sig, "fresh": False, "reason": "never estimated or tested"})
