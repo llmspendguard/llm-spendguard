@@ -928,8 +928,8 @@ def check_daily_rollup_audit_cursor_resumes_after_interruption():
         ledger_daily_rollup._ROLLUP_AUDIT_ATTEMPTS.pop(audit_key, None)
         with patch.object(ledger_daily_rollup.threading, "Thread") as worker:
             ledger_daily_rollup.schedule_rollup_fingerprint_audit(writer.db_path)
-            worker.return_value.start.assert_called_once()
-        ledger_daily_rollup._ROLLUP_AUDIT_THREADS.discard(audit_key)
+            worker.assert_not_called()
+            assert audit_key in ledger_daily_rollup._ROLLUP_AUDIT_PENDING
         with patch.object(ledger_daily_rollup, "recompute_rollup_day", side_effect=daily_guard_interrupt_audit_day):
             try:
                 ledger_daily_rollup.rollup_fingerprint_audit(writer)

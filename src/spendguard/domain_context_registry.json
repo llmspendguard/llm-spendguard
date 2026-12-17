@@ -183,10 +183,14 @@
       "layer": "L0",
       "published_names": [
         "LLM_USD_COLS",
+        "ReceiptRollupNotReady",
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
         "drain_retired_rollup_journal_batch",
+        "maintain_closed_day_rollups",
+        "receipt_closed_days_ready",
         "receipt_ledger_scope_matches",
+        "require_ready_receipt_rollups",
         "run_ledger_write"
       ]
     },
@@ -290,7 +294,8 @@
         "read_routing_history_report",
         "read_spend_aggregates",
         "read_spend_events",
-        "read_spend_since"
+        "read_spend_since",
+        "resolve__ledger_read_connection"
       ]
     },
     {
@@ -442,6 +447,7 @@
         "receipt_flow_project",
         "receipt_flow_spent_total",
         "receipt_snapshot_basis",
+        "receipt_snapshot_closed_days_ready",
         "receipt_snapshot_est_records",
         "receipt_snapshot_intent_days",
         "receipt_snapshot_projects",

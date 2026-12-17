@@ -72,11 +72,14 @@ def _push_rollup_rebuild_day(connection, day, money):
     connection.execute(f"DELETE FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (day_bound,))
 
 
-def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table):
+def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table,
+                              progress=None):
     """Advance a projection's sweep and dirty repair in bounded day transactions."""
     settings = context._daily_rollup_settings
     money = context._daily_rollup_money_columns
-    with closing(settings.open_ledger_maintenance_connection(context.db_path, read_only=False, isolation_level='', timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as connection:
+    with closing(settings.open_ledger_maintenance_connection(
+            context.db_path, read_only=False, isolation_level='',
+            timeout=max(0.0, min(settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S, deadline - time.monotonic())))) as connection:
         connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), PUSH_ROLLUP_PROGRESS_STEPS)
         connection.execute('BEGIN IMMEDIATE')
         initialize(connection, money)
@@ -104,13 +107,15 @@ def maintain_daily_projection(context, boundary, deadline, day_limit, initialize
                 connection.execute(f"UPDATE {state_table} SET cursor=? WHERE singleton=1", (day,))
             connection.execute(f"UPDATE {state_table} SET last_was_dirty=? WHERE singleton=1", (int(use_dirty),))
             connection.commit()
+            if progress is not None:
+                progress["days_backfilled"] += 1
     return False
 
 
-def maintain_push_rollup(context, boundary, deadline, day_limit):
+def maintain_push_rollup(context, boundary, deadline, day_limit, progress=None):
     """Advance the push projection under short per-day writer transactions."""
     return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_push_rollup,
-                                     _push_rollup_rebuild_day, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
+                                     _push_rollup_rebuild_day, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE, progress)
 
 
 def read_push_rollup(ledger, money_columns, boundary, request_maintenance, since=None):

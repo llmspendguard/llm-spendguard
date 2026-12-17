@@ -435,7 +435,7 @@ def _persist_rollup_audit_progress(state, key, day, mismatch):
     _ROLLUP_AUDIT_UNTRUSTED.discard(key)
 
 
-def rollup_fingerprint_audit(ledger, force=False):
+def rollup_fingerprint_audit(ledger, force=False, deadline_at=None):
     """Audit bounded closed-day units, persisting each completed cursor."""
     settings = ledger._daily_rollup_settings
     key = str(Path(ledger.db_path).resolve())
@@ -448,7 +448,12 @@ def rollup_fingerprint_audit(ledger, force=False):
         _ROLLUP_AUDIT_ATTEMPTS[key] = now
         context = _ROLLUP_AUDIT_CONTEXTS[key]
     with closing(settings.open_ledger_maintenance_connection(
-            ledger.db_path, read_only=False, isolation_level="", timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as state:
+            ledger.db_path, read_only=False, isolation_level="", timeout=max(0.0, min(
+                settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S,
+                deadline_at - time.monotonic() if deadline_at is not None else settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)))) as state:
+        if deadline_at is not None:
+            from .ledger_push_rollup import PUSH_ROLLUP_PROGRESS_STEPS
+            state.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), PUSH_ROLLUP_PROGRESS_STEPS)
         state.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_AUDIT_CURSOR_TABLE} ("
                       "singleton INTEGER PRIMARY KEY, day TEXT, status TEXT NOT NULL)")
         state.execute(f"INSERT OR IGNORE INTO {ROLLUP_AUDIT_CURSOR_TABLE} VALUES (1,NULL,'complete')")
@@ -459,6 +464,8 @@ def rollup_fingerprint_audit(ledger, force=False):
         state.commit()
         _ROLLUP_AUDIT_PENDING.add(key)
         deadline = time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
+        if deadline_at is not None:
+            deadline = min(deadline, deadline_at)
         try:
             for _ in range(ROLLUP_AUDIT_DAYS_PER_TICK):
                 remaining = deadline - time.monotonic()
@@ -491,43 +498,127 @@ def request_push_rollup_maintenance(path):
 
 
 def schedule_rollup_fingerprint_audit(path=None):
-    """Admit at most one maintenance worker per database, never sweep inline."""
+    """Mark maintenance as requested; the queue owner performs it in its tick."""
     if path is None:
         return
     target = str(Path(path).resolve())
-    if not _DAILY_ROLLUP_LOCK.acquire(blocking=False):
-        return
+    with _DAILY_ROLLUP_LOCK:
+        _ROLLUP_AUDIT_PENDING.add(target)
+
+
+def receipt_closed_days_ready(ledger):
+    """Check receipt projection coverage without scanning the authoritative ledger."""
+    from .ledger_push_rollup import daily_projection_is_ready
+    from .ledger_receipt_est_rollup import (RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE,
+                                           RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE)
+    boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+    for table in (RECEIPT_EST_ROLLUP_TABLE, RECEIPT_ACTIVITY_ROLLUP_TABLE):
+        if not ledger._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            return False
+    return daily_projection_is_ready(ledger._conn, RECEIPT_EST_STATE_TABLE, RECEIPT_EST_DIRTY_TABLE, boundary)
+
+
+def rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum):
+    """Repair dirty daily memos in independently committed, deadline-bound days."""
+    from .ledger_push_rollup import PUSH_ROLLUP_PROGRESS_STEPS
+    settings = context._daily_rollup_settings
+    with closing(settings.open_ledger_maintenance_connection(
+            context.db_path, read_only=False, isolation_level='',
+            timeout=max(0.0, min(settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S,
+                                 deadline_at - time.monotonic())))) as connection:
+        connection.create_aggregate('dec_sum', 1, decimal_sum)
+        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), PUSH_ROLLUP_PROGRESS_STEPS)
+        snapshot = SimpleNamespace(**vars(context), _conn=connection)
+        money = context._daily_rollup_money_columns
+        columns = ('day', 'grain_key', *DAILY_ROLLUP_DIMENSIONS, *money.values(), 'event_count', 'max_event_rowid')
+        for _ in range(ROLLUP_AUDIT_DAYS_PER_TICK):
+            if time.monotonic() >= deadline_at:
+                return False
+            connection.execute('BEGIN IMMEDIATE')
+            row = connection.execute(f'SELECT day,revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day<? ORDER BY day LIMIT 1',
+                                     (boundary,)).fetchone()
+            if row is None:
+                connection.commit()
+                return True
+            day, revision = row
+            rows = recompute_rollup_day(snapshot, day)
+            connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=1 WHERE singleton=1')
+            connection.execute(f'DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?', (day,))
+            for item in rows:
+                grain = json.dumps(item[1:1 + len(DAILY_ROLLUP_DIMENSIONS)], separators=(',', ':'))
+                connection.execute(f"INSERT INTO {SPEND_DAILY_ROLLUP_TABLE} ({','.join(columns)}) "
+                                   f"VALUES ({','.join('?' for _ in columns)})", (day, grain, *item[1:]))
+            connection.execute(f'INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)',
+                               (day, spend_daily_rollup_digest(rows)))
+            connection.execute(f'DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?', (day, revision))
+            connection.execute(f'UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1')
+            connection.commit()
+    return False
+
+
+def advance_closed_day_rollup_maintenance(path, ledger_class, decimal_sum, *, deadline_at):
+    """Advance receipt, push and fingerprint projections in the queue owner's tick."""
+    from .ledger_push_rollup import (maintain_push_rollup, PUSH_ROLLUP_PROGRESS_STEPS, daily_projection_is_ready,
+                                    PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
+    from .ledger_receipt_est_rollup import (maintain_receipt_est_rollup, RECEIPT_EST_STATE_TABLE,
+                                           RECEIPT_EST_DIRTY_TABLE)
+    from spendguard.store.spend_search import resolve__ledger_read_connection
+    started = time.monotonic()
+    if not Path(path).exists():
+        return {"days_backfilled": 0, "days_remaining": 0, "status": "complete", "seconds": time.monotonic() - started}
+    context = SimpleNamespace(db_path=str(Path(path).resolve()),
+                              _daily_rollup_settings=ledger_class._daily_rollup_settings,
+                              _daily_rollup_money_columns=ledger_class._daily_rollup_money_columns,
+                              _daily_rollup_nano_expression=ledger_class._daily_rollup_nano_expression,
+                              _COUNTABLE=ledger_class._COUNTABLE)
+    register_rollup_audit_context(context, resolve__ledger_read_connection)
+    boundary = reporting_rollup_open_day(context._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+    progress = {"days_backfilled": 0, "days_remaining": None, "status": "deferred"}
+    if time.monotonic() >= deadline_at:
+        progress["seconds"] = time.monotonic() - started
+        return progress
     try:
-        context = _ROLLUP_AUDIT_CONTEXTS.get(target)
-        if context is None:
-            return
-        previous = _ROLLUP_AUDIT_ATTEMPTS.get(target)
-        if target in _ROLLUP_AUDIT_THREADS or (target not in _ROLLUP_AUDIT_PENDING and previous is not None
-                and time.monotonic() - previous < context._daily_rollup_settings.spend_daily_rollup_audit_interval_seconds()):
-            return
-        _ROLLUP_AUDIT_THREADS.add(target)
-    finally:
-        _DAILY_ROLLUP_LOCK.release()
-
-    def run_rollup_fingerprint_maintenance():
-        try:
-            rollup_fingerprint_audit(context)
-            from .ledger_push_rollup import maintain_push_rollup
-            from .ledger_receipt_est_rollup import maintain_receipt_est_rollup
-            boundary = reporting_rollup_open_day(context._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
-            audit_pending = target in _ROLLUP_AUDIT_PENDING
-            _ROLLUP_AUDIT_PENDING.add(target)
-            deadline = time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
-            push_completed = maintain_push_rollup(context, boundary, deadline, ROLLUP_AUDIT_DAYS_PER_TICK)
-            completed = push_completed and maintain_receipt_est_rollup(
-                context, boundary, deadline, ROLLUP_AUDIT_DAYS_PER_TICK)
-            if completed and not audit_pending:
-                _ROLLUP_AUDIT_PENDING.discard(target)
-        except (sqlite3.Error, OSError, ValueError, TimeoutError, RuntimeError) as failure:
-            _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit deferred: %s", failure)
-        finally:
-            with _DAILY_ROLLUP_LOCK:
-                _ROLLUP_AUDIT_THREADS.discard(target)
-
-    threading.Thread(target=run_rollup_fingerprint_maintenance, daemon=True,
-                     name="spendguard-rollup-fingerprint-audit").start()
+        receipt_complete = maintain_receipt_est_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK, progress)
+    except sqlite3.OperationalError as failure:
+        if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        progress['seconds'] = time.monotonic() - started
+        return progress
+    if time.monotonic() < deadline_at:
+        with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
+                path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
+            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline_at), PUSH_ROLLUP_PROGRESS_STEPS)
+            try:
+                cursor, frontier = connection.execute(f"SELECT cursor,frontier FROM {RECEIPT_EST_STATE_TABLE} WHERE singleton=1").fetchone()
+                start = cursor if cursor is not None else frontier
+                operator = '>' if cursor is not None or start is None else '>='
+                progress["days_remaining"] = connection.execute(
+                    f"SELECT COUNT(*) FROM (SELECT day FROM spend_events WHERE day{operator}? AND day<? "
+                    f"UNION SELECT day FROM {RECEIPT_EST_DIRTY_TABLE} WHERE day<?)",
+                    (start or '', boundary, boundary)).fetchone()[0]
+            except sqlite3.OperationalError:
+                if time.monotonic() < deadline_at:
+                    raise
+    push_complete = False
+    try:
+        if receipt_complete and time.monotonic() < deadline_at:
+            push_complete = maintain_push_rollup(context, boundary, deadline_at, ROLLUP_AUDIT_DAYS_PER_TICK)
+        if push_complete and time.monotonic() < deadline_at:
+            rollup_fingerprint_audit(context, deadline_at=deadline_at)
+            daily_complete = rebuild_dirty_daily_rollup_days(context, boundary, deadline_at, decimal_sum)
+            with closing(context._daily_rollup_settings.open_ledger_maintenance_connection(
+                    path, read_only=True, timeout=max(0.0, deadline_at - time.monotonic()))) as connection:
+                audit = connection.execute(f'SELECT status FROM {ROLLUP_AUDIT_CURSOR_TABLE} WHERE singleton=1').fetchone()
+                if (daily_complete and audit and audit[0] == 'complete' and receipt_closed_days_ready(
+                        SimpleNamespace(_conn=connection, _daily_rollup_settings=context._daily_rollup_settings))
+                        and daily_projection_is_ready(connection, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE, boundary)):
+                    progress['status'] = 'complete'
+    except sqlite3.OperationalError as failure:
+        if time.monotonic() < deadline_at and getattr(failure, 'sqlite_errorcode', None) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+    except RuntimeError as failure:
+        # Snapshot readers wrap an interrupted SQLite operation in RuntimeError.
+        if time.monotonic() < deadline_at or not isinstance(failure.__cause__, sqlite3.OperationalError):
+            raise
+    progress["seconds"] = time.monotonic() - started
+    return progress

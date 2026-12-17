@@ -15,6 +15,8 @@ def test_receipt_render_failure_keeps_later_sections():
     from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
 
     with patch.object(receipt_snapshot_materializer, '_basis_line', side_effect=TimeoutError('budget')):
+        from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+        complete_receipt_fixture_rollup()
         snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     output = io.StringIO()
     with patch('spendguard.analyze.spend_reporting.receipt_snapshot_reader.read_receipt_render_snapshot',
@@ -94,6 +96,8 @@ def test_cli_preserves_allocation_refusal_handler():
 
     refusal = receipt_tally.ReceiptPlanAllocationRefused('no allocation basis')
     with patch.object(receipt_snapshot_materializer, 'tally', side_effect=refusal):
+        from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+        complete_receipt_fixture_rollup()
         snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     assert snapshot['tally']['refused'] and 'no allocation basis' in snapshot['tally']['error']
     output = io.StringIO()
@@ -181,6 +185,8 @@ def test_receipt_refresh_and_stop_hook_preserve_refusal():
     refusal = receipt_tally.ReceiptPlanAllocationRefused('no allocation basis')
     from spendguard.analyze.spend_reporting import receipt_snapshot_materializer
     with patch.object(receipt_snapshot_materializer, 'tally', side_effect=refusal):
+        from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+        complete_receipt_fixture_rollup()
         snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot()
     assert snapshot['tally']['refused'] and 'no allocation basis' in snapshot['tally']['error']
     output = io.StringIO()

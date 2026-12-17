@@ -1,0 +1,116 @@
+"""Closed-day maintenance survives the process that owns a tick."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix=__name__)
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from test_ledger_daily_rollup import daily_guard_fixture, daily_guard_verified_cache
+
+ROLLUP_TICK_SECONDS = 10.0
+ROLLUP_TICK_CHILD = """
+import json, sys, time
+from unittest.mock import patch
+from spendguard.manage.token_operations import lane_queue
+record = lane_queue.run_recorded_background_maintenance
+def run_rollup_only(name, operation):
+    if name == 'closed_day_rollup_backfill':
+        return record(name, operation)
+with patch.object(lane_queue.config, 'db_path', return_value=sys.argv[1]), \\
+     patch.object(lane_queue, '_acquire_drain_lock', return_value=1), \\
+     patch.object(lane_queue, '_release_drain_lock'), \\
+     patch.object(lane_queue, 'maintain_ledger_space_report'), \\
+     patch.object(lane_queue, 'run_recorded_background_maintenance', side_effect=run_rollup_only):
+    errors = lane_queue.run_queue_background_maintenance(deadline_at=time.monotonic() + float(sys.argv[2]))
+    assert not errors, errors
+    print(json.dumps(lane_queue.read_background_maintenance_status()['latest']['closed_day_rollup_backfill']['result']))
+"""
+
+
+def test_rollup_tick_persists_progress_after_process_exit():
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import RECEIPT_EST_STATE_TABLE
+    with daily_guard_fixture() as (writer, _days):
+        completed = subprocess.run([sys.executable, "-c", ROLLUP_TICK_CHILD, str(writer.db_path),
+                                    str(ROLLUP_TICK_SECONDS)], env=os.environ.copy(),
+                                   check=True, capture_output=True, text=True)
+        result = json.loads(completed.stdout.splitlines()[-1])
+        assert result["days_backfilled"] > 0, result
+        state = writer._conn.execute(f"SELECT cursor, frontier FROM {RECEIPT_EST_STATE_TABLE}").fetchone()
+        assert state is not None and any(state), state
+
+
+def test_rollup_owner_repairs_a_dirty_daily_memo():
+    from spendguard.store.money_ledger import maintain_closed_day_rollups
+    from spendguard.store.money_ledger.ledger_daily_rollup import ROLLUP_DIRTY_DAY_TABLE, ROLLUP_DAY_FINGERPRINT_TABLE
+    with daily_guard_fixture() as (writer, days):
+        daily_guard_verified_cache(writer, days[-1])
+        day = days[-1]
+        writer._conn.execute(f"UPDATE {ROLLUP_DAY_FINGERPRINT_TABLE} SET fingerprint=? WHERE day=?", ('invalid', day))
+        writer._conn.commit()
+        assert writer._conn.execute(f'SELECT 1 FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?', (day,)).fetchone()
+        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        assert not writer._conn.execute(f'SELECT 1 FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?', (day,)).fetchone()
+        assert writer._conn.execute(f'SELECT fingerprint FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day=?', (day,)).fetchone()[0] != 'invalid'
+
+
+def test_rollup_owner_defers_wrapped_audit_deadline():
+    from spendguard.store.money_ledger import ledger_daily_rollup as daily
+    from spendguard.store.money_ledger import maintain_closed_day_rollups
+    clock = SimpleNamespace(now=time.monotonic())
+    deadline = clock.now + ROLLUP_TICK_SECONDS
+
+    def interrupt_audit(*_args, **_kwargs):
+        clock.now = deadline
+        raise RuntimeError('snapshot interrupted') from sqlite3.OperationalError('interrupted')
+
+    with daily_guard_fixture() as (writer, _days), \
+            patch.object(daily, 'time', SimpleNamespace(monotonic=lambda: clock.now)), \
+            patch.object(daily, 'rollup_fingerprint_audit', side_effect=interrupt_audit):
+        result = maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
+        assert result['status'] == 'deferred', result
+        assert result['seconds'] == ROLLUP_TICK_SECONDS, result
+
+
+def test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness():
+    from spendguard.store.money_ledger import (ReceiptRollupNotReady, maintain_closed_day_rollups,
+                                                receipt_closed_days_ready, require_ready_receipt_rollups)
+    with daily_guard_fixture() as (writer, days):
+        maintain_closed_day_rollups(writer.db_path, deadline_at=time.monotonic() + ROLLUP_TICK_SECONDS)
+        assert receipt_closed_days_ready(writer)
+        writer._conn.execute('UPDATE spend_events SET conv_id=conv_id WHERE day=?', (days[-1],))
+        writer._conn.commit()
+        for operation in (lambda: writer.receipt_rollup_groups(days[-1], days[0]), writer.receipt_activity_groups):
+            with require_ready_receipt_rollups():
+                try:
+                    operation()
+                except ReceiptRollupNotReady:
+                    pass
+                else:
+                    raise AssertionError('dirty closed day did not defer')
+
+
+def test_receipt_rollup_scope_accepts_empty_uninitialized_ledger():
+    from spendguard.store.money_ledger import require_ready_receipt_rollups
+    from spendguard.store.money_ledger.ledger_receipt_est_rollup import RECEIPT_EST_STATE_TABLE
+    with daily_guard_fixture() as (writer, days):
+        writer._conn.execute("DELETE FROM spend_events")
+        writer._conn.execute(f"DROP TABLE IF EXISTS {RECEIPT_EST_STATE_TABLE}")
+        writer._conn.commit()
+        with require_ready_receipt_rollups():
+            assert writer.receipt_rollup_groups(days[-1], days[0]) == []
+            assert writer.receipt_activity_groups() == ([], {})
+
+
+if __name__ == "__main__":
+    test_rollup_tick_persists_progress_after_process_exit()
+    test_rollup_owner_repairs_a_dirty_daily_memo()
+    test_rollup_owner_defers_wrapped_audit_deadline()
+    test_receipt_rollup_scope_refuses_closed_day_dirtied_after_readiness()
+    test_receipt_rollup_scope_accepts_empty_uninitialized_ledger()

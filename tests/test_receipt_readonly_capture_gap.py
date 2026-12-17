@@ -26,6 +26,8 @@ from spendguard import budget, config, receipt  # noqa: E402
 from spendguard.ledger_writer import close_ledger_writers
 
 budget.record_charge("openai", "fixture-model", "realtime", FIXTURE_COST)
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
 with contextlib.closing(config.open_ledger_connection(config.db_path())) as fixture_connection:
     fixture_connection.execute(f"DROP TABLE {SCHEMA_TABLE_REMOVED_FOR_MIGRATION}")
     fixture_connection.commit()

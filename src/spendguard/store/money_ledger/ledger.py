@@ -517,6 +517,12 @@ def _stamp_spend_event_catalog_rates(ev):
                   if input_rate is not None and catalog_price.get("provider") == "anthropic" else None)
 
 
+def maintain_closed_day_rollups(path, *, deadline_at):
+    """Advance closed-day projections using the ledger's declared dependencies."""
+    from .ledger_daily_rollup import advance_closed_day_rollup_maintenance
+    return advance_closed_day_rollup_maintenance(path, SpendLedger, _DecSum, deadline_at=deadline_at)
+
+
 class SpendLedger:
     """The one door to spend_events: SCRUD + queries + lifecycle/audit. Mutable until locked; integrity in spend_audit."""
 

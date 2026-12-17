@@ -70,6 +70,8 @@ def write_receipt_fixture_snapshot(timestamp):
     budget._record_spend_event(provider="fixture", model=None, kind="est_chat", cost="12.50",
                                source="fixture", dedup_key="snapshot-render-fixture",
                                occurred_at=day + "T12:00:00+00:00", project="fixture-project")
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     snapshot = refresh_receipt_render_snapshot()
     snapshot["as_of"] = timestamp
     Path(config.HOME).mkdir(parents=True, exist_ok=True)

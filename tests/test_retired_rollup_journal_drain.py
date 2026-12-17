@@ -68,6 +68,7 @@ def check_queue_tick_runs_ledger_maintenance_batches():
         database = Path(directory) / "ledger.sqlite"
         sqlite3.connect(database).close()
         with (patch.object(lane_queue.config, "db_path", return_value=database),
+              patch.object(money_ledger, "maintain_closed_day_rollups", return_value={}),
               patch.object(money_ledger, "drain_retired_rollup_journal_batch", side_effect=[3, 3, 0], create=True) as journal,
               patch.object(call_corpus, "migrate_retained_content_batch", side_effect=[2, 2, 0], create=True) as content,
               patch.object(lane_queue, "_acquire_drain_lock", return_value=1),
