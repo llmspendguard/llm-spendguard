@@ -1350,6 +1350,19 @@ class SpendLedger:
 
     # ── grouped / distinct / min primitives — the query shapes budget's per-provider/project/key/day/basis
     #    reports need, so `budget` is a thin facade over this class and no consumer writes raw spend_events SQL.
+    def push_rollup_groups(self, cols, since=None):
+        """Read the background-maintained push projection on one snapshot."""
+        import copy
+        from .ledger_daily_rollup import reporting_rollup_open_day, request_push_rollup_maintenance
+        from .ledger_push_rollup import read_push_rollup
+        from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection
+        boundary = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        with resolve__ledger_read_connection(path=self.db_path) as connection:
+            snapshot = copy.copy(self)
+            snapshot._conn = connection
+            connection.execute("BEGIN")
+            return read_push_rollup(snapshot, cols, boundary, request_push_rollup_maintenance, since)
+
     #    `filt` is a facade-authored predicate over spend_events COLUMNS (never user input); `where` is exact-eq. ──
     def sum_by(self, group_cols, cols=None, filt="", since=None, until=None, where=None, include_void=False,
                int_cols=None):

@@ -844,9 +844,7 @@ def by_dims(since=None):
     # NOT filtered out row-by-row in Python, so there is no untraced drop. COALESCE(billed,1) keeps legacy rows
     # (default 1) and drops only the explicit billed=0 est_chat rows. cols=BILLED_USD_COLS is belt-and-suspenders:
     # even a mis-labeled row contributes $0 of est_chat_usd to the actual-$ total.
-    res = led.sum_by(["day", "provider", "model", "cost_type", "is_meta", "project_primary"],
-                     cols=BILLED_USD_COLS, since=since, filt=led._NOT_UNPRICED + " AND COALESCE(billed, 1) = 1",
-                     int_cols=["in_tok", "out_tok", "cache_read_tok"])   # tokens for the SaaS unit-econ view
+    res = led.push_rollup_groups(BILLED_USD_COLS, since=since)
     out = []
     for (day, prov, model, ctype, ismeta, proj), v in res.items():
         kind = "meta" if ismeta else (ctype or "workload")

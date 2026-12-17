@@ -19,7 +19,7 @@ from spendguard import budget
 from spendguard import ledger_sync as LS
 from spendguard import trust
 from functools import partial
-from _script_checks import seed_test_spend_event
+from _script_checks import complete_test_push_rollup, seed_test_spend_event
 
 failures = 0
 def check(label, cond):
@@ -85,6 +85,7 @@ check("all corrections negative + real model names", all(r[3] < 0 and not r[2].s
 cell = {(r[4], r[0]): r[3] for r in rows if r[2] == SONNET}
 check("sonnet Δ30 split 60:40 → lmm −$18 @D1, healiom −$12 @D2",
       abs(cell.get(("lmm", D1), 0) + 18.0) < 0.01 and abs(cell.get(("healiom", D2), 0) + 12.0) < 0.01)
+complete_test_push_rollup(budget._ledger())
 check("by_dims NETS to non-negative rows (server clamp never triggered)",
       all(r["cost"] >= -1e-9 for r in budget.by_dims(since=SINCE)))
 dims = {(r["day"], r["model"], r["project"]): r["cost"] for r in budget.by_dims(since=SINCE) if r["kind"] == "batch"}
