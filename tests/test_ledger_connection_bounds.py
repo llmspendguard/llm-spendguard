@@ -24,6 +24,8 @@ from spendguard.store.configuration import ledger_connection, ledger_thread_pool
 from spendguard.ledger import SpendLedger
 from spendguard import lane_economics, lane_queue
 from spendguard.ledger_writer import close_ledger_writers
+from spendguard.store.call_corpus import callio
+from spendguard.store.money_ledger import ledger_daily_rollup
 
 BOUNDS_FD_SOFT_LIMIT = 256
 BOUNDS_FD_LARGER_LIMIT = BOUNDS_FD_SOFT_LIMIT * 2
@@ -37,6 +39,7 @@ BOUNDS_FORK_CEILING = BOUNDS_SINGLE_SLOT_CEILING + BOUNDS_WRITER_OWNERS
 BOUNDS_TEST_WORKERS = 4
 BOUNDS_COHORT_WAIT_S = config.LEDGER_WRITE_TIMEOUT_S
 BOUNDS_TEST_SCHEMA = "CREATE TABLE IF NOT EXISTS bounds_probe(value INTEGER)"
+BOUNDS_AUDIT_INTERLEAVING_WAIT_S = 0.5
 
 
 def check_ledger_bounds(label, condition, failures):
@@ -413,11 +416,214 @@ def check_ledger_reaper_live_owner_and_fork(failures):
         close_ledger_writers()
 
 
+def check_callio_schema_rollup_audit_admission(failures):
+    """A rollup audit cannot commit into callio's schema-read snapshot."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "audit-schema.sqlite"
+        ledger = SpendLedger(path, owned_connection=config.open_ledger_connection(path))
+        audit_started = threading.Event()
+        audit_finished = threading.Event()
+        audit_errors = []
+        audit_results = []
+        early_commit = []
+        def persist_competing_audit():
+            try:
+                audit_started.set()
+                audit_results.append(ledger_daily_rollup.rollup_fingerprint_audit(ledger, force=True))
+            except Exception as exc:
+                audit_errors.append(exc)
+            finally:
+                audit_finished.set()
+
+        worker = threading.Thread(target=persist_competing_audit)
+
+        class CallioMetadataInterleaveCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def fetchone(self):
+                row = self.cursor.fetchone()
+                worker.start()
+                if not audit_started.wait(BOUNDS_COHORT_WAIT_S):
+                    raise AssertionError("audit did not start")
+                early_commit.append(audit_finished.wait(BOUNDS_AUDIT_INTERLEAVING_WAIT_S))
+                return row
+
+        class CallioMetadataInterleaveConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, *args):
+                cursor = self.connection.execute(sql, *args)
+                if sql == "SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_io'":
+                    return CallioMetadataInterleaveCursor(cursor)
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        def create_callio_with_audit_interleave(connection):
+            callio._ensure_callio_schema(CallioMetadataInterleaveConnection(connection))
+
+        try:
+            with sqlite3.connect(path) as schema_connection:
+                ledger_connection.ensure_ledger_schema(schema_connection, create_callio_with_audit_interleave)
+        except sqlite3.OperationalError as exc:
+            audit_errors.append(exc)
+        finally:
+            if worker.ident is not None:
+                worker.join(BOUNDS_COHORT_WAIT_S)
+            close_ledger_writers()
+            ledger._conn.close()
+        if early_commit != [False] or audit_errors:
+            print(f"audit/schema interleaving: early_completion={early_commit!r}, errors={audit_errors!r}")
+        check_ledger_bounds("callio schema and rollup audit serialize through writer admission",
+                            early_commit == [False] and audit_finished.is_set() and audit_results == [True]
+                            and not audit_errors, failures)
+
+
+def check_callio_schema_external_writer_snapshot(failures):
+    """Reserve the writer before callio reads metadata, even against raw writers."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "schema-external.sqlite"
+        with sqlite3.connect(path) as setup:
+            setup.execute("PRAGMA journal_mode=WAL")
+            setup.execute("CREATE TABLE competing_write(value INTEGER)")
+        attempted = threading.Event()
+        outcomes = []
+        errors = []
+
+        def external_write():
+            try:
+                with sqlite3.connect(path, timeout=0) as external:
+                    external.execute("INSERT INTO competing_write VALUES (1)")
+                    external.commit()
+                outcomes.append("committed")
+            except sqlite3.OperationalError as exc:
+                outcomes.append(exc.sqlite_errorcode)
+            finally:
+                attempted.set()
+
+        worker = threading.Thread(target=external_write)
+
+        class InterleavedMetadataCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def fetchone(self):
+                row = self.cursor.fetchone()
+                worker.start()
+                if not attempted.wait(BOUNDS_COHORT_WAIT_S):
+                    raise AssertionError("external writer did not finish")
+                return row
+
+        class InterleavedMetadataConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, *args):
+                cursor = self.connection.execute(sql, *args)
+                if sql == "SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_io'":
+                    return InterleavedMetadataCursor(cursor)
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        def interleaved_schema(connection):
+            callio._ensure_callio_schema(InterleavedMetadataConnection(connection))
+
+        try:
+            with sqlite3.connect(path) as connection:
+                ledger_connection.ensure_ledger_schema(connection, interleaved_schema)
+        except sqlite3.OperationalError as exc:
+            errors.append(exc)
+        finally:
+            if worker.ident is not None:
+                worker.join(BOUNDS_COHORT_WAIT_S)
+            close_ledger_writers()
+        check_ledger_bounds("schema reserves SQLite writer before metadata read",
+                            outcomes == [sqlite3.SQLITE_BUSY] and not errors, failures)
+        if errors:
+            print(f"external writer/schema errors: {errors!r}; outcomes: {outcomes!r}")
+
+
+def check_owned_writer_constructor_preserves_transaction(failures):
+    """Schema setup keeps a transaction already held on the admitted owner."""
+    from spendguard.store.money_ledger import ledger_writer
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "owned-schema.sqlite"
+        with ledger_writer.exclusive_ledger_writer_connection(path) as connection:
+            connection.execute("CREATE TABLE pending_write(value INTEGER)")
+            connection.execute("INSERT INTO pending_write VALUES (1)")
+            ledger = SpendLedger(path, owned_connection=connection)
+            preserved = connection.in_transaction and connection.execute(
+                "SELECT value FROM pending_write").fetchone()[0] == 1
+            connection.rollback()
+            rolled_back = connection.execute("SELECT count(*) FROM pending_write").fetchone()[0] == 0
+            check_ledger_bounds("owner transaction survives ledger constructor", preserved and rolled_back, failures)
+        close_ledger_writers()
+
+
+def check_nested_writer_schema_snapshot(failures):
+    """A nested owner transaction reserves the writer before its first read."""
+    from spendguard.store.money_ledger import ledger_writer
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "nested-schema.sqlite"
+        with sqlite3.connect(path) as setup:
+            setup.execute("PRAGMA journal_mode=WAL")
+            setup.execute("CREATE TABLE competing_write(value INTEGER)")
+        attempted = threading.Event()
+        outcomes = []
+        errors = []
+
+        def external_write():
+            try:
+                with sqlite3.connect(path, timeout=0) as external:
+                    external.execute("INSERT INTO competing_write VALUES (1)")
+                    external.commit()
+                outcomes.append("committed")
+            except sqlite3.OperationalError as exc:
+                outcomes.append(exc.sqlite_errorcode)
+            finally:
+                attempted.set()
+
+        worker = threading.Thread(target=external_write)
+
+        def nested_schema_write():
+            connection = ledger_writer.current_ledger_writer_connection(path)
+            connection.execute("SELECT name FROM sqlite_master").fetchall()
+            worker.start()
+            if not attempted.wait(BOUNDS_COHORT_WAIT_S):
+                raise AssertionError("external writer did not finish")
+            ledger_connection.ensure_ledger_schema(connection, callio._ensure_callio_schema)
+
+        try:
+            ledger_writer.run_ledger_write(
+                lambda: ledger_writer.run_ledger_write(nested_schema_write, path), path)
+        except sqlite3.OperationalError as exc:
+            errors.append(exc)
+        finally:
+            if worker.ident is not None:
+                worker.join(BOUNDS_COHORT_WAIT_S)
+            close_ledger_writers()
+        check_ledger_bounds("nested writer reserves before reads and schema setup",
+                            outcomes == [sqlite3.SQLITE_BUSY] and not errors, failures)
+        if errors:
+            print(f"nested writer/schema errors: {errors!r}; outcomes: {outcomes!r}")
+
+
 if __name__ == "__main__":
     bounds_failures = []
     check_live_soft_limit_after_import(bounds_failures)
     check_thread_exit_ledger_descriptors(bounds_failures)
     check_ledger_reaper_live_owner_and_fork(bounds_failures)
+    check_callio_schema_rollup_audit_admission(bounds_failures)
+    check_callio_schema_external_writer_snapshot(bounds_failures)
+    check_owned_writer_constructor_preserves_transaction(bounds_failures)
+    check_nested_writer_schema_snapshot(bounds_failures)
     run_ledger_bounds_checks(bounds_failures)
     print(f"ledger connection bounds: {len(bounds_failures)} failure(s)")
     sys.exit(1 if bounds_failures else 0)

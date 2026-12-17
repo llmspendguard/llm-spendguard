@@ -11,7 +11,6 @@ import sqlite3
 
 import threading
 import time
-from contextlib import closing
 from types import SimpleNamespace
 from decimal import Decimal
 from pathlib import Path
@@ -28,6 +27,7 @@ ROLLUP_TRIGGER_SCHEMA_REVISION = 1
 _ROLLUP_AUDIT_ATTEMPTS = {}
 _ROLLUP_AUDIT_THREADS = set()
 _ROLLUP_AUDIT_CONTEXTS = {}
+_ROLLUP_MEMO_PENDING = {}
 _ROLLUP_AUDIT_UNTRUSTED = set()
 DAILY_ROLLUP_DIMENSIONS = ("is_meta", "reconciled", "status", "cost_basis", "currency")
 _DAILY_ROLLUP_LOCK = threading.RLock()
@@ -149,61 +149,127 @@ def recompute_rollup_day(ledger, day):
 
 def _publish_spend_daily_memo(ledger, generation, grouped_rows, *, dirty_revisions=None,
                               completed_boundary=None):
-    """Compare-and-clear revisions under a writer lock; never wait for writers.
-
-    The snapshot's rows remain valid for that reader even if a concurrent commit
-    makes publication ineligible. Each dirty revision is compared before any
-    replacement, and again on clear, preventing a lost backdated mutation.
-    """
-    money = ledger._daily_rollup_money_columns
-    settings = ledger._daily_rollup_settings
+    """Queue one coalesced snapshot for the existing background maintenance owner."""
     observer = ledger._budget_projection_generation_observer
-    revisions = dirty_revisions or {}
-    if not _DAILY_ROLLUP_LOCK.acquire(blocking=False):
+    if observer() != generation:
         return
+    settings = ledger._daily_rollup_settings
+    watch = settings.open_ledger_connection(
+        Path(ledger.db_path).resolve().as_uri() + "?mode=ro", uri=True, tune=False,
+        timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
+    retained = False
     try:
-        if observer() != generation:
+        version = watch.execute("PRAGMA data_version").fetchone()[0]
+        if observer() != generation or not _DAILY_ROLLUP_LOCK.acquire(blocking=False):
             return
-        connection = settings.open_ledger_maintenance_connection(
-            ledger.db_path, read_only=False, isolation_level="", timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
         try:
-            connection.execute("BEGIN IMMEDIATE")
-            if observer() != generation:
-                connection.rollback()
+            target = str(Path(ledger.db_path).resolve())
+            if target not in _ROLLUP_AUDIT_CONTEXTS:
                 return
-            initialize_spend_daily_rollup(connection, money)
-            connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET publishing=1 WHERE singleton=1")
-            columns = ("day", "grain_key", *DAILY_ROLLUP_DIMENSIONS,
-                       *money.values(), "event_count", "max_event_rowid")
-            days = {row[0] for row in grouped_rows} | set(revisions)
-            for day in days:
-                day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
-                revision = revisions.get(day)
-                if revision is not None:
-                    current = connection.execute(f"SELECT revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?",
-                                                 (day_bound,)).fetchone()
-                    if current is None or current[0] != revision:
-                        continue
-                day_rows = [row for row in grouped_rows if row[0] == day]
-                connection.execute(f"DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day_bound,))
-                for row in day_rows:
-                    grain_key = json.dumps(row[1:1 + len(DAILY_ROLLUP_DIMENSIONS)], separators=(",", ":"))
-                    connection.execute(f"INSERT INTO {SPEND_DAILY_ROLLUP_TABLE} ({','.join(columns)}) "
-                                       f"VALUES ({','.join('?' for _ in columns)})", (day, grain_key, *row[1:]))
-                connection.execute(f"INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)",
-                                   (day, spend_daily_rollup_digest(day_rows)))
-                if revision is not None:
-                    connection.execute(f"DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?",
-                                       (day_bound, revision))
-            if completed_boundary is not None:
-                connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=?,timezone=? WHERE singleton=1",
-                                   completed_boundary)
-            connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1")
-            connection.commit()
+            previous = _ROLLUP_MEMO_PENDING.get(target)
+            _ROLLUP_MEMO_PENDING[target] = (ledger, grouped_rows, dirty_revisions or {},
+                                             completed_boundary, watch, version)
+            retained = True
+            if previous is not None:
+                previous[4].close()
+            schedule_rollup_fingerprint_audit(target, memo_only=True)
         finally:
-            connection.close()
+            _DAILY_ROLLUP_LOCK.release()
     finally:
-        _DAILY_ROLLUP_LOCK.release()
+        if not retained:
+            watch.close()
+
+
+def _apply_background_spend_daily_memo(ledger, grouped_rows, revisions, completed_boundary, watch, version,
+                                       *, deadline=None, retry=True):
+    """Publish only while the dedicated observer still sees the original snapshot."""
+    from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
+    money = ledger._daily_rollup_money_columns
+    path = ledger.db_path
+    watch_lock = threading.Lock()
+    watch_closed = False
+    deadline = deadline or time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
+
+    def apply_daily_memo_on_writer():
+        connection = resolve_active_ledger_writer_connection(path)
+        connection.execute("BEGIN IMMEDIATE")
+        with watch_lock:
+            if watch_closed or watch.execute("PRAGMA data_version").fetchone()[0] != version:
+                return False
+        initialize_spend_daily_rollup(connection, money)
+        connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET publishing=1 WHERE singleton=1")
+        columns = ("day", "grain_key", *DAILY_ROLLUP_DIMENSIONS,
+                   *money.values(), "event_count", "max_event_rowid")
+        days = {row[0] for row in grouped_rows} | set(revisions)
+        for day in days:
+            day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
+            revision = revisions.get(day)
+            if revision is not None:
+                current = connection.execute(f"SELECT revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=?",
+                                             (day_bound,)).fetchone()
+                if current is None or current[0] != revision:
+                    continue
+            day_rows = [row for row in grouped_rows if row[0] == day]
+            connection.execute(f"DELETE FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day=?", (day_bound,))
+            for row in day_rows:
+                grain_key = json.dumps(row[1:1 + len(DAILY_ROLLUP_DIMENSIONS)], separators=(",", ":"))
+                connection.execute(f"INSERT INTO {SPEND_DAILY_ROLLUP_TABLE} ({','.join(columns)}) "
+                                   f"VALUES ({','.join('?' for _ in columns)})", (day, grain_key, *row[1:]))
+            connection.execute(f"INSERT OR REPLACE INTO {ROLLUP_DAY_FINGERPRINT_TABLE} VALUES (?,?)",
+                               (day, spend_daily_rollup_digest(day_rows)))
+            if revision is not None:
+                connection.execute(f"DELETE FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day=? AND revision=?",
+                                   (day_bound, revision))
+        if completed_boundary is not None:
+            connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET open_day=?,timezone=? WHERE singleton=1",
+                               completed_boundary)
+        connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET publishing=0 WHERE singleton=1")
+        return True
+
+    try:
+        published = run_wired_ledger_write(apply_daily_memo_on_writer, path, deadline_at=deadline)
+    finally:
+        with watch_lock:
+            watch_closed = True
+            watch.close()
+    if not published and retry and time.monotonic() < deadline:
+        _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline)
+
+
+def _retry_stale_daily_memo(ledger, revisions, completed_boundary, deadline):
+    """Recompute stale work on a fresh bounded snapshot before attempting publication."""
+    path = str(Path(ledger.db_path).resolve())
+    context = _ROLLUP_AUDIT_CONTEXTS[path]
+    settings = ledger._daily_rollup_settings
+    watch = settings.open_ledger_connection(Path(path).as_uri() + "?mode=ro", uri=True, tune=False,
+                                            timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)
+    handed_off = False
+    try:
+        version = watch.execute("PRAGMA data_version").fetchone()[0]
+        with context._daily_rollup_snapshot_connection(path, time_budget=deadline - time.monotonic()) as connection:
+            connection.execute("BEGIN")
+            boundary = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+            bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "open_day", "<"))
+            current = dict(connection.execute(
+                f"SELECT day,revision FROM {ROLLUP_DIRTY_DAY_TABLE} WHERE day < ?", (bound,)))
+            days = set(revisions) | set(current)
+            if completed_boundary is not None:
+                days.update(row[0] for row in connection.execute(
+                    "SELECT day FROM spend_events WHERE day<? UNION "
+                    f"SELECT day FROM {SPEND_DAILY_ROLLUP_TABLE} WHERE day<? UNION "
+                    f"SELECT day FROM {ROLLUP_DAY_FINGERPRINT_TABLE} WHERE day<?", (bound, bound, bound)))
+            snapshot = SimpleNamespace(**vars(context))
+            snapshot._conn = connection
+            snapshot._budget_projection_snapshot = True
+            rows = [row for day in sorted(days) for row in recompute_rollup_day(snapshot, day)]
+            refreshed = {day: current.get(day) for day in days}
+            boundary_value = (boundary, settings.spend_daily_rollup_reporting_timezone()) if completed_boundary else None
+        handed_off = True
+        _apply_background_spend_daily_memo(ledger, rows, refreshed, boundary_value, watch, version,
+                                           deadline=deadline, retry=False)
+    finally:
+        if not handed_off:
+            watch.close()
 
 
 def read_daily_rollup_category(ledger, cols, filt, since=None, until=None, where=None):
@@ -421,7 +487,6 @@ def _persist_rollup_audit_progress(state, key, day, mismatch):
     bound_day = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "=", precision="day_label"))
     if mismatch:
         _ROLLUP_AUDIT_UNTRUSTED.add(key)
-    state.execute("BEGIN IMMEDIATE")
     if mismatch:
         _DAILY_ROLLUP_LOG.warning("daily rollup fingerprint audit mismatch; recomputing day %s", day)
         state.execute(f"INSERT INTO {ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1) "
@@ -431,8 +496,25 @@ def _persist_rollup_audit_progress(state, key, day, mismatch):
                              (dirty_table,)).fetchone():
                 state.execute(f"INSERT OR IGNORE INTO {dirty_table}(day) VALUES (?)", (bound_day,))
     state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=?,status='deferred' WHERE singleton=1", (bound_day,))
-    state.commit()
-    _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+
+
+def _run_rollup_audit_state_write(path, callback):
+    """Admit a short audit-state mutation to the ledger's existing writer."""
+    from .ledger_writer_accessors import resolve_active_ledger_writer_connection, run_wired_ledger_write
+    return run_wired_ledger_write(lambda: callback(resolve_active_ledger_writer_connection(path)), path)
+
+
+def _start_rollup_audit_state(state):
+    state.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_AUDIT_CURSOR_TABLE} ("
+                  "singleton INTEGER PRIMARY KEY, day TEXT, status TEXT NOT NULL)")
+    state.execute(f"INSERT OR IGNORE INTO {ROLLUP_AUDIT_CURSOR_TABLE} VALUES (1,NULL,'complete')")
+    cursor, status = state.execute(f"SELECT day,status FROM {ROLLUP_AUDIT_CURSOR_TABLE} WHERE singleton=1").fetchone()
+    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET status='deferred' WHERE singleton=1")
+    return None if status == "complete" else cursor
+
+
+def _complete_rollup_audit_state(state):
+    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=NULL,status='complete' WHERE singleton=1")
 
 
 def rollup_fingerprint_audit(ledger, force=False):
@@ -447,38 +529,27 @@ def rollup_fingerprint_audit(ledger, force=False):
             return False
         _ROLLUP_AUDIT_ATTEMPTS[key] = now
         context = _ROLLUP_AUDIT_CONTEXTS[key]
-    with closing(settings.open_ledger_maintenance_connection(
-            ledger.db_path, read_only=False, isolation_level="", timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as state:
-        state.execute(f"CREATE TABLE IF NOT EXISTS {ROLLUP_AUDIT_CURSOR_TABLE} ("
-                      "singleton INTEGER PRIMARY KEY, day TEXT, status TEXT NOT NULL)")
-        state.execute(f"INSERT OR IGNORE INTO {ROLLUP_AUDIT_CURSOR_TABLE} VALUES (1,NULL,'complete')")
-        cursor, status = state.execute(f"SELECT day,status FROM {ROLLUP_AUDIT_CURSOR_TABLE} WHERE singleton=1").fetchone()
-        if status == "complete":
-            cursor = None
-        state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET status='deferred' WHERE singleton=1")
-        state.commit()
-        _ROLLUP_AUDIT_PENDING.add(key)
-        deadline = time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
-        try:
-            for _ in range(ROLLUP_AUDIT_DAYS_PER_TICK):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                boundary = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
-                day, mismatch = _next_rollup_audit_day(context, ledger.db_path, cursor, boundary, remaining)
-                if day is None:
-                    state.execute(f"UPDATE {ROLLUP_AUDIT_CURSOR_TABLE} SET day=NULL,status='complete' WHERE singleton=1")
-                    state.commit()
-                    _ROLLUP_AUDIT_PENDING.discard(key)
-                    _ROLLUP_AUDIT_UNTRUSTED.discard(key)
-                    return True
-                _persist_rollup_audit_progress(state, key, day, mismatch)
-                cursor = day
-                if time.monotonic() >= deadline:
-                    break
-        except Exception:
-            state.rollback()
-            raise
+    cursor = _run_rollup_audit_state_write(ledger.db_path, _start_rollup_audit_state)
+    _ROLLUP_AUDIT_PENDING.add(key)
+    deadline = time.monotonic() + ROLLUP_AUDIT_TICK_SECONDS
+    for _ in range(ROLLUP_AUDIT_DAYS_PER_TICK):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        boundary = reporting_rollup_open_day(settings.spend_daily_rollup_reporting_timezone())
+        day, mismatch = _next_rollup_audit_day(context, ledger.db_path, cursor, boundary, remaining)
+        if day is None:
+            _run_rollup_audit_state_write(ledger.db_path, _complete_rollup_audit_state)
+            _ROLLUP_AUDIT_PENDING.discard(key)
+            _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+            return True
+        _run_rollup_audit_state_write(
+            ledger.db_path, lambda state, day=day, mismatch=mismatch:
+            _persist_rollup_audit_progress(state, key, day, mismatch))
+        _ROLLUP_AUDIT_UNTRUSTED.discard(key)
+        cursor = day
+        if time.monotonic() >= deadline:
+            break
     return True
 
 
@@ -490,7 +561,7 @@ def request_push_rollup_maintenance(path):
     schedule_rollup_fingerprint_audit(path)
 
 
-def schedule_rollup_fingerprint_audit(path=None):
+def schedule_rollup_fingerprint_audit(path=None, *, memo_only=False):
     """Admit at most one maintenance worker per database, never sweep inline."""
     if path is None:
         return
@@ -502,7 +573,7 @@ def schedule_rollup_fingerprint_audit(path=None):
         if context is None:
             return
         previous = _ROLLUP_AUDIT_ATTEMPTS.get(target)
-        if target in _ROLLUP_AUDIT_THREADS or (target not in _ROLLUP_AUDIT_PENDING and previous is not None
+        if target in _ROLLUP_AUDIT_THREADS or (target not in _ROLLUP_MEMO_PENDING and target not in _ROLLUP_AUDIT_PENDING and previous is not None
                 and time.monotonic() - previous < context._daily_rollup_settings.spend_daily_rollup_audit_interval_seconds()):
             return
         _ROLLUP_AUDIT_THREADS.add(target)
@@ -511,6 +582,12 @@ def schedule_rollup_fingerprint_audit(path=None):
 
     def run_rollup_fingerprint_maintenance():
         try:
+            with _DAILY_ROLLUP_LOCK:
+                memo = _ROLLUP_MEMO_PENDING.pop(target, None)
+            if memo is not None:
+                _apply_background_spend_daily_memo(*memo)
+            if memo_only:
+                return
             rollup_fingerprint_audit(context)
             from .ledger_push_rollup import maintain_push_rollup
             from .ledger_receipt_est_rollup import maintain_receipt_est_rollup
@@ -528,6 +605,9 @@ def schedule_rollup_fingerprint_audit(path=None):
         finally:
             with _DAILY_ROLLUP_LOCK:
                 _ROLLUP_AUDIT_THREADS.discard(target)
+                reschedule = target in _ROLLUP_MEMO_PENDING
+            if reschedule:
+                schedule_rollup_fingerprint_audit(target, memo_only=True)
 
     threading.Thread(target=run_rollup_fingerprint_maintenance, daemon=True,
                      name="spendguard-rollup-fingerprint-audit").start()

@@ -153,7 +153,21 @@ def isolate_nested_ledger_write(connection, *, sql_connection=None):
     require_ledger_writer_request_live()
     statement_connection = connection if sql_connection is None else sql_connection
     if not connection.in_transaction:
-        statement_connection.execute("BEGIN")
+        from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_admission_deadline
+        deadline_at = resolve_ledger_admission_deadline()
+        native_connection = getattr(connection, "_native_reconcile_connection", connection)
+        previous_timeout = sqlite3.Connection.execute(native_connection, "PRAGMA busy_timeout").fetchone()[0]
+        if deadline_at is not None:
+            remaining_ms = max(0, int((deadline_at - time.monotonic()) * config.LEDGER_TIMEOUT_MS_PER_S))
+            sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={min(previous_timeout, remaining_ms)}")
+        try:
+            statement_connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            require_ledger_writer_request_live()
+            raise
+        finally:
+            if deadline_at is not None:
+                sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={previous_timeout}")
     savepoint_name = LEDGER_NESTED_SAVEPOINT_PREFIX + str(next(_ledger_nested_savepoint_sequence))
     previous_defer = ledger_connection_commit_deferred(connection)
     connection._ledger_bulk_commit_deferred = True

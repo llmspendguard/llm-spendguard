@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; serialize ledger schema and rollup maintenance",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 16.47553481525335
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 13.253364056967872
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_writer.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 24.45057858321519
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 23.935140841525584
+      }
+    }
+  }
+}
