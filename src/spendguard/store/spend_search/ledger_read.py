@@ -999,8 +999,10 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
 
 
 
-def measure_ledger_space(path, time_budget):
-    """Measure one complete read-only ledger snapshot within the owner's budget."""
+def _start_ledger_space_cycle(path, time_budget):
+    """Capture constant-time space figures and the small ordered schema inventory."""
+    import uuid
+
     ledger_path = Path(path if path is not None else config.db_path())
     with _ledger_read_connection(ledger_path, time_budget) as connection:
         connection.execute("BEGIN")
@@ -1013,39 +1015,104 @@ def measure_ledger_space(path, time_budget):
         if not available:
             return {"status": "UNAVAILABLE", "reason": "dbstat UNAVAILABLE"}
         schema = connection.execute(
-            "SELECT name, tbl_name, type FROM sqlite_schema WHERE type IN ('table', 'index')"
+            "SELECT name, tbl_name, type FROM sqlite_schema "
+            "WHERE type IN ('table', 'index') ORDER BY name"
         ).fetchall()
-        owners = {name: table for name, table, _ in schema}
-        owners["sqlite_schema"] = "sqlite_schema"
-        tables = {table: {"bytes": 0, "rows": 0} for table in owners.values()}
-        table_names = {name for name, _, kind in schema if kind == "table"}
-        table_names.add("sqlite_schema")
-        for table in table_names:
-            quoted_table = '"' + table.replace('"', '""') + '"'
-            tables[table]["rows"] = connection.execute(
-                f"SELECT COUNT(*) FROM {quoted_table}"
-            ).fetchone()[0]
-        objects = []
-        for name, size, unused, pages in connection.execute(
-            "SELECT name, SUM(pgsize), SUM(unused), COUNT(*) FROM dbstat GROUP BY name"
-        ):
-            table = owners.get(name, name)
-            tables.setdefault(table, {"bytes": 0, "rows": None})["bytes"] += size
-            objects.append({"name": name, "table": table, "bytes": size,
-                            "unused_bytes": unused, "pages": pages})
-        objects.sort(key=lambda item: item["bytes"], reverse=True)
-        free_bytes = free_pages * page_size
-        allocated_bytes = page_count * page_size
+    descriptors = [{"name": name, "table": table, "type": kind} for name, table, kind in schema]
+    descriptors.append({"name": "sqlite_schema", "table": "sqlite_schema", "type": "table"})
+    descriptors.sort(key=lambda descriptor: descriptor["name"])
+    free_bytes = free_pages * page_size
+    allocated_bytes = page_count * page_size
+    try:
+        wal_bytes = Path(str(ledger_path) + "-wal").stat().st_size
+    except FileNotFoundError:
+        wal_bytes = 0
+    return {"cycle_id": str(uuid.uuid4()), "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "page_size": page_size, "page_count": page_count, "file_bytes": ledger_path.stat().st_size,
+            "wal_bytes": wal_bytes, "free_bytes": free_bytes,
+            "free_share": free_bytes / allocated_bytes if allocated_bytes else 0,
+            "objects": descriptors, "cursor": 0, "measured_objects": [], "tables": {}, "gaps": [],
+            "timed_out_object": None, "phase": "size"}
+
+
+def _measure_ledger_space_object(path, descriptor, time_budget):
+    """Measure exactly one object's pages under a read deadline."""
+    with _ledger_read_connection(path, time_budget) as connection:
+        row = connection.execute(
+            "SELECT pgsize, unused, pageno FROM dbstat WHERE name = ? AND aggregate = TRUE",
+            (descriptor["name"],),
+        ).fetchone()
+        size, unused, pages = row if row else (0, 0, 0)
+    return {"name": descriptor["name"], "table": descriptor["table"], "bytes": size,
+            "unused_bytes": unused, "pages": pages}
+
+
+def _measure_ledger_space_rows(path, descriptor, time_budget):
+    """Count one table under its own read deadline."""
+    quoted_table = '"' + descriptor["name"].replace('"', '""') + '"'
+    with _ledger_read_connection(path, time_budget) as connection:
+        return connection.execute(f"SELECT COUNT(*) FROM {quoted_table}").fetchone()[0]
+
+
+def measure_ledger_space(path, time_budget, cycle=None, *, full_tick_available=True):
+    """Advance a persisted ledger space cycle through independently bounded units."""
+    started = time.monotonic()
+    resumed = cycle is not None
+    if cycle is None:
+        cycle = _start_ledger_space_cycle(path, time_budget)
+        if cycle.get("status") == "UNAVAILABLE":
+            return cycle
+    cursor_at_start = cycle["cursor"]
+    phase_at_start = cycle["phase"]
+    while cycle["cursor"] < len(cycle["objects"]):
+        remaining = time_budget - (time.monotonic() - started)
+        if remaining <= 0:
+            break
+        descriptor = cycle["objects"][cycle["cursor"]]
+        phase = cycle["phase"]
+        unit_name = f"{descriptor['name']} ({phase})"
         try:
-            wal_bytes = Path(str(ledger_path) + "-wal").stat().st_size
-        except FileNotFoundError:
-            wal_bytes = 0
-        return {"status": "complete", "page_size": page_size, "page_count": page_count,
-                "file_bytes": ledger_path.stat().st_size, "wal_bytes": wal_bytes,
-                "free_bytes": free_bytes, "free_share": free_bytes / allocated_bytes if allocated_bytes else 0,
-                "tables": tables, "objects": objects,
-                "reclaim_estimate_bytes": free_bytes + sum(item["unused_bytes"] for item in objects),
-                "reclaim_label": "ESTIMATE"}
+            if phase == "size":
+                result = _measure_ledger_space_object(path, descriptor, remaining)
+            else:
+                result = _measure_ledger_space_rows(path, descriptor, remaining)
+        except LedgerReadTimeout:
+            if resumed and full_tick_available and cycle["cursor"] == cursor_at_start and phase == phase_at_start:
+                if cycle["timed_out_object"] == unit_name:
+                    cycle["gaps"].append(f"{unit_name}: exceeds tick budget")
+                    cycle["timed_out_object"] = None
+                    if phase == "size" and descriptor["type"] == "table":
+                        cycle["phase"] = "rows"
+                    else:
+                        cycle["phase"] = "size"
+                        cycle["cursor"] += 1
+                else:
+                    cycle["timed_out_object"] = unit_name
+            break
+        table = cycle["tables"].setdefault(descriptor["table"], {"bytes": 0, "rows": None})
+        if phase == "size":
+            table["bytes"] += result["bytes"]
+            cycle["measured_objects"].append(result)
+            if descriptor["type"] == "table":
+                cycle["phase"] = "rows"
+            else:
+                cycle["cursor"] += 1
+        else:
+            table["rows"] = result
+            cycle["phase"] = "size"
+            cycle["cursor"] += 1
+        cycle["timed_out_object"] = None
+    report = {key: cycle[key] for key in ("page_size", "page_count", "file_bytes", "wal_bytes", "free_bytes", "free_share")}
+    report.update({"measured_count": len(cycle["measured_objects"]), "object_count": len(cycle["objects"]),
+                   "gaps": cycle["gaps"]})
+    if cycle["cursor"] < len(cycle["objects"]):
+        report.update({"status": "in progress", "cycle": cycle})
+        return report
+    objects = sorted(cycle["measured_objects"], key=lambda item: item["bytes"], reverse=True)
+    report.update({"status": "complete", "tables": cycle["tables"], "objects": objects,
+                   "reclaim_estimate_bytes": cycle["free_bytes"] + sum(item["unused_bytes"] for item in objects),
+                   "reclaim_label": "ESTIMATE"})
+    return report
 
 
 def _prefer_nano_else_legacy_column(available_columns, nano_column, legacy_column):
