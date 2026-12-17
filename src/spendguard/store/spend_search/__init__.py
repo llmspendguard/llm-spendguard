@@ -40,6 +40,7 @@ install_domain_context_surface(globals(), {
     "ledger_evidence_persistence_scope": "spendguard.store.spend_search.ledger_read:ledger_evidence_persistence_scope",
     "ledger_query_work_scope": "spendguard.store.spend_search.ledger_read:ledger_query_work_scope",
     "ledger_read_metrics": "spendguard.store.spend_search.ledger_read:ledger_read_metrics",
+    "measure_ledger_space": "spendguard.store.spend_search.ledger_read:measure_ledger_space",
     "ledger_read_table_exists": "spendguard.store.spend_search.ledger_read:ledger_read_table_exists",
     "ledger_request_scope": "spendguard.store.spend_search.ledger_read:ledger_request_scope",
     "ledger_serialized_write_scope": "spendguard.store.spend_search.ledger_read:ledger_serialized_write_scope",

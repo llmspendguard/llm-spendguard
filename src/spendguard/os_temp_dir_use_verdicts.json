@@ -301,6 +301,13 @@
     "reason": "Adds OS temp to legacy process-retirement trust boundaries."
   },
   {
+    "module": "spendguard.platform.fleet",
+    "qualname": "interpreter_registration_refusal",
+    "callee": "tempfile.gettempdir",
+    "verdict": "ephemeral_by_design",
+    "reason": "Identifies the OS temporary root to refuse registration of transient interpreters; no data is stored there."
+  },
+  {
     "module": "spendguard.platform.lanes",
     "qualname": "_write_lane_fan_results_atomically",
     "callee": "tempfile.NamedTemporaryFile",

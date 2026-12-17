@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,9 @@ import uuid
 from tempfile import TemporaryDirectory
 
 PREPUSH_ROOT = Path(__file__).resolve().parents[2]
-PREPUSH_CACHE = PREPUSH_ROOT / '.venv.prepush-ci'
+HOOK_FREE_TEST_VENV_ROLES = runpy.run_path(str(
+    PREPUSH_ROOT / 'src' / 'spendguard' / 'platform' / 'hook_free_venv_roles.py'))['HOOK_FREE_TEST_VENV_ROLES']
+PREPUSH_CACHE = PREPUSH_ROOT / HOOK_FREE_TEST_VENV_ROLES['prepush_ci']
 PREPUSH_STAMP = PREPUSH_CACHE / '.dependency-fingerprint'
 PREPUSH_DEPENDENCY_INPUTS = ('pyproject.toml', 'uv.lock', 'requirements.lock', '.github/workflows/ci.yml')
 PREPUSH_CI_EXTRAS = '.[openai,anthropic,otel,chat,dev]'

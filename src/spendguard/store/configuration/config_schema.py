@@ -72,6 +72,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("dev_venv", ".venv.nosync", "str",
+           "Development virtual environment path, relative to the distribution checkout unless absolute."),
           ("user_site_runtime_root", str(config.HOME / "distribution-user-runtimes"), "str",
            "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
           ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
@@ -590,6 +592,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "`--purge` runs it on demand."),
     dict(section="advisor", key="queue_vacuum_pages", store="config.json:advisor.queue_vacuum_pages", default=8192,
          kind="int", secret=False, desc="Maximum free queue pages reclaimed by each incremental-vacuum pass."),
+    dict(section="advisor", key="ledger_space_interval_seconds", store="config.json:advisor.ledger_space_interval_seconds",
+         default=config.LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT, kind="float", secret=False,
+         desc="Minimum seconds between background ledger space measurement attempts."),
     dict(section="advisor", key="queue_blocked_retention_days", store="config.json:advisor.queue_blocked_retention_days",
          default=1.0, kind="float", secret=False, desc="Days to retain prompts on gate-blocked queue rows."),
     dict(section="advisor", key="queue_reclaim_min_free_pages", store="config.json:advisor.queue_reclaim_min_free_pages",

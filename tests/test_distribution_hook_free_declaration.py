@@ -4,16 +4,49 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-distribution-hook-free-")
 from pathlib import Path
 import importlib.util
+import sys
+import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from spendguard.platform import distribution, setup
 
+PREPUSH_TEST_VENV_NAME = ".venv.prepush-ci"
+
+
+def test_prepush_help_uses_checkout_without_package_import():
+    script = Path(__file__).resolve().parents[1] / "scripts/test/prepush_ci_parity_gate.py"
+    result = subprocess.run([sys.executable, "-I", str(script), "--help"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_unmarked_prepush_venv_is_declared_and_disarmed():
+    with TemporaryDirectory() as scratch:
+        venv = Path(scratch) / PREPUSH_TEST_VENV_NAME
+        site = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        site.mkdir(parents=True)
+        (venv / "bin").mkdir()
+        python = str(venv / "bin" / "python")
+        Path(python).touch()
+        owned = site / setup._SITECUSTOMIZE_HOOK_NAME
+        owned.write_text(setup._SENTINEL)
+        item = {"venv": str(venv), "kind": "venv"}
+        with patch.object(setup, "_interpreter_purelib", return_value=str(site)), \
+             patch.object(distribution, "inspect_distribution_install", side_effect=AssertionError("must not probe")):
+            planned = distribution.plan_distribution_interpreter_sources({python: item}, {}, {})
+            assert planned[0][3:] == ("hook_free_declared", None)
+            rows = []
+            distribution.append_distribution_interpreter_rows(
+                planned, False, False, None, {}, {}, {}, None, None, {}, {}, rows)
+        assert (venv / setup.HOOK_FREE_VENV_MARKER).is_file()
+        assert not owned.exists()
+        assert rows[0]["kind"] == "hook_free_declared"
+
 
 def test_distribution_hook_free_declaration():
     with TemporaryDirectory() as scratch:
         venv = Path(scratch) / "venv"
-        site = venv / "site"
+        site = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
         site.mkdir(parents=True)
         marker = venv / setup.HOOK_FREE_VENV_MARKER
         marker.touch()
@@ -81,6 +114,8 @@ def test_prepush_declares_reused_hook_free_environment():
 
 
 if __name__ == "__main__":
+    test_prepush_help_uses_checkout_without_package_import()
+    test_unmarked_prepush_venv_is_declared_and_disarmed()
     test_distribution_hook_free_declaration()
     test_prepush_declares_reused_hook_free_environment()
     print("PASS: declared hook-free distribution")

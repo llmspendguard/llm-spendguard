@@ -10,6 +10,7 @@ from unittest import mock
 from spendguard.platform import distribution, distribution_user_site
 
 
+@mock.patch.object(distribution.fleet, 'interpreter_registration_refusal', new=lambda *_: None)
 def verify_distribution_base_python_routing(externally_managed=True, fail_install=False):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)

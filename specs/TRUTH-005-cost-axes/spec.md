@@ -14,6 +14,8 @@ Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliv
 
 Owner requirement, 2026-12-12: the receipt is a glance and renders in milliseconds without ledger scans or writes. Its background owner materialises the receipt's aggregates in the existing cache. The 2026-12-15 decisions above also apply to snapshot maintenance: it belongs off the request path, and the historical ledger remains intact.
 
+The sync rollup reads closed days from the daily rollup and bounds event reads to unclosed days. The background owner migrates and refreshes the projection in resumable batches; sync must not replace missing projection data with a whole-ledger scan. Fingerprint auditing persists its progress, processes a bounded number of days per tick with a separate short read for each day, and records deferral on interruption. These requirements implement the same owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
 ## Functional Requirements
 
 - **TRUTH-005-FR-01** Show actual API, subscription and remote components as real dollars, estimated subscription value separately, and guarded savings separately; never add the axes together.
@@ -34,6 +36,8 @@ Owner requirement, 2026-12-12: the receipt is a glance and renders in millisecon
 - **TRUTH-005-FR-10** Cached leak, residency and batch completeness evidence reports its age when stale; visibility changes add no render-time reads, writes or subprocesses.
 - **TRUTH-005-FR-11** A receipt section supplies its real content or a visible unavailable line with a scrubbed, single-line, bounded reason. Totals name unavailable exclusions; machine-readable output remains valid; deliberate refusals propagate.
 - **TRUTH-005-FR-12** A complete receipt preserves merge-base bytes and exit status in text, line, JSON and stop-hook modes. The exceptions are the omitted count on a capped list and the corrected queue count (Owner decision, 2026-12-14).
+- **TRUTH-005-FR-13** Sync's daily projection preserves every grouping dimension, sum and null semantics of the event rollup while avoiding unbounded event reads. Incomplete or dirty projection data is deferred until background repair.
+- **TRUTH-005-FR-14** A fingerprint audit resumes after its last completed day across ticks and interruptions, and records deferred work until a complete sweep finishes.
 
 ## Acceptance Scenarios
 
