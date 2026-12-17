@@ -979,8 +979,13 @@ def distribution_consumer_arm_allowed(venv, target, policy):
     return status != "development_checkout"
 
 
-def distribution_contain_consumer_arm_refusal(venv, target, policy, rows):
-    """Record an individual provenance refusal and continue auditing other venvs."""
+def distribution_contain_consumer_arm_refusal(venv, target, policy, rows, interpreter_rows=None, target_sites=None):
+    """Keep refused targets untouched and continue auditing other venvs."""
+    executable = Path(venv).joinpath(*consumer_audit.CONSUMER_AUDIT_POSIX_EXECUTABLE_PATHS[0])
+    interpreter_rows = interpreter_rows or {}
+    matches, _site = distribution_consumer_target_rows(executable, interpreter_rows, target_sites or {})
+    if any(interpreter_rows[name].get("straggler_reason") for name in matches):
+        return False
     try:
         return distribution_consumer_arm_allowed(venv, target, policy)
     except ConsumerArmProvenanceRefusal as exc:
@@ -2045,15 +2050,6 @@ def annotate_distribution_target_classes(rows, planned):
     return counts
 
 
-def describe_distribution_arm_blockers(preflight, blocked, unproved):
-    """Preserve each refusal and its target when workspace arming is skipped."""
-    details = [f"{entry['surface']}: {entry.get('error') or entry.get('unprovidable_requirements') or 'preflight refused'}"
-               for entry in preflight.get("failures", ())]
-    details.extend(f"{target}: {reason}" for target, (_action, reason) in blocked.items())
-    details.extend(f"{target}: {reason}" for target, _site, reason in unproved)
-    return "workspace auto-arm pass skipped: " + "; ".join(details)
-
-
 def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, version=None):
     """Idempotent scheduler/library entry. Any missing proof is a named straggler."""
     host_pip_prefix, host_pip_error = distribution_host_pip_capability()
@@ -2177,7 +2173,6 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
             distribution_consumer_restart_refusal({"python_executable": entry[0]}, {}, {}, target, host_row) is None)]
         unproved_classifications = tuple(unproved)
         mark_distribution_unproved_candidate_targets(wheel_candidates, editable_candidates, user_site_plans, candidate_sites, unproved)
-        refused = bool(preflight["failures"])
         blocked = ({} if check or dry_run else prepare_distribution_preflight_refusal(
             preflight, wheel_candidates, editable_candidates, install_results, editable_results, rows, user_site_plans,
             candidate_sites, unproved))
@@ -2200,18 +2195,15 @@ def distribute_fleet(*, check=False, roots=None, dry_run=False, settings=None, v
                                  else user_site_plans.get(python, {}).get("site"))
                         for python, item, _install, _status, _error in planned}
         # Retain audit arming rather than growing a parallel workspace policy.
-        if not check and not dry_run and not refused and not blocked and not unproved:
+        if not check and not dry_run:
             try:
                 consumer_audit.audit_consumer_workspaces(target["sha"], roots=roots, auto_arm=True,
                                                           dry_run=False, settings=audit_settings,
                                                           inspect_allowed=inspect_allowed,
                                                           arm_allowed=lambda venv: distribution_contain_consumer_arm_refusal(
-                                                              venv, target, policy, rows))
+                                                              venv, target, policy, rows, interpreter_rows, target_sites))
             except Exception as exc:
                 rows.append(distribution_surface_row("consumer-arming", "gate", reason=f"{type(exc).__name__}: {exc}"))
-        elif not check and not dry_run:
-            rows.append(distribution_surface_row("consumer-arming", "gate",
-                                                reason=describe_distribution_arm_blockers(preflight, blocked, unproved)))
         for surface, proof in (("api-inventory", attest_distribution_api_consumers),
                                ("mcp-daemon", attest_distribution_daemons)):
             try:

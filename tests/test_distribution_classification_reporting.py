@@ -17,10 +17,7 @@ def test_distribution_classification_and_refusals():
     assert rows[1]["classification"] == "hook_free_declared"
     assert rows[2]["classification"] == "active_service_venv"
     assert counts == {"development_venv": 1, "hook_free_declared": 1, "active_service_venv": 1}
-    reason = distribution.describe_distribution_arm_blockers(
-        {"failures": [{"surface": "target-a", "error": "denied"}]},
-        {"target-b": ("held", "shared target")}, [("target-c", None, "unknown")])
-    assert all(value in reason for value in ("target-a", "denied", "target-b", "shared target", "target-c", "unknown"))
+
 
 
 def test_distribution_enumeration_refusal_reports_its_class():
