@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded retention timestamp selection with guarded compressed accessors",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/content_retention.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 37.21694429681199
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 37.00667648450587
+      }
+    }
+  }
+}

@@ -1997,9 +1997,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
     if no_metered_fallback or (not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane)):
+        _size_details = ({"prompt_chars": len(prompt or ""),
+                          "lane_window_chars": resource_state.size_ceiling(resource_state.lane_key(_configured_lane))}
+                         if _lane_refusal_reason == "too-big" else {})
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
+            **_size_details,
         )
     key = config.api_key(spec["key_env"])
     if not key:

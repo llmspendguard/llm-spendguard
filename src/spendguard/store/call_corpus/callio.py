@@ -12,6 +12,7 @@ Storage is BOUNDED: we keep at most `cap` samples per (intent, model) — enough
 confidence interval, not every request. Shares the spendguard db. Quality is written back by the caged
 judge (advisor.reconstruct_advisor_history). RLock — reentrant.
 """
+from spendguard.store.call_corpus.content_compression import read_compressed_record_io_sample, read_compressed_unjudged, read_compressed_linked_sample
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import json, threading, datetime
@@ -20,7 +21,7 @@ import traceback
 from ... import config
 from ...ledger_fork_locks import new_fork_reset_ledger_state
 from spendguard.store.money_ledger.ledger_write_decorators import best_effort_ledger_function, serialize_ledger_function
-from .content_compression import compress_retained_text
+from .content_compression import compress_retained_text, decompress_retained_text
 from . import call_corpus_accessors as _call_corpus_accessors
 
 _lock = new_fork_reset_ledger_state(globals(), "_lock", threading.RLock)
@@ -31,6 +32,10 @@ _callio_logger = logging.getLogger(__name__)
 # fidelity raise it (`callio.snip_chars` in config) and re-run fetch_history — the provider input/output files
 # are still downloadable, so a full-fidelity refill costs no tokens.
 _IO_SNIP_DEFAULT = 800
+_LINKED_SAMPLE_BODY_PREVIEW = 80
+_LINKED_SAMPLE_CONTEXT_PREVIEW = 90
+CALL_IO_LEGACY_TRUNCATED_PENDING = 1
+CALL_IO_LEGACY_SHAPE_PENDING = 2
 
 
 def snip_chars():
@@ -80,8 +85,9 @@ def capture_live_on():
 
 
 def _ensure_callio_schema(c):
-    """Create the call_io table (+ its forward-only additive columns and the one-time truncated-backfill + indexes).
+    """Create the call_io table, its additive columns, and indexes.
     Idempotent; run once per pooled connection by config.pooled_ledger_conn."""
+    new_table = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_io'").fetchone() is None
     c.execute("""CREATE TABLE IF NOT EXISTS call_io(
         id TEXT PRIMARY KEY, ts TEXT, intent TEXT, provider TEXT, model TEXT,
         batch TEXT, custom_id TEXT, prompt TEXT, output TEXT,
@@ -103,22 +109,27 @@ def _ensure_callio_schema(c):
             c.execute(f"ALTER TABLE call_io ADD COLUMN {col} TEXT DEFAULT ''")
     if "req_max_tokens" not in cols:
         c.execute("ALTER TABLE call_io ADD COLUMN req_max_tokens INTEGER DEFAULT 0")
-    if "truncated" not in cols:                # 1 = the stored body was CUT at the cap → INCOMPLETE, unfit
-        c.execute("ALTER TABLE call_io ADD COLUMN truncated INTEGER DEFAULT 0")   # to REPLAY (a partial task)
-        # ONE-TIME backfill (runs only when the column is first added): a row whose body is EXACTLY the
-        # legacy judge-sized default (_IO_SNIP_DEFAULT chars) was CUT at that old cap — flag it so the
-        # replay guard excludes it until a full re-fetch grows it. A genuine exactly-that-length prompt is
-        # conservatively excluded from replay (safe), never silently replayed as a partial task.
-        c.execute("UPDATE call_io SET truncated=1 WHERE length(prompt)=? OR length(output)=?",
-                  (_IO_SNIP_DEFAULT, _IO_SNIP_DEFAULT))
+    pending = 0
+    if "truncated" not in cols:
+        # Until the bounded background pass checks the decoded body, fail closed for replay.
+        c.execute("ALTER TABLE call_io ADD COLUMN truncated INTEGER DEFAULT 1")
+        pending |= CALL_IO_LEGACY_TRUNCATED_PENDING
     if "effort" not in cols:
         c.execute("ALTER TABLE call_io ADD COLUMN effort TEXT")
     if "shape_complete" not in cols:
         c.execute("ALTER TABLE call_io ADD COLUMN shape_complete INTEGER DEFAULT 0")
-        # Legacy shape fields were silently capped. Preserve them, but name their uncertain fidelity
-        # with a separate eligibility flag until a complete source capture repairs them.
-        c.execute("UPDATE call_io SET shape_complete=1 WHERE COALESCE(system,'')='' AND COALESCE(req_schema,'')=''")
+        pending |= CALL_IO_LEGACY_SHAPE_PENDING
+    if "legacy_flags_pending" not in cols:
+        c.execute(f"ALTER TABLE call_io ADD COLUMN legacy_flags_pending INTEGER DEFAULT {pending}")
+    for name, column_type in (("prompt_item_id", "TEXT"), ("prompt_length", "INTEGER"),
+                              ("output_length", "INTEGER"), ("req_schema_empty", "INTEGER"),
+                              ("system_empty", "INTEGER")):
+        if name not in cols:
+            c.execute(f"ALTER TABLE call_io ADD COLUMN {name} {column_type}")
     c.execute("CREATE INDEX IF NOT EXISTS idx_io_im ON call_io(intent, model)")
+    if new_table:
+        c.execute("CREATE INDEX IF NOT EXISTS idx_io_ts ON call_io(ts)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_io_intent_item ON call_io(intent, prompt_item_id)")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_io_key ON call_io(batch, custom_id)")
     c.commit()
 
@@ -161,20 +172,25 @@ def record_io_sample(intent, provider, model, batch, custom_id, prompt, output, 
     _trunc = 0
     import spendguard.manage.admission.admission_accessors as bulkgate
     _reply_truncated = bulkgate.resolve_is_truncated(finish_reason)
+    schema_text = req_schema if isinstance(req_schema, str) else json.dumps(req_schema) if req_schema else ""
+    from spendguard.analyze.measurement import item_id
     try:
         with _lock:
             cur = _callio_db().execute(
                 "INSERT OR IGNORE INTO call_io (id,ts,intent,provider,model,batch,custom_id,prompt,output,"
-                "in_tok,out_tok,source,system,req_schema,req_max_tokens,truncated,quality,quality_src,quality_conf,effort,shape_complete) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "in_tok,out_tok,source,system,req_schema,req_max_tokens,truncated,quality,quality_src,quality_conf,effort,shape_complete,"
+                "prompt_item_id,prompt_length,output_length,req_schema_empty,system_empty,legacy_flags_pending) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, ts, intent, provider, model, batch, str(custom_id),
                  compress_retained_text(prompt or ""), compress_retained_text(output or ""),
                  None if in_tok is None else int(in_tok), None if out_tok is None else int(out_tok), source,
                  compress_retained_text(system or ""),
-                 compress_retained_text(req_schema if isinstance(req_schema, str) else json.dumps(req_schema) if req_schema else ""),
+                 compress_retained_text(schema_text),
                  int(req_max_tokens or 0), _trunc,
                  ("bad" if _reply_truncated else None), ("truncation" if _reply_truncated else None),
-                 (1.0 if _reply_truncated else None), effort, 1))
+                 (1.0 if _reply_truncated else None), effort, 1,
+                 item_id(prompt) if prompt else None, len(prompt or ""), len(output or ""),
+                 int(schema_text in ("", '""')), int(not system), 0))
             inserted = cur.rowcount == 1        # 0 → the (batch, custom_id) row already existed (IGNORE) = DUPLICATE
             # INSERT OR IGNORE alone makes a refill a NO-OP: a row captured under a smaller snip cap keeps its
             # truncated prompt forever, and `added: 0` reads as "nothing new to get" rather than "the fidelity
@@ -185,27 +201,31 @@ def record_io_sample(intent, provider, model, batch, custom_id, prompt, output, 
             # was longer, so a fetch carrying a longer prompt and a shorter output overwrote the stored
             # output with the shorter one. That is the exact truncation this grow-only rule exists to
             # prevent, performed by the rule itself. CASE per column keeps them independent.
-            existing_prompt, existing_output, existing_truncated = _callio_db().execute(
-                "SELECT prompt,output,truncated FROM call_io WHERE batch=? AND custom_id=?",
-                (batch, str(custom_id)),
-            ).fetchone()
+            (existing_prompt, existing_output, existing_truncated, existing_system, existing_schema) = read_compressed_record_io_sample(_callio_db(), (batch, str(custom_id))).fetchone()
+            existing_prompt, existing_output, existing_system, existing_schema = map(
+                decompress_retained_text, (existing_prompt, existing_output, existing_system, existing_schema))
             prompt_grows = len(prompt or "") > len(existing_prompt or "")
             output_grows = len(output or "") > len(existing_output or "")
             if prompt_grows or output_grows:
                 _callio_db().execute(
-                    "UPDATE call_io SET prompt=?,output=?,truncated=? WHERE batch=? AND custom_id=?",
+                    "UPDATE call_io SET prompt=?,output=?,truncated=?,prompt_item_id=?,prompt_length=?,output_length=?, "
+                    "legacy_flags_pending=legacy_flags_pending & ? WHERE batch=? AND custom_id=?",
                     (compress_retained_text(prompt or "") if prompt_grows else compress_retained_text(existing_prompt or ""),
                      compress_retained_text(output or "") if output_grows else compress_retained_text(existing_output or ""),
-                     _trunc if prompt_grows else existing_truncated, batch, str(custom_id)))
+                     _trunc if prompt_grows else existing_truncated,
+                     item_id(prompt if prompt_grows else existing_prompt) if (prompt if prompt_grows else existing_prompt) else None,
+                     len((prompt if prompt_grows else existing_prompt) or ""),
+                     len((output if output_grows else existing_output) or ""),
+                     ~CALL_IO_LEGACY_TRUNCATED_PENDING if prompt_grows else -1, batch, str(custom_id)))
             # Shape is executable replay evidence, never display text: keep it WHOLE, independent
             # of the prompt/output storage cap. A source refill repairs legacy incomplete shape.
             _callio_db().execute(
-                "UPDATE call_io SET system=COALESCE(NULLIF(system,''),?), "
-                "req_schema=COALESCE(NULLIF(req_schema,''),?), "
+                "UPDATE call_io SET system=?, req_schema=?, system_empty=?, req_schema_empty=?, "
                 "req_max_tokens=CASE WHEN COALESCE(req_max_tokens,0)=0 THEN ? ELSE req_max_tokens END, "
                 "effort=COALESCE(effort,?) WHERE batch=? AND custom_id=?",
-                (compress_retained_text(system or ""),
-                 compress_retained_text(req_schema if isinstance(req_schema, str) else json.dumps(req_schema) if req_schema else ""),
+                (compress_retained_text(existing_system or system or ""),
+                 compress_retained_text(existing_schema or schema_text),
+                 int(not (existing_system or system)), int((existing_schema or schema_text) in ("", '""')),
                  int(req_max_tokens or 0), effort, batch, str(custom_id)))
             _callio_db().commit()
         # Honor the docstring ('Returns id or None if duplicate'): a duplicate still GROWS the row above (a
@@ -267,14 +287,12 @@ def capture_live(intent, provider, model, prompt, output, in_tok=0, out_tok=0,
 
 
 def unjudged(limit=None):
-    q = "SELECT id, intent, model, prompt, output FROM call_io WHERE quality IS NULL"
     # `is not None`: unjudged(0) asks for NO rows and used to return EVERY unjudged row, because 0 and
     # "unbounded" are the same thing to a truthiness test. The caller most likely to pass 0 is a budget
     # loop that has run out of room — the worst possible moment to hand back the whole table.
-    if limit is not None:
-        q += f" LIMIT {int(limit)}"
     with config.ledger_op('callio', _ensure_callio_schema) as ledger_read_handle:
-        return ledger_read_handle.execute(q).fetchall()
+        rows = read_compressed_unjudged(ledger_read_handle, limit).fetchall()
+    return [(*row[:3], *(decompress_retained_text(value) for value in row[3:])) for row in rows]
 
 
 @best_effort_ledger_function
@@ -350,9 +368,11 @@ def _apply_callio_conversation_links(ctxs):
 def linked_sample(limit=5):
     """A few recovered calls WITH their conversation context — proves the depth layer (prompt + output + why)."""
     with config.ledger_op('callio', _ensure_callio_schema) as ledger_read_handle:
-        return ledger_read_handle.execute(
-            "SELECT intent, model, conv_id, substr(prompt,1,80), substr(output,1,80), substr(context,1,90) "
-            "FROM call_io WHERE conv_id<>'' ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        rows = read_compressed_linked_sample(ledger_read_handle, (limit,)).fetchall()
+    return [(*row[:3],
+             *((decompress_retained_text(value) or "")[:length] for value, length in zip(
+                 row[3:], (_LINKED_SAMPLE_BODY_PREVIEW, _LINKED_SAMPLE_BODY_PREVIEW,
+                           _LINKED_SAMPLE_CONTEXT_PREVIEW)))) for row in rows]
 
 
 # ─────────────────────────── provider retrieval (free) ───────────────────────────

@@ -117,6 +117,46 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.72] — 2026-12-16
+
+### Fixed
+- **Background maintenance survives contention and reports failure (#551).** Maintenance writes use short
+  transactions with bounded retries inside the tick budget; a step that still cannot get the lock records
+  `lock_contention` and yields. Each step runs and records independently, so the call-content migration no longer
+  blocks the `call_io` metadata backfill. `queue-manage` exits non-zero when any step errored.
+- **Oversized archive rows (#551).** A queue archive row larger than the 1 MiB segment bound is written truncated and
+  marked (original length, SHA-256, full-copy path); the full row is kept compressed, verified before the source is
+  removed, and returned on request. The legacy split's cursor never regresses; interrupted index builds resume or
+  restart and are reported in maintenance status.
+- **Batch gate audit records are packed (#551).** Records go into verified, indexed compressed segments instead of one
+  file each (1,540 files/s in a local 10k-file run); a legacy `batch-gate-audits-*.tar.gz` is indexed as a read-only
+  store by input-file name.
+- **Hourly sync no longer exceeds the ledger read budget (#552).** Reconciliation's month-window reads use the `day`
+  index instead of walking all history; the read deadline interrupts a running query; each bulk read's name, elapsed
+  time and rows are persisted in the ledger read metrics.
+- **External interpreters converge without host package installs (#553).** Each external interpreter's distribution
+  runtime carries spendguard's required dependencies from an interpreter-matched wheel cache, ahead of host packages.
+
+## [0.16.71] — 2026-12-16
+
+### Changed
+
+- Background maintenance runs on schedule in the queue owner, to a time budget per tick (many short transactions, rate
+  recorded): the call-content migration, rollup-journal drain, batch gate-file move and redundant state-generation
+  cleanup. New C297 maintenance status shows each migration's progress, rate and last error. A full snapshot is pruned
+  only after a newer one is verified (#545).
+- Archive lookups read a small index and one bounded unit instead of unpacking history: queue archive segments (active
+  archive rotates at 1 MiB; the legacy archive is split into verified segments), gate audits, delegate archives and
+  true-down restore points (listable via C298). Readers never scan on a request path; rebuilds are background,
+  resumable and time-budgeted (#547).
+
+### Fixed
+
+- Compressed columns stay searchable: SQL filters on uncompressed metadata stored at write time, bodies decode only in
+  their accessors, and the global text decoder on every ledger connection is gone. Token calibration no longer drops
+  rows; the compression backfill compresses only when smaller. Added indexes for call_io time and intent filters. A
+  test-time guard catches any compressed-column read outside its accessor (#548).
+
 ## [0.16.70] — 2026-12-15
 
 ### Changed

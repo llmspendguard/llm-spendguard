@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; lazy runtime compressed-read guard loading",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/configuration/ledger_transient_connection.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 46.06574221550845
+      },
+      "new": {
+        "max_cc": 4,
+        "mi": 45.290364427285745
+      }
+    }
+  }
+}

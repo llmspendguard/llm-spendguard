@@ -9,6 +9,7 @@ import time
 
 from ... import config
 from .receipt_render import _PREFIX, render_flow, render_line as render_line
+from .receipt_snapshot_reader import STOP_RENUDGE_GROWTH_FRACTION as _RENUDGE_GROWTH_FRAC  # noqa: F401
 from .receipt_tally import level, tally
 
 
@@ -176,41 +177,18 @@ def _compaction_hint():
 # ONE notice per threshold crossing, then stays silent until the context moves materially OR the session is
 # compacted (ctx falls back under the threshold, clearing the mark so the next crossing nudges once). A nudge that
 # repeats every turn with no new information is an interrupt, not a receipt.
-_RENUDGE_GROWTH_FRAC = 0.5
-
-
 def _nudge_state_path(home):
     return os.path.join(home, "compaction_nudge_state.json")
 
 
 def _nudge_should_fire(home, session_key, ctx, threshold):
     """Debounce the Stop-hook compaction nudge. Returns True at most ONCE per threshold crossing: on the first
-    crossing, and again only after `ctx` grows _RENUDGE_GROWTH_FRAC beyond the last nudge. Under the threshold it
-    clears the session's mark (a compaction / fresh start resets it) and returns False. State writes go through
-    config.update_json (atomic, backed up, refuses a corrupt file) — never a hand-rolled whole-file write.
+    crossing, and again only after material growth beyond the last nudge. Under the threshold it clears the session's
+    mark (a compaction / fresh start resets it). The shared renderer serializes state per session.
     Hook-safe: any read/write failure fails to False (stay silent) rather than raising or looping."""
-    from ... import config
-    path = _nudge_state_path(home)
     try:
-        state = {}
-        try:
-            with open(path) as fh:                 # a READ, not a write — safe to hand-roll
-                state = json.load(fh)
-        except Exception:
-            state = {}
-        if not isinstance(state, dict):
-            state = {}
-        last = state.get(session_key)
-        if ctx < threshold:                        # user acted / fresh / compacted → clear so the next crossing nudges
-            if last is not None:
-                config.update_json(path, lambda d: {k: v for k, v in dict(d or {}).items() if k != session_key},
-                                   reason="compaction-nudge-reset", keep_backups=0)
-            return False
-        if last is not None and ctx < int(last) * (1.0 + _RENUDGE_GROWTH_FRAC):
-            return False                           # over threshold, but not materially larger than the last notice
-        config.update_json(path, lambda d: {**dict(d or {}), session_key: ctx},
-                           reason="compaction-nudge-fire", keep_backups=0)
-        return True
+        from .receipt_snapshot_reader import stop_compaction_should_fire
+        return stop_compaction_should_fire(home, session_key, ctx, threshold)
     except Exception:
         return False
 

@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; extract archived delegate symlink resolution to restore index maintainability",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/delegate_archive_link_resolution.py": {
+      "old": null,
+      "new": {
+        "max_cc": 6,
+        "mi": 56.31675216350199
+      }
+    }
+  }
+}

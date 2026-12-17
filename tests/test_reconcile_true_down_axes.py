@@ -85,7 +85,7 @@ with closing(config.open_ledger_connection()) as true_down_axes_connection:
             "SELECT * FROM spend_events WHERE conv_id IS NOT ?", (budget._TRUE_DOWN_CONV,))}
 
     report.openai_by_day = lambda batches=None: ({}, 0)
-    reconcile_anthropic.cost_by_day = lambda since=None: ({TRUE_DOWN_AXES_DAY: TRUE_DOWN_AXES_BILLED}, {})
+    reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({TRUE_DOWN_AXES_DAY: TRUE_DOWN_AXES_BILLED}, {})
     backfill._openai_rows = lambda batches=None: []
     backfill._anthropic_rows = lambda: true_down_axes_rows
     conv.batch_project_map = lambda: {}

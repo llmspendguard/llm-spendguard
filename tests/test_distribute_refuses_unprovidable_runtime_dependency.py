@@ -71,6 +71,8 @@ def distribution_pin_run(dependency_available):
             probe['gate_enforcing'] = True
             return probe
         patches = [patch.dict(os.environ, environment, clear=True), patch.object(distribution.config, 'HOME', home),
+             # This disposable venv stands in for a persistent deployment target.
+             patch.object(fleet, 'interpreter_registration_refusal', return_value=None),
              patch('spendguard.platform.host_scheduler_boundary.require_host_installation_consistency'),
              patch.object(distribution.release, '_git_src', side_effect=distribution_pin_git),
              patch.object(distribution, 'distribution_policy', return_value=policy),
@@ -208,11 +210,10 @@ def test_distribution_shared_framework_target_proof():
     result, rows, pythons, versions, before, after = distribution_fleet_real_venv_case(
         [{0, 1}, {0}], shared_framework_site=True)
     assert result['exit_code'] != 0 and not result['preflight']['passed'], result
-    assert [failure['surface'] for failure in result['preflight']['failures']] == [pythons[1]]
+    assert {failure['surface'] for failure in result['preflight']['failures']} == set(pythons)
     assert versions == [DISTRIBUTION_PIN_OLD_VERSION, DISTRIBUTION_PIN_OLD_VERSION]
     assert before == after
-    assert rows[pythons[0]]['action_taken'] == 'preflight-held', rows[pythons[0]]
-    assert pythons[1] in rows[pythons[0]]['straggler_reason']
+    assert rows[pythons[0]]['action_taken'] == 'preflight-refused', rows[pythons[0]]
     assert rows[pythons[1]]['action_taken'] == 'preflight-refused'
 
 

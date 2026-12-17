@@ -1,0 +1,41 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; separate archive indexes and verified snapshot retention into owning modules",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/true_down_restore_point_index.py": {
+      "old": null,
+      "new": {
+        "max_cc": 10,
+        "mi": 32.43535492975375
+      }
+    },
+    "src/spendguard/manage/token_operations/delegate_archive_membership_index.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 29.605348343850025
+      }
+    },
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": null,
+      "new": {
+        "max_cc": 11,
+        "mi": 59.51928870266141
+      }
+    },
+    "src/spendguard/platform/gate_audit_segment_index.py": {
+      "old": null,
+      "new": {
+        "max_cc": 13,
+        "mi": 21.43162525131527
+      }
+    },
+    "src/spendguard/platform/submission_audit_catalog.py": {
+      "old": null,
+      "new": {
+        "max_cc": 14,
+        "mi": 25.91345063842015
+      }
+    }
+  }
+}

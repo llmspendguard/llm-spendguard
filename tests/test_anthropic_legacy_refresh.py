@@ -99,6 +99,53 @@ class AnthropicLegacyRefreshChecks(unittest.TestCase):
             self.assertEqual(fetch.call_count, 3)
             self.assertIn("coverage_priced_results", self.cache[self.batch["id"]])
 
+    def test_in_period_records_are_prioritized_and_remaining_reported(self):
+        from spendguard.analyze.reconciliation.anthropic_coverage_evidence import capture_anthropic_evidence_from
+        old = [dict(self.batch, id=f"old-{i}", created_at="2025-01-01T00:00:00Z", results_url=f"old-{i}") for i in range(21)]
+        current = [dict(self.batch, id=f"current-{i}", created_at=f"2026-12-{i + 1:02d}T00:00:00Z", results_url=f"current-{i}") for i in range(4)]
+        batches = old + current
+        self.cache = {b["id"]: dict(copy.deepcopy(FIXTURE["legacy"]), created_at=b["created_at"][:10]) for b in batches}
+        with patch.object(self.source, "list_batches", return_value=batches), \
+             patch.object(self.source, "_get_text", return_value=self.body) as fetch:
+            with self.source.anthropic_legacy_refresh_scope(limit=20):
+                _, evidence = capture_anthropic_evidence_from(
+                    lambda: self.source.refresh_cache("offline", self.cache, since="2026-12-01"))
+        self.assertTrue(all("coverage_priced_results" in self.cache[b["id"]] for b in current))
+        self.assertEqual(fetch.call_count, 20)
+        self.assertEqual(evidence["legacy_in_period_remaining"], 0)
+
+    def test_in_period_over_limit_resumes_in_creation_order(self):
+        from spendguard.analyze.reconciliation.anthropic_coverage_evidence import capture_anthropic_evidence_from
+        batches = [dict(self.batch, id=f"batch-{i}", created_at=f"2026-12-{i + 1:02d}T00:00:00Z", results_url=f"result-{i}") for i in reversed(range(4))]
+        self.cache = {b["id"]: dict(copy.deepcopy(FIXTURE["legacy"]), created_at=b["created_at"][:10]) for b in batches}
+        with patch.object(self.source, "list_batches", return_value=batches), \
+             patch.object(self.source, "_get_text", return_value=self.body) as fetch:
+            with self.source.anthropic_legacy_refresh_scope(limit=2):
+                _, evidence = capture_anthropic_evidence_from(
+                    lambda: self.source.refresh_cache("offline", self.cache, since="2026-12-01", until="2026-12-04"))
+                self.assertEqual(evidence["legacy_in_period_remaining"], 2)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], ["result-0", "result-1"])
+                _, evidence = capture_anthropic_evidence_from(
+                    lambda: self.source.refresh_cache("offline", self.cache, since="2026-12-01", until="2026-12-04"))
+                self.assertEqual(evidence["legacy_in_period_remaining"], 0)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                                 ["result-0", "result-1", "result-2", "result-3"])
+
+    def test_ended_without_results_url_is_named_and_never_retried(self):
+        self.batch["results_url"] = None
+        good = dict(self.batch, id=self.batch["id"] + "-good", results_url="good-result")
+        self.cache[good["id"]] = copy.deepcopy(FIXTURE["legacy"])
+        with patch.object(self.source, "list_batches", return_value=[self.batch, good]), \
+             patch.object(self.source, "_get_text", return_value=self.body) as fetch, \
+             patch.object(self.source, "_repair_anthropic_legacy_record", wraps=self.source._repair_anthropic_legacy_record) as repair:
+            with self.source.anthropic_legacy_refresh_scope(limit=1):
+                self.source.refresh_cache("offline", self.cache)
+                self.source.refresh_cache("offline", self.cache)
+        self.assertEqual(repair.call_count, 1)
+        fetch.assert_called_once_with(good["results_url"], "offline")
+        self.assertIn("legacy_results_unavailable", self.cache[self.batch["id"]])
+        self.assertIn("coverage_priced_results", self.cache[good["id"]])
+
     def test_absent_batch_metadata_is_refetched(self):
         with patch.object(self.source, "list_batches", return_value=[]), \
              patch.object(self.source, "_anthropic_get", return_value=self.batch) as metadata, \

@@ -8,6 +8,30 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 
+def complete_test_push_rollup(ledger):
+    """Drive the background owner's bounded projection ticks for a seeded test ledger."""
+    import pathlib
+    import sqlite3
+    import time
+    from spendguard.store.money_ledger import ledger_daily_rollup, ledger_push_rollup
+
+    context = ledger_daily_rollup._ROLLUP_AUDIT_CONTEXTS[str(pathlib.Path(ledger.db_path).resolve())]
+    boundary = ledger_daily_rollup.reporting_rollup_open_day(
+        context._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+    deadline = time.monotonic() + (ledger_daily_rollup.ROLLUP_AUDIT_TICK_SECONDS
+                                   * ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK)
+    while time.monotonic() < deadline:
+        try:
+            if ledger_push_rollup.maintain_push_rollup(
+                    context, boundary, min(deadline, time.monotonic() + ledger_daily_rollup.ROLLUP_AUDIT_TICK_SECONDS),
+                    ledger_daily_rollup.ROLLUP_AUDIT_DAYS_PER_TICK):
+                return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error):
+                raise
+    raise TimeoutError("test push rollup maintenance did not finish")
+
+
 def cli_dispatch_preserves_owner_call(command, handler_ref, invocation_policy, *, legacy_argv_prefix=None,
                                      command_arguments=None):
     """Execute the public CLI and verify its owning callable, arguments and return value."""

@@ -1346,6 +1346,19 @@ def residency_summary_lines(refresh_command, conv_id=None):
         return [f"residency : unknown (stale; cache unreadable: {type(exc).__name__})"]
 
 
+def receipt_residency_snapshot(refresh_command):
+    """Capture the cached residency summary with its conversation identity."""
+    path = _residency_summary_cache_path()
+    try:
+        if os.path.getsize(path) > RESIDENCY_SUMMARY_CACHE_MAX_BYTES:
+            return {"lines": residency_summary_lines(refresh_command), "session_id": None}
+        with open(path, encoding="utf-8") as cache_file:
+            session_id = json.load(cache_file).get("conv_id")
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        session_id = None
+    return {"lines": residency_summary_lines(refresh_command, session_id), "session_id": session_id}
+
+
 def context_cmd(conv_id=None, top=10):
     """`claude-code context` — the compaction view: open conversations whose sustained re-read context makes them
     expensive to keep alive, each with its $/turn re-read cost and (when k is measured from real compactions) the

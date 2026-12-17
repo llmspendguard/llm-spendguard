@@ -342,7 +342,10 @@ def true_down(since=None, billed_rows=None):
                                                 posting_metadata=true_down_posting)
                 point["after"] = capture_true_down_rows(correction_ledger, since, providers)
                 persist_true_down_point(point, point_path)
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
     return dict(since=since, trued_down=round(trued, 2), by_model=by_model, skipped=skipped_providers,
+                restore_point=str(point_path),
                 read_gaps=read_gaps,
                 estimate_unpriced_incomplete=sorted("%s:%s" % k for k in estimate_incomplete),
                 unpriced_incomplete=sorted("%s:%s" % k for k in billed_incomplete))   # UNKNOWN billed, not $0 — never trued down
@@ -418,6 +421,8 @@ def reconcile_into_ledger(since=None):
                                    "anthropic_failures": anthropic_evidence.get("failures"),
                                    "anthropic_cache": anthropic_evidence.get("cache")}
                                   if "batches" in anthropic_evidence else {}))
+    if "legacy_in_period_remaining" in anthropic_evidence:
+        audit["anthropic"]["legacy_in_period_remaining"] = anthropic_evidence["legacy_in_period_remaining"]
     td = true_down(since=since, billed_rows=_billed_rows)       # estimates → billed actuals FIRST, so every
     if td.get("unpriced_incomplete"):
         return _mask_incomplete_reconciliation_totals(dict(since=since, period={"since": since, "until": None},

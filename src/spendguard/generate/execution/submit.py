@@ -428,12 +428,11 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
     import uuid as _uuid
     _tag = _hashlib.sha256(os.path.abspath(jsonl_path).encode()).hexdigest()[:8]
     audit_path = os.path.join(AUDIT_DIR, f"{os.path.basename(jsonl_path)}.{_tag}.{_uuid.uuid4().hex}{SUBMISSION_AUDIT_SUFFIX}")
-    config.update_json(audit_path, lambda _d: rec,      # a gate AUDIT record; losing it loses the trail
-                       quarantine_unparseable=True)     # so a corrupt prior audit is moved aside (kept .corrupt) and the
-    #                                                     current record STILL persists before submission — never a silent decline
+    from spendguard.platform import publish_indexed_submission_audit
+    audit_segment = publish_indexed_submission_audit(audit_path, rec)
 
     if not submit:
-        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_path}")
+        print(f"[submit_gate] PASS (estimate only, submit=False). audit: {audit_segment}")
         return None
 
     # MANDATORY PRE-FLIGHT — a gate whose purpose is preventing wasted spend must not submit N requests that cannot
@@ -487,6 +486,11 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
         _extra = {"metadata": metadata} if metadata else {}
         b = client.batches.create(input_file_id=f.id, endpoint=endpoint, completion_window="24h", **_extra,
                                   **_batch_admission_options(deadline_at, "create"))
+        rec["batch_id"] = b.id
+        try:
+            publish_indexed_submission_audit(audit_path, rec)
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"Batch {b.id} was accepted but its audit update failed: {error}") from error
         import spendguard.manage.admission.admission_accessors as _gate
         _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]})
     except BatchAdmissionDeadlineRefused:

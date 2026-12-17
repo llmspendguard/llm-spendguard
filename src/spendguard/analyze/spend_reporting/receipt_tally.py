@@ -134,7 +134,7 @@ def stamp_est_value(rows, source: str = CLAUDE_CODE_SOURCE, *, strict=False) -> 
         # THROUGH THE ONE WRITER: an unreadable cache used to discard every other source's est-value.
         from ... import config as _c
         _c.update_json(p, lambda d: d.setdefault("est_value_by_source", {}).update({source: acc}),
-                       reason="est-value")
+                       reason="est-value", first_line_key="render_snapshot")
     except Exception:
         raise
 
@@ -577,11 +577,12 @@ def _asof_label(ev):
     return f" (⚠ STALE — windows frozen {a}{age_s}{fix})"
 
 
-def _est_tree(scope_org=None, repo=None):
+def _est_tree(scope_org=None, repo=None, *, cells=None):
     """Nested ORG → TEAM → PROJECT plan-value tree (month) from the cells, optionally one org.
     {org: {month, teams: {team: {month, projects: {project: month}}}}}."""
     from .receipt_section_output import ReceiptSectionUnavailable
-    cells = _est_cells()
+    if cells is None:
+        cells = _est_cells()
     if isinstance(cells, ReceiptSectionUnavailable):
         return cells
     tree = {}
@@ -627,7 +628,7 @@ def stamp_remote(rows) -> None:
                 raise
             data = {}
         data["remote"] = acc
-        config.update_json(p, lambda _d: data)
+        config.update_json(p, lambda _d: data, first_line_key="render_snapshot")
     except Exception:
         raise
 

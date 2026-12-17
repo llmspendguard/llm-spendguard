@@ -1,11 +1,16 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "retain_verified_full_snapshots": "spendguard.manage.admission.budget:retain_verified_full_snapshots",
     "scoped_true_down_dedup_key": "spendguard.manage.admission.budget_true_down:scoped_true_down_dedup_key",
     "capture_true_down_rows": "spendguard.manage.admission.budget_true_down:capture_true_down_rows",
     "persist_true_down_point": "spendguard.manage.admission.budget_true_down:persist_true_down_point",
+    "maintain_true_down_restore_index_batch": "spendguard.manage.admission.budget_true_down:maintain_true_down_restore_index_batch",
     "planned_true_down_audit_ids": "spendguard.manage.admission.budget_true_down:planned_true_down_audit_ids",
     "receipt_flow_spent_total": "spendguard.manage.admission.receipt_admission_access:receipt_flow_spent_total",
+    "receipt_snapshot_projects": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_projects",
+    "receipt_snapshot_basis": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_basis",
+    "receipt_snapshot_intent_days": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_intent_days",
     "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",
     "route_shed_lanes": "spendguard.manage.admission.plan_admission:_shed_set",
     "route_headroom_threshold": "spendguard.manage.admission.plan_admission:_threshold",
@@ -21,4 +26,6 @@ install_domain_context_surface(globals(), {
     "intent_family_budget_statuses": "spendguard.manage.admission.intent_family_visibility:intent_family_budget_statuses",
     "resolve__ledger_db": "spendguard.manage.admission.admission_accessors:resolve__ledger_db",
     "resolve__lock": "spendguard.manage.admission.admission_accessors:resolve__lock",
+    "resolve_lane_refusal_record": "spendguard.manage.admission.admission_accessors:resolve_lane_refusal_record",
+    "resolve_preview_max": "spendguard.manage.admission.admission_accessors:resolve_preview_max",
 })

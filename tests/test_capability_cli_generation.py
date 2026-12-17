@@ -40,6 +40,9 @@ def verify_registered_cli_help_projection():
             else:
                 assert any(token.startswith('--') and token != '--help'
                            for token in help_text.split()), name
+            if name == 'comprehend':
+                for flag in ('--gate', '--estimate', '--gate-sig', '--quality-bar', '--eval-model'):
+                    assert flag in help_text, (name, flag)
     for command, (_, variant) in registered_callable_cli_commands().items():
         help_text = commands[command].format_help()
         # A renamed parameter is exposed under its public flag, not its core name.

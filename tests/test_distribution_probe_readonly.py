@@ -37,7 +37,12 @@ from spendguard import fleet  # noqa: E402
 from spendguard.store.configuration import config_store  # noqa: E402  — HOME/CONFIG_JSON moved here; A-funcs read them bare
 
 PROBE_READONLY_BOOTSTRAP_NAME = "sitecustomize.py"
-PROBE_READONLY_BOOTSTRAP = "import spendguard; spendguard.install()\n"
+PROBE_READONLY_BOOTSTRAP = (
+    "import spendguard\n"
+    "from spendguard.platform import fleet\n"
+    "fleet.interpreter_registration_refusal = lambda *_: None\n"
+    "spendguard.install()\n"
+)
 PROBE_READONLY_TRANSIENT_STATE_NAME = "transient-state.json"
 
 
@@ -70,6 +75,7 @@ def exercise_distribution_probe_startup_without_persistence(disabled=False, runt
             assert proof.get("confirmed"), proof
             assert proof.get("gate_enforcing") is not disabled, proof
             with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(distribution.fleet, "interpreter_registration_refusal", return_value=None))
                 for attribute, value in (
                     ("resolve_distribution_target", dict(version=proof["version"], sha=proof["sha"])),
                     ("attest_distribution_host", distribution.distribution_surface_row("host", "host", True, True)),

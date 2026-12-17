@@ -30,7 +30,10 @@ def check_submission_audit_relocation():
         finally:
             submit.AUDIT_DIR = original_dir
             submit.estimate_submission_jsonl_cost = original_estimate
-        assert len(list(target.glob(f"*{suffix}"))) == 2
+        from spendguard.platform.submission_audit_catalog import lookup_moved_submission_audits
+        records = lookup_moved_submission_audits(home, jsonl_name=request.name)
+        assert len(records) == 2
+        assert not list(target.glob(f"*{suffix}"))
         assert not list(home.glob(f"*{suffix}"))
 
 

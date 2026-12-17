@@ -62,6 +62,10 @@ def _lane_seg(t: dict) -> str:
     la = t.get("lanes") or {}
     if isinstance(la, ReceiptSectionUnavailable):
         return f"unavailable: {la.reason}"
+    if isinstance(la, dict) and "error" in la:
+        return f"unavailable: {la['error']}"
+    if isinstance(la, dict) and "unavailable" in la:
+        return f"unavailable: {la['unavailable']}"
     act = sorted(((ln, d) for ln, d in la.items() if ln and ln != "?"), key=lambda kv: -kv[1].get("calls", 0))
     return " · ".join(f"{ln} {d['calls']}×" for ln, d in act[:4])
 
@@ -184,7 +188,7 @@ def _k(x: Optional[float]) -> str:
     return f"${x / 1000:.1f}k" if x >= 1000 else f"${x:.0f}"
 
 
-def render_line(t: Optional[dict] = None) -> str:
+def render_line(t: Optional[dict] = None, *, reliability_health=None) -> str:
     """One compact status-bar line — REAL $ (API + subs + remote + external) then est-value, SEPARATE, never summed."""
     from .receipt_display_components import _receipt_reconciliation_line
     from .receipt_section_output import ReceiptSectionUnavailable
@@ -221,8 +225,11 @@ def render_line(t: Optional[dict] = None) -> str:
         s += f"  · lanes: {seg} ($0)"
     if t.get("gaps"):
         s += "  · " + " | ".join(t["gaps"])
-    from ... import reliability
-    s += "  · " + reliability.launchd_receipt_health()
+    if reliability_health is None:
+        from ... import reliability
+        reliability_health = reliability.launchd_receipt_health()
+    if reliability_health:
+        s += "  · " + reliability_health
     return s
 
 
@@ -405,6 +412,69 @@ def _receipt_lane_value_lines(by_lane, sources):
             f"{s} {_money(m)}" if m is not None else f"{s} unknown" for s, m in lanes_ev))
     return out
 
+
+def render_materialised_receipt_tree(snapshot, scope_org=None, project=None):
+    """Build the receipt from background aggregates without invoking live readers."""
+    from .receipt_display_components import _receipt_reconciliation_lines
+    from .receipt_section_output import _receipt_axis_header, _receipt_tree_attribution
+    from .receipt_unavailable_components import _receipt_axis_exclusions, _receipt_component_unavailable_lines
+
+    tallies = snapshot.get("project_tallies") or {}
+    t = tallies.get(project) if project else snapshot.get("tally")
+    parts = [_PREFIX + "spend this month" + (f" [{project}]" if project else "")]
+    if not isinstance(t, dict) or "error" in t:
+        reason = t.get("error") if isinstance(t, dict) else None
+        parts.append(_INDENT + (f"Spend tally unavailable: {reason}" if reason else "Spend tally not yet computed"))
+        return "\n".join(parts)
+    diagnostics = snapshot.get("diagnostics") or {}
+    if project:
+        diagnostics = {**diagnostics, **((snapshot.get("project_diagnostics") or {}).get(project) or {})}
+    label = diagnostics.get("plan_label")
+    label = label if isinstance(label, str) else "subscription (not yet computed)"
+    caption = diagnostics.get("estimate_caption")
+    caption = caption if isinstance(caption, str) else ""
+    exclusions = diagnostics.get("exclusions") or []
+    header, asof, assumed, sub = _receipt_axis_header(
+        {**t, "receipt_exclusions": exclusions}, lambda _ev: caption, _money, lambda: label,
+        _receipt_axis_exclusions)
+    lines = header + _receipt_reconciliation_lines(t)
+    if asof:
+        lines.append(f"Plan usage{asof}")
+    if assumed:
+        lines.append(f"* subscription is an ASSUMED default ({_money(sub)}), not a measured charge — set yours with "
+                     "`spendguard config set subscription.plan_usd <amount>`")
+    routed = diagnostics.get("routed_lane_value")
+    sources = diagnostics.get("est_by_source")
+    if isinstance(routed, dict) and "error" not in routed and isinstance(sources, dict) and "error" not in sources:
+        if project:
+            lines.append("Lane values below cover all projects")
+        lines += _receipt_lane_value_lines(dict(routed), sources)
+    else:
+        lines.append("Lane values not yet computed")
+    segment = _lane_seg(t)
+    if segment:
+        lines.append(f"lanes serving spendguard's work (mo): {segment}  ($0 billed — plan-served, not the metered API)")
+    lines += _receipt_component_unavailable_lines(t, [])
+    for key, name in (("tail", "Receipt details"), ("savings", "Savings"),
+                      ("intent_family_lines", "Intent family caps")):
+        value = diagnostics.get(key)
+        if project and key == "tail" and isinstance(value, list) and value:
+            lines.append("Receipt details below cover all projects")
+        lines += value if isinstance(value, list) else [f"{name} not yet computed"]
+    lines += list(t.get("gaps") or [])
+    cache_line = _cache_split_line(t)
+    if cache_line:
+        lines.append(cache_line)
+    parts += [_INDENT + line for line in lines]
+    cells = snapshot.get("est_cells")
+    if not isinstance(cells, list):
+        parts.append(_INDENT + "Est value tree not yet computed")
+    else:
+        tree = _est_tree(scope_org, repo=project, cells=cells)
+        if tree:
+            parts += _receipt_tree_attribution(tree, _INDENT, _k, _PROJECTS_PER_TEAM)
+    return "\n".join(parts)
+
 def _saved_lines(t: dict) -> list:
     from ... import guard
     from .receipt_display_components import _receipt_guarded_savings_lines
@@ -449,9 +519,14 @@ def _render_tree_with_failures(scope_org=None, project=None, failures=None) -> s
 
 
 def render_tree(scope_org=None, project=None) -> str:
-    """Render the receipt tree for API callers."""
-    from .receipt_section_output import _RECEIPT_SECTION_FAILURES
-    return _render_tree_with_failures(scope_org, project, _RECEIPT_SECTION_FAILURES.get())
+    """Render the materialised receipt tree for API callers."""
+    from .receipt_snapshot_reader import read_receipt_render_snapshot, receipt_snapshot_freshness
+    from .receipt_tally import _receipt_aggregate_cache_path
+    snapshot = read_receipt_render_snapshot(_receipt_aggregate_cache_path())
+    if snapshot is None:
+        return "Receipt not yet computed"
+    result = render_materialised_receipt_tree(snapshot, scope_org, project)
+    return result + "\n" + receipt_snapshot_freshness(snapshot)[0]
 
 
 def render_flow(flow: dict, lvl: str, t: Optional[dict] = None) -> str:

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; compact legacy audit index and migrate verified archive entries",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/submission_audit_legacy_archive.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 26.97430873688973
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 19.765482535731643
+      }
+    }
+  }
+}

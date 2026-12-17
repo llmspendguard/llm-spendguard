@@ -52,6 +52,16 @@ def test_gone_lane_group_record_is_removed():
         assert not record.exists()
 
 
+def test_terminal_archives_are_not_opened_for_lane_ownership():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / "finished.tar.gz").write_bytes(b"archived terminal execution")
+        store = {"root": root, "state_filename": "state.json", "terminal_states": ["done"]}
+        with patch("tarfile.open", side_effect=AssertionError("terminal archive was opened")):
+            assert lane_orphan_provenance.read_lane_group_journal_store_ownership({}, store) == \
+                lane_orphan_provenance.LANE_JOURNAL_NOT_OWNED
+
+
 def test_lane_runner_sets_owner_marker():
     result = run_owned_lane_subprocess([sys.executable, "-c",
                                         "import os,sys; print(os.environ[sys.argv[1]])", LANE_OWNER_MARKER_ENV],
@@ -88,6 +98,7 @@ def test_lane_spawn_boundaries_record_and_export_provenance():
 
 
 if __name__ == "__main__":
+    test_terminal_archives_are_not_opened_for_lane_ownership()
     test_lane_spawn_boundaries_record_and_export_provenance()
     test_unattributed_inventory_is_counted()
     test_lane_marker_from_dead_owner_identifies_leak()

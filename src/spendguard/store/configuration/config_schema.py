@@ -72,6 +72,8 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
     *[dict(section="distribute", key=key, store="config.json:distribute." + key,
            env=None, default=default, kind=kind, secret=False, desc=desc)
       for key, default, kind, desc in (
+          ("dev_venv", ".venv.nosync", "str",
+           "Development virtual environment path, relative to the distribution checkout unless absolute."),
           ("user_site_runtime_root", str(config.HOME / "distribution-user-runtimes"), "str",
            "Immutable version and wheel-content addressed runtimes injected into base interpreters."),
           ("user_site_quarantine_root", str(config.HOME / "distribution-user-site-quarantine"), "str",
@@ -590,6 +592,9 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "`--purge` runs it on demand."),
     dict(section="advisor", key="queue_vacuum_pages", store="config.json:advisor.queue_vacuum_pages", default=8192,
          kind="int", secret=False, desc="Maximum free queue pages reclaimed by each incremental-vacuum pass."),
+    dict(section="advisor", key="ledger_space_interval_seconds", store="config.json:advisor.ledger_space_interval_seconds",
+         default=config.LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT, kind="float", secret=False,
+         desc="Minimum seconds between background ledger space measurement attempts."),
     dict(section="advisor", key="queue_blocked_retention_days", store="config.json:advisor.queue_blocked_retention_days",
          default=1.0, kind="float", secret=False, desc="Days to retain prompts on gate-blocked queue rows."),
     dict(section="advisor", key="queue_reclaim_min_free_pages", store="config.json:advisor.queue_reclaim_min_free_pages",
@@ -754,6 +759,15 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "~4,249 out tok vs a ~121 norm). Measured norm only — never a guessed absolute — so it can't accuse a "
               "class whose real outputs are large; it never aborts (a cut reasoning call still bills), only surfaces, "
               "with budget_usd (guardrail D) as the $ backstop. Needs >= 20 measured outputs before it will accuse."),
+    dict(section="advisor", key="bulk_lane_tokens_per_second", store="config.json:advisor.bulk_lane_tokens_per_second",
+         default={}, kind="json", secret=False,
+         desc="Per-lane assumed input tokens per second for sizing bulk call deadlines."),
+    dict(section="advisor", key="bulk_default_tokens_per_second", store="config.json:advisor.bulk_default_tokens_per_second",
+         default=config.BULK_LANE_DEFAULT_TOKENS_PER_SECOND, kind="float", secret=False,
+         desc="Assumed input tokens per second when no lane-specific bulk throughput is declared."),
+    dict(section="advisor", key="bulk_deadline_ceiling_s", store="config.json:advisor.bulk_deadline_ceiling_s",
+         default=config.BULK_LANE_DEADLINE_CEILING_S, kind="float", secret=False,
+         desc="Maximum seconds for a size-adjusted bulk lane call deadline."),
     dict(section="advisor", key="reasoning_deadline_floor_s", store="config.json:advisor.reasoning_deadline_floor_s",
          env="SPENDGUARD_ADVISOR_REASONING_DEADLINE_FLOOR_S", default=90, kind="int", secret=False,
          desc="Deadline floor (seconds) for a REASONING model's call-class that has NO latency measurement yet. A "

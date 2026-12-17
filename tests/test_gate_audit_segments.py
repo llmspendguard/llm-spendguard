@@ -49,20 +49,26 @@ def check_legacy_audit_migration():
             moved = migrate_legacy_submission_audits(home, batch_size=batch_size)
             after = sum((home / name).exists() for name in expected)
             assert moved == before - after and 0 < moved <= batch_size
-        assert {path.name: path.read_text() for path in target.iterdir()} == expected
+        import base64
+        import gzip
+        rows = []
+        for segment in target.glob("segment-*.jsonl.gz"):
+            with gzip.open(segment, "rt") as stream:
+                rows.extend(json.loads(line) for line in stream)
+        assert {row["name"]: base64.b64decode(row["source_b64"]).decode() for row in rows} == expected
         assert (home / "unrelated").read_text() == "keep"
 
         collision = next(iter(expected))
         (home / collision).write_text("legacy")
-        try:
-            migrate_legacy_submission_audits(home, batch_size=batch_size)
-        except FileExistsError as error:
-            assert "legacy submission audit destination collision" in str(error)
-        else:
-            raise AssertionError("collision was not refused")
-        assert (home / collision).read_text() == "legacy"
-        assert (target / collision).read_text() == expected[collision]
-        assert len(list(target.iterdir())) == len(expected)
+        # Reused names retain both historical bytes in immutable segments.
+        assert migrate_legacy_submission_audits(home, batch_size=batch_size) == 0
+        assert migrate_legacy_submission_audits(home, batch_size=batch_size) == 1
+        rows = []
+        for segment in target.glob("segment-*.jsonl.gz"):
+            with gzip.open(segment, "rt") as stream:
+                rows.extend(json.loads(line) for line in stream)
+        assert {base64.b64decode(row["source_b64"]).decode() for row in rows if row["name"] == collision} == {"legacy", expected[collision]}
+
 
 
 if __name__ == "__main__":

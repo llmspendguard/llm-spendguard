@@ -3,9 +3,9 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-transient-ledger-lifecycle-")
-import builtins
 import gc
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -32,21 +32,29 @@ def exercise_transient_setup_exception_closes():
         connection = transient.open_transient_raw_ledger_connection(path)
         connection.close()
         before = transient.count_transient_raw_ledger_connections()
-        original_import = builtins.__import__
+        opened = []
+        original_connect = sqlite3.connect
 
-        def fail_ledger_text_factory_import(name, *args, **kwargs):
-            if name == 'spendguard.content_compression':
-                raise ImportError('injected maintenance setup failure')
-            return original_import(name, *args, **kwargs)
+        def capture_transient_setup_connection(*args, **kwargs):
+            opened.append(original_connect(*args, **kwargs))
+            return opened[-1]
 
-        with patch('builtins.__import__', side_effect=fail_ledger_text_factory_import):
+        with patch.object(transient.sqlite3, 'connect', side_effect=capture_transient_setup_connection), \
+                patch.object(transient.weakref, 'finalize', side_effect=RuntimeError('injected setup failure')):
             try:
                 ledger.open_ledger_maintenance_connection(path, read_only=False)
-            except ImportError:
+            except RuntimeError:
                 pass
             else:
                 raise AssertionError('injected failure was not raised')
-        assert transient.count_transient_raw_ledger_connections() == before
+        try:
+            opened[0].execute('SELECT 1')
+        except sqlite3.ProgrammingError:
+            closed = True
+        else:
+            closed = False
+        count = transient.count_transient_raw_ledger_connections()
+        assert closed and count == before, f'failed setup: closed={closed}, count={count}, before={before}'
 
 
 def exercise_transient_count_resets_after_fork():

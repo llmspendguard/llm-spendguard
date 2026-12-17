@@ -169,7 +169,7 @@ call_prompts.clear()
 verdict = bulkgate.eval_job("whole-oversized-string", "all pass", "oversized", model="judge")
 assert verdict["failure"] == "pre-joined sample exceeds one judge call" and not call_prompts
 verdict = bulkgate.eval_job("whole-oversized-item", "all pass", ["oversized"], model="judge")
-assert verdict["failure"] == "single item exceeds one judge call" and not call_prompts
+assert verdict["failure"] == "single item 0 exceeds one judge call (named gap)" and not call_prompts
 reply_mode[0] = "whole malformed"
 bulkgate._eval_prompt_fits = lambda judge, prompt, schema: True
 verdict = bulkgate.eval_job("whole-malformed", "all pass", sample, model="judge")

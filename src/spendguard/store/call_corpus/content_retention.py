@@ -4,6 +4,7 @@ This table is deliberately independent of ``call_io``: that table is an opt-in,
 size-capped replay sample, while this store is default-on, complete, and bounded by age.
 No SaaS serializer imports this module or selects this table.
 """
+from spendguard.store.call_corpus.content_compression import read_compressed_retained_call_content, read_compressed_purge_expired_content_rows, read_compressed_content_migration_after_rowid, read_compressed_content_migration_pending_row
 import datetime
 import hashlib
 import zlib
@@ -99,10 +100,7 @@ def _resolve_content_body(connection, value):
 
 def read_retained_call_content(connection, call_id):
     """Read the latest complete content, across legacy and interned rows."""
-    row = connection.execute(
-        f"SELECT prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-        "WHERE call_id=? ORDER BY ts DESC LIMIT 1", (call_id,),
-    ).fetchone()
+    row = read_compressed_retained_call_content(connection, (call_id,)).fetchone()
     return None if row is None else tuple(_resolve_content_body(connection, value) for value in row)
 
 
@@ -120,10 +118,11 @@ def _purge_expired_content_rows(connection, *, now=None):
     cutoff = current - datetime.timedelta(days=content_retention_days())
     connection.execute(f"SAVEPOINT {CONTENT_RETENTION_PURGE_SAVEPOINT}")
     try:
-        rows = connection.execute(
-            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-            "WHERE ts < ? LIMIT ?", (cutoff.isoformat(timespec="seconds"), CONTENT_RETENTION_PURGE_BATCH_ROWS),
-        ).fetchall()
+        rowids = [row[0] for row in connection.execute(
+            f"SELECT rowid FROM {CONTENT_RETENTION_TABLE} WHERE ts < ? LIMIT ?",
+            (cutoff.isoformat(timespec='seconds'), CONTENT_RETENTION_PURGE_BATCH_ROWS),
+        )]
+        rows = read_compressed_purge_expired_content_rows(connection, rowids).fetchall() if rowids else ()
         for row in rows:
             connection.execute(f"DELETE FROM {CONTENT_RETENTION_TABLE} WHERE rowid=?", (row[0],))
             for value in row[1:]:
@@ -165,18 +164,12 @@ def _take_content_migration_rows(connection, last_rowid, batch_rows):
     if pending:
         rows = []
         for (row_id,) in pending:
-            row = connection.execute(
-                f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-                "WHERE rowid=?", (row_id,),
-            ).fetchone()
+            row = read_compressed_content_migration_pending_row(connection, (row_id,)).fetchone()
             if row is not None:
                 rows.append(row)
             connection.execute(f"DELETE FROM {CONTENT_MIGRATION_PENDING_TABLE} WHERE row_id=?", (row_id,))
     else:
-        rows = connection.execute(
-            f"SELECT rowid,prompt_json,system_json,response_json FROM {CONTENT_RETENTION_TABLE} "
-            "WHERE rowid>? ORDER BY rowid LIMIT ?", (last_rowid, batch_rows),
-        ).fetchall()
+        rows = read_compressed_content_migration_after_rowid(connection, (last_rowid, batch_rows)).fetchall()
     return pending, rows
 
 
@@ -189,7 +182,10 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         return 0
     _ensure_content_body_schema(connection)
     _ensure_content_migration_schema(connection)
-    connection.execute("SAVEPOINT content_body_migration")
+    # Acquire the writer before reading the migration cursor. A deferred read
+    # snapshot cannot be upgraded after another WAL writer commits, regardless
+    # of SQLite's busy timeout.
+    connection.execute("BEGIN IMMEDIATE")
     try:
         cursor = connection.execute(f"SELECT last_rowid FROM {CONTENT_MIGRATION_TABLE} WHERE id=1").fetchone()
         last_rowid = cursor[0] if cursor else 0
@@ -206,12 +202,9 @@ def migrate_retained_content_batch(connection, *, batch_rows=CONTENT_MIGRATION_B
         if rows and not pending:
             connection.execute(f"INSERT INTO {CONTENT_MIGRATION_TABLE}(id,last_rowid) VALUES(1,?) "
                                "ON CONFLICT(id) DO UPDATE SET last_rowid=excluded.last_rowid", (rows[-1][0],))
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.commit()
         return len(pending) if pending else len(rows)
     except Exception:
-        connection.execute("ROLLBACK TO SAVEPOINT content_body_migration")
-        connection.execute("RELEASE SAVEPOINT content_body_migration")
         connection.rollback()
         raise
 
