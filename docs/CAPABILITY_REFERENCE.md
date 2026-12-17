@@ -4297,6 +4297,13 @@ provider-pinned bulk matrix. Results retain separate `reviews` per vendor, and t
 | items | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Literal file/id list, alternative to patterns; whole evidence, no glob expansion. |
 | vendors | array {"alternatives": [], "enum": [], "items": {"alternatives": [], "enum": [], "items": null, "properties": [], "python_annotation": null, "type": "string"}, "properties": [], "python_annotation": null, "type": "array"} | no | None | Constrain lanes to these registered provider identities. |
 | panel | boolean | no | False | Fan every item/chunk across every selected vendor's configured lane model. |
+| out | string | no | None | Write the derived corpus results to this path. |
+| lanes_or_default | boolean | no | False | Allow an unavailable requested lane set to fall back to default lanes. |
+| gate | boolean | no | False | Run the existing estimate, sample test and evaluation gate for this corpus. |
+| gate_sig | string | no | None | Use an existing gate signature bound to this question and prompt template. |
+| quality_bar | string | no | None | Quality criterion for sample evaluation. |
+| eval_model | string | no | None | Model used to evaluate the sample. |
+| gate_estimate | boolean | no | False | Estimate gate costs without running the sample or evaluation. |
 
 Returns: `Any`
 

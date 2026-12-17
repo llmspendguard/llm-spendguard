@@ -6,6 +6,8 @@ resolve from the environment first, then SPENDGUARD_ENV or ./.env.
 """
 
 POOL_SIZING_RESTART_NOTICE = "Restart the pool owner for sizing changes to take effect."
+BULK_LANE_DEFAULT_TOKENS_PER_SECOND = 20.0
+BULK_LANE_DEADLINE_CEILING_S = 1800.0
 
 from spendguard.store.configuration.config_store import (  # absolute so runpy.run_path(config.__file__) can re-exec this module
     DEFAULT_SPENDGUARD_HOME as DEFAULT_SPENDGUARD_HOME,

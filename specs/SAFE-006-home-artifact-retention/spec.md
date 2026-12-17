@@ -26,6 +26,8 @@ Queue archive appends rotate the active file at the named 1 MiB byte bound, usin
 
 Owner directions 2026-12-15 at 12:45, 13:02 and 15:06 also require archive index rebuilds to make bounded, resumable progress. Each unit is a whole segment, delegate archive, restore point or gate audit file; a durable sorted-name cursor advances only after that unit is indexed. C297 uses its maintenance time budget between units and reports progress, rate, cursor, completion and errors. Lookups remain incomplete until the relevant rebuild or legacy split finishes.
 
+The legacy submission index retains member locations and lookup fields, not copies of archive bodies. C297 builds new indexes in resumable member batches; later passes re-stream the archive prefix, so the member bound is not a wall-clock guarantee. Migration of an existing body-carrying index remains unimplemented and fails closed: uncoordinated writers, including WAL writers, cannot yet be excluded during verification and replacement. The old index remains readable. Lookups collect matching members and read each archive in one pass. Under the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint, runtime pruning must retain runtimes referenced by installed hooks or live process files and mappings, as well as the current and previous versions; incomplete process or hook evidence must prevent unsafe deletion. Wheels must remain while a retained runtime needs their version. Runtime pruning remains unimplemented: installations into arbitrary interpreters are not registered, so existing hook discovery cannot prove that its inventory is complete.
+
 ## Functional Requirements
 
 - Reclaim may inspect or prune a capability catalog only when its configured location belongs to the selected home and has no symlink components; report other locations as `outside_reclaimed_home_or_symlink`. This applies the owner's 2026-12-15 12:45 cache policy and 15:06 background-owner constraint.
@@ -57,6 +59,8 @@ Owner directions 2026-12-15 at 12:45, 13:02 and 15:06 also require archive index
 - **SAFE-006-FR-19**: Publish full snapshots only after verifying completion. The background owner may remove older full snapshots only after a newer full snapshot is verified; it must retain at least one and preserve the consistent snapshot directory. Owner decisions 2026-12-15 12:45 and 15:06 distinguish retained recovery records from rebuildable excess and put maintenance off the request path.
 
 Owner direction, 2026-12-15 at 12:45, distinguishes retained records, abandoned unfinished work and rebuildable caches; 13:02 directs working behavior with iterative simplification; 15:06 moves file-tree scans, migrations and whole-ledger reads off host request paths to an existing background owner. Each new behavior requires a regression proof that fails against the pre-change revision.
+
+The owner also rebuilds a legacy body-carrying submission index beside the immutable archive index, verifies each key and its exact record bytes, and atomically publishes only a verified replacement with file and directory synchronization. A mismatch preserves the old index and is recorded in C297. Migration processes each archive in one complete pass, reserving a measured pass time with margin before it starts; insufficient remaining budget yields without partial work and records the deferral in C297. Catalog reconciliation resumes between bounded units (owner 2026-12-15 12:45, 13:02 and 15:06; immutable archive and single-writer clarification 2026-12-16).
 
 ## Acceptance Scenarios
 

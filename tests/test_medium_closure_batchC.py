@@ -77,7 +77,7 @@ import spendguard.report as _report          # noqa: E402
 import spendguard.reconcile_anthropic as _ra  # noqa: E402
 import spendguard.gate as _gate               # noqa: E402
 _report.openai_by_day = lambda: ({datetime.date(2026, 8, 10): 5.0}, 0)     # DATE-OBJECT keys
-_ra.cost_by_day = lambda since=None: ({datetime.date(2026, 8, 11): 3.0}, {})
+_ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({datetime.date(2026, 8, 11): 3.0}, {})
 _gate.realtime_by_day = lambda since=None: ({}, {})
 t = trust.provider_truth(since="2026-08-01")
 ck("provider_truth tolerates date-object keys (no TypeError→UNKNOWN masquerade)", t == 8.0, f"got {t}")
