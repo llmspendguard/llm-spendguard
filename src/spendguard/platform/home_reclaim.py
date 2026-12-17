@@ -287,6 +287,22 @@ def reclaim_home_artifacts(
             policy["_reclaim_privacy_error"] = ReclaimReferenceUnknown(str(error))
         policy["_reclaim_journal"] = ReclaimIntentJournal(reclaim_home, now, HomeReclaimRefusal)
         policy["_reclaim_journal"].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
+        missing_completions, missing_failures = [], []
+        if apply and _scheduled:
+            from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_check_deadline
+            from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
+            try:
+                sweep_orphan_reclaim_walk_manifests(
+                    reclaim_home, policy["_reclaim_journal"], lambda: reclaim_manifest_check_deadline(_deadline_at))
+            except ReclaimTickDeferred:
+                return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
+        if apply and _scheduled and _deadline_at is not None:
+            from spendguard.platform.home_reclaim_manifest_removal import reclaim_recover_missing_manifest_roots
+            try:
+                missing_completions, missing_failures = reclaim_recover_missing_manifest_roots(
+                    reclaim_home, policy["_reclaim_journal"], _deadline_at)
+            except ReclaimTickDeferred:
+                return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
         policy["_reclaim_journal"].finish_missing()
         from spendguard.platform.home_reclaim_exclusive_rename import reclaim_restore_blocked_entries
         protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
@@ -295,6 +311,9 @@ def reclaim_home_artifacts(
         if _deadline_at is None:
             policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
         else:
+            from spendguard.platform.home_reclaim_manifest_removal import RECLAIM_LSOF_RESERVE_SECONDS
+            if _deadline_at - time.monotonic() < RECLAIM_LSOF_RESERVE_SECONDS:
+                return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
             policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"], deadline_at=_deadline_at)
         from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
         recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
@@ -306,15 +325,23 @@ def reclaim_home_artifacts(
         selected = {category: [path for path in paths if path not in protected]
                     for category, paths in selected.items()}
         try:
+            completed_manifests, manifest_refusals, manifest_failures = [], [], []
+            if apply and _scheduled and _deadline_at is not None:
+                from spendguard.platform.home_reclaim_manifest_removal import reclaim_resume_confirmed_manifests
+                completed_manifests, manifest_refusals, manifest_failures = reclaim_resume_confirmed_manifests(
+                    reclaim_home, policy, selected)
             report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
                                                _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
         except ReclaimTickDeferred:
             return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
         if _scheduled:
+            for category, credited in (*missing_completions, *completed_manifests):
+                report['categories'][category]['deleted'] += 1
+                report['allocated_bytes_of_removed_files'] += credited
             report["audit_rows_moved"] = audit_rows_moved
             report["audit_rows_per_second"] = audit_rows_moved / audit_duration if audit_duration else 0.0
-        report["refusals"].extend((*restored, *recovered_refusals))
-        report["failures"].extend((*restore_failures, *recovered_failures))
+        report["refusals"].extend((*restored, *recovered_refusals, *manifest_refusals))
+        report["failures"].extend((*restore_failures, *recovered_failures, *missing_failures, *manifest_failures))
         from spendguard.platform.home_reclaim_registration_recovery import reclaim_finish_pending_registrations
         reclaim_finish_pending_registrations(policy["_reclaim_journal"], pending_registrations, report, apply)
         from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED

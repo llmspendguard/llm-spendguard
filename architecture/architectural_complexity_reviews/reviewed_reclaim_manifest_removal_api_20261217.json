@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resumable reclaim manifest removal API",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_walk_manifest.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 43.570856392080486
+      },
+      "new": {
+        "max_cc": 11,
+        "mi": 31.874872394952945
+      }
+    }
+  }
+}

@@ -14,7 +14,29 @@ from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 RECLAIM_WALK_MANIFEST_PREFIX = ".reclaim-walk-"
 RECLAIM_WALK_MANIFEST_SUFFIX = ".sqlite3"
+RECLAIM_WALK_ROLLBACK_SUFFIX = "-journal"
 RECLAIM_WALK_FILE_TYPE_MASK = 0o170000
+
+
+def sweep_orphan_reclaim_walk_manifests(home, journal, check_deadline):
+    """Remove unreferenced manifest files while holding the reclaim run lock."""
+    referenced = {entry.get("walk_cycle") for entry in journal.entries}
+    with os.scandir(home) as entries:
+        for entry in entries:
+            check_deadline()
+            name = entry.name
+            if name.endswith(RECLAIM_WALK_ROLLBACK_SUFFIX):
+                name = name[:-len(RECLAIM_WALK_ROLLBACK_SUFFIX)]
+            if not (name.startswith(RECLAIM_WALK_MANIFEST_PREFIX)
+                    and name.endswith(RECLAIM_WALK_MANIFEST_SUFFIX)):
+                continue
+            cycle = name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
+            try:
+                canonical = uuid.UUID(hex=cycle).hex == cycle
+            except ValueError:
+                continue
+            if canonical and cycle not in referenced and entry.is_file(follow_symlinks=False):
+                os.unlink(entry.path)
 
 
 class ReclaimWalkManifest:
@@ -44,10 +66,11 @@ class ReclaimWalkManifest:
                 connection.execute("CREATE TABLE entries (path TEXT PRIMARY KEY, device INTEGER NOT NULL, "
                                    "inode INTEGER NOT NULL, mode INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, "
                                    "size INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, blocks INTEGER NOT NULL, "
-                                   "links INTEGER NOT NULL)")
+                                   "links INTEGER NOT NULL, parent TEXT NOT NULL, unlinking INTEGER NOT NULL)")
+                connection.execute("CREATE INDEX entries_parent ON entries (parent, path)")
                 connection.execute("CREATE TABLE queue (position INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)")
                 connection.execute("INSERT INTO cycle VALUES (?)", (str(root),))
-                connection.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                connection.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                    cls._manifest_entry(".", info))
                 connection.execute("INSERT INTO queue (path) VALUES (?)", (".",))
         except BaseException:
@@ -57,7 +80,7 @@ class ReclaimWalkManifest:
         return cls(connection, cycle_id, root)
 
     @classmethod
-    def resume(cls, home, cycle_id):
+    def resume(cls, home, cycle_id, root=None):
         if uuid.UUID(hex=cycle_id).hex != cycle_id:
             raise ValueError("invalid reclaim walk cycle")
         path = Path(home) / (RECLAIM_WALK_MANIFEST_PREFIX + cycle_id + RECLAIM_WALK_MANIFEST_SUFFIX)
@@ -65,9 +88,22 @@ class ReclaimWalkManifest:
             raise ValueError("reclaim walk manifest unavailable")
         connection = sqlite3.connect(path)
         try:
-            root = Path(connection.execute("SELECT root FROM cycle").fetchone()[0])
-            if not root.is_absolute() or not root.is_relative_to(Path(os.path.abspath(home))):
+            stored_root = Path(connection.execute("SELECT root FROM cycle").fetchone()[0])
+            if not stored_root.is_absolute() or not stored_root.is_relative_to(Path(os.path.abspath(home))):
                 raise ValueError("invalid reclaim walk root")
+            if root is not None:
+                cls._require_manifest_removal_columns(connection)
+                root = Path(os.path.abspath(root))
+                if not root.is_relative_to(Path(os.path.abspath(home))):
+                    raise ValueError("reclaim walk root is outside home")
+                info = root.lstat()
+                expected = connection.execute("SELECT device, inode FROM entries WHERE path = ?", (".",)).fetchone()
+                if not stat.S_ISDIR(info.st_mode) or expected != (info.st_dev, info.st_ino):
+                    raise ValueError("reclaim walk root identity changed")
+                with connection:
+                    connection.execute("UPDATE cycle SET root = ?", (str(root),))
+            else:
+                root = stored_root
         except BaseException:
             connection.close()
             raise
@@ -75,8 +111,15 @@ class ReclaimWalkManifest:
 
     @staticmethod
     def _manifest_entry(path, info):
+        parent = "" if path == "." else str(Path(path).parent)
         return (path, info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_size,
-                info.st_ctime_ns, info.st_blocks, info.st_nlink)
+                info.st_ctime_ns, info.st_blocks, info.st_nlink, parent, 0)
+
+    @staticmethod
+    def _require_manifest_removal_columns(connection):
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(entries)")}
+        if not {"parent", "unlinking"}.issubset(columns):
+            raise ValueError("legacy reclaim walk manifest cannot authorize resumable removal")
 
     def _open_manifest_directory(self, relative):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -100,6 +143,7 @@ class ReclaimWalkManifest:
             raise
 
     def list_next_directory(self):
+        self._require_manifest_removal_columns(self.connection)
         queued = self.connection.execute("SELECT position, path FROM queue ORDER BY position LIMIT 1").fetchone()
         if queued is None:
             return False
@@ -115,7 +159,7 @@ class ReclaimWalkManifest:
         if any(info.st_dev != root_device for _, info in discovered):
             raise OSError("contains another filesystem")
         with self.connection:
-            self.connection.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            self.connection.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                         (self._manifest_entry(path, info) for path, info in discovered))
             self.connection.executemany("INSERT INTO queue (path) VALUES (?)",
                                         ((path,) for path, info in discovered if stat.S_ISDIR(info.st_mode)))
@@ -128,10 +172,107 @@ class ReclaimWalkManifest:
                                               (RECLAIM_WALK_FILE_TYPE_MASK, stat.S_IFDIR)).fetchone()[0]
         return directories - queued, queued, queued == 0
 
+    def discovery_complete(self):
+        """Check completion without recounting all discovered directories."""
+        return self.connection.execute("SELECT 1 FROM queue LIMIT 1").fetchone() is None
+
     def entries(self):
-        if not self.progress()[2]:
+        if not self.discovery_complete():
             raise RuntimeError("reclaim walk manifest is incomplete")
         return self.connection.execute("SELECT * FROM entries ORDER BY path").fetchall()
+
+    @classmethod
+    def find_for_root(cls, home, root):
+        """Find the unique manifest naming a root; ambiguity fails closed."""
+        root = Path(os.path.abspath(root))
+        found = []
+        for path in Path(home).glob(RECLAIM_WALK_MANIFEST_PREFIX + "*" + RECLAIM_WALK_MANIFEST_SUFFIX):
+            cycle = path.name[len(RECLAIM_WALK_MANIFEST_PREFIX):-len(RECLAIM_WALK_MANIFEST_SUFFIX)]
+            manifest = cls.resume(home, cycle)
+            try:
+                if manifest.root == root:
+                    found.append(cycle)
+            finally:
+                manifest.close_reclaim_walk_manifest()
+        if len(found) > 1:
+            raise ValueError("multiple reclaim walk manifests for root")
+        return found[0] if found else None
+
+    def remaining_identities(self):
+        """Return every remaining device and inode, including in-flight unlinks."""
+        return set(self.connection.execute("SELECT device, inode FROM entries"))
+
+    def deletion_units(self, before=None):
+        """Return one complete directory's entries, deepest lexical parent first."""
+        self._require_manifest_removal_columns(self.connection)
+        if not self.discovery_complete():
+            raise RuntimeError("reclaim walk manifest is incomplete")
+        query = "SELECT parent FROM entries"
+        args = ()
+        if before is not None:
+            query += " WHERE parent < ?"
+            args = (before,)
+        parent = self.connection.execute(query + " ORDER BY parent DESC LIMIT 1", args).fetchone()
+        if parent is None:
+            return []
+        return self.connection.execute("SELECT * FROM entries WHERE parent = ? ORDER BY path DESC", parent).fetchall()
+
+    def mark_unlinking(self, paths):
+        """Persist unlink intent before removing any manifest entries."""
+        self._require_manifest_removal_columns(self.connection)
+        with self.connection:
+            self.connection.executemany("UPDATE entries SET unlinking = 1 WHERE path = ?", ((path,) for path in paths))
+
+    def drop_rows(self, paths):
+        """Forget entries whose removal has been verified."""
+        self._require_manifest_removal_columns(self.connection)
+        with self.connection:
+            self.connection.executemany("DELETE FROM entries WHERE path = ?", ((path,) for path in paths))
+
+    def prepare_removal_accounting(self):
+        """Create bounded metadata for crash-safe per-entry allocation credit."""
+        with self.connection:
+            self.connection.execute("CREATE TABLE IF NOT EXISTS removal_intents ("
+                                    "path TEXT PRIMARY KEY, device INTEGER NOT NULL, inode INTEGER NOT NULL, "
+                                    "mode INTEGER NOT NULL, links INTEGER NOT NULL, blocks INTEGER NOT NULL, "
+                                    "credit INTEGER NOT NULL)")
+            self.connection.execute("CREATE TABLE IF NOT EXISTS removal_totals ("
+                                    "singleton INTEGER PRIMARY KEY, credited INTEGER NOT NULL)")
+            self.connection.execute("INSERT OR IGNORE INTO removal_totals VALUES (1, 0)")
+
+    def record_removal_intents(self, intents):
+        """Persist identity, link and allocation evidence before unlinking."""
+        with self.connection:
+            self.connection.executemany("INSERT OR REPLACE INTO removal_intents VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                        ((path, info.st_dev, info.st_ino, info.st_mode,
+                                          info.st_nlink, info.st_blocks, credit)
+                                         for path, info, credit in intents))
+            self.connection.executemany("UPDATE entries SET unlinking = 1 WHERE path = ?",
+                                        ((path,) for path, _, _ in intents))
+
+    def commit_removal_rows(self, paths):
+        """Credit and drop verified unlinks together, with replay-safe accounting."""
+        with self.connection:
+            for path in paths:
+                entry = self.connection.execute("SELECT 1 FROM entries WHERE path = ?", (path,)).fetchone()
+                if entry is None:
+                    continue
+                intent = self.connection.execute("SELECT credit FROM removal_intents WHERE path = ?", (path,)).fetchone()
+                if intent is None:
+                    raise ValueError("reclaim unlink allocation evidence unavailable")
+                self.connection.execute("UPDATE removal_totals SET credited = credited + ? WHERE singleton = 1", intent)
+                self.connection.execute("DELETE FROM entries WHERE path = ?", (path,))
+                self.connection.execute("DELETE FROM removal_intents WHERE path = ?", (path,))
+
+    def removal_credited_bytes(self):
+        return self.connection.execute("SELECT credited FROM removal_totals WHERE singleton = 1").fetchone()[0]
+
+    def discard(self):
+        """Close and remove the manifest and any rollback journal."""
+        database = Path(self.connection.execute("PRAGMA database_list").fetchone()[2])
+        self.close_reclaim_walk_manifest()
+        database.unlink(missing_ok=True)
+        Path(str(database) + RECLAIM_WALK_ROLLBACK_SUFFIX).unlink(missing_ok=True)
 
     def close_reclaim_walk_manifest(self):
         self.connection.close()
