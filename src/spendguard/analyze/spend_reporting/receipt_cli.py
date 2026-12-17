@@ -146,15 +146,23 @@ def _by_intent_report_to_stream(args, output=None):
 
 def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = False,
                                 all_time: bool = False, since_override: str | None = None, as_json: bool = False) -> int:
-    """Render the existing intent totals using the exact countable receipt filter."""
+    """Render background-materialised intent totals."""
+    from .receipt_snapshot_reader import read_receipt_render_snapshot, receipt_snapshot_freshness
+    from .receipt_tally import _receipt_aggregate_cache_path
+    snapshot = read_receipt_render_snapshot(_receipt_aggregate_cache_path())
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": "Receipt not yet computed"}) if as_json
+              else "Receipt not yet computed")
+        return 0
+    if not as_json:
+        print(receipt_snapshot_freshness(snapshot)[0])
     return _render_intent_receipt_to_stream(today_only=today_only, week_only=week_only, all_time=all_time,
-                                            since_override=since_override, as_json=as_json)
+                                            since_override=since_override, as_json=as_json, snapshot=snapshot)
 
 
 def _render_intent_receipt_to_stream(*, today_only=False, week_only=False, all_time=False,
-                                     since_override=None, as_json=False, output=None):
+                                     since_override=None, as_json=False, output=None, snapshot=None):
     """Render intent totals, with an explicit destination for JSON output."""
-    import spendguard.manage.admission.admission_accessors as budget
     today, week, month = _windows()
     since, wlabel = month, "month-to-date"
     if today_only:
@@ -166,13 +174,36 @@ def _render_intent_receipt_to_stream(*, today_only=False, week_only=False, all_t
     if since_override is not None:
         since = since_override
         wlabel = "since " + since
-    rows = budget.resolve_by_intent(since=since)
+    if snapshot is None:
+        import spendguard.manage.admission.admission_accessors as budget
+        rows = budget.resolve_by_intent(since=since)
+    else:
+        by_day = snapshot.get("intent_by_day")
+        if not isinstance(by_day, dict) or "error" in by_day:
+            message = "Intent totals not yet computed"
+            from .receipt_snapshot_reader import receipt_snapshot_freshness
+            print(json.dumps({"incomplete": True, "reason": message, "as_of": snapshot.get("as_of"),
+                              "stale": receipt_snapshot_freshness(snapshot)[1]}) if as_json else message, file=output)
+            return 0
+        rows = {}
+        for day, intents in by_day.items():
+            if since is not None and day < since:
+                continue
+            for intent, value in intents.items():
+                entry = rows.setdefault(intent, {"cost": 0.0, "calls": 0})
+                entry["cost"] += value["cost"]
+                entry["calls"] += value["calls"]
     items = sorted(rows.items(), key=lambda kv: -kv[1]["cost"])
     total = sum(v["cost"] for _, v in items)
     calls = sum(v["calls"] for _, v in items)
     if as_json:
-        print(json.dumps({"window": wlabel, "since": since, "total_usd": total, "calls": calls,
-                          "by_intent": dict(items)}, indent=2), file=output)
+        result = {"window": wlabel, "since": since, "total_usd": total, "calls": calls,
+                  "by_intent": dict(items)}
+        if snapshot is not None:
+            from .receipt_snapshot_reader import receipt_snapshot_freshness
+            result["as_of"] = snapshot.get("as_of")
+            result["stale"] = receipt_snapshot_freshness(snapshot)[1]
+        print(json.dumps(result, indent=2), file=output)
         return 0
     print(f"billed LLM $ by intent · {wlabel}  (Σ reconciles with the receipt's API line)")
     if not items:
@@ -268,6 +299,143 @@ def _receipt_lane_refresh():
     return _load_receipt_lane_refresh()
 
 
+def _print_snapshot_intent_cli(args, snapshot, marker, has):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}) if has("--json") else marker)
+        return 0
+    since_flag = registered_cli_option_token("receipt/--since")
+    since = args[args.index(since_flag) + 1] if since_flag in args and args.index(since_flag) + 1 < len(args) else None
+    if not has("--json"):
+        print(marker)
+    return _render_intent_receipt_to_stream(today_only=has("--today"), week_only=has("--week"),
+                                            all_time=has("--all"), since_override=since,
+                                            as_json=has("--json"), snapshot=snapshot)
+
+
+def _print_snapshot_json_cli(snapshot, marker, stamp, stale):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}))
+    else:
+        cells = snapshot.get("est_cells")
+        tree = _est_tree(cells=cells) if isinstance(cells, list) else None
+        print(json.dumps({"tally": snapshot.get("tally"), "tree": tree,
+                          "intent_family_caps": snapshot.get("intent_family_caps"), "as_of": stamp,
+                          "stale": stale, "incomplete": bool(snapshot.get("failures")),
+                          "failures": snapshot.get("failures") or []}, indent=2))
+    return 0
+
+
+def _print_snapshot_statusline_cli(line):
+    from .receipt_cli_availability import _receipt_hook_input
+    info, _ = _receipt_hook_input()
+    cwd = (info.get("workspace") or {}).get("current_dir") or info.get("cwd") or ""
+    model = (info.get("model") or {}).get("display_name")
+    cw = info.get("context_window") or info.get("contextWindow") or {}
+    pct = cw.get("used_percentage") if isinstance(cw, dict) else None
+    bits = [os.path.basename(str(cwd).rstrip("/"))] if cwd else []
+    if model:
+        bits.append(str(model))
+    if isinstance(pct, (int, float)):
+        bits.append(f"{pct:.0f}% ctx")
+    print(("  ·  ".join(bits) + "  ·  " if bits else "") + line)
+    return 0
+
+
+def _render_receipt_snapshot_cli(args):
+    """Render the materialised receipt without opening its source databases."""
+    from .receipt_cli_availability import _receipt_hook_input
+    from .receipt_render import render_materialised_receipt_tree
+    from .receipt_snapshot_reader import (read_receipt_render_snapshot, receipt_snapshot_freshness,
+                                          receipt_stop_snapshot_output)
+    from .receipt_tally import _receipt_aggregate_cache_path
+
+    def has(option):
+        return registered_cli_option_token("receipt/" + option) in args
+
+    snapshot = read_receipt_render_snapshot(_receipt_aggregate_cache_path())
+    stamp = snapshot.get("as_of") if snapshot else None
+    marker, stale = receipt_snapshot_freshness(snapshot)
+    org_flag = registered_cli_option_token("receipt/--org")
+    scope_failures = []
+    global_mode = any(has(option) for option in ("--by-intent", "--json", "--line", "--statusline", "--stop-hook"))
+    if snapshot and not has("--all") and not global_mode:
+        for name in ("project", "org"):
+            if name == "org" and org_flag in args:
+                continue
+            value = snapshot.get(name)
+            if isinstance(value, dict) and value.get("error"):
+                scope_failures.append(f"Receipt {name} scope unavailable: {value['error']}")
+    if scope_failures:
+        message = "\n".join(scope_failures + ["Receipt incomplete", marker])
+        if has("--stop-hook"):
+            print(json.dumps({"systemMessage": message}))
+        elif has("--json"):
+            print(json.dumps({"incomplete": True, "failures": scope_failures, "as_of": stamp, "stale": stale}))
+        else:
+            print(message)
+        return 0
+    if has("--by-intent"):
+        return _print_snapshot_intent_cli(args, snapshot, marker, has)
+    if has("--json"):
+        return _print_snapshot_json_cli(snapshot, marker, stamp, stale)
+    t = snapshot.get("tally") if snapshot else None
+    diagnostics = snapshot.get("diagnostics") or {} if snapshot else {}
+    health = diagnostics.get("reliability_health")
+    line = (render_line(t, reliability_health=health if isinstance(health, str) else "")
+            if isinstance(t, dict) and "error" not in t else "Receipt not yet computed")
+    if isinstance(t, dict) and t.get("error"):
+        line = f"Spend tally unavailable: {t['error']}"
+    line += "  ·  " + marker
+    if has("--stop-hook"):
+        info, failure = _receipt_hook_input()
+        if not isinstance(info, dict):
+            info = {}
+            from .receipt_section_output import ReceiptSectionUnavailable
+            failure = ReceiptSectionUnavailable(ValueError("expected an object"))
+        print(json.dumps(receipt_stop_snapshot_output(snapshot, info, failure.reason if failure else None,
+                                                      os.getenv("SPENDGUARD_HOOK_HOST"))))
+        return 0
+    if has("--statusline"):
+        return _print_snapshot_statusline_cli(line)
+    if has("--line"):
+        print(line)
+        for failure in snapshot.get("failures", []) if snapshot else []:
+            print(f"Receipt section unavailable: {failure} · Receipt incomplete")
+        return 0
+    if snapshot is None:
+        print(marker)
+        return 0
+    scope = None if has("--all") else snapshot.get("org")
+    if org_flag in args and args.index(org_flag) + 1 < len(args):
+        scope = args[args.index(org_flag) + 1]
+    project = None if has("--all") else snapshot.get("project")
+    cells = snapshot.get("est_cells")
+    if scope and isinstance(cells, list) and not _est_tree(scope, cells=cells):
+        scope = None
+    print(render_materialised_receipt_tree(snapshot, scope_org=scope if isinstance(scope, str) else None,
+                                           project=project if isinstance(project, str) else None))
+    failures = snapshot.get("lane_failures")
+    if isinstance(failures, list):
+        for failure in failures:
+            print(failure)
+    else:
+        print("Lane failures not yet computed")
+    print("\nRESIDENCY (latest Claude Code session)")
+    residency = snapshot.get("residency")
+    if isinstance(residency, list):
+        for entry in residency:
+            print("  " + entry)
+    else:
+        print("  Not yet computed")
+    failures = snapshot.get("failures") or []
+    if failures:
+        for failure in failures:
+            print(f"Receipt section unavailable: {failure}")
+        print("Receipt incomplete: one or more sections unavailable")
+    print(marker)
+    return 0
+
+
 def cli(args) -> int:
     """`spendguard receipt [--footer|--flow|--json|--by-intent]` → prints the running tally to STDOUT (default
     --footer). This is what the Claude Code Stop hook runs to surface the tally in-chat; also handy to check the tally
@@ -275,6 +443,11 @@ def cli(args) -> int:
     Incomplete receipts identify unavailable sections in their body."""
     from .receipt_cli_availability import _receipt_hook_input, _receipt_refresh_notice
     args = list(args or [])
+    if (any(registered_cli_option_token('receipt/' + option) in args
+            for option in ('--by-intent', '--json'))
+            or not any(registered_cli_option_token('receipt/' + option) in args
+                       for option in ('--precompact-hook', '--sessionstart-hook'))):
+        return _render_receipt_snapshot_cli(args)
     refresh_failure = None if registered_cli_option_token('receipt/--statusline') in args else _receipt_lane_refresh()
 
     def _arg(flag):
@@ -451,6 +624,8 @@ def _install_claude_code(remove=False):
         cfg["statusLine"] = {"type": "command", "command": _cmd, "padding": 0}
         _renderer = config.HOME / STOP_RECEIPT_RENDERER_NAME
         _renderer.write_text(pathlib.Path(__file__).with_name(STOP_RECEIPT_RENDERER_NAME).read_text())
+        _reader_name = "receipt_snapshot_reader.py"
+        (config.HOME / _reader_name).write_text(pathlib.Path(__file__).with_name(_reader_name).read_text())
         _fast_command = " ".join(shlex.quote(part) for part in
                                  (sys.executable, "-S", "-I", str(_renderer), sg))
         stop = cfg.setdefault("hooks", {}).setdefault("Stop", [])

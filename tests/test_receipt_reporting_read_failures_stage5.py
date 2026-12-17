@@ -45,7 +45,7 @@ def test_failed_learned_tip_is_visible_and_empty_is_unchanged():
 
 
 def test_receipt_scope_lookup_failure_is_visible():
-    from spendguard.analyze.spend_reporting import receipt_cli
+    from spendguard.analyze.spend_reporting import receipt_cli, refresh_receipt_render_snapshot
 
     for target in ('spendguard.egress.saas_accessors.resolve_saas_connection',
                    'spendguard.manage.admission.admission_accessors.resolve__project'):
@@ -58,9 +58,11 @@ def test_receipt_scope_lookup_failure_is_visible():
              patch('spendguard.store.spend_search.print_lane_failure_visibility'), \
              patch.object(receipt_cli, '_receipt_residency_lines', return_value=[]), \
              contextlib.redirect_stdout(output):
+            refresh_receipt_render_snapshot()
             receipt_cli.cli([])
         assert 'unavailable: ValueError: scope read failed' in output.getvalue()
         assert 'Receipt incomplete' in output.getvalue()
+        assert 'TOTAL' not in output.getvalue(), output.getvalue()
 
 
 def test_receipt_installer_refuses_unreadable_existing_settings():

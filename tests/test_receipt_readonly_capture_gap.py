@@ -37,6 +37,8 @@ try:
     since = datetime.date.today().isoformat()
     assert budget.spent_since(since) == FIXTURE_COST
     assert budget.spent_since(since, read_only=True) == FIXTURE_COST
+    from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    refresh_receipt_render_snapshot()
     rendered = receipt.render_tree()
     assert "spend this month" in rendered
     assert "CAPTURE GAP: ledger read unavailable" not in rendered

@@ -150,7 +150,8 @@ def _rotate_json_previous_generation(path, staging_path):
 
 
 def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False,
-                replace_existing=False, rotate_previous=False):
+                replace_existing=False, rotate_previous=False, first_line_key=None,
+                durable=False, before_replace=None):
     """The ONE way this package rewrites a whole JSON file. Every such write goes through here.
 
     A SWEEP ON 2026-08-10 FOUND 29 WHOLE-FILE JSON WRITES ACROSS 20 MODULES, exactly ONE of them atomic and
@@ -252,13 +253,22 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     # every os.replace promote a COMPLETE file — last writer wins, every intermediate state parses.
     tmp = path.parent / f"{path.name}.{os.getpid()}.{uid(8)}.tmp"
     try:
-        tmp.write_text(_json.dumps(out, indent=2))
-        if rotate_previous:
+        if first_line_key is not None and isinstance(out, dict) and first_line_key in out:
+            first = _json.dumps({first_line_key: out[first_line_key]}, separators=(",", ":"), ensure_ascii=True)
+            rest = {key: value for key, value in out.items() if key != first_line_key}
+            encoded = first[:-1] + ",\n" + _json.dumps(rest, indent=2)[1:] if rest else first
+        else:
+            encoded = _json.dumps(out, indent=2)
+        tmp.write_text(encoded)
+        if rotate_previous or durable:
             with tmp.open("rb") as staged:
                 os.fsync(staged.fileno())
+        if before_replace is not None:
+            before_replace()
+        if rotate_previous:
             _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
         os.replace(tmp, path)                    # atomic: readers never see a half-written file
-        if rotate_previous:
+        if rotate_previous or durable:
             sync_published_directory(path.parent)
     finally:
         try:

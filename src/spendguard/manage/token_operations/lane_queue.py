@@ -48,6 +48,8 @@ LANE_DRAIN_NEVER_RAN = -math.inf
 MAINTENANCE_HISTORY_LIMIT = 100
 MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
+RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
+QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
@@ -430,7 +432,7 @@ def queue_intent_gate_bound(intent, gate_sig):
 
 def _queue_bound_intents_for_signature(gate_sig):
     """Read all intent bindings for a signature together for one receipt render."""
-    with _queue_op() as connection:
+    with contextlib.closing(_queue_readonly_preview_connection()) as connection:
         rows = connection.execute("SELECT intent FROM gate_queue_intent_binding WHERE sig=?", (gate_sig,))
         return {row[0] for row in rows.fetchall()}
 
@@ -539,7 +541,7 @@ def _record_blocked_queue_rows(rows):
 def queue_gate_blocked_summary():
     """Return ungated live and quarantined work grouped by intent and oldest timestamp."""
     from ..admission import admission_accessors as bulkgate
-    with _queue_op() as connection:
+    with contextlib.closing(_queue_readonly_preview_connection()) as connection:
         rows = connection.execute("SELECT intent,gate_sig,state,COUNT(*),MIN(created_ts), defer_until FROM lane_queue "
                                   "WHERE state IN ('pending','leased','gate_blocked') "
                                   "GROUP BY intent,gate_sig,state,defer_until").fetchall()
@@ -550,7 +552,7 @@ def queue_gate_blocked_summary():
     for intent, signature, state, count, oldest, defer_until in rows:
         if state != "gate_blocked" and signature:
             if signature not in status_by_signature:
-                status_by_signature[signature] = bulkgate.resolve_gate_status(signature)["fresh"]
+                status_by_signature[signature] = bulkgate.resolve_gate_status(signature, readonly=True)["fresh"]
             if status_by_signature[signature] and signature not in bindings:
                 bindings[signature] = _queue_bound_intents_for_signature(signature)
         if (state != "gate_blocked" and signature and status_by_signature[signature]
@@ -1402,7 +1404,7 @@ def queue_depth():
     """Return queue counts; receipt rendering preserves ordinary read errors."""
     try:
         now = _iso(_utcnow())
-        with _queue_op() as c:
+        with contextlib.closing(_queue_readonly_preview_connection()) as c:
             rows = c.execute("SELECT state, COUNT(*) FROM lane_queue GROUP BY state").fetchall()
             from .lane_queue_collection import queue_collection_submission_counters
             metrics = queue_collection_submission_counters(c)
@@ -1421,6 +1423,10 @@ def queue_depth():
         from ... import provider_tokens as _pt
         if _RECEIPT_QUEUE_READ_STRICT.get() or _pt._stop_or_locked(error):
             raise
+        if not pathlib.Path(config.lane_queue_db_path()).exists():
+            return dict.fromkeys(("pending", "leased", "queued_batch", "done", "failed", "retired", "parked",
+                                  "total_enqueues", "coalesced_enqueues", "claim_inflight_joins",
+                                  "claim_finished_joins", "resubmitted_enqueues"), 0)
         return {}
 
 
@@ -2468,7 +2474,7 @@ def maintain_retired_ledger_storage():
         connection.close()
 
 
-def run_queue_background_maintenance():
+def run_queue_background_maintenance(*, deadline_at=None):
     """Serialize background work using the queue owner's existing drain lock."""
     lock_fd = _acquire_drain_lock()
     if lock_fd is None or lock_fd < 0:
@@ -2477,10 +2483,20 @@ def run_queue_background_maintenance():
         errors = []
         from ...platform import maintain_gate_audit_index_batch, maintain_legacy_submission_archive, run_scheduled_home_reclaim
         from ...store.configuration import LOG
+        from ...analyze.spend_reporting import refresh_receipt_render_snapshot
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
+        if deadline_at is None:
+            deadline_at = time.monotonic() + float(_qcfg(
+                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
+        latest = read_background_maintenance_status().get("latest", {}).get("receipt_render_snapshot", {})
+        last_refresh = latest.get("timestamp")
+        interval = float(_qcfg("receipt_refresh_interval_seconds", RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT))
+        receipt_due = not last_refresh or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval
         for name, operation in (("ledger", maintain_retired_ledger_storage),
+                                ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
+                                    deadline_s=max(0.0, deadline_at - time.monotonic()))),
                                 ("ledger_space", maintain_ledger_space_report),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
@@ -2496,6 +2512,8 @@ def run_queue_background_maintenance():
                                     status_name="legacy_submission_archive_index", pass_deadline=True)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
+            if name == "receipt_render_snapshot" and not receipt_due:
+                continue
             try:
                 if name == "ledger_space":
                     operation()
@@ -2526,7 +2544,8 @@ def manage_queue_tick(execute=False, process=True, stale_days=None, *, backgroun
     if background_maintenance:
         maintenance_started = time.monotonic()
         try:
-            maintenance_errors = run_queue_background_maintenance()
+            maintenance_errors = run_queue_background_maintenance(deadline_at=maintenance_started + float(_qcfg(
+                "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT)))
         except Exception as error:
             maintenance_errors = [{"class": type(error).__name__, "message": str(error)}]
         report["maintenance_errors"] = maintenance_errors
@@ -2579,7 +2598,7 @@ def record_overload_skip(ceiling):
 def read_overload_skip():
     """Read persistent skip evidence; storage or corruption errors remain visible."""
     import json
-    with _queue_op() as connection:
+    with contextlib.closing(_queue_readonly_preview_connection()) as connection:
         row = connection.execute("SELECT value FROM lane_queue_meta WHERE key=?", (OVERLOAD_HISTORY_KEY,)).fetchone()
     return json.loads(row[0]) if row else None
 

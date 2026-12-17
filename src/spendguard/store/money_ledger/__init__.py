@@ -2,6 +2,7 @@ from spendguard.domain_context_surface import install_domain_context_surface
 
 
 install_domain_context_surface(globals(), {
+    "LLM_USD_COLS": "spendguard.store.money_ledger.ledger:LLM_USD_COLS",
     "drain_retired_rollup_journal_batch": "spendguard.store.money_ledger.ledger_rollup_capture:drain_retired_rollup_journal_batch",
     "best_effort_ledger_function": "spendguard.store.money_ledger.ledger_writer:best_effort_ledger_function",
     "run_ledger_write": "spendguard.store.money_ledger.ledger_writer:run_ledger_write",
