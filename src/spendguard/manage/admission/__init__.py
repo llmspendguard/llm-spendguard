@@ -9,6 +9,7 @@ install_domain_context_surface(globals(), {
     "planned_true_down_audit_ids": "spendguard.manage.admission.budget_true_down:planned_true_down_audit_ids",
     "receipt_flow_spent_total": "spendguard.manage.admission.receipt_admission_access:receipt_flow_spent_total",
     "receipt_snapshot_projects": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_projects",
+    "receipt_snapshot_est_records": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_est_records",
     "receipt_snapshot_basis": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_basis",
     "receipt_snapshot_intent_days": "spendguard.manage.admission.receipt_admission_access:receipt_snapshot_intent_days",
     "receipt_flow_project": "spendguard.manage.admission.receipt_admission_access:receipt_flow_project",

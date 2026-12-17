@@ -10,7 +10,6 @@ from typing import Optional
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 from ... import config
-from ...money_scale import NANO_USD_PER_USD
 from ...sources import CLAUDE_CODE_SOURCE, CLAUDE_CHAT_SOURCE, CODEX_SOURCE
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError
 
@@ -143,13 +142,11 @@ def _receipt_est_records():
     """Ledger values supersede cached miners for each source family; caches cover unmined lanes.
 
     Open the ledger read-only: receipt rendering must never create, migrate, or checkpoint it.
-    Numeric TEXT is cast per row before aggregation, independently of every real-dollar column.
+    Estimates are independent of every real-dollar column.
     """
     import sqlite3
-    from spendguard.store.spend_search.ledger_read_accessors import resolve_bind_ledger_time_bound as bind_ledger_time_bound, resolve_normalize_ledger_time_bound as normalize_ledger_time_bound
-    from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility
+    from ...manage.admission import receipt_snapshot_est_records
     from ...sources import receipt_source_family
-    from ...ledger import SpendLedger
     from .receipt_section_output import ReceiptSectionUnavailable
 
     records = {}
@@ -171,14 +168,7 @@ def _receipt_est_records():
     ledger_records = {}
     today, week, month = _windows()
     try:
-        with consumer_empty_spend_compatibility(), _ledger_read_connection() as conn:
-            rows = conn.execute(
-                "SELECT source, day, org, team, project_primary, "
-                f"SUM(COALESCE(est_chat_usd_nano, 0))/{NANO_USD_PER_USD}.0 AS usd FROM spend_events "
-                "WHERE day >= ? AND est_chat_usd IS NOT NULL AND billed = 0 "
-                f"AND {SpendLedger._LIVE_FILTER} "
-                "GROUP BY source, day, org, team, project_primary",
-                (bind_ledger_time_bound(normalize_ledger_time_bound(min(week, month), "since")),)).fetchall()
+        rows = receipt_snapshot_est_records(min(week, month), _dt.date.max.isoformat())
         for source, day, org, team, project, usd in rows:
             family = receipt_source_family(source)
             rec = ledger_records.setdefault(family, {"asof": today, "by_day": {}, "cells": {}})

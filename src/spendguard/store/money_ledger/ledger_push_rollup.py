@@ -5,6 +5,8 @@ from collections import Counter
 from contextlib import closing
 from decimal import Decimal
 
+from spendguard.store.spend_search import bind_ledger_time_bound, normalize_ledger_time_bound
+
 PUSH_ROLLUP_TABLE = "spend_daily_push_rollup"
 PUSH_ROLLUP_DIRTY_TABLE = "spend_daily_push_dirty"
 PUSH_ROLLUP_STATE_TABLE = "spend_daily_push_state"
@@ -21,12 +23,29 @@ def _initialize_push_rollup(connection, money):
     tokens = ','.join(PUSH_ROLLUP_TOKENS)
     connection.execute(f"CREATE TABLE IF NOT EXISTS {PUSH_ROLLUP_TABLE} ({dimensions},{measures},{tokens},n INTEGER)")
     connection.execute(f"CREATE INDEX IF NOT EXISTS {PUSH_ROLLUP_TABLE}_day ON {PUSH_ROLLUP_TABLE}(day)")
-    connection.execute(f"CREATE TABLE IF NOT EXISTS {PUSH_ROLLUP_DIRTY_TABLE} (day TEXT PRIMARY KEY)")
-    connection.execute(f"CREATE TABLE IF NOT EXISTS {PUSH_ROLLUP_STATE_TABLE} (singleton INTEGER PRIMARY KEY, cursor TEXT, frontier TEXT)")
-    connection.execute(f"INSERT OR IGNORE INTO {PUSH_ROLLUP_STATE_TABLE} VALUES (1,NULL,NULL)")
+    initialize_daily_projection_state(connection, PUSH_ROLLUP_DIRTY_TABLE, PUSH_ROLLUP_STATE_TABLE, "push_rollup_event")
+
+
+def initialize_daily_projection_state(connection, dirty_table, state_table, trigger_prefix):
+    """Install a projection's cursor and transactional day invalidation stream."""
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {dirty_table} (day TEXT PRIMARY KEY)")
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {state_table} (singleton INTEGER PRIMARY KEY, cursor TEXT, frontier TEXT)")
+    connection.execute(f"INSERT OR IGNORE INTO {state_table}(singleton,cursor,frontier) VALUES (1,NULL,NULL)")
+    if "last_was_dirty" not in {row[1] for row in connection.execute(f"PRAGMA table_info({state_table})")}:
+        connection.execute(f"ALTER TABLE {state_table} ADD COLUMN last_was_dirty INTEGER NOT NULL DEFAULT 0")
     for action, references in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
-        body = ' '.join(f"INSERT OR IGNORE INTO {PUSH_ROLLUP_DIRTY_TABLE}(day) SELECT {ref}.day WHERE {ref}.day IS NOT NULL;" for ref in references)
-        connection.execute(f"CREATE TRIGGER IF NOT EXISTS push_rollup_event_{action.lower()} AFTER {action} ON spend_events BEGIN {body} END")
+        body = ' '.join(f"INSERT OR IGNORE INTO {dirty_table}(day) SELECT {ref}.day WHERE {ref}.day IS NOT NULL;" for ref in references)
+        connection.execute(f"CREATE TRIGGER IF NOT EXISTS {trigger_prefix}_{action.lower()} AFTER {action} ON spend_events BEGIN {body} END")
+
+
+def daily_projection_is_ready(connection, state_table, dirty_table, boundary):
+    """Check whether a projection covers closed days without outstanding repairs."""
+    try:
+        state = connection.execute(f"SELECT cursor,frontier FROM {state_table} WHERE singleton=1").fetchone()
+        dirty = connection.execute(f"SELECT day FROM {dirty_table} WHERE day<? LIMIT 1", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),)).fetchone()
+        return state is not None and state[0] is None and state[1] == boundary and not dirty
+    except sqlite3.OperationalError:
+        return False
 
 
 def _push_rollup_day_aggregate(money):
@@ -39,60 +58,68 @@ def _push_rollup_day_aggregate(money):
 
 def push_rollup_day_mismatch(connection, day, money):
     """Compare the projection with the authoritative grouping on one snapshot."""
-    expected = Counter(tuple(row) for row in connection.execute(_push_rollup_day_aggregate(money), (day,)))
-    cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {PUSH_ROLLUP_TABLE} WHERE day=?", (day,)))
+    day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "="))
+    expected = Counter(tuple(row) for row in connection.execute(_push_rollup_day_aggregate(money), (day_bound,)))
+    cached = Counter(tuple(row) for row in connection.execute(f"SELECT * FROM {PUSH_ROLLUP_TABLE} WHERE day=?", (day_bound,)))
     return expected != cached
 
 
 def _push_rollup_rebuild_day(connection, day, money):
     """Rebuild one day atomically with the dirty marker and cursor."""
-    connection.execute(f"DELETE FROM {PUSH_ROLLUP_TABLE} WHERE day=?", (day,))
-    connection.execute(f"INSERT INTO {PUSH_ROLLUP_TABLE} {_push_rollup_day_aggregate(money)}", (day,))
-    connection.execute(f"DELETE FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (day,))
+    day_bound = bind_ledger_time_bound(normalize_ledger_time_bound(day, "day", "="))
+    connection.execute(f"DELETE FROM {PUSH_ROLLUP_TABLE} WHERE day=?", (day_bound,))
+    connection.execute(f"INSERT INTO {PUSH_ROLLUP_TABLE} {_push_rollup_day_aggregate(money)}", (day_bound,))
+    connection.execute(f"DELETE FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day=?", (day_bound,))
 
 
-def maintain_push_rollup(context, boundary, deadline, day_limit):
-    """Advance the initial sweep and dirty repair under short per-day writer transactions."""
+def maintain_daily_projection(context, boundary, deadline, day_limit, initialize, rebuild, state_table, dirty_table):
+    """Advance a projection's sweep and dirty repair in bounded day transactions."""
     settings = context._daily_rollup_settings
     money = context._daily_rollup_money_columns
     with closing(settings.open_ledger_maintenance_connection(context.db_path, read_only=False, isolation_level='', timeout=settings.SPEND_DAILY_ROLLUP_WRITE_TIMEOUT_S)) as connection:
         connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), PUSH_ROLLUP_PROGRESS_STEPS)
         connection.execute('BEGIN IMMEDIATE')
-        _initialize_push_rollup(connection, money)
+        initialize(connection, money)
         connection.commit()
         for _ in range(day_limit):
             if time.monotonic() >= deadline:
                 return False
             connection.execute('BEGIN IMMEDIATE')
-            cursor, frontier = connection.execute(f"SELECT cursor,frontier FROM {PUSH_ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
+            cursor, frontier, last_was_dirty = connection.execute(
+                f"SELECT cursor,frontier,last_was_dirty FROM {state_table} WHERE singleton=1").fetchone()
             start = cursor if cursor is not None else frontier
             operator = '>' if cursor is not None or start is None else '>='
-            candidate = connection.execute(f"SELECT day FROM spend_events WHERE day{operator}? AND day<? ORDER BY day LIMIT 1", (start or '', boundary)).fetchone()
-            dirty = connection.execute(f"SELECT day FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day<? ORDER BY day LIMIT 1", (boundary,)).fetchone()
+            start_bound = bind_ledger_time_bound(normalize_ledger_time_bound(start or '', "start", operator, precision="day_label"))
+            boundary_bound = bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<"))
+            candidate = connection.execute(f"SELECT day FROM spend_events WHERE day{operator}? AND day<? ORDER BY day LIMIT 1", (start_bound, boundary_bound)).fetchone()
+            dirty = connection.execute(f"SELECT day FROM {dirty_table} WHERE day<? ORDER BY day LIMIT 1", (boundary_bound,)).fetchone()
             if not candidate and not dirty:
-                connection.execute(f"UPDATE {PUSH_ROLLUP_STATE_TABLE} SET cursor=NULL,frontier=? WHERE singleton=1", (boundary,))
+                connection.execute(f"UPDATE {state_table} SET cursor=NULL,frontier=? WHERE singleton=1", (boundary,))
                 connection.commit()
                 return True
-            day = min(row[0] for row in (candidate, dirty) if row)
-            _push_rollup_rebuild_day(connection, day, money)
+            use_dirty = bool(dirty and (not candidate or (dirty[0] < candidate[0] and not last_was_dirty)))
+            day = dirty[0] if use_dirty else candidate[0]
+            rebuild(connection, day, money)
             if candidate and day == candidate[0]:
-                connection.execute(f"UPDATE {PUSH_ROLLUP_STATE_TABLE} SET cursor=? WHERE singleton=1", (day,))
+                connection.execute(f"UPDATE {state_table} SET cursor=? WHERE singleton=1", (day,))
+            connection.execute(f"UPDATE {state_table} SET last_was_dirty=? WHERE singleton=1", (int(use_dirty),))
             connection.commit()
     return False
+
+
+def maintain_push_rollup(context, boundary, deadline, day_limit):
+    """Advance the push projection under short per-day writer transactions."""
+    return maintain_daily_projection(context, boundary, deadline, day_limit, _initialize_push_rollup,
+                                     _push_rollup_rebuild_day, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE)
 
 
 def read_push_rollup(ledger, money_columns, boundary, request_maintenance, since=None):
     """Read trusted closed-day groups and day-bounded live groups or fail closed."""
     connection = ledger._conn
-    try:
-        state = connection.execute(f"SELECT cursor,frontier FROM {PUSH_ROLLUP_STATE_TABLE} WHERE singleton=1").fetchone()
-        dirty = connection.execute(f"SELECT day FROM {PUSH_ROLLUP_DIRTY_TABLE} WHERE day<? LIMIT 1", (boundary,)).fetchone()
-        ready = state is not None and state[0] is None and state[1] == boundary and not dirty
-    except sqlite3.OperationalError:
-        ready = False
+    ready = daily_projection_is_ready(connection, PUSH_ROLLUP_STATE_TABLE, PUSH_ROLLUP_DIRTY_TABLE, boundary)
     if not ready:
         request_maintenance(ledger.db_path)
-        closed_exists = connection.execute("SELECT day FROM spend_events WHERE day<? LIMIT 1", (boundary,)).fetchone()
+        closed_exists = connection.execute("SELECT day FROM spend_events WHERE day<? LIMIT 1", (bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")),)).fetchone()
         if closed_exists:
             raise RuntimeError('daily push rollup is awaiting background maintenance')
     dimensions = ','.join(PUSH_ROLLUP_DIMENSIONS)
@@ -100,12 +127,14 @@ def read_push_rollup(ledger, money_columns, boundary, request_maintenance, since
     measures = ','.join(nanos)
     tokens = ','.join(PUSH_ROLLUP_TOKENS)
     bound = ' AND day>=?' if since else ''
-    args = [boundary] + ([since] if since else [])
-    closed = (connection.execute(f"SELECT {dimensions},{measures},{tokens},n FROM {PUSH_ROLLUP_TABLE} WHERE day<?{bound}", args).fetchall()
+    since_args = [bind_ledger_time_bound(normalize_ledger_time_bound(since, "since", ">="))] if since else []
+    closed_args = [bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", "<")), *since_args]
+    closed = (connection.execute(f"SELECT {dimensions},{measures},{tokens},n FROM {PUSH_ROLLUP_TABLE} WHERE day<?{bound}", closed_args).fetchall()
               if ready else ())
     sums = ','.join(f"SUM({column})" for column in nanos)
     token_sums = ','.join(f"CASE WHEN COUNT({column})=COUNT(*) THEN SUM({column}) ELSE NULL END" for column in PUSH_ROLLUP_TOKENS)
-    live = connection.execute(f"SELECT {dimensions},{sums},{token_sums},COUNT(*) FROM spend_events WHERE (day>=? OR day IS NULL){bound} AND {PUSH_ROLLUP_FILTER} GROUP BY {dimensions}", args).fetchall()
+    live_args = [bind_ledger_time_bound(normalize_ledger_time_bound(boundary, "boundary", ">=")), *since_args]
+    live = connection.execute(f"SELECT {dimensions},{sums},{token_sums},COUNT(*) FROM spend_events WHERE (day>=? OR day IS NULL){bound} AND {PUSH_ROLLUP_FILTER} GROUP BY {dimensions}", live_args).fetchall()
     result = {}
     count = len(PUSH_ROLLUP_DIMENSIONS)
     for row in (*closed, *live):

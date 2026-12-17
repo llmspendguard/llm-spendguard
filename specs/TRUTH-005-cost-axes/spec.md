@@ -12,9 +12,17 @@ Owner decision, 2026-12-14: a receipt section shows its content or a visible una
 
 Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliver working space and time improvements, and move bounded live-data maintenance off request paths. The daily rollup keeps exact dirty-day recomputation and compare-and-clear publication; the unused change journal is retired and drained in bounded background batches.
 
+Owner decision, 2026-12-16 23:16: the time-binding guard follows receipt-refresh comparisons into the shared daily, push and receipt rollup readers. Their bounds use normalized SQL parameters, preserving stored legacy day labels for cursor comparisons.
+
 Owner requirement, 2026-12-12: the receipt is a glance and renders in milliseconds without ledger scans or writes. Its background owner materialises the receipt's aggregates in the existing cache. The 2026-12-15 decisions above also apply to snapshot maintenance: it belongs off the request path, and the historical ledger remains intact.
 
 The sync rollup reads closed days from the daily rollup and bounds event reads to unclosed days. The background owner migrates and refreshes the projection in resumable batches; sync must not replace missing projection data with a whole-ledger scan. Fingerprint auditing persists its progress, processes a bounded number of days per tick with a separate short read for each day, and records deferral on interruption. These requirements implement the same owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+The receipt est-value projection retains closed-day source and attribution groups, alongside cost-basis measures. The existing background owner backfills and repairs it in resumable, bounded day batches with fingerprint auditing; snapshot estimates and basis combine those groups with day-bounded open events. Missing closed days are read individually with a day bound until background backfill completes. Owner decisions 2026-12-15 12:45, 13:02 and 15:06 apply.
+
+The same projection retains the project set and countable intent/day groups for snapshot refresh, preserving their distinct source filters. Every spend-event and call read during refresh is bounded by day or timestamp; closed days use the projection, with missing or dirty days read individually until repaired. The existing owner performs resumable backfill and fingerprint audits under its maintenance budget, in accordance with the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
+
+Projection maintenance shares its bounded work fairly between forward backfill and dirty-day repair. Audits compare a projection only for days it has already covered, so unbuilt days do not repeatedly generate repair work; covered corruption remains repairable.
 
 ## Functional Requirements
 

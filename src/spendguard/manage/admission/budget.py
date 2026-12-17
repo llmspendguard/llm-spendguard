@@ -678,14 +678,21 @@ def quarantined_since(day):
     return sorted(out, key=lambda x: -x["cost"])
 
 
+def _receipt_snapshot_rollup(since, until):
+    """Read receipt estimates through the current consumer snapshot."""
+    return _ledger().receipt_rollup_groups(since, until)
+
+
+_receipt_snapshot_rollup = _consumer_aggregate_snapshot(_receipt_snapshot_rollup, preserve_timeout=True)
+
+
 @_consumer_aggregate_snapshot
 def by_basis(day):
     """{basis: {'cost': $, 'n': rows}} since `day` — how much of the headline is a projection vs a bill, read
     from cost_basis on spend_events. Excludes meta + reconciliation mirrors + quarantine (void) + unpriced.
     Unlabelled legacy rows come back under '' and are shown as unknown, never folded into 'billed'."""
-    led = _ledger()
-    res = led.sum_by("cost_basis", since=day, where={"is_meta": 0, "reconciled": 0}, filt=led._NOT_UNPRICED)
-    return {(b or ""): {"cost": float(v["usd"]), "n": v["n"]} for b, v in res.items()}
+    from datetime import date
+    return _ledger().receipt_rollup_groups(day, date.max.isoformat(), basis=True)
 
 
 # ── reconciliation: make the LOCAL ledger reflect PROVIDER-billed truth (the gap = ungoverned/pre-ledger spend) ──

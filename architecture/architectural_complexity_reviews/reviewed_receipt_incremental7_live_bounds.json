@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; normalize live daily rollup helper bounds",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 17.93868219684853
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 17.89387929050253
+      }
+    }
+  }
+}

@@ -13,7 +13,7 @@ def receipt_flow_spent_total():
 
 def receipt_snapshot_projects():
     from . import budget
-    return budget.all_projects()
+    return budget._ledger().receipt_activity_groups()[0]
 
 
 def receipt_snapshot_basis(since):
@@ -21,13 +21,11 @@ def receipt_snapshot_basis(since):
     return budget.by_basis(since)
 
 
+def receipt_snapshot_est_records(month_start, month_end):
+    from . import budget
+    return budget._receipt_snapshot_rollup(month_start, month_end)
+
+
 def receipt_snapshot_intent_days():
     from . import budget
-    from ...store.money_ledger import LLM_USD_COLS
-    ledger = budget._ledger()
-    rows = ledger.sum_by(["day", "intent"], cols=LLM_USD_COLS, filt=ledger._COUNTABLE)
-    result = {}
-    for (day, intent), value in rows.items():
-        result.setdefault(day, {})[intent or "(unlabelled)"] = {
-            "cost": float(value["usd"]), "calls": value["n"]}
-    return result
+    return budget._ledger().receipt_activity_groups()[1]
