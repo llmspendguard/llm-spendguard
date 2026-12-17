@@ -86,8 +86,8 @@ jobs:
           mapfile -t declared_build_requirements < <(python -c \
             "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
           uv pip install --python "${{ steps.python.outputs.python-path }}" "${declared_build_requirements[@]}"
-      - name: Warm the tiktoken o200k cache (the offline suite can't download it)
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); print('o200k cached')"
+      - name: Prepare the tiktoken cache for the offline suite
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Lint (ruff — pyflakes + bugbear correctness rules)
         run: ruff check src tests
       - name: Pricing self-check
