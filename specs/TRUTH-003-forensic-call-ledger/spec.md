@@ -265,7 +265,9 @@ and completion as bounded jobs to the ledger's single writer. Its day comparison
 remain on short snapshots outside writer admission. Schema setup and audit state
 therefore cannot commit across one another's write transactions. This follows
 the owner's 2026-12-15 13:02 direction to ship working behaviour and simplify
-iteratively, and 15:06 requirement for bounded time and space.
+iteratively, and 15:06 requirement for bounded time and space. Schema writer
+reservation waits for independent SQLite writers within the existing operation
+deadline; expiration is reported as `LedgerQueryDeadline`.
 
 ### Compact retained call bodies
 

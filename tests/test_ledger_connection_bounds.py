@@ -40,6 +40,9 @@ BOUNDS_TEST_WORKERS = 4
 BOUNDS_COHORT_WAIT_S = config.LEDGER_WRITE_TIMEOUT_S
 BOUNDS_TEST_SCHEMA = "CREATE TABLE IF NOT EXISTS bounds_probe(value INTEGER)"
 BOUNDS_AUDIT_INTERLEAVING_WAIT_S = 0.5
+BOUNDS_SHORT_BUSY_TIMEOUT_MS = 20
+BOUNDS_EXTERNAL_RELEASE_DELAY_S = 0.2
+BOUNDS_CONTENDED_DEADLINE_S = BOUNDS_EXTERNAL_RELEASE_DELAY_S
 
 
 def check_ledger_bounds(label, condition, failures):
@@ -566,6 +569,66 @@ def check_owned_writer_constructor_preserves_transaction(failures):
         close_ledger_writers()
 
 
+def check_constructor_waits_for_external_writer(failures):
+    """A current schema remains constructible across independent write contention."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "external-writer.sqlite"
+        with patch.object(ledger_connection, "LEDGER_BUSY_TIMEOUT_MS", BOUNDS_SHORT_BUSY_TIMEOUT_MS):
+            SpendLedger(path)
+            external = sqlite3.connect(path)
+            external.execute("BEGIN IMMEDIATE")
+            started = threading.Event()
+            results = []
+
+            def construct_contended_ledger():
+                started.set()
+                try:
+                    SpendLedger(path)
+                    results.append("constructed")
+                except Exception as error:
+                    results.append(error)
+
+            worker = threading.Thread(target=construct_contended_ledger)
+            worker.start()
+            try:
+                if not started.wait(BOUNDS_COHORT_WAIT_S):
+                    raise AssertionError("constructor did not start")
+                worker.join(BOUNDS_EXTERNAL_RELEASE_DELAY_S)
+            finally:
+                external.rollback()
+                external.close()
+                worker.join(BOUNDS_COHORT_WAIT_S)
+                close_ledger_writers()
+            check_ledger_bounds("constructor survives independent writer", results == ["constructed"], failures)
+            if results != ["constructed"]:
+                print(f"contended constructor: {results!r}")
+
+
+def check_constructor_names_external_writer_timeout(failures):
+    """A held SQLite writer expires as the existing ledger deadline type."""
+    from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "held-writer.sqlite"
+        SpendLedger(path)
+        with sqlite3.connect(path) as external:
+            external.execute("BEGIN IMMEDIATE")
+            try:
+                with patch.object(config, "LEDGER_EVIDENCE_PERSISTENCE_BUDGET_S", BOUNDS_CONTENDED_DEADLINE_S):
+                    try:
+                        SpendLedger(path)
+                        outcome = None
+                    except Exception as error:
+                        outcome = error
+            finally:
+                external.rollback()
+                close_ledger_writers()
+        check_ledger_bounds("constructor names independent writer deadline",
+                            isinstance(outcome, LedgerQueryDeadline), failures)
+        if not isinstance(outcome, LedgerQueryDeadline):
+            print(f"contended constructor deadline: {outcome!r}")
+
+
 def check_nested_writer_schema_snapshot(failures):
     """A nested owner transaction reserves the writer before its first read."""
     from spendguard.store.money_ledger import ledger_writer
@@ -623,6 +686,8 @@ if __name__ == "__main__":
     check_callio_schema_rollup_audit_admission(bounds_failures)
     check_callio_schema_external_writer_snapshot(bounds_failures)
     check_owned_writer_constructor_preserves_transaction(bounds_failures)
+    check_constructor_waits_for_external_writer(bounds_failures)
+    check_constructor_names_external_writer_timeout(bounds_failures)
     check_nested_writer_schema_snapshot(bounds_failures)
     run_ledger_bounds_checks(bounds_failures)
     print(f"ledger connection bounds: {len(bounds_failures)} failure(s)")

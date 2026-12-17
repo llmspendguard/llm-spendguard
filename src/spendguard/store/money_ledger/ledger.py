@@ -540,6 +540,9 @@ class SpendLedger:
         self._total_memo = None                          # (freshness_token, decimal-str) for running_llm_total_dec — see below
         try:
             self._cols = self._ensure_schema()
+            if self._conn is not None:
+                # Refresh SQLite's per-connection schema cache after the writer's DDL.
+                self._conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
         except BaseException:
             if self._conn is not None:
                 self._conn.close()

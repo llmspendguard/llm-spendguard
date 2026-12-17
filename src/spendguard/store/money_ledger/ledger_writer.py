@@ -159,11 +159,16 @@ def isolate_nested_ledger_write(connection, *, sql_connection=None):
         previous_timeout = sqlite3.Connection.execute(native_connection, "PRAGMA busy_timeout").fetchone()[0]
         if deadline_at is not None:
             remaining_ms = max(0, int((deadline_at - time.monotonic()) * config.LEDGER_TIMEOUT_MS_PER_S))
-            sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={min(previous_timeout, remaining_ms)}")
+            sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={remaining_ms}")
         try:
             statement_connection.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
             require_ledger_writer_request_live()
+            if deadline_at is not None and error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
+                from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope
+                scope = resolve_current_ledger_request_scope()
+                raise LedgerQueryDeadline(scope.deadline_s) from error
             raise
         finally:
             if deadline_at is not None:
