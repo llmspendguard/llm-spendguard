@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; restore live Stop compaction warning with bounded per-session debounce",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_reader.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 48.89142982527981
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 28.090790406806683
+      }
+    }
+  }
+}

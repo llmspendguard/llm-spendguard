@@ -2,12 +2,116 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import os
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
 _SNAPSHOT_PREFIX = '{"render_snapshot":'
 RECEIPT_SNAPSHOT_MAX_AGE_SECONDS = 3600
+_STOP_TRANSCRIPT_TAIL_BYTES = 65536
+_STOP_DEFAULT_SNIPPET = "~/Documents/claude/compaction_review/compact_snippet.txt"
+_STOP_DEFAULT_CONTEXT_THRESHOLD = 100000
+STOP_RENUDGE_GROWTH_FRACTION = 0.5
+STOP_COMPACT_FALLBACK = (
+    "/compact Preserve verbatim: the current task goal + the immediate next action; every decision I made and WHY "
+    "(the rationale, not just the choice); all file paths, ids, numbers, ports. Keep open questions awaiting my "
+    "reply. Collapse exploration and tool dumps to their conclusions only.")
+
+
+def stop_compaction_should_fire(home, session, context, threshold):
+    """Serialize each session's transient debounce state."""
+    import fcntl
+    key = hashlib.sha256(session.encode()).hexdigest()
+    state_dir = Path(home) / "compaction_nudge_sessions"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with (state_dir / (key + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state_path = state_dir / key
+        try:
+            previous = state_path.read_text().strip()
+            if not previous:
+                raise ValueError("empty compaction state")
+        except FileNotFoundError:
+            previous = "0"
+        last = int(previous) or None
+        if context < threshold:
+            value = "0"
+            fire = False
+        elif last is not None and context < last * (1 + STOP_RENUDGE_GROWTH_FRACTION):
+            return False
+        else:
+            value = str(context)
+            fire = True
+        temporary = state_dir / (key + ".tmp")
+        try:
+            with temporary.open("w") as staged:
+                staged.write(value)
+            os.replace(temporary, state_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return fire
+
+
+def _live_stop_compaction(info, home):
+    """Check this session's latest transcript usage and debounce its warning."""
+    transcript = info.get("transcript_path") or info.get("transcriptPath")
+    if not transcript:
+        return ""
+    try:
+        with open(transcript, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - _STOP_TRANSCRIPT_TAIL_BYTES))
+            lines = stream.read().decode("utf-8", "ignore").splitlines()
+        context = 0
+        for line in reversed(lines):
+            try:
+                usage = (json.loads(line).get("message") or {}).get("usage") or {}
+            except (ValueError, AttributeError):
+                continue
+            if usage:
+                context = sum(int(usage.get(key, 0) or 0) for key in
+                              ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                break
+        if not context:
+            return ""
+        try:
+            hint = json.loads((home / "compaction_hint.json").read_text())
+            threshold = int(hint.get("threshold_tokens") or _STOP_DEFAULT_CONTEXT_THRESHOLD)
+        except (OSError, ValueError, TypeError, AttributeError):
+            try:
+                config = json.loads((home / "config.json").read_text())
+                threshold = int((config.get("advisor") or {}).get("compaction_context_tokens")
+                                or _STOP_DEFAULT_CONTEXT_THRESHOLD)
+            except (OSError, ValueError, TypeError, AttributeError):
+                threshold = _STOP_DEFAULT_CONTEXT_THRESHOLD
+        session = str(info.get("session_id") or info.get("sessionId") or os.path.basename(transcript))
+        if not stop_compaction_should_fire(home, session, context, threshold):
+            return ""
+        return f"⚠ {context // 1000}K tok/turn · /compact (guided)"
+    except (OSError, ValueError, TypeError, ImportError):
+        return ""
+
+
+def _stop_compact_command(home):
+    """Use the configured compaction instructions when present."""
+    try:
+        config = json.loads((home / "config.json").read_text())
+        path = (config.get("advisor") or {}).get("compact_snippet_file")
+        if path:
+            command = Path(os.path.expanduser(str(path))).read_text().strip()
+            if command:
+                return command
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        command = Path(os.path.expanduser(_STOP_DEFAULT_SNIPPET)).read_text().strip()
+        if command:
+            return command
+    except OSError:
+        pass
+    return STOP_COMPACT_FALLBACK
 
 
 def receipt_snapshot_freshness(snapshot):
@@ -60,7 +164,16 @@ def receipt_stop_snapshot_output(snapshot, info, input_error=None, host=None):
     if isinstance(failures, list) and failures:
         message += "\n" + "\n".join("Receipt section unavailable: " + str(item) for item in failures)
         message += "\nReceipt incomplete: one or more sections unavailable"
-    return {"systemMessage": message}
+    output = {"systemMessage": message}
+    if not input_error and host != "codex":
+        home = Path(os.environ.get("SPENDGUARD_HOME") or Path.home() / ".spendguard")
+        nudge = _live_stop_compaction(info, home)
+        if nudge:
+            command = _stop_compact_command(home)
+            output["systemMessage"] += "\n" + nudge + "\n→ paste to compact well:  " + command
+            output["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext":
+                                            nudge + "\nProactive compaction action: " + command}
+    return output
 
 
 @lru_cache(maxsize=1)

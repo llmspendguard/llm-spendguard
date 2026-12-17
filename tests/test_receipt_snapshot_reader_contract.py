@@ -1,5 +1,6 @@
 """The render reader consumes only the independently serialized snapshot."""
 import json
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -30,5 +31,42 @@ def test_receipt_snapshot_reader_bounded_and_refresh_visible():
             assert reader.read_receipt_render_snapshot(path) is None
 
 
+def test_stop_warning_uses_live_transcript_without_snapshot():
+    from spendguard.generate.spend_capture.compaction import _FALLBACK_SNIPPET
+    assert reader.STOP_COMPACT_FALLBACK == _FALLBACK_SNIPPET
+    with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"SPENDGUARD_HOME": directory}):
+        home = Path(directory)
+        transcript = home / "transcript.jsonl"
+        (home / "compaction_hint.json").write_text(json.dumps({"threshold_tokens": 100}))
+        snippet = home / "snippet.txt"
+        snippet.write_text("/compact preserve the agreed plan")
+        (home / "config.json").write_text(json.dumps({"advisor": {"compact_snippet_file": str(snippet)}}))
+        info = {"session_id": "session", "transcript_path": str(transcript)}
+
+        def write_context(tokens):
+            transcript.write_text(json.dumps({"message": {"usage": {"input_tokens": tokens}}}) + "\n")
+
+        write_context(110)
+        first = reader.receipt_stop_snapshot_output(None, info)
+        assert "/compact" in first["systemMessage"]
+        assert "/compact" in first["hookSpecificOutput"]["additionalContext"]
+        assert snippet.read_text() in first["hookSpecificOutput"]["additionalContext"]
+        assert "hookSpecificOutput" not in reader.receipt_stop_snapshot_output(None, info)
+        write_context(165)
+        assert "hookSpecificOutput" in reader.receipt_stop_snapshot_output(None, info)
+        write_context(50)
+        assert "hookSpecificOutput" not in reader.receipt_stop_snapshot_output(None, info)
+        write_context(110)
+        assert "hookSpecificOutput" in reader.receipt_stop_snapshot_output(None, info)
+
+        legacy_info = {**info, "session_id": "old-session"}
+        legacy_path = home / "compaction_nudge_state.json"
+        legacy_content = json.dumps({"old-session": 110})
+        legacy_path.write_text(legacy_content)
+        assert "hookSpecificOutput" in reader.receipt_stop_snapshot_output(None, legacy_info)
+        assert legacy_path.read_text() == legacy_content
+
+
 if __name__ == "__main__":
     test_receipt_snapshot_reader_bounded_and_refresh_visible()
+    test_stop_warning_uses_live_transcript_without_snapshot()
