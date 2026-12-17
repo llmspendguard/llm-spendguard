@@ -1025,14 +1025,79 @@ def api_get(url, headers, timeout=90):
     return _json.loads(api_get_text(url, headers, timeout))
 
 
+PROVIDER_GET_MAX_ATTEMPTS = 3
+PROVIDER_GET_BACKOFF_S = 0.25
+PROVIDER_GET_READ_SIZE = 65536
+PROVIDER_GET_BACKOFF_MULTIPLIER = 2
+
+
 def api_get_text(url, headers, timeout=90):
-    """Authenticated GET → decoded body text. Same single transport as api_get; separate because a batch
-    RESULTS url serves JSONL, not JSON, and parsing it as JSON would fail on the second line. Two content
-    types, one place that opens a socket."""
+    """Budget attempts and body reads together; urllib DNS/connect setup may exceed the budget."""
+    import datetime
+    import email.utils
+    import random
+    import socket
+    import ssl
+    import sys
+    import time
+    import urllib.error
+    import urllib.parse
     import urllib.request
-    req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
-        return r.read().decode()
+
+    deadline = time.monotonic() + timeout
+    parsed = urllib.parse.urlsplit(url)
+    request = urllib.request.Request(url, headers=headers or {})
+    for attempt in range(PROVIDER_GET_MAX_ATTEMPTS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("provider GET deadline exhausted")
+        try:
+            attempt_timeout = remaining / (PROVIDER_GET_MAX_ATTEMPTS - attempt)
+            attempt_deadline = time.monotonic() + attempt_timeout
+            with urllib.request.urlopen(request, timeout=attempt_timeout, context=ssl_context()) as response:
+                chunks = []
+                while True:
+                    remaining = min(deadline, attempt_deadline) - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("provider GET deadline exhausted while reading body")
+                    # urllib's HTTPResponse exposes the connected socket here. Refresh its
+                    # timeout before every blocking read so progress cannot extend the deadline.
+                    raw = getattr(getattr(response, "fp", None), "raw", None)
+                    connection = getattr(raw, "_sock", None)
+                    if connection is not None:
+                        connection.settimeout(remaining)
+                    chunk = response.read1(PROVIDER_GET_READ_SIZE) if hasattr(response, "read1") else response.read(PROVIDER_GET_READ_SIZE)
+                    if not chunk:
+                        return b"".join(chunks).decode()
+                    chunks.append(chunk)
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, ssl.SSLEOFError) as error:
+            retry_after = 0.0
+            if isinstance(error, urllib.error.HTTPError):
+                retryable = error.code == 429 or 500 <= error.code < 600
+                if error.code == 429 and error.headers:
+                    value = error.headers.get("Retry-After")
+                    if value:
+                        try:
+                            retry_after = max(0.0, float(value))
+                        except ValueError:
+                            try:
+                                date = email.utils.parsedate_to_datetime(value)
+                                retry_after = max(0.0, (date - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                            except (TypeError, ValueError, OverflowError):
+                                retry_after = 0.0
+            else:
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+                retryable = isinstance(reason, (TimeoutError, ConnectionResetError, ssl.SSLEOFError, socket.timeout))
+            if not retryable or attempt + 1 >= PROVIDER_GET_MAX_ATTEMPTS:
+                raise
+            delay = max(retry_after, random.uniform(0, PROVIDER_GET_BACKOFF_S * (PROVIDER_GET_BACKOFF_MULTIPLIER ** attempt)))
+            if delay >= deadline - time.monotonic():
+                raise
+            reported_error = error.reason if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError) else error
+            print(f"[spendguard] retry provider GET {parsed.hostname} {parsed.path}: {type(reported_error).__name__}",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+
 
 import json as _json_mod
 

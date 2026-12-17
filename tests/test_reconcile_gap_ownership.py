@@ -1,5 +1,6 @@
 """Owned corruption rebuild, legacy metadata migration, and atomic fault guards."""
 
+from _script_checks import capture_fake_anthropic_cache
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-test-reconcile-gap-ownership-")
@@ -185,10 +186,10 @@ gap_owner_connection.commit()
 from spendguard import report, reconcile_anthropic, backfill, conv, saas
 
 report.openai_by_day = lambda batches=None: ({}, 0)
-reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
+reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: capture_fake_anthropic_cache(({}, {}))
 backfill._openai_rows = lambda batches=None: [(GAP_OWNER_PROVIDER, GAP_OWNER_MODEL, GAP_OWNER_BILLED_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_MODEL)]
-backfill._anthropic_rows = lambda: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,
+backfill._anthropic_rows = lambda cache=None: [(GAP_OWNER_OTHER_PROVIDER, GAP_OWNER_OTHER_MODEL, GAP_OWNER_LEGACY_AMOUNT,
     0, 0, GAP_OWNER_DAYS[0], GAP_OWNER_OTHER_MODEL)]
 conv.batch_project_map = lambda: {}
 saas.saas_connection = lambda: {"owns_account": True, "project": GAP_OWNER_PROJECT}
@@ -230,7 +231,7 @@ gap_owner_connection.commit()
 gap_owner_original_billed_fetch = backfill._anthropic_rows
 
 
-def raise_gap_ownership_billed_fetch_fault():
+def raise_gap_ownership_billed_fetch_fault(cache=None):
     raise RuntimeError(GAP_OWNER_FAULT_MESSAGE)
 
 
