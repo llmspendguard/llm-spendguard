@@ -603,8 +603,14 @@ class SpendLedger:
                     setattr(facade, attribute, MethodType(value.__func__, facade))
             facade._conn = connection
             connection.create_aggregate("dec_sum", 1, _DecSum)
-            return facade._initialize_spend_schema()
-        return config.ensure_ledger_schema(self._conn, initialize_on_admitted_connection)
+            previous_row_factory = connection.row_factory
+            connection.row_factory = sqlite3.Row
+            try:
+                return facade._initialize_spend_schema()
+            finally:
+                connection.row_factory = previous_row_factory
+        return config.ensure_ledger_schema(self._conn, initialize_on_admitted_connection,
+                                           acquire_sqlite_writer=True)
 
     def _initialize_spend_schema(self):
         # SAVEPOINT also encloses DDL and preserves a caller's existing transaction.

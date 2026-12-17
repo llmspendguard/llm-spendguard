@@ -161,7 +161,8 @@ def _open_delegate_jobs_connection(job_id=None):
             _ensure_delegate_jobs_schema(connection)
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.closing(config.fresh_ledger_conn(initialize_delegate_jobs_with_contention_policy, path)) as connection:
+        with contextlib.closing(config.fresh_ledger_conn(
+                initialize_delegate_jobs_with_contention_policy, path, sqlite_busy_timeout_ms=busy_timeout_ms)) as connection:
             config.run_ledger_setup_pragmas(connection, (f"busy_timeout={busy_timeout_ms}",))
             with connection:
                 yield connection

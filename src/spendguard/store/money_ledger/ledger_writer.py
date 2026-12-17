@@ -143,7 +143,8 @@ def execute_ledger_savepoint_cleanup(connection, statement):
 
 
 @contextlib.contextmanager
-def isolate_nested_ledger_write(connection, *, sql_connection=None):
+def isolate_nested_ledger_write(connection, *, sql_connection=None, acquire_sqlite_writer=True,
+                                sqlite_busy_timeout_ms=None):
     """Make a caught inline failure atomic without owning the outer transaction.
 
     BEGIN keeps RELEASE from committing when this is the outer scope's first
@@ -152,19 +153,25 @@ def isolate_nested_ledger_write(connection, *, sql_connection=None):
     """
     require_ledger_writer_request_live()
     statement_connection = connection if sql_connection is None else sql_connection
-    if not connection.in_transaction:
+    if not connection.in_transaction and not acquire_sqlite_writer:
+        statement_connection.execute("BEGIN")
+    elif not connection.in_transaction:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_ledger_admission_deadline
         deadline_at = resolve_ledger_admission_deadline()
         native_connection = getattr(connection, "_native_reconcile_connection", connection)
         previous_timeout = sqlite3.Connection.execute(native_connection, "PRAGMA busy_timeout").fetchone()[0]
+        contention_timeout_precedes_deadline = False
         if deadline_at is not None:
             remaining_ms = max(0, int((deadline_at - time.monotonic()) * config.LEDGER_TIMEOUT_MS_PER_S))
+            if sqlite_busy_timeout_ms is not None:
+                contention_timeout_precedes_deadline = sqlite_busy_timeout_ms < remaining_ms
+                remaining_ms = min(remaining_ms, sqlite_busy_timeout_ms)
             sqlite3.Connection.execute(native_connection, f"PRAGMA busy_timeout={remaining_ms}")
         try:
             statement_connection.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as error:
             require_ledger_writer_request_live()
-            if deadline_at is not None and error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+            if deadline_at is not None and not contention_timeout_precedes_deadline and error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
                 from spendguard.store.spend_search.ledger_read_contracts import LedgerQueryDeadline
                 from spendguard.store.spend_search.ledger_read_accessors import resolve_current_ledger_request_scope
                 scope = resolve_current_ledger_request_scope()
