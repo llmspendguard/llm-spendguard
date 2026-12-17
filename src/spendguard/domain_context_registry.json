@@ -236,6 +236,7 @@
         "ledger_read_table_exists",
         "ledger_request_scope",
         "ledger_serialized_write_scope",
+        "measure_ledger_space",
         "normalize_ledger_time_bound",
         "print_lane_failure_visibility",
         "read_advisor_evidence",

@@ -998,6 +998,56 @@ def _ledger_bounded_read_handle(path, time_budget, *, bulk_chunked=False):
             read_owner.__exit__(None, None, None)
 
 
+
+def measure_ledger_space(path, time_budget):
+    """Measure one complete read-only ledger snapshot within the owner's budget."""
+    ledger_path = Path(path if path is not None else config.db_path())
+    with _ledger_read_connection(ledger_path, time_budget) as connection:
+        connection.execute("BEGIN")
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        page_count = connection.execute("PRAGMA page_count").fetchone()[0]
+        free_pages = connection.execute("PRAGMA freelist_count").fetchone()[0]
+        available = connection.execute(
+            "SELECT 1 FROM pragma_module_list WHERE name = ?", ("dbstat",)
+        ).fetchone()
+        if not available:
+            return {"status": "UNAVAILABLE", "reason": "dbstat UNAVAILABLE"}
+        schema = connection.execute(
+            "SELECT name, tbl_name, type FROM sqlite_schema WHERE type IN ('table', 'index')"
+        ).fetchall()
+        owners = {name: table for name, table, _ in schema}
+        owners["sqlite_schema"] = "sqlite_schema"
+        tables = {table: {"bytes": 0, "rows": 0} for table in owners.values()}
+        table_names = {name for name, _, kind in schema if kind == "table"}
+        table_names.add("sqlite_schema")
+        for table in table_names:
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            tables[table]["rows"] = connection.execute(
+                f"SELECT COUNT(*) FROM {quoted_table}"
+            ).fetchone()[0]
+        objects = []
+        for name, size, unused, pages in connection.execute(
+            "SELECT name, SUM(pgsize), SUM(unused), COUNT(*) FROM dbstat GROUP BY name"
+        ):
+            table = owners.get(name, name)
+            tables.setdefault(table, {"bytes": 0, "rows": None})["bytes"] += size
+            objects.append({"name": name, "table": table, "bytes": size,
+                            "unused_bytes": unused, "pages": pages})
+        objects.sort(key=lambda item: item["bytes"], reverse=True)
+        free_bytes = free_pages * page_size
+        allocated_bytes = page_count * page_size
+        try:
+            wal_bytes = Path(str(ledger_path) + "-wal").stat().st_size
+        except FileNotFoundError:
+            wal_bytes = 0
+        return {"status": "complete", "page_size": page_size, "page_count": page_count,
+                "file_bytes": ledger_path.stat().st_size, "wal_bytes": wal_bytes,
+                "free_bytes": free_bytes, "free_share": free_bytes / allocated_bytes if allocated_bytes else 0,
+                "tables": tables, "objects": objects,
+                "reclaim_estimate_bytes": free_bytes + sum(item["unused_bytes"] for item in objects),
+                "reclaim_label": "ESTIMATE"}
+
+
 def _prefer_nano_else_legacy_column(available_columns, nano_column, legacy_column):
     """Select the exact nano column when present, otherwise its legacy twin."""
     if nano_column in available_columns:

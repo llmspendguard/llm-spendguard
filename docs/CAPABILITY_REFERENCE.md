@@ -322,8 +322,9 @@ Each absence below carries the registry's reviewed reason.
 | C296 | Restore ledger rows from a true-down restore point. | restore-true-down | spendguard.manage.admission.budget_true_down:restore_true_down_point | capability_restore_true_down_manage_admission_budget_true_down_restore_true_down_point | [spendguard.manage.admission.budget_true_down:restore_true_down_point](#core-b5bfda95b6c58cfca69466c8a0e971dac3877d8ce41018acbfe15bb91e781cc6) |
 | C297 | Read recent background maintenance outcomes, including counts, rates, durations and errors. | maintenance-status | spendguard.manage.token_operations.lane_queue:read_background_maintenance_status | capability_background_maintenance_status_manage_token_operations_lane_queue_read_background_maintenance_status | [spendguard.manage.token_operations.lane_queue:read_background_maintenance_status](#core-e76ea93ac89709a669e024387343635e95110bb4b6d062e0166c69e524d7dc63) |
 | C298 | List true-down restore point paths and metadata. | list-true-down-points | spendguard.manage.admission.budget_true_down:list_true_down_points | capability_list_true_down_points_manage_admission_budget_true_down_list_true_down_points | [spendguard.manage.admission.budget_true_down:list_true_down_points](#core-fd27989a7076c6da370a9352b9d70651838dcf17df38f8e824ce31b96b78a6ee) |
+| C299 | Read the latest background ledger space measurement. | ledger-space | spendguard.manage.token_operations.lane_queue:read_ledger_space_report | capability_ledger_space_report_manage_token_operations_lane_queue_read_ledger_space_report | [spendguard.manage.token_operations.lane_queue:read_ledger_space_report](#core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9) |
 
-Counts: ABSENT 114; DELIBERATE 114; PRESENT 780
+Counts: ABSENT 114; DELIBERATE 114; PRESENT 783
 
 ## Capability parameter contracts
 
@@ -2242,6 +2243,12 @@ Takes no parameters.
 ### C298: List true-down restore point paths and metadata.
 
 Reads available indexed metadata and reports index_incomplete while C297 backfills.
+
+Takes no parameters.
+
+### C299: Read the latest background ledger space measurement.
+
+Reads the stored maintenance outcome without opening the ledger; reports when no measurement is available.
 
 Takes no parameters.
 
@@ -6325,6 +6332,18 @@ Read recent background maintenance outcomes, including counts, rates, durations 
 Takes no parameters.
 
 Returns: `Any`
+
+<a id="core-27d9058876a91f1c91282635f5d60636e89e725a6365f778f47f371c5eced0a9"></a>
+
+### `spendguard.manage.token_operations.lane_queue:read_ledger_space_report`
+
+Source: `src/spendguard/manage/token_operations/lane_queue.py`
+
+Read the latest background ledger space report without opening the ledger.
+
+Takes no parameters.
+
+Returns: `dict`
 
 <a id="core-ea5874a8af3dd6893dfe4cb22bf1e71c6eaaff0c5a8c6229271a54d8a078319d"></a>
 

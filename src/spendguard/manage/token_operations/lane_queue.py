@@ -2295,6 +2295,8 @@ def record_background_maintenance_outcome(name, result, duration, error=None):
                    "result": result, "error": error if isinstance(error, dict) or error is None else
                    {"class": type(error).__name__, "message": str(error)}}
         status["latest"][name] = outcome
+        if name == "ledger_space" and isinstance(result, dict) and result.get("status") == "complete":
+            status["ledger_space_last_complete"] = outcome
         status["history"] = (status["history"] + [outcome])[-MAINTENANCE_HISTORY_LIMIT:]
         temporary = path.with_suffix(path.suffix + ".new")
         temporary.write_text(json.dumps(status, separators=(",", ":")), encoding="utf-8")
@@ -2311,6 +2313,44 @@ def run_recorded_background_maintenance(name, operation):
             name, getattr(error, "archive_maintenance_progress", None), time.monotonic() - started, error)
         raise
     record_background_maintenance_outcome(name, result, time.monotonic() - started)
+    return result
+
+
+def read_ledger_space_report() -> dict:
+    """Read the latest background ledger space report without opening the ledger."""
+    status = read_background_maintenance_status()
+    attempt = status["latest"].get("ledger_space")
+    if not attempt:
+        return {"status": "not yet measured"}
+    result = dict(attempt.get("result") or {"status": "unavailable"})
+    result["measured_at" if result["status"] == "complete" else "attempted_at"] = attempt["timestamp"]
+    complete = status.get("ledger_space_last_complete")
+    if result["status"] != "complete" and complete:
+        result["last_complete"] = {**complete["result"], "measured_at": complete["timestamp"]}
+    return result
+
+
+def maintain_ledger_space_report(budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS):
+    """Attempt a deadline-bounded ledger measurement at most once per configured interval."""
+    from ...store.spend_search import LedgerReadTimeout, measure_ledger_space
+    latest = read_background_maintenance_status()["latest"].get("ledger_space")
+    interval = float(_qcfg("ledger_space_interval_seconds", config.LEDGER_SPACE_INTERVAL_SECONDS_DEFAULT))
+    if latest and (_utcnow() - datetime.datetime.fromisoformat(latest["timestamp"])).total_seconds() < interval:
+        return {"status": "not due"}
+    started = time.monotonic()
+    try:
+        if budget_seconds <= 0:
+            result = {"status": "deferred"}
+        elif not pathlib.Path(config.db_path()).exists():
+            result = {"status": "UNAVAILABLE", "reason": "ledger absent"}
+        else:
+            result = measure_ledger_space(config.db_path(), budget_seconds)
+    except LedgerReadTimeout:
+        result = {"status": "deferred"}
+    except Exception as error:
+        record_background_maintenance_outcome("ledger_space", None, time.monotonic() - started, error)
+        raise
+    record_background_maintenance_outcome("ledger_space", result, time.monotonic() - started)
     return result
 
 
@@ -2441,6 +2481,7 @@ def run_queue_background_maintenance():
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
         for name, operation in (("ledger", maintain_retired_ledger_storage),
+                                ("ledger_space", maintain_ledger_space_report),
                                 ("home_reclaim", run_scheduled_home_reclaim),
                                 ("full_snapshot_retention", retain_verified_full_snapshots),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
@@ -2456,7 +2497,10 @@ def run_queue_background_maintenance():
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
             try:
-                run_recorded_background_maintenance(name, operation)
+                if name == "ledger_space":
+                    operation()
+                else:
+                    run_recorded_background_maintenance(name, operation)
             except Exception as error:
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)
