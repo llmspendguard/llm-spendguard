@@ -9,6 +9,7 @@ import tempfile
 import traceback
 
 from ... import config
+from .reconcile_maintenance_owner import RECONCILE_MAINTENANCE_DEFAULT_TIME_BUDGET_S
 from ...ledger import _DecSum, SpendLedger
 from spendguard.store.spend_search.ledger_read_contracts import LedgerReadError, LEDGER_READ_DECIMAL_ARITY
 from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection
@@ -24,10 +25,10 @@ AND (batch_usd IS NOT NULL OR cost_type=? OR (cost_type IS NULL AND NOT (realtim
 RECONCILE_STAGE_LOGGER = logging.getLogger(__name__)
 # Bound materialized rows and deadline-check cadence, never the complete scan.
 RECONCILE_BULK_FETCH_CHUNK_ROWS = 1024
-# Offline scans own their complete lifetime. Large ledgers can configure the
-# whole-scan budget; expiration refuses the complete result before correction.
+# Offline scans use the maintenance lifetime; expiration refuses the complete
+# result before correction. Large ledgers may configure the whole-scan budget.
 RECONCILE_BULK_READ_TIME_BUDGET_S = float(os.getenv(
-    "SPENDGUARD_RECONCILE_BULK_READ_TIME_BUDGET_S", str(config.LEDGER_READ_TIME_BUDGET_S)))
+    "SPENDGUARD_RECONCILE_BULK_READ_TIME_BUDGET_S", str(RECONCILE_MAINTENANCE_DEFAULT_TIME_BUDGET_S)))
 
 
 @contextmanager
