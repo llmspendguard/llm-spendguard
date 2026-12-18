@@ -69,6 +69,12 @@ selection and gives it unchanged to the hook-less and hooked legs. Every run
 reports the selected and total counts and its reason; CI also writes them to
 the job summary. A fallback must print its cause.
 
+Selection belongs to the runner receiving it: isolated test subprocesses do
+not inherit its selection file, because a nested runner may have a different
+inventory. This preserves fail-safe validation for each runner while following
+the owner directions of 2026-12-15 13:02 (ship working behavior and simplify)
+and 15:06 (keep tests within their time bounds).
+
 The selection contract is exercised by `tests/test_selection_policy.py`;
 workflow and runner integration require their own end-to-end proofs.
 

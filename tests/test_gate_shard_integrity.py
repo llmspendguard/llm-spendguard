@@ -55,6 +55,7 @@ SHARD_GUARD_TRANSFER_FIELDS = (
 SHARD_GUARD_EXECUTION_OVERRIDES = ("if", "continue-on-error", "defaults", "shell", "working-directory")
 SHARD_GUARD_EXECUTION_FAULTS = {"if": "false", "continue-on-error": "true"}
 SHARD_GUARD_TEST_JOB_ENV = {"SPENDGUARD_GATE_SHARD_INDEX": SHARD_GUARD_SHARD_INDEX}
+SHARD_GUARD_COVERAGE_STEP_ENV = {"CI_GATE_FULL_SELECTION": "${{ needs.gate-plan.outputs.full }}"}
 SHARD_GUARD_NOOP_COMMAND = "true"
 SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
     "test": (
@@ -65,7 +66,7 @@ SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
     "coverage": ((
         SHARD_GUARD_VERIFY_COMMAND,
         SHARD_GUARD_COMBINE_COMMAND,
-        'if [ "${{ needs.gate-plan.outputs.full }}" = true ]; then',
+        'if [ "$CI_GATE_FULL_SELECTION" = true ]; then',
         'coverage report --fail-under=40',
         'coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"',
         'else', 'coverage report', 'fi',
@@ -140,7 +141,9 @@ def verify_gate_shard_workflow_contract(workflow):
         assert job.get("env", {}) == (SHARD_GUARD_TEST_JOB_ENV if job_name == "test" else {})
         for step in job["steps"]:
             assert not set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(step)
-            assert not step.get("env"), "step environment overrides the gate contract"
+            is_coverage_verification = job_name == "coverage" and SHARD_GUARD_VERIFY_COMMAND in step.get("run", "").splitlines()
+            expected_env = SHARD_GUARD_COVERAGE_STEP_ENV if is_coverage_verification else {}
+            assert step.get("env", {}) == expected_env, "step environment overrides the gate contract"
     for job_name, required_blocks in SHARD_GUARD_REQUIRED_RUN_BLOCKS.items():
         run_blocks = [tuple(line.strip() for line in step["run"].splitlines()
                             if line.strip() and not line.lstrip().startswith("#"))
@@ -191,6 +194,15 @@ def emit_gate_shard_guard_coverage(directory):
 shard_guard_workflow = SHARD_GUARD_WORKFLOW.read_text()
 verify_gate_shard_workflow_contract(shard_guard_workflow)
 shard_guard_parsed_workflow = yaml.load(shard_guard_workflow, Loader=yaml.BaseLoader)
+for shard_guard_env_fault in ({}, {"CI_GATE_FULL_SELECTION": "false"},
+                              {**SHARD_GUARD_COVERAGE_STEP_ENV, "CI_GATE_TIMINGS": ""}):
+    shard_guard_env_workflow = copy.deepcopy(shard_guard_parsed_workflow)
+    for shard_guard_env_step in shard_guard_env_workflow["jobs"]["coverage"]["steps"]:
+        if SHARD_GUARD_VERIFY_COMMAND in shard_guard_env_step.get("run", "").splitlines():
+            shard_guard_env_step["env"] = shard_guard_env_fault
+    assert_gate_shard_evidence_refused(
+        lambda shard_guard_env_workflow=shard_guard_env_workflow: verify_gate_shard_workflow_contract(
+            yaml.dump(shard_guard_env_workflow)), AssertionError)
 for shard_guard_config_path in SHARD_GUARD_CONFIG_PATHS:
     shard_guard_config_fault = copy.deepcopy(shard_guard_parsed_workflow)
     shard_guard_config_parent = shard_guard_config_fault

@@ -488,6 +488,8 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
 
 def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env = dict(os.environ)
+    # Selection applies to this runner's inventory, not nested runners in test scripts.
+    env.pop(CHUNKED_SELECTION_FILE_ENV, None)
     env[COMPRESSED_READ_DEBUG_ENV] = "1"
     env[COMPRESSED_READ_AUDIT_PATH_ENV] = os.path.join(scratch_tmpdir, RUNNER_COMPRESSED_READ_AUDIT_NAME)
     for root_name in GATE_ISOLATED_HOME_ENV_NAMES:

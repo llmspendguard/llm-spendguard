@@ -1,4 +1,8 @@
 """Regressions for shard timing artifact and local-log refresh."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-duration-regenerator-", enabled=__name__ == "__main__")
+
 import json
 from pathlib import Path
 import subprocess

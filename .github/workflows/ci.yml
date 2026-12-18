@@ -187,6 +187,8 @@ jobs:
           name: selection-plan
           path: ${{ runner.temp }}/selection-plan
       - name: Verify complete evidence, combine all shards, enforce both floors
+        env:
+          CI_GATE_FULL_SELECTION: ${{ needs.gate-plan.outputs.full }}
         run: |
           python tests/_gate_shard_plan.py verify-reports --timings "$RUNNER_TEMP/selection-plan/timings.json" --reports "$CI_GATE_ARTIFACT_ROOT" --artifact-prefix "${CI_GATE_ARTIFACT_PREFIX}-${{ matrix.python-version }}-" --inventory-name "$CI_GATE_COVERAGE_INVENTORY" --selection "$RUNNER_TEMP/selection-plan/selection.json"
           coverage combine --keep "$CI_GATE_ARTIFACT_ROOT"/*
@@ -194,7 +196,7 @@ jobs:
           # ledger, reconcile, pricing, attribution). The package number is dragged by I/O-adapter modules
           # (chat→claude.ai, saas push, transcript parsers, paid-call tools) that are integration- not unit-tested
           # by design; the core is where correctness must be proven. Measured locally: package ~70%, core ~81%.
-          if [ "${{ needs.gate-plan.outputs.full }}" = true ]; then
+          if [ "$CI_GATE_FULL_SELECTION" = true ]; then
             coverage report --fail-under=40
             coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"
           else
@@ -218,7 +220,7 @@ jobs:
             "import pathlib, tomllib; print(*tomllib.loads(pathlib.Path('pyproject.toml').read_text())['build-system']['requires'], sep='\n')")
           uv pip install --python "$(python -c 'import sys; print(sys.base_prefix + "/bin/python")')" "${declared_build_requirements[@]}"
       - name: Warm tokenizer cache
-        run: python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
+        run: python scripts/test/chunked_suite.py --prepare-tiktoken-cache
       - name: Record the complete isolated suite
         run: |
           unset SPENDGUARD_TEST_SELECTION_FILE

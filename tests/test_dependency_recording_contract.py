@@ -55,7 +55,8 @@ def invoke_recording_probe(program, record_dir, enabled=True):
         from scripts.test.test_dependency_recording import dependency_recording_environment
         env = dependency_recording_environment(env, str(record_dir))
     result = subprocess.run([sys.executable, "-c", program], cwd=RECORDING_REPO_ROOT,
-                            env=env, text=True, capture_output=True, check=True)
+                            env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
 
