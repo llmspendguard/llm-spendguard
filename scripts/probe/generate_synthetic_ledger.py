@@ -23,10 +23,13 @@ SYNTHETIC_CALL_BATCH_SIZE = 500
 
 
 def populate_synthetic_ledger(home, event_count, call_count, project_count, intent_count,
-                              day_count, seed, end_day):
+                              day_count, seed, end_day, incomplete_share=0, external_share=0, meta_share=0):
     """Populate a new ledger using production schema and batched writes on one connection."""
     if min(event_count, call_count) < 0 or min(project_count, intent_count, day_count) < 1:
         raise ValueError("counts must be nonnegative; dimensions must be positive")
+    if not (0 <= incomplete_share <= 1 and 0 <= external_share <= 1 and 0 <= meta_share <= 1
+            and external_share + meta_share <= 1):
+        raise ValueError("shares must be between zero and one; external and meta shares must sum to at most one")
     home = Path(home).resolve()
     if Path(os.environ["SPENDGUARD_HOME"]).resolve() != home:
         raise ValueError("SPENDGUARD_HOME must equal the requested scratch home before Python starts")
@@ -55,17 +58,21 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
                 day, project, intent = synthetic_ledger_dimensions()
                 nanos = rng.randrange(1, SYNTHETIC_AMOUNT_NANO_LIMIT + 1)
                 timestamp = day + "T00:00:00+00:00"
+                kind = rng.random()
+                amount_field = "external_usd" if kind < external_share else "realtime_usd"
+                is_meta = external_share <= kind < external_share + meta_share
                 yield {"id": f"event-{index}", "source": SYNTHETIC_SOURCE,
                        "occurred_at": timestamp, "ts_utc": timestamp, "recorded_at": timestamp,
                        "tz": "UTC", "local_datetime": timestamp, "day": day, "period": day[:7],
                        "project_primary": project, "intent": intent,
-                       "realtime_usd": str(Decimal(nanos) / Decimal(SYNTHETIC_NANODOLLARS_PER_DOLLAR))}
+                       "is_meta": int(is_meta),
+                       amount_field: str(Decimal(nanos) / Decimal(SYNTHETIC_NANODOLLARS_PER_DOLLAR))}
 
         def synthetic_ledger_calls():
             for index in range(call_count):
                 day, project, intent = synthetic_ledger_dimensions()
                 nanos = rng.randrange(1, SYNTHETIC_AMOUNT_NANO_LIMIT + 1)
-                yield (f"call-{index}", day, project, intent, nanos)
+                yield (f"call-{index}", day, project, intent, nanos, rng.random() < incomplete_share)
 
         # The production audit writer reads the clock itself; freeze only that
         # source in this synthetic fixture so its hash chain is reproducible.
@@ -86,10 +93,11 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         with patch.object(calls, "datetime", clock), patch.object(routing_audit, "datetime", clock):
             while batch := tuple(islice(call_rows, SYNTHETIC_CALL_BATCH_SIZE)):
                 with ledger_writer_bulk_transaction(path):
-                    for call_id, day, project, intent, nanos in batch:
+                    for call_id, day, project, intent, nanos, incomplete in batch:
                         SyntheticProbeClock.current = datetime.datetime.fromisoformat(day + "T00:00:00+00:00")
                         calls.record_call(SYNTHETIC_PROVIDER, SYNTHETIC_MODEL, "realtime",
-                                          nanos / SYNTHETIC_NANODOLLARS_PER_DOLLAR,
+                                          None if incomplete else nanos / SYNTHETIC_NANODOLLARS_PER_DOLLAR,
+                                          input_cost_floor=nanos / SYNTHETIC_NANODOLLARS_PER_DOLLAR if incomplete else None,
                                           intent=intent, project=project, who=SYNTHETIC_SOURCE,
                                           call_id=call_id)
         return {"ledger": str(path), "events": event_count, "calls": call_count,
@@ -109,6 +117,9 @@ def parse_synthetic_ledger_arguments():
     parser.add_argument("--days", required=True, type=int)
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--end-day", required=True, type=datetime.date.fromisoformat)
+    parser.add_argument("--incomplete-share", type=float, default=0)
+    parser.add_argument("--external-share", type=float, default=0)
+    parser.add_argument("--meta-share", type=float, default=0)
     return parser.parse_args()
 
 
@@ -116,4 +127,5 @@ if __name__ == "__main__":
     arguments = parse_synthetic_ledger_arguments()
     print(json.dumps(populate_synthetic_ledger(arguments.home, arguments.events, arguments.calls,
                                                 arguments.projects, arguments.intents, arguments.days,
-                                                arguments.seed, arguments.end_day)))
+                                                arguments.seed, arguments.end_day, arguments.incomplete_share,
+                                                arguments.external_share, arguments.meta_share)))

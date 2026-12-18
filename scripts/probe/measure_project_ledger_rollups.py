@@ -94,6 +94,7 @@ def compare_project_rollup_ledger(connection, writer, expected_projects, expecte
     from spendguard.store.money_ledger import ledger
     from spendguard.store.money_ledger.ledger_receipt_est_rollup import require_ready_receipt_rollups
     from spendguard.store.reference_data import NANO_USD_PER_USD
+    from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements
 
     start = time.monotonic()
     days, projects = read_project_measurement_dimensions(connection, expected_projects, expected_days)
@@ -127,6 +128,14 @@ def compare_project_rollup_ledger(connection, writer, expected_projects, expecte
         'FROM calls WHERE settlement_complete=0 GROUP BY substr(ts,1,10),project'
     ):
         settlements[day, project] = (count, Decimal(floor) / Decimal(NANO_USD_PER_USD))
+    cumulative_settlements = {}
+    for project in projects:
+        cumulative_count, cumulative_floor = 0, Decimal(0)
+        for day in reversed(days):
+            count, floor = settlements.get((day, project), (0, Decimal(0)))
+            cumulative_count += count
+            cumulative_floor += floor
+            cumulative_settlements[day, project] = (cumulative_count, cumulative_floor)
     mismatches = 0
     with require_ready_receipt_rollups():
         for day in days:
@@ -141,6 +150,12 @@ def compare_project_rollup_ledger(connection, writer, expected_projects, expecte
                 ).fetchone()
                 actual_settlement = (count or 0, Decimal(floor or 0) / Decimal(NANO_USD_PER_USD))
                 mismatches += actual_settlement != settlements.get((day, project), (0, Decimal(0)))
+                expected_count, expected_floor = cumulative_settlements[day, project]
+                receipt_settlement = resolve_read_incomplete_call_settlements(since=day, project=project, path=writer.db_path)
+                actual_floor = receipt_settlement["input_cost_floor"]
+                mismatches += receipt_settlement["n"] != expected_count
+                mismatches += (Decimal(str(actual_floor)) if actual_floor is not None else Decimal(0)) != (
+                    Decimal(str(float(expected_floor))) if expected_count else Decimal(0))
     return {'events': events, 'days': len(days), 'projects': len(projects),
             'spend_comparisons': len(days) * len(projects) * len(categories),
             'settlement_comparisons': len(days) * len(projects), 'category_counts': category_counts,
