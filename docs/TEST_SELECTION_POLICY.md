@@ -30,3 +30,29 @@ the job summary. A fallback must print its cause.
 
 The selection contract is exercised by `tests/test_selection_policy.py`;
 workflow and runner integration require their own end-to-end proofs.
+
+## Evidence (incomplete local replay, 2026-12-17)
+
+At base `cf8f773f`, the recording run executed all 1,337 executable test
+files in 954.88 seconds, with four failures. One failure was caused by the
+recorder resolving an interpreter path while an isolation test guarded
+`Path.stat`; another was a platform process-observation failure. The recorder
+was interrupted after 1,832.91 seconds, while repeatedly parsing source during
+aggregation, without producing a map. Complete/incomplete coverage is unknown;
+this is not a successful CI recording or evidence that selection is safe.
+
+The following are cumulative comparisons from that base, as the merge-base
+policy would see them. With no map, the release falls back to full; the other
+rows independently force full because they include the named test-infrastructure
+path. Full selection includes every changed executable test in those rows.
+
+| First-parent PR commit | Selection | Mutation check |
+| --- | --- | --- |
+| `58d6628a` | FULL: map unavailable (1,337) | Not run; only source hunk is in prohibited `_version.py` |
+| `c94f06c0` | FULL: `scripts/test/prepush_ci_parity_gate.py` (1,337) | Not run |
+| `e9ad279b` | FULL: same cumulative infrastructure path (1,337) | Not run |
+| `c6127f94` | FULL: same cumulative infrastructure path (1,337) | Not run |
+| `06eb24fd` | FULL: same cumulative infrastructure path (1,338) | Not run |
+
+No mutation comparison or outside-selection failure check was completed; no
+conclusion about selection misses follows from this replay.
