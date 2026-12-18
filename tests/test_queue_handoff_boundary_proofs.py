@@ -165,13 +165,19 @@ def prove_sync_unsettled_claims_are_not_acknowledged():
             lane_queue.acknowledge_collected_results = capture_acknowledgements
             receipt = lane_queue.submit(f"unsettled-{failure}", ["task"])
             rid = receipt["queued"][0]
-            row = lane_queue.row_results([rid])[rid]
             assert receipt["results"] == [result]
-            assert row["state"] == ("leased" if failure else "pending")
-            assert row["result"] == (retained if failure else result)
-            assert not acknowledgements
             with lane_queue._queue_op() as connection:
-                assert not connection.execute("SELECT id FROM lane_queue_outcome WHERE id=?", (rid,)).fetchone()
+                outcome = connection.execute("SELECT disposition FROM lane_queue_outcome WHERE id=?", (rid,)).fetchone()
+            if failure:
+                row = lane_queue.row_results([rid])[rid]
+                assert row["state"] == "leased"
+                assert row["result"] == retained
+                assert not acknowledgements
+                assert outcome is None
+            else:
+                assert rid not in lane_queue.row_results([rid])
+                assert outcome == ("failed",)
+                assert [item["id"] for item in acknowledgements] == [rid]
     finally:
         lane_queue.settle = original_settle
         lane_queue._enqueue_leased = original_enqueue
