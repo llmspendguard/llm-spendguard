@@ -420,10 +420,10 @@ def _plugin_disable_flags():
     return flags
 
 
-def _mcp_disable_flags():
-    """Disable discovered stdio servers, retaining HTTP servers and explicitly allowed names."""
+def _mcp_disable_flags(*, pool_worker=False):
+    """Disable all pool MCP servers; preserve HTTP and the allowlist for delegate sessions."""
     from ... import config
-    allowlist = config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
+    allowlist = [] if pool_worker else config._cfg_get("advisor", CODEX_DELEGATE_MCP_ALLOWLIST_KEY, [])
     if not isinstance(allowlist, list) or any(not isinstance(name, str) for name in allowlist):
         raise ValueError(f"advisor.{CODEX_DELEGATE_MCP_ALLOWLIST_KEY} must be a list of server names")
     home = resolve_codex_configuration_home()
@@ -454,12 +454,13 @@ def _mcp_disable_flags():
                     servers[name] = parse_codex_mcp_entry(name, server)
     flags = []
     for name, server in servers.items():
-        if name not in allowlist and server.transport == "stdio":
+        if pool_worker or (name not in allowlist and server.transport == "stdio"):
             if "." in name:
                 raise ValueError(f"Codex cannot safely override MCP server name containing a dot: {name!r}")
-            transport = "command"
+            transport = "command" if server.transport == "stdio" else "url"
+            value = server.argv[0] if server.transport == "stdio" else server.url
             flags.extend(("-c", CODEX_MCP_SERVER_DISABLED_OVERRIDE.format(
-                server=name, transport=transport, value=json.dumps(server.argv[0]))))
+                server=name, transport=transport, value=json.dumps(value))))
     return flags
 
 

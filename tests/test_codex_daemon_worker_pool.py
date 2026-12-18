@@ -111,20 +111,49 @@ def test_pool_recovery_snapshot_contains_only_started_threads():
         _pool_guard_wait_recovery(pool)
 
 
-def test_pool_spawn_resource_exhaustion_requests_broker_restart():
+def test_pool_failed_spawns_back_off_without_restarting_owner():
     worker = _pool_guard_fake_child()
     worker.ensure_running.return_value = None
     settings = {**config.codex_daemon_pool_settings(),
                 "respawn_backoff_s": POOL_RESOURCE_BACKOFF_S,
                 "resource_exhaustion_backoff_s": POOL_RESOURCE_BACKOFF_S,
-                "resource_exhaustion_restart_threshold": POOL_RESOURCE_RESTART_THRESHOLD}
+                "resource_exhaustion_restart_threshold": POOL_RESOURCE_RESTART_THRESHOLD,
+                "health_interval_s": POOL_RESOURCE_BACKOFF_S * 4}
     with patch.object(config, "codex_daemon_pool_settings", return_value=settings):
         pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
-        pool._pool_start_recovery(worker)
-        _pool_guard_wait_recovery(pool)
-    assert worker.ensure_running.call_count == POOL_RESOURCE_RESTART_THRESHOLD
-    assert pool.pool_restart_requested()
-    assert pool._pool_degraded[0] == "worker spawn returned no process"
+        delays, snapshots = [], []
+
+        def advance_clock(delay):
+            delays.append(delay)
+            snapshots.append(pool.pool_lifecycle_status())
+            return len(delays) == 3
+
+        with patch.object(pool._pool_stopping, "wait", side_effect=advance_clock):
+            pool._pool_recover_worker(worker)
+    assert delays == [POOL_RESOURCE_BACKOFF_S, POOL_RESOURCE_BACKOFF_S * 2,
+                      POOL_RESOURCE_BACKOFF_S * 4]
+    assert not pool.pool_restart_requested()
+    assert snapshots[0]["degraded_count"] == 1
+    assert snapshots[0]["workers"][0]["state"] == "degraded"
+
+
+def test_pool_monitor_publishes_bounded_degraded_health():
+    worker = _pool_guard_fake_child()
+    settings = {**config.codex_daemon_pool_settings(), "health_interval_s": POOL_EVENT_TIMEOUT_S}
+    with patch.object(config, "codex_daemon_pool_settings", return_value=settings):
+        pool = codex_daemon._CodexDaemonPool(lambda: worker, size=1)
+        pool._pool_degraded[0] = "fixture failure"
+        with patch.object(pool._pool_stopping, "wait", side_effect=[False, True]), \
+                patch.object(config, "save_state") as save, \
+                patch.object(config, "CODEX_POOL_HEALTH_STATE_NAME", "pool-health-fixture", create=True), \
+                patch.object(codex_daemon.time, "time", return_value=POOL_EVENT_TIMEOUT_S), \
+                patch.object(codex_daemon, "_reap_codex_orphans"), \
+                patch.object(codex_daemon._execution_accessors, "resolve_reap_execution_codex_sessions",
+                             return_value={"errors": []}):
+            pool._pool_maintain_warmth()
+        save.assert_called_once_with("pool-health-fixture", {
+            "asof": POOL_EVENT_TIMEOUT_S, "degraded_count": 1, "effective_size": 1,
+            "health_interval_s": POOL_EVENT_TIMEOUT_S}, loud=False)
 
 
 def test_pool_shutdown_removes_isolated_worker_home():
@@ -631,7 +660,8 @@ def _pool_chaos_exercise_wedge(wedge_mode):
 if __name__ == "__main__":
     for pool_guard_test in (
             test_pool_recovery_snapshot_contains_only_started_threads,
-            test_pool_spawn_resource_exhaustion_requests_broker_restart,
+            test_pool_failed_spawns_back_off_without_restarting_owner,
+            test_pool_monitor_publishes_bounded_degraded_health,
             test_pool_shutdown_removes_isolated_worker_home,
             test_worker_home_reaper_preserves_live_owner_and_removes_dead_owner,
             test_pool_parallel_turns_use_distinct_children_with_real_overlap,

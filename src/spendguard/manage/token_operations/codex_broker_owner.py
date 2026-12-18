@@ -67,10 +67,9 @@ def install_codex_broker_owner_launchd(*, deployed_python, authority=None):
     return path
 
 
-# The caller supplies one monotonic deadline for the entire attach sequence.
-# Each launchctl subprocess gets only the time remaining, so two sequential
-# commands cannot each consume the full client timeout. When there is no
-# caller deadline, preserve the existing standalone owner-start timeout.
+# The caller supplies the independent owner-start deadline. Each launchctl
+# subprocess gets only the remaining start budget. Without a deadline,
+# preserve the standalone owner-start timeout.
 # Refuse to start another subprocess once the budget has expired; the caller
 # can then report that the broker is unavailable without an untracked fallback.
 def _codex_owner_remaining_timeout(deadline):

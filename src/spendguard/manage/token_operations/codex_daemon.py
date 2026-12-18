@@ -211,9 +211,9 @@ def _reap_codex_orphans():
         return None
 
 
-def _mcp_disable_flags():
-    """Share the cold launch's discovered stdio server overrides with the warm app-server."""
-    return _execution_accessors.resolve__mcp_disable_flags()
+def _mcp_disable_flags(**kwargs):
+    """Share Codex MCP overrides with the warm app-server."""
+    return _execution_accessors.resolve__mcp_disable_flags(**kwargs)
 
 
 class _CodexDaemon(_WarmStdioJsonRpcDaemon):
@@ -291,7 +291,9 @@ class _CodexDaemon(_WarmStdioJsonRpcDaemon):
         exe = _execution_accessors.resolve__bin()
         if not exe:
             return None
-        return [exe, "app-server"] + _execution_accessors.resolve__plugin_disable_flags() + _mcp_disable_flags()
+        mcp_flags = (_mcp_disable_flags(pool_worker=True) if getattr(self, "_pool_worker", False)
+                     else _mcp_disable_flags())
+        return [exe, "app-server"] + _execution_accessors.resolve__plugin_disable_flags() + mcp_flags
 
     def _handshake(self, p):
         """`initialize` (multiplexed through the reader) then the fire-and-forget `initialized`."""
@@ -599,7 +601,8 @@ class _CodexDaemonPool:
                 started = self._pool_worker_started.get(worker_id)
                 lease = self._pool_leases.get(worker_id)
                 workers.append({"worker": worker_id, "slot": index,
-                                "state": "leased" if lease else ("idle" if worker in self._idle_workers else "recovering"),
+                                "state": ("degraded" if index in self._pool_degraded else
+                                          "leased" if lease else "idle" if worker in self._idle_workers else "recovering"),
                                 "lease_holder": lease, "age_s": now - started if started is not None else None,
                                 "last_error": self._pool_last_errors.get(worker_id) or self._pool_degraded.get(index)})
             return {"started_sizing": self._started_sizing, "current_sizing": current_sizing,
@@ -607,7 +610,8 @@ class _CodexDaemonPool:
                     "restart_notice": config.POOL_SIZING_RESTART_NOTICE if restart_required else None,
                     "configured_size": self._configured_size, "effective_size": self._size,
                     "binding_limit": {"setting": self._binding_setting, "value": self._binding_value},
-                    "workers": workers, "counts": dict(self._pool_lifecycle_counts),
+                    "workers": workers, "degraded_count": len(self._pool_degraded),
+                    "counts": dict(self._pool_lifecycle_counts),
                     "events": list(self._pool_lifecycle_events),
                     "retirements_by_reason": dict(self._pool_retirement_reasons)}
 
@@ -618,6 +622,7 @@ class _CodexDaemonPool:
 
     def _configure_pool_worker(self, index, worker, isolate_homes):
         worker._keep_warm = True
+        worker._pool_worker = True
         home = _execution_accessors.resolve_codex_daemon_worker_home(index) if isolate_homes else None
         if home is None:
             return
@@ -664,6 +669,14 @@ class _CodexDaemonPool:
     def _pool_maintain_warmth(self):
         interval = config.codex_daemon_pool_settings()["health_interval_s"]
         while not self._pool_stopping.wait(interval):
+            with self._pool_lock:
+                degraded_count = len(self._pool_degraded)
+            try:
+                config.save_state(config.CODEX_POOL_HEALTH_STATE_NAME,
+                                  {"asof": time.time(), "degraded_count": degraded_count,
+                                   "effective_size": self._size, "health_interval_s": interval}, loud=False)
+            except Exception as exc:
+                config.warn_once(f"[spendguard] codex pool health snapshot gap: {exc}")
             # Continuously reclaim orphaned codex app-servers (a host that died WHILE this pool runs leaks its
             # servers too), so the leak can never accumulate between restarts — the active reaper the user asked for.
             _reap_codex_orphans()
@@ -719,9 +732,8 @@ class _CodexDaemonPool:
             slot_index = self._workers.index(worker)
         settings = config.codex_daemon_pool_settings()
         backoff = settings["respawn_backoff_s"]
-        ceiling = max(backoff, settings["health_interval_s"])
+        ceiling = max(backoff, settings["resource_exhaustion_backoff_s"], settings["health_interval_s"])
         reaped = False
-        resource_exhaustion_failures = 0
         try:
             while not self._pool_stopping.is_set():
                 try:
@@ -757,16 +769,7 @@ class _CodexDaemonPool:
                     self._pool_degraded[slot_index] = failure
                 config.warn_once(f"[spendguard] DEGRADED codex pool slot {slot_index}: {failure}; retrying respawn")
                 if resource_exhausted:
-                    resource_exhaustion_failures += 1
                     backoff = max(backoff, settings["resource_exhaustion_backoff_s"])
-                    if resource_exhaustion_failures >= settings["resource_exhaustion_restart_threshold"]:
-                        self._pool_restart_requested.set()
-                        config.warn_once(
-                            f"[spendguard] DEGRADED codex pool requested broker restart after "
-                            f"{resource_exhaustion_failures} resource-exhausted spawn failures")
-                        break
-                else:
-                    resource_exhaustion_failures = 0
                 if self._pool_stopping.wait(backoff):
                     break
                 backoff = min(ceiling, backoff * config.CODEX_POOL_RESPAWN_BACKOFF_MULTIPLIER)

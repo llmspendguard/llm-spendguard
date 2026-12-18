@@ -45,6 +45,8 @@ CODEX_POOL_SIZE_DEFAULT = 20   # warm codex app-servers kept ready per host, fle
 #   warm lane is the fast path (~5s warm vs >75s cold); a larger floor absorbs concurrent delegate/review fan-out
 #   without cold-start churn. An explicit advisor.codex_daemon_pool_size / SPENDGUARD_CODEX_DAEMON_POOL_SIZE still
 #   wins per host. Orphaned app-servers from dead hosts are reclaimed by the warm-server reaper, not left to leak.
+CODEX_BROKER_ATTACH_TIMEOUT_DEFAULT_S = 2.0
+CODEX_BROKER_OWNER_START_TIMEOUT_DEFAULT_S = 15.0
 CODEX_DAEMON_MAX_WAITERS_DEFAULT = 32
 CODEX_DAEMON_REQUEST_READ_TIMEOUT_DEFAULT_S = 5.0
 CODEX_DAEMON_RECYCLE_ON_TIMEOUT_DEFAULT = True
@@ -61,6 +63,7 @@ CODEX_DAEMON_LEASE_IDLE_S_DEFAULT = 120  # Reclaim a leased worker after this lo
 CODEX_DAEMON_LEASE_MAX_S_DEFAULT = 1800  # Reclaim a progressing lease at this absolute runaway backstop.
 CODEX_POOL_ISOLATE_DEFAULT = False
 CODEX_POOL_HEALTH_INTERVAL_DEFAULT_S = 25.0
+CODEX_POOL_HEALTH_STATE_NAME = "codex_pool_health"
 CODEX_POOL_RESPAWN_BACKOFF_DEFAULT_S = 1.0
 CODEX_POOL_RESPAWN_BACKOFF_MULTIPLIER = 2
 CODEX_POOL_RESOURCE_EXHAUSTION_BACKOFF_DEFAULT_S = 5.0

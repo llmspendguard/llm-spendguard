@@ -463,6 +463,14 @@ _CONFIG_SCHEMA_BASE_SETTINGS = [
               "the weekly window for the agent). Provider-agnostic. A proactively-shed lane that has no ready "
               "alternative KEEPS serving (it is available — shedding is a preference, not exhaustion). Empty = shed only "
               "when actually capped/on overage."),
+    dict(section="advisor", key="codex_daemon_broker_attach_timeout_s",
+         store="config.json:advisor.codex_daemon_broker_attach_timeout_s", env=None,
+         default=config.CODEX_BROKER_ATTACH_TIMEOUT_DEFAULT_S, kind="float", secret=False,
+         desc="Seconds allowed to attach to the running Codex broker; defaults to the legacy connect setting if set."),
+    dict(section="advisor", key="codex_daemon_broker_owner_start_timeout_s",
+         store="config.json:advisor.codex_daemon_broker_owner_start_timeout_s", env=None,
+         default=config.CODEX_BROKER_OWNER_START_TIMEOUT_DEFAULT_S, kind="float", secret=False,
+         desc="Separate seconds allowed to launch the Codex broker owner when its lock is available."),
     dict(section="advisor", key="codex_daemon_socket_path", store="config.json:advisor.codex_daemon_socket_path",
          env=None, default=None, kind="str|null", secret=False,
          desc="Override the single host-wide Codex broker socket path."),
