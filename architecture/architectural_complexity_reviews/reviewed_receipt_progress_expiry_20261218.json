@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve actively progressing receipt partials",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 26.976226824547915
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 26.4815621663954
+      }
+    }
+  }
+}

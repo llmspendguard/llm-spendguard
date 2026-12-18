@@ -69,6 +69,8 @@ def run_isolated_delegate(executor, cwd, *, worktree_root, metadata_writer=None,
             metadata_writer(metadata)
     try:
         _delegate_worktree_git(root, "worktree", "add", "--detach", os.fspath(workspace), "HEAD")
+        from ...store.configuration import record_workspace_project_origin
+        record_workspace_project_origin(workspace, primary)
         persist_delegate_worktree_metadata()
         dirty_patch = _delegate_worktree_git(root, "diff", "--binary", "HEAD", "--")
         if dirty_patch:

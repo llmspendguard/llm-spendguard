@@ -9,6 +9,7 @@ install_domain_context_surface(globals(), {
     "read_closed_day_change_counter": "spendguard.store.money_ledger.ledger_daily_rollup:read_closed_day_change_counter",
     "ReceiptRollupNotReady": "spendguard.store.money_ledger.ledger_receipt_est_rollup:ReceiptRollupNotReady",
     "receipt_rollups_are_required": "spendguard.store.money_ledger.ledger_receipt_est_rollup:receipt_rollups_are_required",
+    "read_receipt_settlement_rollup_by_project": "spendguard.store.money_ledger.ledger_receipt_settlement_rollup:read_receipt_settlement_rollup_by_project",
     "read_receipt_settlement_rollup": "spendguard.store.money_ledger.ledger_receipt_settlement_rollup:read_receipt_settlement_rollup",
     "require_ready_receipt_rollups": "spendguard.store.money_ledger.ledger_receipt_est_rollup:require_ready_receipt_rollups",
     "best_effort_ledger_function": "spendguard.store.money_ledger.ledger_writer:best_effort_ledger_function",

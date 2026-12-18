@@ -22,11 +22,23 @@ SYNTHETIC_MODEL = "synthetic"
 SYNTHETIC_CALL_BATCH_SIZE = 500
 
 
+def synthetic_project_schedule(rng, projects, *, skew):
+    """Visit each project once, then sample a reproducible rank-weighted tail."""
+    from itertools import accumulate
+    cumulative = tuple(accumulate((index + 1) ** -skew for index in range(len(projects))))
+    yield from projects
+    while True:
+        yield rng.choices(projects, cum_weights=cumulative, k=1)[0]
+
+
 def populate_synthetic_ledger(home, event_count, call_count, project_count, intent_count,
-                              day_count, seed, end_day, incomplete_share=0, external_share=0, meta_share=0):
+                              day_count, seed, end_day, incomplete_share=0, external_share=0, meta_share=0,
+                              project_skew=0):
     """Populate a new ledger using production schema and batched writes on one connection."""
     if min(event_count, call_count) < 0 or min(project_count, intent_count, day_count) < 1:
         raise ValueError("counts must be nonnegative; dimensions must be positive")
+    if project_skew < 0 or (project_skew and event_count + call_count < project_count):
+        raise ValueError("project skew must be nonnegative and the population must fit in the rows")
     if not (0 <= incomplete_share <= 1 and 0 <= external_share <= 1 and 0 <= meta_share <= 1
             and external_share + meta_share <= 1):
         raise ValueError("shares must be between zero and one; external and meta shares must sum to at most one")
@@ -49,9 +61,10 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
         projects = tuple(f"project-{index}" for index in range(project_count))
         intents = tuple(f"intent-{index}" for index in range(intent_count))
         rng = random.Random(seed)
+        project_schedule = synthetic_project_schedule(rng, projects, skew=project_skew) if project_skew else None
 
         def synthetic_ledger_dimensions():
-            return rng.choice(days), rng.choice(projects), rng.choice(intents)
+            return rng.choice(days), next(project_schedule) if project_schedule else rng.choice(projects), rng.choice(intents)
 
         def synthetic_ledger_events():
             for index in range(event_count):
@@ -101,7 +114,8 @@ def populate_synthetic_ledger(home, event_count, call_count, project_count, inte
                                           intent=intent, project=project, who=SYNTHETIC_SOURCE,
                                           call_id=call_id)
         return {"ledger": str(path), "events": event_count, "calls": call_count,
-                "projects": project_count, "intents": intent_count, "days": day_count, "seed": seed}
+                "projects": project_count, "intents": intent_count, "days": day_count, "seed": seed,
+                "project_skew": project_skew}
     finally:
         close_ledger_writers()
         connection.close()
@@ -120,6 +134,7 @@ def parse_synthetic_ledger_arguments():
     parser.add_argument("--incomplete-share", type=float, default=0)
     parser.add_argument("--external-share", type=float, default=0)
     parser.add_argument("--meta-share", type=float, default=0)
+    parser.add_argument("--project-skew", type=float, default=0)
     return parser.parse_args()
 
 
@@ -128,4 +143,5 @@ if __name__ == "__main__":
     print(json.dumps(populate_synthetic_ledger(arguments.home, arguments.events, arguments.calls,
                                                 arguments.projects, arguments.intents, arguments.days,
                                                 arguments.seed, arguments.end_day, arguments.incomplete_share,
-                                                arguments.external_share, arguments.meta_share)))
+                                                arguments.external_share, arguments.meta_share,
+                                                arguments.project_skew)))

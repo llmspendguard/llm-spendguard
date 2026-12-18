@@ -1314,7 +1314,7 @@ class SpendLedger:
     # wants workload-only excludes them with this. (cost_basis is a controlled enum, set only by our writers.)
     _NOT_UNPRICED = "COALESCE(cost_basis,'') != 'unpriced'"
 
-    def _receipt_project_detail_rows(self, project, since):
+    def _receipt_project_detail_rows(self, project, since, *, all_projects=False):
         """Read project detail from covered closed days and the bounded live day."""
         from .ledger_money_aggregation import LLM_USD_COLS
         if self._conn is None:
@@ -1324,28 +1324,40 @@ class SpendLedger:
                 snapshot = copy.copy(self)
                 snapshot._conn = connection
                 connection.execute("BEGIN")
-                return snapshot._receipt_project_detail_rows(project, since)
+                return snapshot._receipt_project_detail_rows(project, since, all_projects=all_projects)
         from .ledger_daily_rollup import reporting_rollup_open_day
         from .ledger_project_spend_rollup import PROJECT_SPEND_ROLLUP_TABLE, require_project_spend_coverage
         open_day = reporting_rollup_open_day(self._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
         require_project_spend_coverage(self._conn, open_day, since=since)
         money_columns = [SPEND_EVENT_NANO_COLUMNS[column] for column in LLM_USD_COLS]
         token_columns = ("in_tok", "cache_read_tok", "cache_write_tok")
+        project_column = "project_primary," if all_projects else ""
+        basis_column = ",cost_basis" if all_projects else ""
+        project_predicate = "" if all_projects else " AND project_primary=?"
+        parameters = (since or "", open_day) if all_projects else (since or "", open_day, project)
         dimensions = "day,is_meta,reconciled,status,recon_marker,money_sign"
         closed = self._conn.execute(
-            f"SELECT {dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count "
-            f"FROM {PROJECT_SPEND_ROLLUP_TABLE} WHERE day>=? AND day<? AND project_primary=?",
-            (since or "", open_day, project)).fetchall()
+            f"SELECT {project_column}{dimensions},{','.join(money_columns)},{','.join(token_columns)},event_count{basis_column} "
+            f"FROM {PROJECT_SPEND_ROLLUP_TABLE} WHERE day>=? AND day<?{project_predicate}",
+            parameters).fetchall()
         money = "+".join(f"COALESCE({spend_event_nano_expression(column)},0)" for column in LLM_USD_COLS)
         sign = f"CASE WHEN ({money})>0 THEN 1 WHEN ({money})<0 THEN -1 ELSE 0 END"
         source_dimensions = "day,is_meta,reconciled,status,recon_marker," + sign
         sums = ",".join(f"dec_sum({spend_event_nano_expression(column)})" for column in LLM_USD_COLS)
         tokens = ",".join(f"CASE WHEN COUNT({column})=COUNT(*) THEN SUM({column}) END" for column in token_columns)
         live = self._conn.execute(
-            f"SELECT {source_dimensions},{sums},{tokens},COUNT(*) FROM spend_events "
-            f"WHERE day>=? AND day>=? AND project_primary=? GROUP BY {source_dimensions}",
-            (since or "", open_day, project)).fetchall()
+            f"SELECT {project_column}{source_dimensions},{sums},{tokens},COUNT(*){basis_column} FROM spend_events "
+            f"WHERE day>=? AND day>=?{project_predicate} GROUP BY {project_column}{source_dimensions}{basis_column}",
+            parameters).fetchall()
         return [*closed, *live]
+
+    def receipt_all_project_detail_rows(self, since):
+        """Read every project in one closed-day and one live-day pass, retaining cost basis."""
+        groups = {}
+        for project, *row in self._receipt_project_detail_rows(None, since, all_projects=True):
+            if project is not None:
+                groups.setdefault(project, []).append(tuple(row))
+        return groups
 
     def receipt_external_daily_groups(self, since):
         """Group external spend from covered days and the current ledger day."""

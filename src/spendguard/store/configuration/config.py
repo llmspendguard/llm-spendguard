@@ -133,6 +133,7 @@ from spendguard.store.configuration.config_store import (  # absolute so runpy.r
     content_hash as content_hash,
     warn_once as warn_once,
     project_of_cwd as project_of_cwd,
+    record_workspace_project_origin as record_workspace_project_origin,
     disk_guard_floor_bytes as disk_guard_floor_bytes,
     spend_daily_rollup_reporting_timezone as spend_daily_rollup_reporting_timezone,
     spend_daily_rollup_audit_interval_seconds as spend_daily_rollup_audit_interval_seconds,

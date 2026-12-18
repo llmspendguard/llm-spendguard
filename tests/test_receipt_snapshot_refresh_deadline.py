@@ -66,8 +66,8 @@ def test_receipt_refresh_reports_each_project_cell_timing():
     with patch.object(admission, "receipt_snapshot_projects", return_value=list(RECEIPT_TIMING_PROJECTS)):
         result = receipt_snapshot_materializer.refresh_receipt_render_snapshot(
             deadline_s=RECEIPT_ADEQUATE_BUDGET_SECONDS)
-    for project in RECEIPT_TIMING_PROJECTS:
-        assert result["cell_seconds"][f"project_tallies.{project}"] >= 0
+    assert result["cell_seconds"]["project_tallies"] >= 0
+    assert result["cell_seconds"]["project_diagnostics"] >= 0
 
 
 def test_receipt_refresh_interrupts_active_ledger_query():

@@ -28,6 +28,10 @@ JUSTIFIED_HANDLERS = {
         'A cache that has never been built has no routed records.',
     ('receipt_tally.py', '_remote_tally', 'FileNotFoundError', 1):
         'No remote cache means no prior remote stamp.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 1):
+        'Retry-marker inspection failure is passed to each project tally as a named gap.',
+    ('receipt_tally.py', 'receipt_grouped_project_tallies', 'Exception', 2):
+        'Each project failure is retained as a structured unavailable or refusal result.',
     ('receipt_tally.py', '_unpriced_lines', 'pricing.PriceUnknownError', 1):
         'An unknown price is counted and explicitly excluded from the total.',
     ('lane_queue.py', 'queue_depth', 'Exception', 1):

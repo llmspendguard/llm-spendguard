@@ -2512,6 +2512,7 @@ def run_queue_background_maintenance(*, deadline_at=None):
         receipt_deferred = (latest.get("result") or {}).get("status") == "deferred"
         receipt_due = (receipt_deferred or not last_refresh
                        or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval)
+        backfill_result = {"status": "deferred"}
         for name, operation in (("ledger_space", lambda: maintain_ledger_space_report(
                                     budget_seconds=max(0.0, deadline_at - time.monotonic()),
                                     full_tick_available=True)),
@@ -2538,6 +2539,13 @@ def run_queue_background_maintenance(*, deadline_at=None):
             if name == "receipt_render_snapshot" and not receipt_due:
                 continue
             try:
+                if (name == "receipt_render_snapshot" and isinstance(backfill_result, dict)
+                        and backfill_result.get("status") != "complete"
+                        and not backfill_result.get("receipt_backfill_complete")):
+                    record_background_maintenance_outcome(name, {
+                        "status": "deferred", "reason": "rollup_backfill_incomplete",
+                        "frontier": backfill_result.get("frontier"), "cell_seconds": {}}, 0.0)
+                    continue
                 if time.monotonic() >= deadline_at:
                     deferred = {"status": "deferred", "reason": "tick deadline"}
                     if name == "receipt_render_snapshot":
@@ -2546,7 +2554,9 @@ def run_queue_background_maintenance(*, deadline_at=None):
                 elif name == "ledger_space":
                     operation()
                 else:
-                    run_recorded_background_maintenance(name, operation)
+                    result = run_recorded_background_maintenance(name, operation)
+                    if name == "closed_day_rollup_backfill":
+                        backfill_result = result
             except Exception as error:
                 errors.append({"class": type(error).__name__, "message": str(error)})
                 logging.getLogger(__name__).exception("Background maintenance failed: %s", name)

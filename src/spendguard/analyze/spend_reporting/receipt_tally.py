@@ -261,6 +261,35 @@ def _est_tally(org=None, team=None, project=None, repo=None):
     return None
 
 
+def receipt_grouped_project_estimates(projects):
+    """Compute the scoped estimate for every requested project in one cell pass."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    from ...generate.spend_capture.plan_usage_basis import classify_receipt_basis_freshness
+    try:
+        sources = _receipt_est_records()
+        if isinstance(sources, ReceiptSectionUnavailable):
+            return {project: sources for project in projects}
+        if not sources:
+            return dict.fromkeys(projects)
+        rew = [(key, source, _rewindow(source)) for key, source in sources.items()]
+        stale, asof, names, no_writer = classify_receipt_basis_freshness(sources, rew)
+        normalized = {project: project.strip().lower() for project in projects}
+        totals = {key: {"today": 0.0, "week": 0.0, "month": 0.0} for key in normalized.values()}
+        for source in sources.values():
+            for cell in (source.get("cells") or {}).values():
+                windows, _fresh = _rewindow(cell)
+                for key in {cell.get("team"), cell.get("project")} & totals.keys():
+                    for window in totals[key]:
+                        totals[key][window] += windows[window]
+        return {project: dict(totals[key], asof=asof, stale=stale, stale_sources=names, no_writer=no_writer)
+                for project, key in normalized.items()}
+    except (ReceiptPlanAllocationRefused, LedgerReadError):
+        raise
+    except Exception as error:
+        unavailable = ReceiptSectionUnavailable(error)
+        return {project: unavailable for project in projects}
+
+
 def _est_by_source():
     """Per-SOURCE (per-lane) est-value windows {source: {today, week, month}}, re-bucketed to today's windows — the
     breakdown BEHIND the summed `_est_tally`. Lets the receipt show WHICH plan/lane delivered the value, instead of a
@@ -660,7 +689,7 @@ def _external_tally():
 
 
 # ── the running tally — REAL $ (API + Subscription + Remote) and est-value, NEVER summed ─────────
-def tally(project=None, conv=None) -> dict:
+def tally(project=None, conv=None, *, _project_batch=None) -> dict:
     """The two axes, returned SEPARATELY and never added together:
       • REAL $ (money out the door) = `api` (per-token API billing, from the gate ledger) + `subscription` (the flat
         plan fee — Anthropic Max, OpenAI Pro, …) + `remote` (billed GPU/vast.ai, cached by resources.sync)
@@ -673,7 +702,7 @@ def tally(project=None, conv=None) -> dict:
                                          _receipt_ledger_is_absent, _receipt_scoped_global_components)
     from ...store.money_ledger import ReceiptRollupNotReady
     _record_receipt_ledger_absence(False)
-    today, week, month = _windows()
+    today, week, month = _windows() if _project_batch is None else _project_batch["windows"]
     api = {"today": None, "week": None, "month": None}
     gaps = []
     provenance = {}
@@ -683,11 +712,20 @@ def tally(project=None, conv=None) -> dict:
         # budget.resolve_spent_since has supported both all along — so `tally(project=repo)`, which is how the
         # per-repo receipt is built, returned the GLOBAL total under a per-repo heading. The number the
         # receipt exists to make honest was the one number in it that was not.
-        api = {"today": budget.resolve_spent_since(today, project=project, conv=conv, read_only=True),
-               "week": budget.resolve_spent_since(week, project=project, conv=conv, read_only=True),
-               "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
-        provenance = budget.resolve_receipt_reconciliation(
-            {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+        if _project_batch is None:
+            api = {"today": budget.resolve_spent_since(today, project=project, conv=conv, read_only=True),
+                   "week": budget.resolve_spent_since(week, project=project, conv=conv, read_only=True),
+                   "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
+            provenance = budget.resolve_receipt_reconciliation(
+                {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+        else:
+            from ...store.spend_search import LedgerSettlementIncomplete
+            measures = _project_batch["measures"][project]
+            for coverage in measures["settlements"].values():
+                if coverage["n"]:
+                    raise LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
+            api = measures["api"]
+            provenance = measures["provenance"]
     except ReceiptRollupNotReady:
         raise
     except Exception as error:
@@ -695,7 +733,8 @@ def tally(project=None, conv=None) -> dict:
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
     try:
         from spendguard.store.spend_search.ledger_read_accessors import resolve_read_incomplete_call_settlements as read_incomplete_call_settlements
-        pending_settlements = read_incomplete_call_settlements(month, project=project)
+        pending_settlements = (read_incomplete_call_settlements(month, project=project) if _project_batch is None
+                               else _project_batch["measures"][project]["settlements"]["month"])
         if pending_settlements["n"]:
             gaps.append(f"INCOMPLETE SETTLEMENT: {pending_settlements['n']} calls have unreported output usage; "
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
@@ -705,11 +744,17 @@ def tally(project=None, conv=None) -> dict:
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {unavailable.reason}")
-    remote = _remote_tally()                       # billed GPU/remote compute (None until resources.sync stamps it)
-    external = _external_tally()                    # billed MCP/tool + external-API cost (None when there's none)
-    sub, sub_assumed = _plan_usd()                 # flat monthly subscription fee — a REAL cost (out the door)
+    if _project_batch is None:
+        remote = _remote_tally()
+        external = _external_tally()
+        sub, sub_assumed = _plan_usd()
+        estimate_reader = _est_tally
+    else:
+        remote, external, sub, sub_assumed = _project_batch["shared"]
+        estimate_reader = lambda repo=None: (_project_batch["estimates"][project] if repo is not None
+                                              else _project_batch["global_estimate"])
     from ...generate.spend_capture.plan_usage_basis import receipt_plan_values_with_gaps
-    est_value, global_value = receipt_plan_values_with_gaps(project, gaps, _est_tally, ReceiptPlanAllocationRefused)
+    est_value, global_value = receipt_plan_values_with_gaps(project, gaps, estimate_reader, ReceiptPlanAllocationRefused)
     if project:
         remote, external, sub = _receipt_scoped_global_components(
             project, api, remote, external, sub, sub_assumed, est_value, global_value, ReceiptPlanAllocationRefused)
@@ -721,8 +766,11 @@ def tally(project=None, conv=None) -> dict:
     out.update(provenance)
     try:
         import spendguard.manage.admission.admission_accessors as _budget
-        pending = [str(path) for path in _budget.resolve_spend_event_retry_paths()
-                   if path.exists() and path.stat().st_size]
+        if _project_batch is not None and _project_batch["retry_error"] is not None:
+            raise _project_batch["retry_error"]
+        pending = ([str(path) for path in _budget.resolve_spend_event_retry_paths()
+                    if path.exists() and path.stat().st_size] if _project_batch is None
+                   else _project_batch["retry_paths"])
         if pending:
             gaps.append("CAPTURE GAP: unposted spend queued for retry: " + ", ".join(pending))
     except Exception as error:
@@ -730,7 +778,8 @@ def tally(project=None, conv=None) -> dict:
         gaps.append(f"CAPTURE GAP: retry-marker inspection unavailable: {unavailable.reason}")
     out["gaps"] = gaps
     try:
-        out["input_cache"] = budget.resolve_input_cache_split(month, project=project, conv=conv)
+        out["input_cache"] = (budget.resolve_input_cache_split(month, project=project, conv=conv)
+                              if _project_batch is None else _project_batch["measures"][project]["input_cache"])
     except ReceiptRollupNotReady:
         raise
     except Exception as error:
@@ -756,6 +805,46 @@ def tally(project=None, conv=None) -> dict:
         except Exception as error:
             out["lanes"] = ReceiptSectionUnavailable(error)
     return out
+
+
+def receipt_project_failure_payload(error):
+    """Represent a project failure consistently in snapshot cells."""
+    from .receipt_section_output import ReceiptSectionUnavailable
+    refused = isinstance(error, ReceiptPlanAllocationRefused)
+    reason = ReceiptSectionUnavailable(ValueError(str(error)) if refused else error).reason
+    return {"error": reason, "refused": refused}
+
+
+def receipt_grouped_project_tallies(projects):
+    """Compute every project's tally using bounded grouped ledger reads."""
+    from ...manage.admission import receipt_grouped_project_spend_measures
+    from ...store.spend_search import LedgerQueryDeadline, LedgerReadTimeout
+    from ...store.money_ledger import ReceiptRollupNotReady
+    import spendguard.manage.admission.admission_accessors as budget
+    if not projects:
+        return {}
+    today, week, month = _windows()
+    shared = (_remote_tally(), _external_tally(), *_plan_usd())
+    try:
+        retry_paths = [str(path) for path in budget.resolve_spend_event_retry_paths()
+                       if path.exists() and path.stat().st_size]
+        retry_error = None
+    except Exception as error:
+        retry_paths, retry_error = [], error
+    batch = {"windows": (today, week, month), "measures": receipt_grouped_project_spend_measures(
+                 projects, {"today": today, "week": week, "month": month}),
+             "estimates": receipt_grouped_project_estimates(projects),
+             "global_estimate": _est_tally(), "shared": shared,
+             "retry_paths": retry_paths, "retry_error": retry_error}
+    results = {}
+    for project in projects:
+        try:
+            results[project] = tally(project=project, _project_batch=batch)
+        except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
+            raise
+        except Exception as error:
+            results[project] = receipt_project_failure_payload(error)
+    return results
 
 
 # Default subscription mix — MIRRORS the server's ASSUMED (app/page.tsx): Anthropic Max (20×) + an OpenAI/ChatGPT

@@ -3,7 +3,9 @@ from datetime import date, timedelta
 import sqlite3
 
 from spendguard.store.reference_data import NANO_USD_PER_USD
-from spendguard.store.spend_search import ledger_nullable_call_time_predicate, normalize_ledger_time_bound
+from spendguard.store.spend_search import (attach_call_time_disclosure, attach_direct_call_time_disclosure,
+                                          bind_ledger_time_bound, ledger_nullable_call_time_predicate,
+                                          normalize_ledger_time_bound)
 from .ledger_push_rollup import initialize_daily_projection_state, maintain_daily_projection
 from .ledger_receipt_est_rollup import ReceiptRollupNotReady
 from .ledger_rollup_capture import advance_closed_day_change_counter
@@ -88,12 +90,7 @@ def receipt_settlement_rollup_ready(connection, boundary):
         return False
 
 
-def read_receipt_settlement_rollup(connection, since, project, boundary):
-    """Read closed days from the projection and the open day from calls."""
-    columns = _settlement_source_columns(connection)
-    floor = _settlement_floor_column(columns)
-    if floor is None:
-        return {"n": 0, "input_cost_floor": None}
+def _require_receipt_settlement_readable(connection, since, boundary):
     if len(since) > len(boundary) and since[:len(boundary)] < boundary:
         raise ReceiptRollupNotReady(f"closed-day receipt settlement partial day {since[:len(boundary)]} is incomplete")
     if not receipt_settlement_rollup_ready(connection, boundary):
@@ -103,6 +100,15 @@ def read_receipt_settlement_rollup(connection, since, project, boundary):
             dirty = None
         day = dirty[0] if dirty else since[:len(boundary)]
         raise ReceiptRollupNotReady(f"closed-day receipt settlement rollup is incomplete for {day}")
+
+
+def read_receipt_settlement_rollup(connection, since, project, boundary):
+    """Read closed days from the projection and the open day from calls."""
+    columns = _settlement_source_columns(connection)
+    floor = _settlement_floor_column(columns)
+    if floor is None:
+        return {"n": 0, "input_cost_floor": None}
+    _require_receipt_settlement_readable(connection, since, boundary)
     closed = connection.execute(f"SELECT SUM(n),SUM(floor) FROM {RECEIPT_SETTLEMENT_TABLE} "
                                 "WHERE day>=? AND day<? AND project=?", (since, boundary, project)).fetchone()
     expression = f"COALESCE({floor},0)" if floor == RECEIPT_SETTLEMENT_NANO_FLOOR else floor
@@ -117,3 +123,39 @@ def read_receipt_settlement_rollup(connection, since, project, boundary):
     if total is not None and floor == RECEIPT_SETTLEMENT_NANO_FLOOR:
         total /= NANO_USD_PER_USD
     return {"n": count, "input_cost_floor": total}
+
+
+
+def read_receipt_settlement_rollup_by_project(connection, since, boundary):
+    """Read all project settlement gaps with one grouped query per time segment."""
+    columns = _settlement_source_columns(connection)
+    floor = _settlement_floor_column(columns)
+    if floor is None:
+        return attach_direct_call_time_disclosure({}, connection, "since", ">=",
+            normalize_ledger_time_bound(since, "since"), bind_ledger_time_bound, available_columns=columns)
+    _require_receipt_settlement_readable(connection, since, boundary)
+    closed = connection.execute(f"SELECT project,SUM(n),SUM(floor) FROM {RECEIPT_SETTLEMENT_TABLE} "
+                                "WHERE day>=? AND day<? AND project IS NOT NULL GROUP BY project",
+                                (since, boundary)).fetchall()
+    expression = f"COALESCE({floor},0)" if floor == RECEIPT_SETTLEMENT_NANO_FLOOR else floor
+    predicate, parameters = ledger_nullable_call_time_predicate(
+        "ts", normalize_ledger_time_bound(since, "since"))
+    live = connection.execute(f"SELECT project,COUNT(*),SUM({expression}) FROM calls "
+                              f"WHERE ts>=? AND {predicate} AND project IS NOT NULL "
+                              "AND settlement_complete=0 GROUP BY project", (boundary, *parameters)).fetchall()
+    result = {}
+    for project, count, amount in (*closed, *live):
+        entry = result.setdefault(project, {"n": 0, "input_cost_floor": None})
+        entry["n"] += count or 0
+        if amount is not None:
+            entry["input_cost_floor"] = (entry["input_cost_floor"] or 0) + amount
+    if floor == RECEIPT_SETTLEMENT_NANO_FLOOR:
+        for entry in result.values():
+            if entry["input_cost_floor"] is not None:
+                entry["input_cost_floor"] /= NANO_USD_PER_USD
+    disclosed = attach_direct_call_time_disclosure(result, connection, "since", ">=",
+        normalize_ledger_time_bound(since, "since"), bind_ledger_time_bound, available_columns=columns)
+    if hasattr(disclosed, "call_time_disclosure"):
+        for project, entry in disclosed.items():
+            disclosed[project] = attach_call_time_disclosure(entry, disclosed.call_time_disclosure)
+    return disclosed

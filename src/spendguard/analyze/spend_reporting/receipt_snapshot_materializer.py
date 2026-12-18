@@ -22,7 +22,8 @@ from ...store import configuration as config
 from .receipt_tally import (
     _asof_label, _basis_line, _est_by_source, _est_cells, _lane_activity,
     _plan_label, _quarantine_lines, _receipt_aggregate_cache_path,
-    _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally, ReceiptPlanAllocationRefused,
+    _routed_lane_value, _truncated_lines, _unpriced_lines, _windows, tally,
+    receipt_grouped_project_tallies, receipt_project_failure_payload,
 )
 
 
@@ -79,10 +80,15 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
     max_age = _dt.timedelta(seconds=maintenance_interval_s * RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS)
     partial = config.read_json_cache_entry(partial_path, RECEIPT_PARTIAL_KEY)
     try:
+        created_at = _dt.datetime.fromisoformat(partial["created_at"])
+        cells = partial["cells"]
+        if not isinstance(cells, dict):
+            raise ValueError("invalid receipt partial cells")
+        cell_times = [_dt.datetime.fromisoformat(cell["computed_at"]) for cell in cells.values()]
+        last_progress = max(cell_times, default=created_at)
         valid = (partial and partial["generation"] == current_generation
-                 and now - _dt.datetime.fromisoformat(partial["created_at"]) <= max_age
-                 and now >= _dt.datetime.fromisoformat(partial["created_at"])
-                 and isinstance(partial["cells"], dict)
+                 and now - last_progress <= max_age
+                 and now >= last_progress >= created_at
                  and all(isinstance(cell, dict) and "value" in cell and "computed_at" in cell
                          and isinstance(cell.get("failures", []), list)
                          and _dt.datetime.fromisoformat(cell["computed_at"]).tzinfo is not None
@@ -118,6 +124,14 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
                 failures.append(result.reason)
                 cell_failures.append(result.reason)
                 result = {"error": result.reason}
+            if label == "project_diagnostics" and isinstance(result, dict):
+                failures.extend(result["failures"])
+                cell_failures.extend(result["failures"])
+            if label == "project_tallies" and isinstance(result, dict):
+                project_failures = [value["error"] for value in result.values()
+                                    if isinstance(value, dict) and "error" in value]
+                failures.extend(project_failures)
+                cell_failures.extend(project_failures)
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": cell_failures}
             persist_partial()
@@ -128,10 +142,11 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         except Exception as error:
             if operation_finished:
                 raise
-            refused = isinstance(error, ReceiptPlanAllocationRefused)
-            reason = ReceiptSectionUnavailable(ValueError(str(error)) if refused else error).reason
+            if label == "project_tallies":
+                raise
+            result = receipt_project_failure_payload(error)
+            reason = result["error"]
             failures.append(reason)
-            result = {"error": reason, "refused": refused}
             cached_cells[label] = {"value": result, "computed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
                                    "failures": [reason]}
             persist_partial()
@@ -152,8 +167,7 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         projects.update(ledger_projects)
     if isinstance(project, str):
         projects.add(project)
-    progress["cells_total"] = (len(RECEIPT_BASE_CELL_NAMES)
-                               + len(RECEIPT_PROJECT_CELL_SUFFIXES) * sum(bool(name) for name in projects))
+    progress["cells_total"] = len(RECEIPT_BASE_CELL_NAMES) + 2
     def diagnostics_for_tally(value, label):
         available = isinstance(value, dict) and "error" not in value
         return {"savings": capture(f"{label}.savings", lambda: _saved_lines(value) if available
@@ -166,18 +180,11 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         print_lane_failure_visibility(output=output)
         return output.getvalue().splitlines()
 
-    def project_tally_or_unavailable(name):
-        try:
-            return tally(project=name)
-        except ReceiptRollupNotReady as error:
-            return ReceiptSectionUnavailable(error)
-
     snapshot = {
         "as_of": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "project": project,
         "org": capture("org", _conv_org),
         "tally": capture("tally", tally),
-        "project_tallies": {name: capture(f"project_tallies.{name}", lambda name=name: project_tally_or_unavailable(name)) for name in projects if name},
         "est_cells": cells,
         "intent_by_day": capture("intent_by_day", receipt_snapshot_intent_days),
         "intent_family_caps": capture("intent_family_caps", intent_family_budget_statuses),
@@ -226,8 +233,39 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         f"Spend tally unavailable: {tally_value['error']}"
         if isinstance(tally_value, dict) and tally_value.get("error")
         else render_line(tally_value, reliability_health=health if isinstance(health, str) else "")))
-    snapshot["project_diagnostics"] = {
-        name: diagnostics_for_tally(value, f"project_diagnostics.{name}") for name, value in snapshot["project_tallies"].items()}
+    try:
+        snapshot["project_tallies"] = capture(
+            "project_tallies", lambda: receipt_grouped_project_tallies([name for name in projects if name]))
+    except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
+        raise
+    except Exception as error:
+        return {"status": "deferred", "reason": "project_projection_unavailable",
+                "detail": ReceiptSectionUnavailable(error).reason, "cell_seconds": cell_seconds, **progress}
+    def project_diagnostics():
+        diagnostics = {}
+        diagnostic_failures = []
+        def evaluate(operation):
+            try:
+                value = operation()
+                if isinstance(value, ReceiptSectionUnavailable):
+                    diagnostic_failures.append(value.reason)
+                    return {"error": value.reason}
+                return value
+            except (LedgerQueryDeadline, LedgerReadTimeout, ReceiptRollupNotReady):
+                raise
+            except Exception as error:
+                result = receipt_project_failure_payload(error)
+                diagnostic_failures.append(result["error"])
+                return result
+        for name, value in snapshot["project_tallies"].items():
+            available = isinstance(value, dict) and "error" not in value
+            diagnostics[name] = {
+                "savings": evaluate(lambda value=value, available=available: _saved_lines(value) if available else {"error": "tally unavailable"}),
+                "estimate_caption": evaluate(lambda value=value, available=available: _asof_label(value.get("est_value") or {}) if available
+                                             else {"error": "tally unavailable"})}
+        return {"values": diagnostics, "failures": diagnostic_failures}
+    diagnostic_cell = capture("project_diagnostics", project_diagnostics)
+    snapshot["project_diagnostics"] = diagnostic_cell.get("values", diagnostic_cell)
     snapshot["cell_seconds"] = cell_seconds
     snapshot["failures"] = failures + recorded_tail_failures
     snapshot["as_of"] = min(cell["computed_at"] for cell in cached_cells.values())

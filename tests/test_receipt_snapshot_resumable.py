@@ -72,16 +72,19 @@ def exercise_receipt_resume_invalidation(change):
             partial[materializer.RECEIPT_PARTIAL_KEY]["generation"][0] = (
                 datetime.date.today() - datetime.timedelta(days=1)).isoformat()
             partial_path.write_text(json.dumps(partial))
-        elif change == "age":
+        elif change in ("age", "progress"):
             partial[materializer.RECEIPT_PARTIAL_KEY]["created_at"] = (
                 datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
                     seconds=RESUME_MAINTENANCE_INTERVAL_SECONDS *
                     (materializer.RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS + 1))).isoformat()
+            if change == "age":
+                for cell in partial[materializer.RECEIPT_PARTIAL_KEY]["cells"].values():
+                    cell["computed_at"] = partial[materializer.RECEIPT_PARTIAL_KEY]["created_at"]
             partial_path.write_text(json.dumps(partial))
         second = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
                                                                maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
         assert second["status"] == "deferred"
-        assert len(project_calls) == (1 if change is None else 2)
+        assert len(project_calls) == (1 if change in (None, "progress") else 2)
 
 
 def test_receipt_resumes_completed_cells():
@@ -98,6 +101,10 @@ def test_receipt_discards_cells_after_open_day_change():
 
 def test_receipt_discards_over_age_cells():
     exercise_receipt_resume_invalidation("age")
+
+
+def test_receipt_keeps_old_partial_with_recent_progress():
+    exercise_receipt_resume_invalidation("progress")
 
 
 def test_receipt_discards_generation_when_midnight_arrives_at_publication():
@@ -217,5 +224,6 @@ if __name__ == "__main__":
     test_receipt_discards_cells_after_counter_change()
     test_receipt_discards_cells_after_open_day_change()
     test_receipt_discards_over_age_cells()
+    test_receipt_keeps_old_partial_with_recent_progress()
     test_receipt_discards_generation_when_midnight_arrives_at_publication()
     test_receipt_resume_publishes_same_cells_as_uninterrupted()

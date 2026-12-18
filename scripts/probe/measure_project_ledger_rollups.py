@@ -40,7 +40,7 @@ def measure_project_rollup_backfill(path, deadline):
     while True:
         result = maintain_closed_day_rollups(path, deadline_at=time.monotonic() + deadline)
         ticks += 1
-        if result['status'] == 'complete':
+        if result['status'] == 'complete' or result.get('receipt_backfill_complete'):
             return {'ticks': ticks, 'seconds': time.monotonic() - start, 'last': result}
         if ticks % PROGRESS_INTERVAL_TICKS == 0:
             print(json.dumps({'ticks': ticks, 'seconds': time.monotonic() - start,

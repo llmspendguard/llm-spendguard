@@ -751,6 +751,8 @@ def run_prompt(prompt, system=None, model=None, timeout=TIMEOUT_S, reasoning=Non
     try:
         if sandbox == "read-only":
             neutral_cwd = tempfile.mkdtemp(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX)
+            from ...store.configuration import record_workspace_project_origin
+            record_workspace_project_origin(neutral_cwd, cwd or os.getcwd())
             resolved_cwd = neutral_cwd
         else:
             resolved_cwd = os.path.abspath(os.path.expanduser(os.fspath(cwd)))
@@ -782,6 +784,8 @@ def run_cold_prompt(prompt, model=None, thread=None, reasoning=None, sandbox="re
     try:
         if cwd is None:
             neutral_cwd = tempfile.mkdtemp(prefix=CODEX_EXEC_WORK_DIRECTORY_PREFIX)
+            from ...store.configuration import record_workspace_project_origin
+            record_workspace_project_origin(neutral_cwd, cwd or os.getcwd())
             resolved_cwd = neutral_cwd
         else:
             resolved_cwd = os.path.abspath(os.path.expanduser(os.fspath(cwd)))

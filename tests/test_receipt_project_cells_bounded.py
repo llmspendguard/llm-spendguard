@@ -1,0 +1,184 @@
+"""Project inventory must not multiply receipt refresh cells or partial writes."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-project-cells-")
+
+from contextlib import ExitStack, nullcontext  # noqa: E402
+from pathlib import Path  # noqa: E402
+from tempfile import TemporaryDirectory  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+from spendguard.analyze.spend_reporting import receipt_snapshot_materializer as materializer, receipt_tally  # noqa: E402
+from spendguard.manage import admission  # noqa: E402
+from spendguard.store import money_ledger, spend_search  # noqa: E402
+
+PROJECT_COUNT = 40
+REFRESH_BUDGET_SECONDS = 60
+GROUPED_PROJECT_CELL_LIMIT = 3
+
+
+def test_project_inventory_does_not_multiply_snapshot_cells():
+    projects = [f"project-{index}" for index in range(PROJECT_COUNT)]
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path",
+                                         return_value=Path(directory) / "receipt.json"))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=projects))
+        stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=0))
+        stack.enter_context(patch.object(materializer, "tally", side_effect=spend_search.LedgerQueryDeadline(
+            REFRESH_BUDGET_SECONDS)))
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=REFRESH_BUDGET_SECONDS)
+    assert result["status"] == "deferred"
+    assert result["cells_total"] <= len(materializer.RECEIPT_BASE_CELL_NAMES) + GROUPED_PROJECT_CELL_LIMIT
+
+
+def test_grouped_estimates_match_scoped_estimates():
+    today = receipt_tally._windows()[0]
+    projects = ("alpha", "beta", "absent")
+    records = {"fixture": {"asof": today, "by_day": {today: 3.0}, "cells": {
+        "one": {"team": "alpha", "project": "beta", "by_day": {today: 1.0}},
+        "two": {"team": "beta", "project": "beta", "by_day": {today: 2.0}},
+    }}}
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records):
+        expected = {project: receipt_tally._est_tally(repo=project) for project in projects}
+        actual = receipt_tally.receipt_grouped_project_estimates(projects)
+    assert actual == expected
+    with patch.object(receipt_tally, "_receipt_est_records", return_value={}):
+        assert receipt_tally.receipt_grouped_project_estimates(projects) == {
+            project: receipt_tally._est_tally(repo=project) for project in projects}
+
+
+def test_grouped_project_detail_matches_scoped_reads():
+    import datetime
+    from spendguard import budget
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    today = receipt_tally._windows()[0]
+    yesterday = (datetime.date.fromisoformat(today) - datetime.timedelta(days=1)).isoformat()
+    projects = ("grouped-detail-alpha", "grouped-detail-beta")
+    for index, project in enumerate(projects):
+        for day in (yesterday, today):
+            budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost="1.25",
+                                       source="fixture", dedup_key=f"grouped-detail-{index}-{day}", project=project,
+                                       occurred_at=day + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
+    with budget.budget_projection_reader() as ledger:
+        expected = {project: ledger._receipt_project_detail_rows(project, yesterday) for project in projects}
+        grouped = ledger.receipt_all_project_detail_rows(yesterday)
+    for project in projects:
+        assert sorted((row[:-1] for row in grouped[project]), key=str) == sorted(expected[project], key=str)
+
+
+
+def test_grouped_project_spend_measures_match_scoped_reads():
+    from spendguard import budget
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    projects = ("grouped-detail-alpha", "grouped-detail-beta")
+    today, week, month = receipt_tally._windows()
+    for index, project in enumerate(projects):
+        budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost="1.25",
+                                   source="fixture", dedup_key=f"grouped-spend-{index}", project=project,
+                                   occurred_at=today + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
+    windows = {"today": today, "week": week, "month": month}
+    expected = {}
+    for project in projects:
+        api = {name: budget.spent_since(day, project=project) for name, day in windows.items()}
+        expected[project] = {"api": api,
+                             "provenance": budget.receipt_reconciliation(windows, api, [], project=project),
+                             "input_cache": budget.input_cache_split(month, project=project)}
+    grouped = budget.receipt_grouped_project_spend_measures(projects, windows)
+    for project in projects:
+        assert {key: grouped[project][key] for key in expected[project]} == expected[project]
+
+
+def test_grouped_tallies_match_scoped_tallies():
+    from spendguard import budget
+    from spendguard.manage.admission import admission_accessors
+    from spendguard.store.spend_search import ledger_read_accessors
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    projects = ("grouped-tally-alpha", "grouped-tally-beta", "grouped-tally-empty")
+    today = receipt_tally._windows()[0]
+    for index, project in enumerate(projects[:2]):
+        budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost="1.25",
+                                   source="fixture", dedup_key=f"grouped-tally-{index}", project=project,
+                                   occurred_at=today + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
+    records = {"fixture": {"asof": today, "by_day": {today: 3.0}, "cells": {
+        str(index): {"team": project, "project": project, "by_day": {today: float(index + 1)}}
+        for index, project in enumerate(projects[:2])}}}
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records):
+        expected = {project: receipt_tally.tally(project=project) for project in projects}
+        with ExitStack() as stack:
+            for name in ("resolve_spent_since", "resolve_receipt_reconciliation", "resolve_input_cache_split"):
+                stack.enter_context(patch.object(admission_accessors, name, side_effect=AssertionError(name)))
+            stack.enter_context(patch.object(ledger_read_accessors, "resolve_read_incomplete_call_settlements",
+                                             side_effect=AssertionError("per-project settlement read")))
+            actual = receipt_tally.receipt_grouped_project_tallies(projects)
+    assert actual == expected
+    from spendguard.analyze.spend_reporting.receipt_render import _saved_lines, render_line
+    for project in projects:
+        assert render_line(actual[project]).encode() == render_line(expected[project]).encode()
+        assert _saved_lines(actual[project]) == _saved_lines(expected[project])
+        assert receipt_tally._asof_label(actual[project]["est_value"] or {}) == receipt_tally._asof_label(
+            expected[project]["est_value"] or {})
+
+
+def test_grouped_tallies_preserve_incomplete_settlement_gap():
+    from spendguard.manage.admission import admission_accessors
+    from spendguard.store.spend_search import ledger_read_accessors
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    project = "grouped-incomplete-settlement"
+    today, week, month = receipt_tally._windows()
+    windows = {"today": today, "week": week, "month": month}
+    complete_receipt_fixture_rollup()
+    measures = admission.receipt_grouped_project_spend_measures([project], windows)
+    coverage = {"n": 1, "input_cost_floor": 0.25}
+    measures[project]["settlements"] = dict.fromkeys(windows, coverage)
+    records = {"fixture": {"asof": today, "by_day": {today: 1.0}, "cells": {
+        "one": {"team": project, "project": project, "by_day": {today: 1.0}}}}}
+    failure = spend_search.LedgerSettlementIncomplete(coverage["n"], coverage["input_cost_floor"])
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records), \
+            patch.object(admission_accessors, "resolve_spent_since", side_effect=failure), \
+            patch.object(ledger_read_accessors, "resolve_read_incomplete_call_settlements", return_value=coverage), \
+            patch.object(admission, "receipt_grouped_project_spend_measures", return_value=measures):
+        expected = receipt_tally.tally(project=project)
+        actual = receipt_tally.receipt_grouped_project_tallies([project])[project]
+    assert actual == expected
+    assert any("INCOMPLETE SETTLEMENT" in gap for gap in actual["gaps"])
+    with patch.object(receipt_tally, "_receipt_est_records", return_value=records), \
+            patch.object(admission_accessors, "resolve_spend_event_retry_paths", side_effect=OSError("retry fixture")):
+        expected = receipt_tally.tally(project=project)
+        actual = receipt_tally.receipt_grouped_project_tallies([project])[project]
+    assert actual == expected
+    assert any("retry-marker inspection unavailable" in gap for gap in actual["gaps"])
+
+
+def test_grouped_projection_failure_defers_publication():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+
+    complete_receipt_fixture_rollup()
+    with TemporaryDirectory() as directory, \
+            patch.object(materializer, "_receipt_aggregate_cache_path", return_value=Path(directory) / "receipt.json"), \
+            patch.object(materializer, "receipt_grouped_project_tallies", side_effect=OSError("projection fixture")):
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=REFRESH_BUDGET_SECONDS)
+        assert result["status"] == "deferred"
+        assert result["reason"] == "project_projection_unavailable"
+        assert "projection fixture" in result["detail"]
+        assert not (Path(directory) / "receipt.json").exists()
+
+
+if __name__ == "__main__":
+    test_grouped_project_detail_matches_scoped_reads()
+    test_grouped_estimates_match_scoped_estimates()
+    test_grouped_project_spend_measures_match_scoped_reads()
+    test_grouped_tallies_match_scoped_tallies()
+    test_grouped_tallies_preserve_incomplete_settlement_gap()
+    test_grouped_projection_failure_defers_publication()
+    test_project_inventory_does_not_multiply_snapshot_cells()

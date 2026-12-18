@@ -600,6 +600,70 @@ def input_cache_split(since=None, project=None, conv=None):
             "cache_write_share": (write / total if total else 0.0)}
 
 
+def receipt_grouped_project_spend_measures(projects, windows):
+    """Read per-project receipt spend, reconciliation, and cache measures in grouped passes."""
+    from decimal import Decimal
+    from ...store.money_ledger import (LLM_USD_COLS, read_receipt_settlement_rollup_by_project,
+                                      reporting_rollup_open_day)
+    from ...store.reference_data import NANO_USD_PER_USD
+
+    with budget_projection_reader() as ledger:
+        project_rows = ledger.receipt_all_project_detail_rows(min(windows.values()))
+        boundary = reporting_rollup_open_day(ledger._daily_rollup_settings.spend_daily_rollup_reporting_timezone())
+        settlements = {key: read_receipt_settlement_rollup_by_project(ledger._conn, since, boundary)
+                       for key, since in windows.items()}
+    results = {}
+    for project in projects:
+        rows = project_rows.get(normalize_ledger_project_id(project), ())
+        api_nano = dict.fromkeys(windows, 0)
+        positive = dict.fromkeys(windows, 0)
+        negative = dict.fromkeys(windows, 0)
+        counts = dict.fromkeys(windows, 0)
+        token_days = {}
+        for row in rows:
+            day, meta, reconciled, status, marker, sign = row[:6]
+            amount = sum(int(value or 0) for value in row[6:6 + len(LLM_USD_COLS)])
+            event_count, basis = row[-2:]
+            active = status not in ("void", "reversed")
+            for window, boundary in windows.items():
+                if day < boundary or not active:
+                    continue
+                if not meta and not reconciled and basis != "reconstructed":
+                    api_nano[window] += amount
+                if not meta and reconciled == 1 and marker == _RECONCILED:
+                    if sign > 0:
+                        positive[window] += amount
+                    elif sign < 0:
+                        negative[window] += amount
+                    counts[window] += event_count
+            if day >= windows["month"] and active and not reconciled:
+                token_values = row[-5:-2]
+                token_day = token_days.setdefault(day, [0, 0, 0])
+                for index, value in enumerate(token_values):
+                    token_day[index] = (None if token_day[index] is None or value is None
+                                        else token_day[index] + value)
+        api = {window: float(Decimal(value) / Decimal(NANO_USD_PER_USD)) for window, value in api_nano.items()}
+        splits = {}
+        for window in windows:
+            provider = float(Decimal(positive[window]) / Decimal(NANO_USD_PER_USD))
+            over = float(Decimal(abs(negative[window])) / Decimal(NANO_USD_PER_USD))
+            splits[window] = {"reconciled_provider": provider, "over_attribution": over,
+                              "reconciliation_count": counts[window], "gate_recorded": api[window],
+                              "api_total": api[window] + provider - over}
+        provenance = {"api_provenance": splits} if any(counts.values()) else {}
+        tokens = [sum(int(values[index] or 0) for values in token_days.values()) for index in range(3)]
+        read, write = tokens[1:]
+        total = sum(tokens)
+        cache = {"cache_read_tok": read, "cache_write_tok": write, "input_tok": total,
+                 "cache_read_share": read / total if total else 0.0,
+                 "cache_write_share": write / total if total else 0.0}
+        coverage = {key: values.get(project, {"n": 0, "input_cost_floor": None})
+                    for key, values in settlements.items()}
+        results[project] = {"api": api, "provenance": provenance, "input_cache": cache,
+                            "settlements": coverage}
+    return results
+
+
 @bind_ledger_query_deadline
 @budget_projection_snapshot
 def spent_by_job(job, since=None, *, deadline_s=config.LEDGER_QUERY_DEADLINE_S):
