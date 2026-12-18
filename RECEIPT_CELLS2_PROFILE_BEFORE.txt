@@ -1,0 +1,39 @@
+BUILD 10.429856458009453 STATUS None PROJECTS 31466
+         36742813 function calls (24214190 primitive calls) in 10.430 seconds
+
+   Ordered by: cumulative time
+   List reduced from 1194 to 30 due to restriction <30>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.001    0.001   10.430   10.430 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:30(refresh_receipt_render_snapshot)
+        1    0.000    0.000   10.427   10.427 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:49(_materialize_receipt_snapshot)
+       30    0.001    0.000   10.172    0.339 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:110(capture)
+        1    0.007    0.007    3.902    3.902 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:238(<lambda>)
+        1    0.042    0.042    3.893    3.893 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:818(receipt_grouped_project_tallies)
+   355699    0.795    0.000    3.829    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/ledger_connection.py:331(_dispatch_home_aligned_cursor_operation)
+       19    0.000    0.000    3.331    0.175 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/budget_ledger_access.py:265(invoke_consumer_budget_aggregate)
+        8    0.013    0.002    2.559    0.320 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/money_ledger/ledger.py:1491(receipt_rollup_groups)
+        8    0.044    0.006    2.539    0.317 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py:120(read_receipt_est_rollup)
+       30    0.000    0.000    2.473    0.082 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py:106(persist_partial)
+       30    0.001    0.000    2.473    0.082 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/config_store.py:152(update_json)
+       30    0.013    0.000    2.268    0.076 /Users/ashdamle/.local/share/uv/python/cpython-3.11.18-macos-aarch64-none/lib/python3.11/json/__init__.py:183(dumps)
+       30    0.123    0.004    2.255    0.075 /Users/ashdamle/.local/share/uv/python/cpython-3.11.18-macos-aarch64-none/lib/python3.11/json/encoder.py:183(encode)
+  2660904    0.228    0.000    2.107    0.000 /Users/ashdamle/.local/share/uv/python/cpython-3.11.18-macos-aarch64-none/lib/python3.11/json/encoder.py:414(_iterencode)
+      311    2.017    0.006    2.069    0.007 {method 'execute' of 'sqlite3.Cursor' objects}
+      237    0.000    0.000    2.048    0.009 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/ledger_connection.py:373(_dispatch_home_aligned_cursor_shortcut)
+        5    0.021    0.004    1.906    0.381 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:141(_receipt_est_records)
+       64    0.105    0.002    1.879    0.029 {method 'extend' of 'list' objects}
+15187452/2660904    1.459    0.000    1.879    0.000 /Users/ashdamle/.local/share/uv/python/cpython-3.11.18-macos-aarch64-none/lib/python3.11/json/encoder.py:334(_iterencode_dict)
+        5    0.000    0.000    1.604    0.321 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/receipt_admission_access.py:24(receipt_snapshot_est_records)
+    31469    0.044    0.000    1.601    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:810(receipt_project_failure_payload)
+        5    0.000    0.000    1.601    0.320 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/budget.py:745(_receipt_snapshot_rollup)
+    31596    0.020    0.000    1.558    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/egress/receipt_unavailability.py:19(__init__)
+       18    0.000    0.000    1.553    0.086 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/admission_accessors.py:99(resolve_admission_symbol)
+    31596    0.089    0.000    1.538    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/egress/receipt_unavailability.py:6(receipt_error_display)
+    31467    0.185    0.000    1.451    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/analyze/spend_reporting/receipt_tally.py:692(tally)
+        3    0.000    0.000    0.958    0.319 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/budget.py:753(by_basis)
+    31596    0.032    0.000    0.912    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/egress/deid.py:184(redact)
+   355855    0.302    0.000    0.806    0.000 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/store/configuration/ledger_connection.py:149(require_ledger_home_alignment)
+        1    0.239    0.239    0.788    0.788 /Users/ashdamle/code/.wt-sg-receipt-cells/src/spendguard/manage/admission/budget.py:603(receipt_grouped_project_spend_measures)
+
+

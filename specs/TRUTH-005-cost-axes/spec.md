@@ -216,4 +216,4 @@ The receipt allocation note at `docs/ARCHITECTURE.md:280` may be stale: `src/spe
 
 ## Other Context
 
-None.
+Owner 2026-12-15 13:02 and 15:06: ship working behavior and improve time and space efficiency. A scoped receipt estimate uses one consistent set of estimate rows for its total and cells; later calls must read fresh rows. The receipt scale probe profiles snapshot construction and compares raw-ledger aggregates with the snapshot, but its shared tally assembly and allocation-refusal fixture do not establish independent full-tally parity or a strict deadline.

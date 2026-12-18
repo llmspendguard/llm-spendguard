@@ -184,11 +184,12 @@ def _receipt_est_records():
                if receipt_source_family(key) not in ledger_records}, **ledger_records}
 
 
-def _est_cells():
+def _est_cells(records=None):
     """All est-value cells across sources: [{org, team, project, today, week, month}]. The flat store the tree is
     built from."""
     from .receipt_section_output import ReceiptSectionUnavailable
-    records = _receipt_est_records()
+    if records is None:
+        records = _receipt_est_records()
     if isinstance(records, ReceiptSectionUnavailable):
         return records
     out = []
@@ -226,7 +227,7 @@ def _est_tally(org=None, team=None, project=None, repo=None):
             pl = None if project is None else project.strip().lower()
             rl = None if repo is None else repo.strip().lower()
             agg = {"today": 0.0, "week": 0.0, "month": 0.0}
-            cells = _est_cells()
+            cells = _est_cells(srcs)
             if isinstance(cells, ReceiptSectionUnavailable):
                 return cells
             for c in cells:

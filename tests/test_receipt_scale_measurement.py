@@ -7,6 +7,33 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 
+def test_receipt_scale_profile_records_build_and_returns_snapshot(tmp_path):
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    expected = {'project_tallies': {'example': {}}}
+    output = tmp_path / 'profile.txt'
+    assert probe.profile_receipt_scale_build(lambda: expected, output) is expected
+    summary = output.read_text()
+    assert 'cumulative' in summary
+    assert 'function calls' in summary
+
+
+def test_receipt_scale_profile_only_stops_before_parity(tmp_path):
+    script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
+    spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    report = {'status': 'parity_pending'}
+    args = ['probe', '--home', str(tmp_path), '--deadline', '1', '--projects', '1',
+            '--profile', str(tmp_path / 'profile.txt'), '--profile-only']
+    with patch('sys.argv', args), patch.dict('os.environ', {'SPENDGUARD_HOME': str(tmp_path)}), \
+         patch.object(probe, 'measure_receipt_grouped_scale', return_value=report) as measure:
+        probe.run_receipt_grouped_scale_measurement()
+    assert measure.call_args.args[-2:] == (tmp_path / 'profile.txt', True)
+
+
 def test_receipt_scale_comparison_visits_all_projects():
     script = Path(__file__).resolve().parents[1] / 'scripts/probe/measure_receipt_grouped_scale.py'
     spec = importlib.util.spec_from_file_location('receipt_scale_probe', script)
@@ -88,6 +115,10 @@ def test_scale_parity_shards_cover_inventory_and_reject_missing_results():
 
 
 if __name__ == '__main__':
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        test_receipt_scale_profile_records_build_and_returns_snapshot(Path(directory))
+        test_receipt_scale_profile_only_stops_before_parity(Path(directory))
     test_receipt_scale_comparison_visits_all_projects()
     test_scale_backfill_stops_after_receipt_projections_complete()
     test_scale_parity_includes_projects_outside_receipt_inventory()
