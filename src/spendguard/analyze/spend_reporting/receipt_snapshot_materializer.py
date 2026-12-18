@@ -166,12 +166,18 @@ def _materialize_receipt_snapshot(scope, cell_seconds, progress, maintenance_int
         print_lane_failure_visibility(output=output)
         return output.getvalue().splitlines()
 
+    def project_tally_or_unavailable(name):
+        try:
+            return tally(project=name)
+        except ReceiptRollupNotReady as error:
+            return ReceiptSectionUnavailable(error)
+
     snapshot = {
         "as_of": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "project": project,
         "org": capture("org", _conv_org),
         "tally": capture("tally", tally),
-        "project_tallies": {name: capture(f"project_tallies.{name}", lambda name=name: tally(project=name)) for name in projects if name},
+        "project_tallies": {name: capture(f"project_tallies.{name}", lambda name=name: project_tally_or_unavailable(name)) for name in projects if name},
         "est_cells": cells,
         "intent_by_day": capture("intent_by_day", receipt_snapshot_intent_days),
         "intent_family_caps": capture("intent_family_caps", intent_family_budget_statuses),

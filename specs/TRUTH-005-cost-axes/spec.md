@@ -14,6 +14,8 @@ Owner decisions, 2026-12-15 12:45, 13:02 and 15:06: preserve past records, deliv
 
 A calls-only database has the same initial receipt generation as a newly initialized empty ledger, allowing lane visibility when initialization occurs during materialization. An existing ledger whose generation schema is unavailable defers publication rather than treating its history as empty (owner decisions 2026-12-15 13:02 and 15:06).
 
+When an individual project's rollup is not ready, the background receipt retains the independently computed global lane split and marks that project unavailable. A later refresh retries the project; missing global rollups still defer publication (owner decisions 2026-12-15 13:02 and 15:06).
+
 Daily memo publication uses the admitted single ledger writer synchronously, within its writer deadline, before subsequent projection maintenance or dirty-day probes proceed. A held writer can therefore produce a deadline rather than an unordered background publication. This preserves the owner decisions of 2026-12-15 12:45, 13:02 and 15:06.
 
 The existing queue owner's tick runs rollup backfill and audit without a new daemon. Each projection initialization, day repair, and audit-state write is admitted synchronously by the same ledger writer and uses the remaining tick deadline; completed day transactions retain resumable progress.

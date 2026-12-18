@@ -4,6 +4,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-receipt-backfill-readiness-")
 
 import datetime  # noqa: E402
+import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
@@ -15,6 +16,7 @@ from spendguard.store.money_ledger import ReceiptRollupNotReady  # noqa: E402
 READINESS_FIXTURE_CLOSED_DAY_OFFSET = 1
 READINESS_FIXTURE_BUDGET_SECONDS = 60.0
 READINESS_FIXTURE_PRIOR_SNAPSHOT = b'{"render_snapshot":{"as_of":"previous"}}\n'
+READINESS_FIXTURE_PROJECT = "receipt-readiness-project"
 
 
 def test_receipt_refresh_defers_without_scanning_unbuilt_closed_days():
@@ -48,6 +50,34 @@ def test_receipt_refresh_names_project_day_when_tally_defers():
     assert closed_day in result["detail"]
 
 
+def test_global_receipt_survives_project_rollup_deferral_and_recovers():
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    from spendguard.manage import admission
+
+    complete_receipt_fixture_rollup()
+    original_tally = receipt_snapshot_materializer.tally
+
+    def project_rollup_unavailable(project=None, conv=None):
+        if project == READINESS_FIXTURE_PROJECT:
+            raise ReceiptRollupNotReady("project rollup pending")
+        return original_tally(project=project, conv=conv)
+
+    with patch.object(admission, "receipt_flow_project", return_value=READINESS_FIXTURE_PROJECT):
+        with patch.object(receipt_snapshot_materializer, "tally", side_effect=project_rollup_unavailable):
+            deadline = time.monotonic() + READINESS_FIXTURE_BUDGET_SECONDS
+            while True:
+                snapshot = receipt_snapshot_materializer.refresh_receipt_render_snapshot(deadline_s=READINESS_FIXTURE_BUDGET_SECONDS)
+                if snapshot.get("reason") != "generation_changed":
+                    break
+                assert time.monotonic() < deadline
+        assert "tally" in snapshot, snapshot
+        assert "error" not in snapshot["tally"]
+        assert "ReceiptRollupNotReady" in snapshot["project_tallies"][READINESS_FIXTURE_PROJECT]["error"]
+        recovered = receipt_snapshot_materializer.refresh_receipt_render_snapshot(deadline_s=READINESS_FIXTURE_BUDGET_SECONDS)
+        assert "error" not in recovered["project_tallies"][READINESS_FIXTURE_PROJECT]
+
+
 if __name__ == "__main__":
     test_receipt_refresh_defers_without_scanning_unbuilt_closed_days()
     test_receipt_refresh_names_project_day_when_tally_defers()
+    test_global_receipt_survives_project_rollup_deferral_and_recovers()
