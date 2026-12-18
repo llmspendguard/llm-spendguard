@@ -1,4 +1,8 @@
 """Concurrent MCP handlers must never redirect the host's JSON-RPC stream."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-mcp-concurrent-handler-stream-isolation-")
 import atexit
 import ast
 import concurrent.futures

@@ -968,7 +968,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _call_corpus_accessors._local.ctx = _ctx_before            # returning early — restore the caller's context exactly
             _routed_result["call_id"] = _routed_result.get("call_id") or _retained_call_id
             from ... import content_retention as _routed_content_retention
-            _routed_content_retention.record_governed_call_content(
+            _routed_content_retention.enqueue_governed_call_content(
                 _routed_result.get("call_id"), prompt, system, dict(_routed_result))
             # A SUCCESS routes home. A coalescer ERROR ({text:None}/error set — e.g. a NO-REPLY) must NOT be returned as
             # a COMPLETED call: the coalescer already spent (its realtime leg and/or the batch divert BILLED), so
@@ -1011,7 +1011,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             return {"provider": _gprov, "model": model, "text": None, "parsed": None, "in_tok": 0, "out_tok": 0,
                     "cost": None, "latency": 0.0, "finish_reason": None, "truncated": None, "executor": None,
                     "max_tokens_used": None, "substituted_from": None,
-                    "error": f"dispatch deadline_exceeded ({'governed' if _governed else 'managed'}): {_adm.error}"}
+                    "error": f"dispatch {_adm.refusal_kind} ({'governed' if _governed else 'managed'}): {_adm.error}"}
         if _adm.shed:
             _shed_lane = _LANES.get(_gprov, (None, None))[0]
             try:
@@ -1209,7 +1209,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 pass
         if not _no_guard and not _probe:
             from ... import content_retention as _content_retention
-            _content_retention.record_governed_call_content(
+            _content_retention.enqueue_governed_call_content(
                 r.get("call_id"), prompt, system, dict(r))
     if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
             and (r.get("error") or not (r.get("text") or "").strip())):
@@ -1997,9 +1997,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
     if no_metered_fallback or (not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane)):
+        _size_details = ({"prompt_chars": len(prompt or ""),
+                          "lane_window_chars": resource_state.size_ceiling(resource_state.lane_key(_configured_lane))}
+                         if _lane_refusal_reason == "too-big" else {})
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
+            **_size_details,
         )
     key = config.api_key(spec["key_env"])
     if not key:
@@ -2162,7 +2166,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                     return _abox["m"]
                 with c.messages.stream(**_kw) as s:
                     return s.get_final_message()
-            t0 = time.time()
+            t0 = time.monotonic()
             try:
                 m = _anth_msg(kw)
             except _CallDeadline:
@@ -2397,7 +2401,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             # ONE param-name authority (models.tokens_param) — the Batch door reads the SAME function via
             # apply_call_params, so the primary send can never drift from it again (the gpt-6.1-sol 400 storm). The
             # heal ladder below still tries the other spelling if the provider rejects this one.
-            t0 = time.time()
+            t0 = time.monotonic()
             try:                                              # chat dialect → max_completion_tokens; ladder heals exceptions
                 r = _bounded_create(**okw)
             except Exception as e:
@@ -2578,7 +2582,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
             except Exception:                                 # is no separate write charge (_cache_write stays 0).
                 _cache_read = 0
             _finish = getattr(r.choices[0], "finish_reason", None)     # "length" when it hit the cap
-        dt = time.time() - t0
+        dt = time.monotonic() - t0
         try:
             # provider=prov: this is the RECORDED cost — a bare id hosted by several vendors must price to THIS vendor, not a guess
             cost = pricing.realtime_cost(raw, in_tok, out_tok, cached_in_tok=_cache_read, cache_creation_tok=_cache_write, provider=prov)
@@ -2628,7 +2632,7 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
         # TRANSPARENT TO THE CONSUMER: this is the metered API path (a lane miss/error is returned earlier with
         # executor=<lane>), so say `executor="api"` — a caller can now tell lane-vs-API from the result alone.
         # `cause` surfaces the real reason behind a generic wrapper (e.g. 'Connection error.' ← 'ConnectTimeout').
-        return {**base, "latency": time.time() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
+        return {**base, "latency": time.monotonic() - t0 if t0 is not None else None, "error": str(e), "error_type": type(e).__name__,
                 "error_module": type(e).__module__, "error_origin": _exception_origin_frame(e),
                 "failure_kind": _failure_kind,
                 "status_code": _status, "provider_error": _perr, "retry_after": _retry,

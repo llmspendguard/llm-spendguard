@@ -3,6 +3,10 @@ captures ACTUAL usage as it streams, and records it on exhaustion (replacing the
 blast radius (a wrapper bug breaks streaming everywhere), so this exercises all 4 combos — sync/async × OpenAI/
 Anthropic — asserting: chunks pass through untouched · actual usage is captured (not estimated) · the Stream's other
 attrs still delegate · OpenAI chat gets include_usage injected (Anthropic does not). Offline, mocked, zero spend."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-stream-capture-")
 import os, sys, tempfile, asyncio
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):

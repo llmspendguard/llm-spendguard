@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; preserve unknown reaper process identities",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/lane_orphan_provenance.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 34.57854265092062
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 44.88559305416339
+      }
+    },
+    "src/spendguard/manage/token_operations/mcp_orphan_inventory.py": {
+      "old": {
+        "max_cc": 39,
+        "mi": 8.553680850441987
+      },
+      "new": {
+        "max_cc": 42,
+        "mi": 13.60470923326586
+      }
+    }
+  }
+}

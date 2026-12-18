@@ -1,4 +1,8 @@
 """Receipt allocation distinguishes unavailable, stale, and retired basis sources."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-basis-owner-regression-")
+
 import pathlib
 from unittest.mock import patch
 

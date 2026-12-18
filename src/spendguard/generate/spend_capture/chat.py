@@ -157,6 +157,7 @@ def _cookies(use_cache=True):
     p = _cookie_cache_path()
     if use_cache and cache_on:
         try:
+            # This measures age from a file modification time.
             if p.exists() and (time.time() - p.stat().st_mtime) < ttl_h * 3600:
                 data = json.loads(p.read_text())
                 if (data.get("sessionKey") or "").startswith("sk-ant"):

@@ -1,4 +1,8 @@
 """Offline targeting guards for literal inputs, vendor confinement and pinned panel fan-out."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-comprehend-input-surface-")
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory

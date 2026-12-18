@@ -1,15 +1,19 @@
 """Differential transaction and mutation-path coverage for rollup capture."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-change-capture-atomicity-")
 import sqlite3
 import tempfile
-import threading
 from pathlib import Path
 from unittest.mock import patch
 
 from spendguard import budget, config, ledger, migrate_charges
-from spendguard.store.money_ledger import ledger_rollup_capture as capture
+from spendguard.store.money_ledger import ledger_daily_rollup as capture
 from spendguard.store.money_ledger.ledger import SPEND_EVENT_NANO_COLUMNS, _initialize_spend_event_nano_schema
 
 CAPTURE_MATRIX_DAY = "2001-01-01"
+CAPTURE_MATRIX_OPEN_DAY = "9999-12-31"
 CAPTURE_MATRIX_OTHER_DAY = "2001-01-02"
 CAPTURE_MATRIX_SCOPE = ("matrix-org", "matrix-team", "matrix-project")
 CAPTURE_MATRIX_SOURCE = "capture-matrix"
@@ -19,15 +23,14 @@ CAPTURE_MATRIX_CORRECTED_AMOUNT = "4"
 CAPTURE_MATRIX_ROWS = ("single insert", "bulk insert", "in-place update", "moved day", "delete",
                        "upsert", "correction", "uncommitted", "rollback", "close")
 CAPTURE_MATRIX_NEGATIVE = frozenset(("uncommitted", "rollback", "close"))
-CAPTURE_MATRIX_PUBLISHERS = ("publisher-a", "publisher-b")
 CAPTURE_MATRIX_HISTORICAL_SCHEMAS = ("ledger_schema_ba906d5b.sql", "ledger_schema_e7bfc413.sql")
 CAPTURE_MATRIX_TRIGGER = {
-    "single insert": "rollup_capture_insert", "bulk insert": "rollup_capture_insert",
-    "in-place update": "rollup_capture_update", "moved day": "rollup_capture_update",
-    "delete": "rollup_capture_delete",
-    "upsert": "rollup_capture_update", "correction": "rollup_capture_insert",
-    "uncommitted": "rollup_capture_update", "rollback": "rollup_capture_update",
-    "close": "rollup_capture_update",
+    "single insert": "rollup_dirty_event_insert", "bulk insert": "rollup_dirty_event_insert",
+    "in-place update": "rollup_dirty_event_update", "moved day": "rollup_dirty_event_update",
+    "delete": "rollup_dirty_event_delete",
+    "upsert": "rollup_dirty_event_update", "correction": "rollup_dirty_event_insert",
+    "uncommitted": "rollup_dirty_event_update", "rollback": "rollup_dirty_event_update",
+    "close": "rollup_dirty_event_update",
 }
 
 
@@ -39,12 +42,12 @@ def capture_matrix_aggregate(connection):
 
 
 def capture_matrix_changed(before, after):
-    return {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    return {key[0] for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
 
 
-def capture_matrix_journal(connection):
-    return {tuple(row) for row in connection.execute(
-        f"SELECT day,org,team,project_primary FROM {capture.ROLLUP_CHANGE_TABLE}")}
+def capture_matrix_dirty_days(connection):
+    return {row[0] for row in connection.execute(
+        f"SELECT day FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")}
 
 
 def capture_matrix_run(scenario, suppress_capture=False):
@@ -58,7 +61,8 @@ def capture_matrix_run(scenario, suppress_capture=False):
                                               "org": CAPTURE_MATRIX_SCOPE[0], "team": CAPTURE_MATRIX_SCOPE[1],
                                               "project_primary": CAPTURE_MATRIX_SCOPE[2],
                                               "realtime_usd": CAPTURE_MATRIX_AMOUNT})
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.commit()
             if suppress_capture:
                 name = CAPTURE_MATRIX_TRIGGER[scenario]
@@ -88,7 +92,7 @@ def capture_matrix_run(scenario, suppress_capture=False):
                 writer.adjust(identifier, {"realtime_usd": CAPTURE_MATRIX_CORRECTED_AMOUNT})
             if scenario in CAPTURE_MATRIX_NEGATIVE:
                 pending_delta = capture_matrix_changed(before, capture_matrix_aggregate(connection))
-                pending_capture = capture_matrix_journal(connection)
+                pending_capture = capture_matrix_dirty_days(connection)
                 assert pending_delta, scenario
                 if not suppress_capture:
                     assert pending_delta <= pending_capture, (scenario, pending_capture, pending_delta)
@@ -99,7 +103,7 @@ def capture_matrix_run(scenario, suppress_capture=False):
             else:
                 connection.commit()
             changed = capture_matrix_changed(before, capture_matrix_aggregate(observer))
-            captured = capture_matrix_journal(observer)
+            captured = capture_matrix_dirty_days(observer)
             if suppress_capture:
                 return (pending_capture != pending_delta if scenario in CAPTURE_MATRIX_NEGATIVE
                         else captured != changed)
@@ -126,26 +130,99 @@ def check_rollup_capture_schema_and_transactions():
         try:
             connection.execute("INSERT INTO spend_events(id,day,org) VALUES (?,?,?)",
                                (CAPTURE_MATRIX_SOURCE, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_SCOPE[0]))
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.execute("INSERT OR IGNORE INTO spend_events(id,day) VALUES (?,?)",
                                (CAPTURE_MATRIX_SOURCE, CAPTURE_MATRIX_OTHER_DAY))
-            assert not capture_matrix_journal(connection)
+            assert not capture_matrix_dirty_days(connection)
             connection.execute("SAVEPOINT capture_matrix_savepoint")
             connection.execute("UPDATE spend_events SET org=? WHERE id=?",
                                (CAPTURE_MATRIX_SCOPE[1], CAPTURE_MATRIX_SOURCE))
-            assert len(capture_matrix_journal(connection)) == 2
+            assert capture_matrix_dirty_days(connection) == {CAPTURE_MATRIX_DAY}
             connection.execute("ROLLBACK TO SAVEPOINT capture_matrix_savepoint")
             connection.execute("RELEASE SAVEPOINT capture_matrix_savepoint")
-            assert not capture_matrix_journal(connection)
-            connection.execute("ALTER TABLE spend_events DROP COLUMN batch_usd_nano")
-            assert not capture.rollup_capture_trust(connection)[0]
-            connection.execute("DROP TRIGGER rollup_capture_insert")
-            capture.initialize_rollup_change_capture(connection)
-            assert capture.rollup_capture_trust(connection) == (False, "full rebuild required")
+            assert not capture_matrix_dirty_days(connection)
+            print("[OK] ignored duplicate, scope move and savepoint")
+        finally:
+            connection.close()
+
+
+def check_closed_day_counter_transactional_marking():
+    with tempfile.TemporaryDirectory(prefix="spendguard-closed-day-counter-") as directory:
+        path = Path(directory) / CAPTURE_MATRIX_DATABASE
+        writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
+        connection = writer._conn
+        try:
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
+            initial = capture.read_closed_day_change_counter(connection)
             connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)",
-                               (CAPTURE_MATRIX_CORRECTED_AMOUNT, CAPTURE_MATRIX_OTHER_DAY))
-            assert (CAPTURE_MATRIX_OTHER_DAY, None, None, None) in capture_matrix_journal(connection)
-            print("[OK] ignored duplicate, scope move, savepoint, drop column, trigger repair")
+                               (CAPTURE_MATRIX_SOURCE, CAPTURE_MATRIX_OPEN_DAY))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute("SAVEPOINT counter_mark")
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)",
+                               (CAPTURE_MATRIX_CORRECTED_AMOUNT, CAPTURE_MATRIX_DAY))
+            assert capture.read_closed_day_change_counter(connection) > initial
+            connection.execute("ROLLBACK TO SAVEPOINT counter_mark")
+            connection.execute("RELEASE SAVEPOINT counter_mark")
+            assert capture.read_closed_day_change_counter(connection) == initial
+            capture.mark_rollup_day_dirty(connection, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_OPEN_DAY)
+            marked = capture.read_closed_day_change_counter(connection)
+            assert marked > initial
+            capture.mark_rollup_day_dirty(connection, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_OPEN_DAY)
+            assert capture.read_closed_day_change_counter(connection) > marked
+        finally:
+            connection.close()
+
+
+def check_closed_day_counter_stale_frontier_and_projection_markers():
+    from datetime import datetime, timedelta, timezone
+    from spendguard.store.money_ledger import ledger_push_rollup, ledger_receipt_est_rollup
+    today = datetime.now(timezone.utc).date()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    open_day = today.isoformat()
+    with tempfile.TemporaryDirectory(prefix="spendguard-counter-frontier-") as directory:
+        path = Path(directory) / CAPTURE_MATRIX_DATABASE
+        writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
+        connection = writer._conn
+        try:
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=NULL")
+            initial = capture.read_closed_day_change_counter(connection)
+            connection.execute(f"INSERT INTO {capture.ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1)",
+                               (open_day,))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute(f"UPDATE {capture.ROLLUP_DIRTY_DAY_TABLE} SET revision=revision+1 WHERE day=?",
+                               (open_day,))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)", (CAPTURE_MATRIX_SOURCE, yesterday))
+            assert capture.read_closed_day_change_counter(connection) > initial
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (yesterday,))
+            previous = capture.read_closed_day_change_counter(connection)
+            connection.execute("UPDATE spend_events SET org=? WHERE id=?", (CAPTURE_MATRIX_SCOPE[0], CAPTURE_MATRIX_SOURCE))
+            assert capture.read_closed_day_change_counter(connection) > previous
+            previous = capture.read_closed_day_change_counter(connection)
+            connection.execute("SAVEPOINT counter_delete")
+            connection.execute("DELETE FROM spend_events WHERE id=?", (CAPTURE_MATRIX_SOURCE,))
+            assert capture.read_closed_day_change_counter(connection) > previous
+            connection.execute("ROLLBACK TO SAVEPOINT counter_delete")
+            connection.execute("RELEASE SAVEPOINT counter_delete")
+            assert capture.read_closed_day_change_counter(connection) == previous
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)", (CAPTURE_MATRIX_OTHER_DAY, open_day))
+            assert capture.read_closed_day_change_counter(connection) == previous
+            for dirty_table, state_table in (
+                (ledger_push_rollup.PUSH_ROLLUP_DIRTY_TABLE, ledger_push_rollup.PUSH_ROLLUP_STATE_TABLE),
+                (ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE, ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE),
+            ):
+                ledger_push_rollup.initialize_daily_projection_state(connection, dirty_table, state_table, dirty_table)
+                connection.execute(f"DELETE FROM {dirty_table}")
+                previous = capture.read_closed_day_change_counter(connection)
+                connection.execute(f"INSERT INTO {dirty_table}(day) VALUES (?)", (open_day,))
+                assert capture.read_closed_day_change_counter(connection) == previous
+                connection.execute("SAVEPOINT projection_counter")
+                connection.execute(f"INSERT INTO {dirty_table}(day) VALUES (?)", (yesterday,))
+                assert capture.read_closed_day_change_counter(connection) > previous
+                connection.execute("ROLLBACK TO SAVEPOINT projection_counter")
+                connection.execute("RELEASE SAVEPOINT projection_counter")
+                assert capture.read_closed_day_change_counter(connection) == previous
         finally:
             connection.close()
 
@@ -167,16 +244,14 @@ def check_rollup_capture_charges_cutover():
         assert result["migrated"] == 1, result
         connection = config.open_ledger_connection(path)
         try:
-            expected = capture._rollup_capture_trigger_statements()
-            assert all(capture._rollup_capture_catalogue(connection).get(name) == sql
-                       for name, sql in expected.items())
-            for action in ("insert", "update", "delete"):
-                assert f"rollup_dirty_event_{action}" in capture._rollup_capture_catalogue(connection)
-            assert not capture.rollup_capture_trust(connection)[0]
-            connection.execute(f"DELETE FROM {capture.ROLLUP_CHANGE_TABLE}")
+            names = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='spend_events'")}
+            assert set(CAPTURE_MATRIX_TRIGGER.values()) <= names
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
+            connection.execute(f"DELETE FROM {capture.ROLLUP_DIRTY_DAY_TABLE}")
             connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)",
                                (CAPTURE_MATRIX_CORRECTED_AMOUNT, CAPTURE_MATRIX_OTHER_DAY))
-            assert (CAPTURE_MATRIX_OTHER_DAY, None, None, None) in capture_matrix_journal(connection)
+            assert CAPTURE_MATRIX_OTHER_DAY in capture_matrix_dirty_days(connection)
             print("[OK] nonempty charges cutover restores live capture")
         finally:
             connection.close()
@@ -191,12 +266,14 @@ def check_rollup_capture_historical_schema():
                 connection.executescript(schema)
             writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
             try:
+                writer._conn.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
                 writer.record_event({"source": CAPTURE_MATRIX_SOURCE, "day": CAPTURE_MATRIX_DAY,
                                      "realtime_usd": CAPTURE_MATRIX_AMOUNT})
-                assert any(row[0] == CAPTURE_MATRIX_DAY for row in capture_matrix_journal(writer._conn)), fixture
+                assert CAPTURE_MATRIX_DAY in capture_matrix_dirty_days(writer._conn), fixture
             finally:
                 writer._conn.close()
     print("[OK] historical ledgers migrate and capture")
+
 
 
 def check_rollup_capture_calls_only_nano_backfill():
@@ -207,58 +284,14 @@ def check_rollup_capture_calls_only_nano_backfill():
         connection.execute("INSERT INTO spend_events(id,day,realtime_usd) VALUES (?,?,?)",
                            (CAPTURE_MATRIX_SOURCE, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_AMOUNT))
         _initialize_spend_event_nano_schema(connection)
-        assert (CAPTURE_MATRIX_DAY, None, None, None) in capture_matrix_journal(connection)
-        assert not capture.rollup_capture_trust(connection)[0]
-        print("[OK] calls-only nano backfill installs capture before writing")
-
-
-def check_rollup_publisher_competing_connections():
-    with tempfile.TemporaryDirectory(prefix="spendguard-agent-publisher-race-") as directory:
-        path = Path(directory) / CAPTURE_MATRIX_DATABASE
-        writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
-        writer._conn.close()
-        barrier = threading.Barrier(len(CAPTURE_MATRIX_PUBLISHERS))
-        outcomes = []
-
-        def capture_matrix_claim_contender(owner):
-            connection = sqlite3.connect(path)
-            try:
-                barrier.wait()
-                try:
-                    capture.claim_rollup_publisher(connection, owner)
-                    capture.advance_rollup_published_frontier(connection, owner, 0)
-                    connection.commit()
-                    outcomes.append((owner, "won"))
-                except sqlite3.IntegrityError:
-                    connection.rollback()
-                    outcomes.append((owner, "lost"))
-            finally:
-                connection.close()
-
-        threads = [threading.Thread(target=capture_matrix_claim_contender, args=(owner,))
-                   for owner in CAPTURE_MATRIX_PUBLISHERS]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        assert sorted(outcome for _, outcome in outcomes) == ["lost", "won"], outcomes
-        with sqlite3.connect(path) as connection:
-            owners = connection.execute(f"SELECT owner FROM {capture.ROLLUP_PUBLISHER_LEASE_TABLE}").fetchall()
-            loser = next(owner for owner, outcome in outcomes if outcome == "lost")
-            try:
-                capture.advance_rollup_published_frontier(connection, loser, 1)
-            except sqlite3.IntegrityError:
-                pass
-            else:
-                raise AssertionError("non-owner advanced frontier")
-        assert owners == [(next(owner for owner, outcome in outcomes if outcome == "won"),)], owners
-        print("[OK] competing publisher connections: exactly one winner")
-
+        assert connection.execute("SELECT realtime_usd_nano FROM spend_events").fetchone()[0] is not None
+        print("[OK] calls-only nano backfill completes without a memo")
 
 if __name__ == "__main__":
     check_rollup_capture_differential_matrix()
     check_rollup_capture_schema_and_transactions()
+    check_closed_day_counter_transactional_marking()
+    check_closed_day_counter_stale_frontier_and_projection_markers()
     check_rollup_capture_charges_cutover()
     check_rollup_capture_historical_schema()
     check_rollup_capture_calls_only_nano_backfill()
-    check_rollup_publisher_competing_connections()

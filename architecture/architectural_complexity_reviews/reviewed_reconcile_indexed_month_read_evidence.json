@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; index reconciliation reads and persist bounded read observations",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/reconciliation/reconcile_estimate_stage.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 50.17377273014893
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 49.26014913391548
+      }
+    },
+    "src/spendguard/analyze/reconciliation/reconcile_gap_ownership.py": {
+      "old": {
+        "max_cc": 12,
+        "mi": 61.23261985574464
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 59.81567995114855
+      }
+    },
+    "src/spendguard/store/spend_search/ledger_read_accessors.py": {
+      "old": {
+        "max_cc": 6,
+        "mi": 54.978036804794236
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 43.424680582747
+      }
+    }
+  }
+}

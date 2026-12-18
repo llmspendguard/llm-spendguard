@@ -1,4 +1,8 @@
 """Exact numeric rounding and provenance of ledger time bounds."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-numeric-bound-precision-")
 import datetime
 import math
 import operator
@@ -10,6 +14,7 @@ PRECISION_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 PRECISION_VALUES = (0, 0.0, 0.0000001, -0.0000001, math.nextafter(1.0, 0.0),
                     math.nextafter(-1.0, 0.0), 1, -1, 2**35, -(2**35))
 PRECISION_OPERATORS = {">=": operator.ge, ">": operator.gt, "<=": operator.le, "<": operator.lt}
+STORED_DAY_LABELS = ("legacy-label", "2020-01-01", "")
 
 
 def check_numeric_time_bound_precision():
@@ -51,6 +56,22 @@ def check_numeric_time_bound_precision():
         ledger_read.normalize_ledger_time_bound(legacy_label, "day", "=")) == legacy_label
 
 
+def check_legacy_day_label_bounds():
+    for label in STORED_DAY_LABELS:
+        for symbol in (*PRECISION_OPERATORS, "="):
+            bound = ledger_read.normalize_ledger_time_bound(label, "day", symbol, precision="day_label")
+            assert bound.operator == symbol
+            assert ledger_read.bind_ledger_time_bound(bound) == label
+    for invalid in (True, 42, object()):
+        try:
+            ledger_read.normalize_ledger_time_bound(invalid, "day", ">", precision="day_label")
+        except (TypeError, ValueError):
+            pass
+        else:
+            raise AssertionError(invalid)
+
+
 if __name__ == "__main__":
     check_numeric_time_bound_precision()
+    check_legacy_day_label_bounds()
     print("numeric bound precision and provenance passed")

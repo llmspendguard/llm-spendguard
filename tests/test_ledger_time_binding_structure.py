@@ -8,6 +8,10 @@ can miss unconventional column names and comparisons assembled from fragments.
 The push guard checks the named wrapper and its direct assignment, not arbitrary
 interprocedural data flow or aliasing.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-time-binding-structure-")
 import ast
 import re
 from collections import Counter
@@ -18,7 +22,7 @@ from spendguard.store.call_corpus import call_corpus_accessors
 
 TIME_BINDING_INVENTORY = {
     "read_intent_day_token_costs": 0, "read_represented_call_cell": 1,
-    "_read_incomplete_settlement_totals": 0, "read_intent_routing_calls": 0,
+    "_read_incomplete_settlement_totals": 1, "read_intent_routing_calls": 0,
     "read_intent_day_model_billed_split": 0, "read_filtered_ledger_count": 0,
     "stream_decision_aggregate_records": 1, "read_recent_calls": 1,
     "read_spend_aggregates": 1, "read_advisor_evidence": 1,
@@ -32,7 +36,19 @@ TIME_BINDING_INVENTORY = {
     "read_cc_attribution_evidence": 2, "read_cc_compaction_scan": 1,
     "read_cc_conversation_turns": 1, "lane_failure_visibility_lines": 1,
     "check_family_intent_settlements": 1, "query_intent_spend_total": 0,
-    "_receipt_est_records": 1, "_batch_intents": 1,
+    "_batch_intents": 1,
+    "_receipt_est_day_aggregate": 0, "_receipt_activity_day_aggregate": 0,
+    "receipt_est_rollup_day_mismatch": 1, "_rebuild_receipt_est_rollup_day": 1,
+    "read_receipt_est_rollup": 8, "read_receipt_activity_rollup": 6,
+    "daily_projection_is_ready": 3, "_push_rollup_day_aggregate": 0,
+    "_receipt_scope_has_no_closed_days": 1, "receipt_closed_days_ready": 1,
+    "push_rollup_day_mismatch": 1, "_push_rollup_rebuild_day": 1,
+    "maintain_daily_projection": 2, "read_push_rollup": 4,
+    "recompute_rollup_day": 1, "_apply_spend_daily_memo": 1,
+    "_retry_stale_daily_memo": 1,
+    "read_daily_rollup_category": 2, "_read_verified_daily_category": 7,
+    "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
+    "rebuild_dirty_daily_rollup_days": 2, "advance_closed_day_rollup_maintenance": 2,
 }
 TIME_COMPARISON_PATTERN = re.compile(
     r"(?:(?:\b(?:ts|day|occurred_at|adopted_ts)|COALESCE\s*\(\s*(?:ts|day|occurred_at|adopted_ts)\s*,\s*''\s*\))\s*(?:(?:>=|<=|>|<|=)\s*\?|BETWEEN\s+\?)"
@@ -47,7 +63,19 @@ TIME_COMPARISON_INVENTORY = {
     "read_calibration_calls": 0, "read_calibration_actuals": 0,
     "read_cc_attribution_evidence": 2, "read_cc_conversation_turns": 1,
     "lane_failure_visibility_lines": 1, "check_family_intent_settlements": 0,
-    "query_intent_spend_total": 0, "_receipt_est_records": 1, "_batch_intents": 1,
+    "query_intent_spend_total": 0, "_batch_intents": 1,
+    "_receipt_est_day_aggregate": 1, "_receipt_activity_day_aggregate": 1,
+    "receipt_est_rollup_day_mismatch": 2, "_rebuild_receipt_est_rollup_day": 3,
+    "read_receipt_est_rollup": 9, "read_receipt_activity_rollup": 7,
+    "daily_projection_is_ready": 1, "_push_rollup_day_aggregate": 1,
+    "_receipt_scope_has_no_closed_days": 1, "receipt_closed_days_ready": 1,
+    "push_rollup_day_mismatch": 1, "_push_rollup_rebuild_day": 2,
+    "maintain_daily_projection": 1, "read_push_rollup": 4,
+    "recompute_rollup_day": 1, "_apply_spend_daily_memo": 3,
+    "_retry_stale_daily_memo": 4,
+    "read_daily_rollup_category": 6, "_read_verified_daily_category": 4,
+    "_next_rollup_audit_day": 4, "_persist_rollup_audit_progress": 1,
+    "rebuild_dirty_daily_rollup_days": 3, "advance_closed_day_rollup_maintenance": 2,
 }
 DYNAMIC_SQL_INVENTORY = {
     "read_intent_day_token_costs": 1, "read_intent_routing_calls": 1,
@@ -55,17 +83,32 @@ DYNAMIC_SQL_INVENTORY = {
     "read_spend_events": 2, "read_recent_calls": 1, "read_spend_aggregates": 1,
     "read_call_output_means": 1, "read_call_lane_outcomes": 0,
     "read_prompt_lint_evidence": 0, "read_delegate_overage_evidence": 1,
-    "query_intent_spend_total": 0, "check_family_intent_settlements": 1, "pull_insights": 1, "_receipt_est_records": 1,
+    "query_intent_spend_total": 0, "check_family_intent_settlements": 1, "pull_insights": 1,
+    "_receipt_est_day_aggregate": 1, "_receipt_activity_day_aggregate": 1,
+    "receipt_est_rollup_day_mismatch": 2, "_rebuild_receipt_est_rollup_day": 3,
+    "read_receipt_est_rollup": 3, "read_receipt_activity_rollup": 3,
+    "daily_projection_is_ready": 2, "_push_rollup_day_aggregate": 1,
+    "push_rollup_day_mismatch": 1, "_push_rollup_rebuild_day": 2,
+    "maintain_daily_projection": 5, "read_push_rollup": 2,
+    "converge_rollup_dirty_trigger_schema": 1, "mark_rollup_day_dirty": 1,
+    "recompute_rollup_day": 1, "_apply_spend_daily_memo": 6,
+    "_retry_stale_daily_memo": 2,
+    "read_daily_rollup_category": 2, "_read_verified_daily_category": 3,
+    "_next_rollup_audit_day": 3, "_persist_rollup_audit_progress": 3,
+    "rebuild_dirty_daily_rollup_days": 5, "advance_closed_day_rollup_maintenance": 1,
     "_git_commits": 1, "cmd": 1,
 }
 SQL_PARAMETER_ARGUMENTS = {
     "_consumer_read_rows": 2, "LedgerReadRequest": 3, "LedgerSQLReadRequest": 1,
-    "_read_complete_grouped_report": 1, "execute": 1,
+    "_read_complete_grouped_report": 1, "execute": 1, "read_receipt_settlement_rollup": 1,
 }
 SPENDGUARD_SOURCE_ROOT = Path(ledger_read.__file__).parents[2]
 TIME_BINDING_MODULES = (Path(ledger_read.__file__), Path(call_corpus_accessors.__file__),
                         SPENDGUARD_SOURCE_ROOT / "egress/saas.py",
                         SPENDGUARD_SOURCE_ROOT / "analyze/spend_reporting/receipt_tally.py",
+                        SPENDGUARD_SOURCE_ROOT / "store/money_ledger/ledger_receipt_est_rollup.py",
+                        SPENDGUARD_SOURCE_ROOT / "store/money_ledger/ledger_daily_rollup.py",
+                        SPENDGUARD_SOURCE_ROOT / "store/money_ledger/ledger_push_rollup.py",
                         SPENDGUARD_SOURCE_ROOT / "interface/mcp_server.py",
                         SPENDGUARD_SOURCE_ROOT / "analyze/reconciliation/workdone.py")
 
@@ -202,12 +245,12 @@ def diagnose_ledger_time_binding_sites(trees, paths):
             bindings = [node for node in nodes if isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Name) and node.func.id == "bind_ledger_time_bound"]
             if comparison_count != TIME_COMPARISON_INVENTORY.get(function.name, 0):
-                problems.extend(f"{path}:{node.lineno}: unreviewed time comparison" for node in comparisons)
+                problems.extend(f"{path}:{node.lineno}: {function.name}: unreviewed time comparison" for node in comparisons)
             if function.name in TIME_BINDING_INVENTORY and (
                     len(bindings) != TIME_BINDING_INVENTORY[function.name]
                     or any(not ledger_bound_reaches_sql_parameters(function, node) for node in bindings)):
                 locations = comparisons or [function]
-                problems.extend(f"{path}:{node.lineno}: missing or detached normalized time binding" for node in locations)
+                problems.extend(f"{path}:{node.lineno}: {function.name}: missing or detached normalized time binding" for node in locations)
     return problems
 
 
@@ -289,6 +332,7 @@ def test_ledger_time_binding_structure():
                         and node.func.id == "bind_ledger_time_bound" and function.name in TIME_BINDING_INVENTORY):
                     node.func.id = "unbound_time_parameter"
                     assert not inspect_ledger_time_binding_sites(trees), function.name
+                    assert any(function.name in problem for problem in diagnose_ledger_time_binding_sites(trees, TIME_BINDING_MODULES)), function.name
                     node.func.id = "bind_ledger_time_bound"
                     mutations += 1
     assert mutations == sum(TIME_BINDING_INVENTORY.values())

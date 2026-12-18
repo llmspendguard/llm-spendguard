@@ -1,0 +1,94 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bound and durably publish receipt snapshot refresh",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
+      "old": {
+        "max_cc": 56,
+        "mi": 27.588092502658103
+      },
+      "new": {
+        "max_cc": 67,
+        "mi": 9.267794021691046
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_render.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 10.545414095924333
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 6.039646070077114
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 41.39609205555841
+      }
+    },
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_reader.py": {
+      "old": null,
+      "new": {
+        "max_cc": 26,
+        "mi": 48.89142982527981
+      }
+    },
+    "src/spendguard/generate/spend_capture/codex.py": {
+      "old": {
+        "max_cc": 29,
+        "mi": 30.558800631498286
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 27.507974245009546
+      }
+    },
+    "src/spendguard/manage/admission/receipt_admission_access.py": {
+      "old": {
+        "max_cc": 1,
+        "mi": 100.0
+      },
+      "new": {
+        "max_cc": 3,
+        "mi": 65.15046427499539
+      }
+    },
+    "src/spendguard/store/configuration/config_store.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 9.764791617073922
+      },
+      "new": {
+        "max_cc": 26,
+        "mi": 8.119220660928649
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_rollup_capture.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 52.51947261529967
+      },
+      "new": {
+        "max_cc": 6,
+        "mi": 42.14981749266996
+      }
+    },
+    "src/spendguard/store/money_ledger/receipt_basis_projection.py": {
+      "old": null,
+      "new": {
+        "max_cc": 15,
+        "mi": 49.55500717792551
+      }
+    },
+    "src/spendguard/store/money_ledger/receipt_event_image_projection.py": {
+      "old": null,
+      "new": {
+        "max_cc": 11,
+        "mi": 50.6610574370908
+      }
+    }
+  }
+}

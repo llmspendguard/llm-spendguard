@@ -1,0 +1,13 @@
+{
+  "justification": "Record the initial measurement for extracted registration recovery reporting.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_registration_recovery.py": {
+      "old": null,
+      "new": {
+        "max_cc": 4,
+        "mi": 100.0
+      }
+    }
+  }
+}

@@ -2,6 +2,10 @@
 
 Unequal scopes exercise project and team attribution. Missing basis fault injection must refuse.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-global-dollar-allocation-")
 import os
 import contextlib
 import io
@@ -66,9 +70,15 @@ with patch.object(budget, "spent_since", return_value=ALLOCATION_API_COST), \
     assert allocation_global["subscription"] == ALLOCATION_PLAN_FEE
     assert allocation_remote == dict.fromkeys(ALLOCATION_WINDOWS, ALLOCATION_REMOTE_COST)
     assert allocation_external == dict.fromkeys(ALLOCATION_WINDOWS, ALLOCATION_EXTERNAL_COST)
-    with patch.object(budget, "_project", return_value=ALLOCATION_REPO_PRIMARY), \
+    from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup, RECEIPT_FIXTURE_ROLLUP_BUDGET_SECONDS
+    with patch("spendguard.manage.admission.receipt_flow_project", return_value=ALLOCATION_REPO_PRIMARY), \
+         patch.object(budget, "_project", return_value=ALLOCATION_REPO_PRIMARY), \
          patch("spendguard.lane_value.refresh_lane_value_if_stale"), \
          patch("spendguard.claudecode.residency_summary_lines", return_value=[]):
+        complete_receipt_fixture_rollup()
+        allocation_snapshot = refresh_receipt_render_snapshot(deadline_s=RECEIPT_FIXTURE_ROLLUP_BUDGET_SECONDS)
+        assert allocation_snapshot.get("status") != "deferred", allocation_snapshot
         allocation_cli_output = io.StringIO()
         with contextlib.redirect_stdout(allocation_cli_output):
             assert receipt.cli([]) == 0

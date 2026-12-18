@@ -10,7 +10,7 @@ from types import MethodType
 
 from ... import pricing
 import spendguard.manage.admission.admission_accessors as budget
-from .reconcile_estimate_stage import _ledger_read_connection
+from .reconcile_estimate_stage import _ledger_read_connection, _iter_reconcile_bulk_chunk_rows, observe_reconcile_read
 from ...ledger_writer import serialize_ledger_function, current_ledger_writer_connection
 
 RECONCILE_GAP_UNOWNED_VALUES = frozenset((None, "", "?", "unknown", "unattributed", "(reconciled)"))
@@ -53,12 +53,16 @@ def migrate_reconcile_gap_provider_ownership(since=None):
     return apply_reconcile_gap_provider_ownership(budget.resolve__ledger(), since)
 
 
-def collect_reconcile_gap_ownership_changes(connection, ledger, condition, parameters, result):
+def collect_reconcile_gap_ownership_changes(connection, ledger, condition, parameters, result, observation=None):
     """Collect the complete eligible change set and count unresolved rows."""
     # Keep full rows for auditing the eventual update; no evidence is truncated.
     # If the set cannot fit in memory, fail before taking a snapshot or mutating.
     changes = []
-    for row in connection.execute("SELECT * FROM spend_events WHERE " + condition + " ORDER BY id", parameters):
+    cursor = connection.execute("SELECT * FROM spend_events WHERE " + condition + " ORDER BY day, id", parameters)
+    rows = _iter_reconcile_bulk_chunk_rows(cursor) if hasattr(connection, "_ledger_bulk_chunk_live") else cursor
+    for row in rows:
+        if observation is not None:
+            observation["rows"] += 1
         if row["provider"] not in RECONCILE_GAP_UNOWNED_VALUES:
             continue
         owner = derive_reconcile_gap_row_owner(row)
@@ -79,11 +83,12 @@ def apply_reconcile_gap_provider_ownership(source_ledger, since):
     if since is not None:
         condition += " AND day>=?"
         parameters.append(since)
-    with _ledger_read_connection(source_ledger.db_path, bulk_chunked=True) as connection:
+    with observe_reconcile_read(source_ledger.db_path, "reconcile-ownership") as observation, \
+         _ledger_read_connection(source_ledger.db_path, bulk_chunked=True) as connection:
         connection.row_factory = sqlite3.Row
         planning_ledger = copy.copy(source_ledger)
         planning_ledger._conn = connection
-        changes = collect_reconcile_gap_ownership_changes(connection, planning_ledger, condition, parameters, result)
+        changes = collect_reconcile_gap_ownership_changes(connection, planning_ledger, condition, parameters, result, observation)
     if not changes:
         return result
     budget.resolve_snapshot_once(RECONCILE_GAP_OWNERSHIP_ACTOR)
@@ -107,7 +112,7 @@ def commit_reconcile_gap_ownership_plan(source_ledger, condition, parameters, re
             # rows during that interval. Repeat the complete selection after
             # BEGIN IMMEDIATE: SQLite Row equality covers every selected column,
             # and the paired owner covers changes to derivation or lock status.
-            # ORDER BY id makes the two complete sets comparable without relying
+            # ORDER BY day, id makes the two complete sets comparable without relying
             # on the query planner's incidental iteration order. A mismatch
             # aborts the entire transaction before its first update or audit.
             current_result = {"unowned": 0, "gaps": {}}

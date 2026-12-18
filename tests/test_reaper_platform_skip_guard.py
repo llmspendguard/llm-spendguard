@@ -1,4 +1,8 @@
 """Offline proof that permission denial is not itself evidence of a sandbox."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-reaper-platform-skip-guard-")
 import errno
 import os
 from unittest.mock import patch

@@ -45,6 +45,7 @@ def migrate_cold_legacy_embed_checkpoints(keep_path=None):
 
     checkpoint_dir = _embed_checkpoint_dir()
     keep = _os.path.abspath(keep_path) if keep_path else None
+    # This cutoff is compared with file modification times.
     cutoff = time.time() - EMBED_CHECKPOINT_INFLIGHT_GRACE_SECONDS
     out = {"moved": 0, "deduplicated": 0, "retained": 0, "skipped": 0, "error": None}
     try:
@@ -280,6 +281,7 @@ def gc_embed_checkpoints(max_age_days=None, max_total_gb=None, apply=False, keep
            "skipped": 0, "apply": bool(apply), "cutoff_days": max_age_days, "max_total_gb": max_total_gb,
            "error": None}
     keep = _os.path.abspath(keep_path) if keep_path else None
+    # This cutoff is compared with file modification times.
     cutoff = time.time() - max(0.0, float(max_age_days)) * 86400.0
     cold, warm = [], []                                   # (mtime, size, path) — cold = past the age bound
     scan_dirs = (checkpoint_dir, config.HOME) if include_legacy_top_level else (checkpoint_dir,)

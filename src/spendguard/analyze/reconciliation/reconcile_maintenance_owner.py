@@ -213,6 +213,8 @@ class ReconcileMaintenanceConnection:
             connection = self._native_reconcile_connection
             connection.row_factory = self._reconcile_saved_row_factory
             sqlite3.Connection.set_progress_handler(connection, *self._reconcile_saved_progress)
+            if hasattr(connection, "_compressed_guard_authorizer_override"):
+                del connection._compressed_guard_authorizer_override
             sqlite3.Connection.set_authorizer(connection, self._reconcile_saved_authorizer)
             cursor = sqlite3.Connection.execute(connection,
                 f"PRAGMA busy_timeout={self._reconcile_saved_busy_timeout}")
@@ -244,13 +246,20 @@ def owned_reconcile_maintenance_connection(path=None, time_budget=None):
         try:
             with ledger_request_scope(deadline_s=deadline - time.monotonic()):
                 connection = reservation_stack.enter_context(exclusive_ledger_writer_connection(path))
-        except LedgerReadError as error:
+        except LedgerReadTimeout as error:
             raise ReconcileMaintenanceDeadline(budget) from error
         owner = ReconcileMaintenanceConnection(connection, deadline, budget)
         try:
             # The admission reservation excludes every worker callback. Native
             # cursors enforce this wrapper's deadline instead of request routing.
-            sqlite3.Connection.set_authorizer(connection, None)
+            if getattr(connection, "_compressed_read_guard_enabled", False):
+                from functools import partial
+                from ...store.call_corpus import authorize_compressed_text_read
+                connection._compressed_guard_authorizer_override = partial(
+                    authorize_compressed_text_read, weakref.ref(connection), None)
+                sqlite3.Connection.set_authorizer(connection, connection._compressed_guard_authorizer_override)
+            else:
+                sqlite3.Connection.set_authorizer(connection, None)
             sqlite3.Connection.set_progress_handler(
                 connection, owner.poll_reconcile_maintenance_deadline,
                 config.LEDGER_QUERY_PROGRESS_VM_INSTRUCTIONS)

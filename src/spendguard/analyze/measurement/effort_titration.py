@@ -421,6 +421,7 @@ def titrate(intent, model=None, efforts=None, sample_n=_MAX_SAMPLE, run=False, b
     import time as _time
     reading_id = None
     try:
+        # This reading timestamp is persisted.
         reading_id = measurement.record_reading(
             intent=intent, kind="effort-titration", judge_mix=[judge_model], judge_basis="configured",
             judge_pinned=_judge_pinned, sample_ids=[measurement.item_id(bakeoff._task_sample_key(p)) for p in prompts[:reached]],

@@ -1,11 +1,18 @@
 """Scheduled sync distinguishes a cadence wait from a failed skip."""
 import os
-import tempfile
+from contextlib import nullcontext
 from unittest.mock import patch
 
-with tempfile.TemporaryDirectory() as fixture_home:
-    os.environ["HOME"] = fixture_home
-    os.environ["SPENDGUARD_HOME"] = fixture_home
+if not os.environ.get("SPENDGUARD_SAAS_CADENCE_ISOLATED"):
+    os.environ["SPENDGUARD_SAAS_CADENCE_ISOLATED"] = "1"
+    os.environ.pop("SPENDGUARD_HOME", None)
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+fixture_home = align_test_startup_home(prefix="sg-test-saas-cadence-cli-exit-")
+os.environ["HOME"] = fixture_home
+
+with nullcontext(fixture_home):
     from spendguard.egress import saas
 
     def test_saas_cadence_cli_exit():

@@ -4,6 +4,10 @@ Mechanizes the "test the prompt on a few items before scaling" discipline — th
 (a buggy-but-cheap batch passes the cap). Covers: refuse (strict, untested) · pass once a realtime test exists ·
 GATE_NO_BATCH1 off-switch · no-intent skip · GATE_ALLOW bypass.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch1-")
 import os, sys, tempfile
 
 os.environ["SPENDGUARD_CALLS"] = "1"   # enable the call corpus (the batch-1 signal) — unconditional, so it holds

@@ -1,4 +1,8 @@
 """Regression guards for terminal visibility after delegate artifacts are durable."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-terminal-artifact-order-")
 import contextlib
 import json
 import os
@@ -6,7 +10,6 @@ from pathlib import Path
 import sys
 from unittest import mock
 
-from _pytest_fixture_bridge import align_test_startup_home
 
 DELEGATE_ARTIFACT_ORDER_ROOT = Path(align_test_startup_home("sg-delegate-artifact-order-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")

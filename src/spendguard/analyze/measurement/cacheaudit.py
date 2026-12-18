@@ -13,14 +13,17 @@ spendguard has the two things needed to find it:
 This reports the prefix fraction (high fraction = cache it), the savings per 1000 calls, the big
 script-defined system prompts to cache, and per-provider setup. CLI: `spendguard cache-audit [--repo]`.
 """
+from spendguard.store.call_corpus import read_compressed_intent_prefixes
 
 from ...capability_cli_parsing import add_registered_cli_argument
 import ast, os, re, glob
 from ... import config, pricing
 from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+from spendguard.store.call_corpus import decompress_retained_text
 from spendguard.generate.execution import execution_accessors as _execution_accessors
 
 # OpenAI auto-caches only prefixes at/above this; Anthropic explicit cache_control has lower minimums.
+_CACHE_AUDIT_PROMPT_SAMPLE_LIMIT = 30
 _MIN_CACHE_TOKENS = 1024
 # How much of a prompt must be the SHARED prefix before caching it is worth recommending. A stated
 # reporting threshold, named rather than inlined twice — the raw `frac` is printed on every row so a
@@ -48,12 +51,18 @@ def _intent_prefixes():
             # prefix" computed across two different systems' prompts is not a cache candidate for either.
             # Fourth file with this collision, after pricing, advise and callio.
             "SELECT COALESCE(intent,'(none)'), COALESCE(provider,''), model, COUNT(*) FROM call_io "
-            "WHERE prompt!='' GROUP BY intent, provider, model HAVING COUNT(*) >= 3").fetchall()
+            "GROUP BY intent, provider, model HAVING COUNT(*) >= 3").fetchall()
     for intent, provider, model, n in combos:
         with config.ledger_op('callio', _call_corpus_accessors.resolve__ensure_callio_schema) as ledger_read_handle:
-            prompts = [r[0] for r in ledger_read_handle.execute(
-                "SELECT prompt FROM call_io WHERE COALESCE(intent,'(none)')=? AND COALESCE(provider,'')=? "
-                "AND model=? AND prompt!='' LIMIT 30", (intent, provider, model)).fetchall()]
+            prompts = []
+            n = 0
+            cursor = read_compressed_intent_prefixes(ledger_read_handle, (intent, None if intent == '(none)' else intent, provider, model))
+            for (stored_prompt,) in cursor:
+                prompt = decompress_retained_text(stored_prompt)
+                if prompt:
+                    n += 1
+                    if len(prompts) < _CACHE_AUDIT_PROMPT_SAMPLE_LIMIT:
+                        prompts.append(prompt)
         if len(prompts) < 3:
             continue
         pref = _execution_accessors.resolve__count_tokens(_common_prefix(prompts), model)

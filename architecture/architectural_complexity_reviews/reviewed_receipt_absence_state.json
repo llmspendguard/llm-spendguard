@@ -1,0 +1,16 @@
+{
+  "justification": "Record absence state in the new receipt section module",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_section_output.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 37.91182846403715
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 37.29772692090233
+      }
+    }
+  }
+}

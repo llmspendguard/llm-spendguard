@@ -1,4 +1,8 @@
 """Offline guards for exclusive warm Codex worker checkout and isolated recovery."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-codex-daemon-worker-pool-")
 import concurrent.futures
 import fcntl
 import json

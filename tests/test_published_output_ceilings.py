@@ -6,6 +6,10 @@ to a re-sync. Kimi is DELIBERATELY left at the safe floor — its public data is
 authoritative output max is confirmed, and a floor never truncates below itself while a guessed 256K would 400.
 
 Offline: pure resolver arithmetic; no network, no model call."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-published-output-ceilings-")
 import os
 import sys
 import tempfile

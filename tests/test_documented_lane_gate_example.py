@@ -1,4 +1,8 @@
 """Execute the published gated fan example with offline provider and judge stubs."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-documented-lane-gate-example-")
 import os
 from pathlib import Path
 from unittest.mock import patch

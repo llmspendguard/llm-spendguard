@@ -1,0 +1,16 @@
+{
+  "justification": "Receipt scope lookup failures are recorded and surfaced before rendering available sections.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_section_output.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 37.29772692090233
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 37.11412134978618
+      }
+    }
+  }
+}

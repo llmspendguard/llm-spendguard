@@ -7,6 +7,10 @@ serialize_ledger_function routes its call through the injected run-ledger-write 
 fails loud. The end-to-end leg uses a passthrough stub provider so it exercises the decorator's resolve→invoke path
 without touching the real ledger/home machinery.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-write-decorators-providers-")
 import os
 import sys
 

@@ -363,6 +363,7 @@ def refresh_headroom_if_stale():
     if hours <= 0:
         return {"skipped": "headroom_refresh_hours=0"}
     snap = config.load_state(_HEADROOM_SNAPSHOT, {}) or {}
+    # This measures the age of a stamp persisted by another process.
     age_h = (time.time() - float(snap.get("asof") or 0)) / 3600.0
     if snap.get("rows") and age_h < hours:
         return {"fresh": True, "age_hours": round(age_h, 2)}
@@ -437,6 +438,7 @@ def lane_headroom(do_fetch=True):
     except Exception:
         pass                                                # sampling is a bonus; never fail the live read over it
     try:
+        # This snapshot stamp is persisted.
         config.save_state(_HEADROOM_SNAPSHOT, {"asof": time.time(), "rows": out}, loud=False)
     except Exception:
         pass                                                # persistence is a bonus; never fail the live read over it
@@ -1038,6 +1040,10 @@ def main(argv=None):
         d = lane_queue.queue_depth()
         print(f"lane queue: {d.get('pending', 0)} pending · {d.get('leased', 0)} leased · "
               f"{d.get('done', 0)} done · {d.get('failed', 0)} failed")
+        print(f"re-executions after collection: {d.get('resubmitted_enqueues', 0)} · "
+              f"claim joins in flight: {d.get('claim_inflight_joins', 0)} · "
+              f"claim joins of finished uncollected rows: {d.get('claim_finished_joins', 0)}")
+        print(registered_cli_option_token("lanes/--queue", "help"))
     if registered_cli_option_token('lanes/--purge') in argv:                                 # archive+remove OLD terminal rows so the queue stays bounded
         from .. import lane_queue
         pg = lane_queue.purge()

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; verify installer-owned runtime metadata separately from dependency content",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/distribution_user_site.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 0.0
+      }
+    }
+  }
+}

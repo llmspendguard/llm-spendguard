@@ -1,4 +1,8 @@
 """Preserve reconciliation gap evidence in SaaS command and sync results."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix='sg-test-saas-standing-gap-visibility-')
 from unittest.mock import patch
 
 from spendguard.egress import saas

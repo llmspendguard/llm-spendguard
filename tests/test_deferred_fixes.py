@@ -12,6 +12,10 @@
 3. **`--help` / `--version` didn't exist.** The module docstring (10 of 60+ commands) printed for every help
    request, every version request AND every typo, always exiting 1.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-deferred-fixes-")
 import os, sys, tempfile, datetime
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -72,7 +76,7 @@ from spendguard import ledger_sync, report, saas, signal, trust, workdone
 from spendguard import budget, callio, conv, reconcile_anthropic
 
 report.openai_by_day = lambda: ({}, 0)
-reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
 gate.realtime_by_day = lambda since=None: ({}, {})
 trust_result = trust.trust_report(with_server=False)
 check("trust uses the shared UTC helper", trust_result["since"] == BOUNDARY_SENTINEL)

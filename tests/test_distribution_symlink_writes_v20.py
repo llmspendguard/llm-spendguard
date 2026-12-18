@@ -1,4 +1,8 @@
 """Regression guards for fixed-name quarantine and shared-site writes."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-symlink-writes-v20-")
 import json
 import tempfile
 from pathlib import Path

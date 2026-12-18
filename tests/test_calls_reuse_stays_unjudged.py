@@ -1,4 +1,8 @@
 """Implicit reuse cannot manufacture positive evidence for the advisor or best-value learner."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-calls-reuse-stays-unjudged-")
 import os
 from unittest.mock import patch
 

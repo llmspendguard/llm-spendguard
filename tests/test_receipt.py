@@ -7,6 +7,10 @@ Guards the invariants the feature exists to hold:
   • est-value is stamped per-source so claude-code and claude.ai SUM rather than clobber, and carries an as-of date;
   • emit_flow NEVER raises into the caller and stays silent when a flow neither called nor spent.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-")
 import os, sys, io, tempfile, contextlib
 
 # Set unconditionally (before any spendguard import) so they hold whether THIS script self-isolates OR an external
@@ -179,6 +183,10 @@ del os.environ["SPENDGUARD_RECEIPTS"]
 ck("context(): respects level off (no emit)", buf.getvalue() == "")
 
 # ── cli: prints the tally to STDOUT (what the in-chat hook captures) ──────────
+from spendguard.analyze.spend_reporting.receipt_snapshot_materializer import refresh_receipt_render_snapshot
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
+refresh_receipt_render_snapshot()
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     rc = receipt.cli([])
@@ -241,6 +249,9 @@ ck("_est_tree: org → team → project nesting",
 ck("_est_tree: org rollup month = Σ its teams ($5)", abs(tree["healiom"]["month"] - 5.0) < 1e-9)
 ck("_est_tree(scope_org): limits to one org", set(receipt._est_tree("manga2anime").keys()) == {"manga2anime"})
 
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
+refresh_receipt_render_snapshot()
 rt = receipt.render_tree()
 ck("render_tree: shows org → team → project", "healiom" in rt.lower() and "clinical-ai" in rt and "medical-taxonomy" in rt)
 ck("render_tree: header is the two-axis Actual$ | Est-value$ TABLE", "Actual $" in rt and "Est value $" in rt and "never added" in rt)

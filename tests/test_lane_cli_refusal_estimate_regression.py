@@ -1,4 +1,8 @@
 """Offline regressions for lane fan refusals and zero-spend gate estimates."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-cli-refusal-estimate-regression-")
 import contextlib
 import io
 import json

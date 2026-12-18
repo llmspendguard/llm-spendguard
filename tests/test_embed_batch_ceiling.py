@@ -19,6 +19,10 @@ The fake /embeddings returns a CONTENT-KEYED sentinel ([n,n,n] for input "x<n>")
 how embed() chunks or re-slices. Offline: the client is faked (no key, no spend); the gate patches the real SDK class,
 which the fake is not. Isolated SPENDGUARD_HOME.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-embed-batch-ceiling-")
 import os
 import sys
 import tempfile

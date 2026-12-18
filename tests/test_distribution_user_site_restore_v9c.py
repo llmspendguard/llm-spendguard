@@ -1,4 +1,8 @@
 """Interrupted installs and restore conflicts cannot escape rollback verification."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-user-site-restore-v9c-")
 import json
 import tempfile
 from pathlib import Path

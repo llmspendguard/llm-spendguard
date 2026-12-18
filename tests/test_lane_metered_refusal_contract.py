@@ -1,4 +1,8 @@
 """Offline proof that lane-to-metered transitions need caller consent."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-metered-refusal-contract-")
 from spendguard.generate.execution import adapters
 from spendguard.manage.admission.spend_refusal_error import LaneUnavailableRefusal
 

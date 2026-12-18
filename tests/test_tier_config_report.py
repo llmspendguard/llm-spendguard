@@ -9,6 +9,10 @@ issue (the exact inert state, reason=tier_undeclared at runtime).
 
 Pure logic over INJECTED config — no live lanes, no network, no spend, no pricing table dependency.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-tier-config-report-")
 import os
 import sys
 import tempfile

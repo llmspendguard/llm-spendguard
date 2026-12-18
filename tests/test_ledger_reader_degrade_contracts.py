@@ -1,4 +1,8 @@
 """Script guards for migrated best-effort ledger read error contracts."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-ledger-reader-degrade-contracts-")
 import sys
 import tempfile
 from pathlib import Path

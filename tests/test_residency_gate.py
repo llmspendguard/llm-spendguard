@@ -5,6 +5,10 @@ Pins the contract: a MECHANICAL size+turn gate decides whether to consider a res
 a READY lane, CONTENT-HASH cached) decides delegability; the output WARNS (systemMessage) and NEVER blocks; a small
 result or an early session stays SILENT (both directions, per no-shortcuts); and the judgement is ONE gated call —
 never a subagent/session spawn (the symgrep $70/day failure mode)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-residency-gate-")
 import os
 import sys
 import tempfile

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; share audit index connection and remove import cycle",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/submission_audit_record_encoding.py": {
+      "old": {
+        "max_cc": 5,
+        "mi": 52.82512434634394
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 49.15836929680425
+      }
+    }
+  }
+}

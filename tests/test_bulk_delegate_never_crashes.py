@@ -20,6 +20,10 @@ narrowly catches SpendGateRefused, the type it is asserting propagates. Hermetic
 adapters.call / provider_for / calls.set_context are stubbed; a synthetic model id (never dialed); isolated home; no
 network, no spend. Drives the PINNED runner (model_for callable → _run_task_on_api) — the exact path that crashed.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-delegate-never-crashes-")
 import os
 import sys
 import tempfile

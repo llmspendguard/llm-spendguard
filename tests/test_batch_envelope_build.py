@@ -8,6 +8,10 @@ custom_id preserved VERBATIM, a reasoning model gets a HEADROOM output ceiling (
 max_output_poisoning trap), system sent as a system message, and a non-OpenAI model / malformed task refused
 fail-closed. Offline: builds the envelope only, makes NO API call.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-batch-envelope-build-")
 import os
 import sys
 import json

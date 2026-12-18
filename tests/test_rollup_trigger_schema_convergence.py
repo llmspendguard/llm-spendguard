@@ -1,5 +1,10 @@
 """A persisted pre-pure-SQL trigger is replaced before the first production write."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-rollup-trigger-schema-convergence-")
 import sqlite3
+from unittest.mock import patch
 
 from spendguard import config, ledger
 from spendguard.store.money_ledger import ledger_daily_rollup
@@ -10,6 +15,17 @@ STALE_FUNCTION_NAME = "fixture_removed_rollup_function"
 EVENT_SOURCE = "rollup-trigger-convergence-fixture"
 EVENT_DAY = "fixture-day"
 EVENT_AMOUNT = "0.01"
+
+
+def open_traced_rollup_ledger(database_path, connection, statements):
+    initialize_schema = ledger.SpendLedger._initialize_spend_schema
+
+    def trace_admitted_rollup_schema(instance):
+        instance._conn.set_trace_callback(statements.append)
+        return initialize_schema(instance)
+
+    with patch.object(ledger.SpendLedger, "_initialize_spend_schema", trace_admitted_rollup_schema):
+        return ledger.SpendLedger(database_path, owned_connection=connection)
 
 
 def test_production_open_converges_stale_trigger_and_revision_makes_reopen_cheap(tmp_path):
@@ -35,8 +51,7 @@ def test_production_open_converges_stale_trigger_and_revision_makes_reopen_cheap
 
     connection = config.open_ledger_connection(database_path)
     statements = []
-    connection.set_trace_callback(statements.append)
-    healed = ledger.SpendLedger(database_path, owned_connection=connection)
+    healed = open_traced_rollup_ledger(database_path, connection, statements)
     healed.record_event({"source": EVENT_SOURCE, "day": EVENT_DAY, "realtime_usd": EVENT_AMOUNT})
     assert healed._conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?", (STALE_TRIGGER_NAME,)).fetchone() is None
@@ -45,8 +60,7 @@ def test_production_open_converges_stale_trigger_and_revision_makes_reopen_cheap
 
     reopened_connection = config.open_ledger_connection(database_path)
     reopened_statements = []
-    reopened_connection.set_trace_callback(reopened_statements.append)
-    reopened = ledger.SpendLedger(database_path, owned_connection=reopened_connection)
+    reopened = open_traced_rollup_ledger(database_path, reopened_connection, reopened_statements)
     assert not any("CREATE TRIGGER" in statement.upper() or "DROP TRIGGER" in statement.upper()
                    for statement in reopened_statements)
     reopened._conn.close()

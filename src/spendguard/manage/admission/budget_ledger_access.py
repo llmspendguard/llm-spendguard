@@ -79,7 +79,7 @@ def _budget_snapshot_generation_observer():
 def budget_projection_reader(*, deadline_s=None, rollup_eligible=True):
     """Use committed WAL snapshots independently of pending writer work."""
     from ...ledger import SpendLedger
-    from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerReadError, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete, LedgerQueryDeadline, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
+    from spendguard.store.spend_search.ledger_read_contracts import SPEND_EVENT_READ_COLUMNS, LedgerReadTimeout, LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete, LedgerQueryDeadline, LEDGER_READ_SQLITE_PRIMARY_CODE_MASK
     from spendguard.store.spend_search.ledger_read_accessors import resolve_default_ledger_read_time_budget_s
     from spendguard.store.spend_search.ledger_read_accessors import resolve__ledger_read_connection as _ledger_read_connection, resolve_consumer_empty_spend_compatibility as consumer_empty_spend_compatibility, resolve_effective_ledger_admission_deadline as effective_ledger_admission_deadline
     time_budget = resolve_default_ledger_read_time_budget_s() if deadline_s is None else deadline_s
@@ -126,7 +126,7 @@ def budget_projection_reader(*, deadline_s=None, rollup_eligible=True):
                 cached._total_memo = snapshot_reader._total_memo
     except (LedgerReadOpenError, LedgerRequestAbandoned, LedgerSettlementIncomplete):
         raise
-    except (LedgerReadError, TimeoutError) as failure:
+    except (LedgerReadTimeout, TimeoutError) as failure:
         raise LedgerQueryDeadline(time_budget) from failure
 
 
@@ -258,7 +258,7 @@ def _budget_writer_is_initialized():
             and pathlib.Path(initialized_ledger.db_path).resolve() == pathlib.Path(config.db_path()).resolve())
 
 
-def _consumer_aggregate_snapshot(aggregate):
+def _consumer_aggregate_snapshot(aggregate, *, preserve_timeout=False):
     """Keep pure consumer aggregates off schema initialization and writer admission."""
     deadline_parameter = inspect.signature(aggregate).parameters.get("deadline_s")
 
@@ -293,6 +293,8 @@ def _consumer_aggregate_snapshot(aggregate):
                     LEDGER_CONSUMER_READ_BUDGET_OVERRIDE.reset(budget_token)
                     _LEDGER_TL.read_ledger = None
         except LedgerReadTimeout as aggregate_timeout:
+            if preserve_timeout:
+                raise
             raise LedgerQueryDeadline(aggregate_budget) from aggregate_timeout
     return invoke_consumer_budget_aggregate
 

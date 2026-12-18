@@ -1,4 +1,8 @@
 """Offline contract for the weekly-cap PreToolUse guard and its settings merger."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-weekly-cap-guard-")
 import contextlib
 import io
 import json

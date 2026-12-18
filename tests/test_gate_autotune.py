@@ -13,6 +13,10 @@ pricing.OUTPUT_FLOOR — the SAME one output_budget sends on the metered path) i
 
 Offline (stubbed SDK), zero spend.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-autotune-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_GATE_AUTOTUNE_CORE_SDK_PACKAGES = ('openai',)

@@ -1,4 +1,8 @@
 """Development source identity must protect a sibling worktree."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-development-checkout-protection-")
 import tempfile
 from unittest.mock import patch
 from pathlib import Path
@@ -107,7 +111,8 @@ def exercise_distribution_own_checkout_containment():
                      'site_packages': [str(site)]}
             install = {'install_kind': 'editable', 'editable_origin': str(source)}
             with patch.object(distribution, 'inspect_distribution_install', return_value=install), \
-                 patch.object(distribution, 'probe_distribution_interpreter', return_value=probe):
+                 patch.object(distribution, 'probe_distribution_interpreter', return_value=probe), \
+                 patch.object(distribution.fleet, 'interpreter_registration_refusal', return_value=None):
                 planned = distribution.plan_distribution_interpreter_sources(
                     {str(venv / 'bin' / 'python'): {'kind': 'venv', 'venv': str(venv)}}, {}, target)
             rows = []

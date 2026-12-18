@@ -6,6 +6,35 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
+  seconds" or as a rate deadline. Every affected caller still refuses.
+  - Budget reads (`budget_projection_reader`), `SpendLedger` reads (`get`, `history`, `spent_dec`,
+    `verify_audit_chain`), `spent_dec`'s reopen on entry (an internal path) and acquiring the reconcile
+    maintenance writer converted any ledger error into a deadline. Each now converts only a timeout; a schema
+    or open error keeps its own class and text.
+  - The bounded read handle reported any SQLite error that arrived after the read budget as a timeout, and a
+    corrupt or not-a-database file at open as a query deadline. A schema error now stays a
+    `LedgerReadSchemaError` whenever it arrives, and a corrupt file raises the new
+    `LedgerReadCorruptDatabaseError` (a `LedgerReadOpenError`) with SQLite's own text. Plan-quota measurement
+    treats a corrupt ledger as before: cached maxima, or it refuses.
+  - The shared rate window (`xp_rate_window.reserve`) raised `RateDeadline` for a store failure and retried it
+    until the deadline. It now raises the new `RateWindowStoreFailure` at once, with the real error's class
+    and text, and retries only a busy, locked or interrupted store. A bulk-fan row that hits such a failure is
+    recorded as a dispatch failure and retried, not parked as saturated. The row's `error` now carries the
+    governor error's class and full text (`dispatch: <class>: <text>`); it was cut to 60 characters, which
+    dropped the SQLite class and message.
+  - A refusal because the governor itself failed reaches the caller named as that. `vendor_call.call` returns
+    the new result kind `governor_unavailable` (it returned `deadline_exceeded`), and `adapters.call`'s error
+    reads `dispatch governor_unavailable (...)`. A genuine saturation or timeout keeps `deadline_exceeded`.
+    The new kind is a failure kind and is not in `RETRYABLE`: the rate window already retries a busy, locked
+    or interrupted store itself, so a retry would only repeat the refusal.
+  - `dispatch.admit` with `shed=True` names a rate-store failure during its metered retry the same way; it
+    returned that refusal worded as a deadline.
+  - `SpendLedger.spent_dec`'s cleanup wrapped a failed reconnect as a query deadline; it now keeps its own
+    class and text (an internal path).
+  - If you call `dispatch.acquire` directly: a rate-store failure now raises `RateWindowStoreFailure`. It
+    used to arrive as `DispatchTimeout`, which is one of `gate.deliberate_stop_types()`; the new class is not.
+
 - Enforce rolling intent-family caps across all matching metered calls.
 
 - Compare the lane drainer interpreter by venv and file identity, accepting equivalent interpreter names.
@@ -87,6 +116,223 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Adopt the original spendguard venv hook and always install its shadow-proof startup arm; correct fleet consumer diagnostics and retry timed-out consumer pip installs.
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
+
+## [0.16.76] — 2026-12-18
+
+### Fixed
+- **The receipt finishes on a large live ledger instead of deferring forever.** The render step runs under its own
+  share of the maintenance tick, so later steps still get time. Computed cells are kept and the next tick computes
+  only the missing ones. Kept cells are discarded when the UTC day changes, when any closed day changes (a new
+  `closed_day_change_counter`, bumped by the single ledger writer in the same transaction as every closed-day rollup
+  write and every closed-day correction), or when they are older than three maintenance intervals. The published
+  `as_of` is the oldest kept cell's time. While it works the receipt reports how many cells are done. (#584)
+- **Per-project receipt totals read past days from daily totals.** The daily spend and settlement rollups now carry
+  the project, filled by the existing budgeted background backfill. A per-project total reads only today from the
+  ledger; a past day not yet filled defers with that day named. On a 900k-event / 930k-call ledger: per-project total
+  1.24 s → 49 ms (largest project 52 ms), whole receipt 113 s → 12 s, totals exactly equal to the ledger. (#585)
+
+### Changed
+- **Pull requests and pre-push run the tests a change can affect; `main` and the nightly run the full suite.**
+  Selection fails safe to the full suite (a hub change selects everything; an unmapped changed test runs directly;
+  nested runners never inherit a selection). CI shards target 180 s from refreshed durations. A release tag requires
+  a green full `main` run on that commit. (#580)
+
+## [0.16.75] — 2026-12-18
+
+### Fixed
+- **Receipt backfill runs in the background, and the receipt says why it is waiting.** Missing per-day rollups are
+  filled by a budgeted step of the background maintenance tick, ahead of the receipt snapshot (one writer, resumes
+  where it stopped). While closed days are incomplete the receipt defers quickly with a named reason instead of
+  scanning the ledger; a ledger with no closed-day work counts as ready. (#577)
+- **Provider-truth syncs survive transient network failures.** Provider GETs retry timeouts, resets, SSL unexpected
+  EOF, HTTP 5xx and 429 (honouring Retry-After) a bounded number of times within one overall deadline. DNS, connect
+  and every read are bounded by that deadline. The true-down check reuses the sync's own listing; a missing listing is
+  a named Anthropic error. (#578)
+- **Governed calls no longer fail under heavy host load because of content retention.** Retention goes through the
+  bounded ledger-writer queue, is prepared before writer admission, uses the executing writer's connection, and
+  records a named gap when none is available. It never holds an admission slot. (#574)
+- **The process reaper never crashes on, or signals, a process it cannot identify.** A process that exited between
+  listing and reading is skipped; one whose arguments cannot be read is recorded as unknown. (#579)
+- **A busy rate store past its reservation deadline reports the deadline it actually crossed.** (#579)
+- **`spendguard distribute` proves service references through symlinks, wrapper exec lines and plist environment,**
+  and a refused row no longer skips arming the others. (#572)
+- The rate-window cap check is exact under load, and the distribution interpreter probe timeout is configurable with
+  a measured default and a named timeout result. (#573)
+- Schema DDL and rollup memo publication go through the single ledger writer. (#570)
+
+### Tests and CI
+- Tests that failed only under heavy host load now fail or pass deterministically: the storm fault-isolation
+  contract, the daemon singleton, the ledger-read teardown, the lane hedging tests, the flake-rate harness and the
+  shadow observation log. The call-timestamp routing inventory analyses each source tree once (it had exceeded its
+  CI time budget). (#575, #578, #579)
+- The pre-push hooked leg runs the dev venv's distribute arms and refuses an unarmed one at preflight. (#568)
+
+## [0.16.74] — 2026-12-17
+
+### Fixed
+- **The receipt renders real figures on a large ledger.** On the 5.3 GB live ledger the 0.16.73 background snapshot
+  never completed: each maintenance tick spent its whole 20 s budget re-totalling the month and deferred, so
+  `spendguard receipt` printed "Receipt not yet computed". The refresh now reads closed days from per-day rollups and
+  only the open day from the ledger, with a day bound. The rollups are kept by the background owner: resumable
+  backfill, a fingerprint audit, and dirty-day rebuild for corrections. On a 900k-event/930k-call synthetic ledger the
+  refresh takes about 0.4 s, and a full backfill takes 46 ticks at about 0.15 s each. A closed day not yet backfilled is
+  read as one bounded day, never by scanning the whole history. (#566)
+- **`spendguard ledger-space` completes on a large ledger.** Free space (file bytes, free pages and their share) is
+  published on the first tick. Per-table and per-index sizes are measured one object at a time across ticks, resuming
+  where they stopped. An object too large for any tick is reported as a named gap. A deferred tick resumes on the next
+  tick, not 24 hours later. (#564)
+- **Batch spend on Claude Sonnet 5.5 is priced.** The catalog entries for `claude-sonnet-5-5`, `claude-opus-5-5` and
+  `gpt-6.2-sol` lacked batch and cache rates. Batch results from them counted as unpriced, which kept reconciliation
+  `complete=False` (two December Anthropic batches). Sourced rates are added, each citing its provider pricing page,
+  read 2026-12-16. A catalog test now fails when an Anthropic or OpenAI chat model lacks batch rates, or when its batch
+  rates are not below standard. An unpriced model is reported as a named gap and never adds $0 to a reconciled
+  total. (#565)
+
+### Removed
+- A temporary test directory (`tests/tmpycjnbqk3/`) committed by mistake in 0.16.73. It was not in the wheel. (#563)
+
+## [0.16.73] — 2026-12-17
+
+### Fixed
+- **Hourly sync can complete again (#557).** Anthropic legacy cache repair now tries the reconcile window's batches
+  first, in creation order, and reports how many are left. Before, it took 20 per run from all 1,638 pending records,
+  oldest first, so December's 15 batches ($194.74), the only ones blocking completion, were never tried. Anthropic
+  keeps batch results for 29 days. An ended batch with no results URL is now recorded as `legacy_results_unavailable`,
+  a named gap that is never retried, instead of failing every run.
+- **The sync's roll-up push no longer reads all of `spend_events` (#560).** Closed days come from the existing per-day
+  rollup. Only open days are read from `spend_events`, with a day bound, and the result is identical. The rollup
+  fingerprint audit keeps a cursor and checks a bounded number of days per tick, so an interrupted tick resumes
+  instead of starting again.
+- **The receipt renders in milliseconds (#561).** Rendering reads only a small snapshot that background maintenance
+  writes. It does no ledger scan, takes no queue writer lease, writes nothing and starts no subprocess: 0.18 ms on the
+  test fixture, against 3–11 s before. The refresh runs within the tick's deadline. If it runs out of time it records
+  `deferred` and keeps the previous snapshot, which the receipt shows with its as-of time. A new snapshot replaces the
+  old one atomically. The numbers match the old live receipt cell by cell, with billed $ and est-value still separate.
+  The Stop-hook compaction warning works without a snapshot, keeps its per-turn cost, and does not re-warn a
+  conversation after upgrade.
+- **Distribution install targets make sense (#558).**
+  - Declared test venvs are never armed, and spendguard hooks found in them are removed.
+  - Only the configured dev venv gets dev treatment, not every venv inside the checkout.
+  - Temporary, scratchpad and linked-worktree interpreters are skipped before probing, never armed, and lose hooks
+    distribution put there earlier. Gate self-registration is not refused by path.
+  - A shared user site is one target. A launchd service's superseded venv is skipped when the service references it
+    directly.
+  - Every row names the rule that decided it.
+- **The legacy batch-audit index is compact (#556).** It stores lookup keys and archive member names, not record
+  bodies: 21.9 MB → 1.1 MB per 10,000 records. An existing body-carrying index is rebuilt beside the old one,
+  verified record by record and swapped in atomically, in one pass that starts only when the tick has the time.
+- **`comprehend` (#555).**
+  - Lanes use their configured `advisor.lane_models` model.
+  - Refusals are grouped by reason, and a run that serves nothing exits non-zero and says why.
+  - The deadline scales with item size, up to a declared cap.
+  - Failures are written to `--out`, and an empty `--question` is refused.
+  - `--gate` / `--gate-sig` are bound to the question and template.
+  - A too-big item names the prompt size, the estimated tokens and the fix.
+
+### Added
+- **Ledger space report (#559): `spendguard ledger-space` (also API and MCP).**
+  - Background maintenance measures, at most once per interval and within its deadline: free pages, bytes per table
+    with its indexes, rows, and an estimated compaction reclaim.
+  - Reading the report never opens the ledger.
+  - It says `not yet measured` until the first measurement, and `deferred` when a tick ran out of time.
+
+## [0.16.72] — 2026-12-16
+
+### Fixed
+- **Background maintenance survives contention and reports failure (#551).** Maintenance writes use short
+  transactions with bounded retries inside the tick budget; a step that still cannot get the lock records
+  `lock_contention` and yields. Each step runs and records independently, so the call-content migration no longer
+  blocks the `call_io` metadata backfill. `queue-manage` exits non-zero when any step errored.
+- **Oversized archive rows (#551).** A queue archive row larger than the 1 MiB segment bound is written truncated and
+  marked (original length, SHA-256, full-copy path); the full row is kept compressed, verified before the source is
+  removed, and returned on request. The legacy split's cursor never regresses; interrupted index builds resume or
+  restart and are reported in maintenance status.
+- **Batch gate audit records are packed (#551).** Records go into verified, indexed compressed segments instead of one
+  file each (1,540 files/s in a local 10k-file run); a legacy `batch-gate-audits-*.tar.gz` is indexed as a read-only
+  store by input-file name.
+- **Hourly sync no longer exceeds the ledger read budget (#552).** Reconciliation's month-window reads use the `day`
+  index instead of walking all history; the read deadline interrupts a running query; each bulk read's name, elapsed
+  time and rows are persisted in the ledger read metrics.
+- **External interpreters converge without host package installs (#553).** Each external interpreter's distribution
+  runtime carries spendguard's required dependencies from an interpreter-matched wheel cache, ahead of host packages.
+
+## [0.16.71] — 2026-12-16
+
+### Changed
+
+- Background maintenance runs on schedule in the queue owner, to a time budget per tick (many short transactions, rate
+  recorded): the call-content migration, rollup-journal drain, batch gate-file move and redundant state-generation
+  cleanup. New C297 maintenance status shows each migration's progress, rate and last error. A full snapshot is pruned
+  only after a newer one is verified (#545).
+- Archive lookups read a small index and one bounded unit instead of unpacking history: queue archive segments (active
+  archive rotates at 1 MiB; the legacy archive is split into verified segments), gate audits, delegate archives and
+  true-down restore points (listable via C298). Readers never scan on a request path; rebuilds are background,
+  resumable and time-budgeted (#547).
+
+### Fixed
+
+- Compressed columns stay searchable: SQL filters on uncompressed metadata stored at write time, bodies decode only in
+  their accessors, and the global text decoder on every ledger connection is gone. Token calibration no longer drops
+  rows; the compression backfill compresses only when smaller. Added indexes for call_io time and intent filters. A
+  test-time guard catches any compressed-column read outside its accessor (#548).
+
+## [0.16.70] — 2026-12-15
+
+### Changed
+
+- True-down keeps a compressed row-level restore point instead of a full 4.66 GB ledger copy; a full snapshot runs at
+  most once per 24 h; restore is capability C296. State saves are atomic and keep the previous generation without copying
+  bytes (#541).
+- Call content is stored once per distinct body, compressed; the unused rollup change journal stops and drains in
+  bounded batches (#539).
+- The lane-queue archive and gate log rotate into compressed segments that are never overwritten; the cold
+  capability-catalog cache is pruned inside its own home; batch gate files leave the home root in bounded batches (#542).
+
+### Fixed
+
+- The hourly sync repricing legacy Anthropic batch cache entries in bounded runs; an unavailable batch is a named gap
+  instead of a blocked push (#540).
+- Deploy refuses a checkout behind its upstream; the editable refresh installs and verifies the same user site; hook-free
+  test venvs are never armed (#543).
+
+## [0.16.69] — 2026-12-15
+
+### Changed
+
+- Delegate execution records are compacted into one verified archive each instead of being deleted for age; one
+  accessor reads a record whether it is a folder or an archive (#537).
+
+### Fixed
+
+- Reclaim archives the unsaved work of a delegate worktree whose job lost its owner more than 24 hours ago, then removes
+  it; a younger owner-lost item is reported as waiting instead of failing the run (#536).
+
+## [0.16.68] — 2026-12-15
+
+### Fixed
+
+- The lane queue stays small. A gate-blocked task's prompt is kept for one day by default (a declared setting); after that its body is cleared and the row becomes `prompt_expired` — the refusal record is kept, the row can never be released, leased, batched or collected, and a waiting caller is told to resubmit. Finished rows past retention are deleted with their outcomes kept. The background queue owner then shrinks the file in place (`auto_vacuum=INCREMENTAL`, bounded steps), never on a request path and never by swapping the file.
+- Only the worker holding a queue row's lease can change it: a late write from a worker whose lease expired changes nothing and is reported as a lost lease.
+- Batch submission re-reads each queue row and sends the row's stored text; an empty or non-sendable row is refused with its reason.
+
+## [0.16.67] — 2026-12-15
+
+### Fixed
+
+- `spendguard distribute` holds back only the runtimes that share an unproven runtime's install target. A runtime whose spendguard import fails now still reports its site-packages, so one broken environment no longer holds every other runtime; when the target truly cannot be determined, the held rows say so.
+- `spendguard reclaim --apply` reports a candidate that its own owner deleted between listing and removal as "already removed by its owner": printed with its path, counted separately, credited no bytes, and no longer a failure (exit 0). Any other missing file is still a failure.
+- The lane queue deletes a finished entry once its result has been handed to its submitter and its outcome recorded, so finished work no longer accumulates.
+- The receipt never drops a section silently: each section shows its content or a visible "unavailable" line, and totals name what they exclude.
+
+## [0.16.66] — 2026-12-15
+
+### Fixed
+
+- `spendguard reclaim --apply` frees aged home artifacts again. Each removal is captured by renaming the item to a per-run pending name, then verified after the rename (identity, age, unchanged since the eligibility check by the filesystem's own clock, owner and finished-job state, snapshot rank, mount, open files) before anything is deleted; anything that fails a check is restored without replacing what is there. An interrupted run is resumed from its journal, entries without a capture record are restored, and every item not removed is printed with its reason. The exit status is non-zero when an item could not be evaluated or a restore failed.
+- Elapsed time and deadlines are measured on the monotonic clock across the package, so a wall-clock step can no longer end a deadline early, empty the realtime burst window, or distort a recorded latency. Values shared between processes stay on the wall clock.
+- A ledger error that is not a deadline (a missing table, a schema error, an abandoned request, a corrupt file) is reported as itself instead of as "exceeded wall-clock budget" or a rate deadline.
+- Scheduled jobs: `spendguard saas sync --if-due` exits 0 when the sync is simply not due yet, and the reconcile ownership step takes its full-ledger safety copy before the writer's time budget starts, so the hourly jobs no longer report false failures in `spendguard doctor`.
+- A detached delegate worker recorded before journal ownership was tracked is matched to its running execution journal, so the orphan reaper no longer stops it; if the store cannot be read, nothing is stopped.
 
 ## [0.16.65] — 2026-12-14
 

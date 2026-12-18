@@ -3,6 +3,10 @@
 Offline and isolated: a fake lane records whether it was called, while a fake key lookup records entry into the
 metered path and returns no key before any network request can occur.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-strict-schema-honors-no-metered-fallback-")
 import os
 import sys
 import tempfile

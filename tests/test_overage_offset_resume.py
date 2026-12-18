@@ -1,4 +1,8 @@
 """Regression guards for resumable complete-line transcript caching."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-overage-offset-resume-")
 import contextlib
 import io
 import json

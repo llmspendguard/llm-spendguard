@@ -4,6 +4,10 @@ lane-aware (only a suffix lane splits, and only a KNOWN level — never a blind 
 id), the use-names expand the reasoning axis, the provider comes from `_LANES` (so pricing disambiguates), and cost
 resolves the BASE at the lane's provider. Offline: isolated config, stubbed price, no LLM.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-lane-catalog-")
 import os
 import sys
 import tempfile

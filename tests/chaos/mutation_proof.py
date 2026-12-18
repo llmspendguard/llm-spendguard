@@ -7,6 +7,20 @@ import tempfile
 
 RETENTION_MUTATION_TIMEOUT_S = 60
 RETENTION_DURABILITY_MUTATIONS = ("intact", "skip_archive_fsync", "delete_before_archive_durable")
+CHAOS_TYPED_REFUSALS = frozenset(("disable_queue", "allow_ungated_metered"))
+
+
+def assert_chaos_mutation_proved(proc, mutation, contract):
+    if mutation == "intact":
+        if proc.returncode == 0:
+            return
+    elif proc.returncode == 1:
+        final_line = proc.stderr.strip().splitlines()[-1:]
+        expected = ("spendguard.manage.token_operations.lane_recovery.LaneRecoveryViolation"
+                    if mutation in CHAOS_TYPED_REFUSALS else "AssertionError")
+        if final_line and (final_line[0] == expected or final_line[0].startswith(expected + ":")):
+            return
+    raise AssertionError(f"mutation not proved: {contract}/{mutation}\n{proc.stdout}\n{proc.stderr}")
 
 
 def retention_durability_mutation_matrix():
@@ -21,8 +35,7 @@ def retention_durability_mutation_matrix():
         state = "GREEN" if proc.returncode == 0 else "RED"
         print(f"retention_durability {mutation:32} {state}", flush=True)
         matrix.append((mutation, state))
-        if (proc.returncode == 0) != (mutation == "intact"):
-            raise AssertionError(f"mutation not detected: retention/{mutation}\n{proc.stdout}\n{proc.stderr}")
+        assert_chaos_mutation_proved(proc, mutation, "retention")
     return matrix
 
 
@@ -38,8 +51,7 @@ def lane_mutation_matrix():
         state = "GREEN" if proc.returncode == 0 else "RED"
         print(f"{mutation:26} {state}", flush=True)
         matrix.append((mutation, state))
-        if (proc.returncode == 0) != (mutation == "intact"):
-            raise AssertionError(f"mutation not detected: {mutation}\n{proc.stdout}\n{proc.stderr}")
+        assert_chaos_mutation_proved(proc, mutation, "lane")
     return matrix
 
 
@@ -61,8 +73,7 @@ def work_mutation_matrix():
             state = "GREEN" if proc.returncode == 0 else "RED"
             print(f"{contract:26} {mutation:26} {state}", flush=True)
             matrix.append((contract, mutation, state))
-            if (proc.returncode == 0) != (mutation == "intact"):
-                raise AssertionError(f"mutation not detected: {contract}/{mutation}\n{proc.stdout}\n{proc.stderr}")
+            assert_chaos_mutation_proved(proc, mutation, contract)
     return matrix
 
 

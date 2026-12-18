@@ -1,4 +1,8 @@
 """Offline inventory regressions: every invisible consumer must prevent green."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-inventory-fail-closed-", enabled=__name__ == "__main__")
 import contextlib
 import inspect
 import os
@@ -33,6 +37,7 @@ def distribution_inventory_fixture():
         settings = {"workspace_roots": [workspace], "consumer_audit_exempt": [Path(sys.prefix)]}
         for owner, attribute, value in (
             (fleet.config, "HOME", state),
+            (fleet, "interpreter_registration_refusal", None),
             (distribution, "distribution_host_pip_capability", ([sys.executable, "-m", "pip"], None)),
             (distribution, "resolve_distribution_target", INVENTORY_TARGET),
             (distribution, "distribution_policy", {}),

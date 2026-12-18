@@ -8,6 +8,10 @@ count'). Acceptance test from docs/GUARDRAILS_reasoning_overspend.md §2.
 Faithful: the REAL adapters.call effort resolution runs on every path through a fake OpenAI client; only the governor
 (admit/acquire/release) is stubbed to admit — it never touches reasoning, so the effort each path sends is the real one.
 Offline (no network)."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-effort-path-independent-")
 import os
 import sys
 import tempfile

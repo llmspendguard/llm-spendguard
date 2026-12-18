@@ -1,0 +1,13 @@
+{
+  "justification": "Measure the new handle-relative reclaim walker and its report compatibility mapping.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_handle_walk.py": {
+      "old": null,
+      "new": {
+        "max_cc": 10,
+        "mi": 42.8495647300837
+      }
+    }
+  }
+}

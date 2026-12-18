@@ -1,7 +1,11 @@
 """budget.snapshot throttle — the fix for the measured snapshot churn: the scheduled reconcile's reattribute took a
 FULL-DB copy on every run, so a backup landed ~every 45 min and keep=4 rotated through in ~3h. A ROUTINE mutation now
 REUSES the newest snapshot within safety.snapshot_min_interval_hours (default 24 → one/day); a destructive op forces a
-fresh one; keep bounds local copies to a day or two. Offline: a tiny real sqlite ledger in SPENDGUARD_HOME, no network."""
+fresh one; verified background retention bounds local copies. Offline: a tiny real sqlite ledger in SPENDGUARD_HOME, no network."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-snapshot-throttle-")
 import os
 import sqlite3
 import sys
@@ -49,15 +53,15 @@ time.sleep(1.1)
 p4 = budget.snapshot(reason="after-gap", keep=10)
 ck("after the interval, a routine snapshot creates a new file", p4 not in (p1, p3) and os.path.exists(p4))
 
-# ── 5. keep bounds local copies (a day or two, not unbounded) ──
+# ── 5. snapshot creation preserves all copies until background verification ──
 for f in SNAP.glob("spend-*.db"):
     f.unlink()
 kept = []
 for i in range(4):
     time.sleep(1.1)
     kept.append(budget.snapshot(reason=f"k{i}", keep=2, force=True))
-ck("keep=2 retains only the 2 newest snapshots", _n() == 2)
-ck("the retained ones are the 2 newest", all(os.path.exists(p) for p in kept[-2:]) and not any(os.path.exists(p) for p in kept[:-2]))
+ck("creation preserves all recovery points", _n() == 4)
+ck("all created recovery points remain", all(os.path.exists(p) for p in kept))
 
 print(f"\n{'[FAIL]' if fails else 'OK'} test_snapshot_throttle: {len(fails)} failure(s)")
 sys.exit(1 if fails else 0)

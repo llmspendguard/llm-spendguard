@@ -1,0 +1,246 @@
+"""Read delegate ownership evidence before reclaiming home artifacts."""
+from __future__ import annotations
+
+import json
+import sys
+import re
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+
+
+RECLAIM_RENAMED = "RENAMED"
+RECLAIM_REMOVING = "REMOVING"
+RECLAIM_REGISTRATION_PENDING = "REGISTRATION-PENDING"
+RECLAIM_RESTORE_BLOCKED = "RESTORE-BLOCKED"
+
+RECLAIM_PENDING_PREFIX = ".reclaim-pending-"
+
+
+class ReclaimReferenceRefusal(RuntimeError):
+    """A known live reference protects a candidate."""
+
+
+class ReclaimReferenceUnknown(RuntimeError):
+    """The reference evidence could not be evaluated."""
+
+
+def reclaim_cache_path_check(path, protection, refusal_type):
+    """Preserve the original nested live-state protection for cache entries."""
+    if path.name in set(protection["exact_names"]) or re.fullmatch(str(protection["live_state_pattern"]), path.name):
+        raise refusal_type(f"live JSON state is protected: {path}")
+
+
+def _reclaim_local_config_path(home, configured, default, *, relative_to_home=True):
+    path = Path(configured).expanduser() if configured else home / default
+    if not path.is_absolute() and relative_to_home:
+        path = home / path
+    path = path.resolve()
+    if not path.is_relative_to(home):
+        raise ReclaimReferenceUnknown(f"configured owner record outside reclaim home: {path}")
+    return path
+
+
+def reclaim_home_config_value(home, section, key, default):
+    """Read settings from the home being reclaimed, independent of cached imports."""
+    from spendguard.store.configuration import CONFIG_JSON
+
+    config_path = home / CONFIG_JSON.name
+    try:
+        settings = json.loads(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    if not isinstance(settings, dict) or not isinstance(settings.get(section, {}), dict):
+        raise ValueError(f"invalid configuration in {config_path}")
+    return settings.get(section, {}).get(key, default)
+
+
+def _reclaim_owner_locations(home):
+    from spendguard.manage.token_operations import DELEGATE_JOBS_DATABASE_FILENAME
+    from spendguard.manage.token_operations import EXECUTION_STORE_DIRECTORY
+
+    database = _reclaim_local_config_path(home, reclaim_home_config_value(home, "delegate", "jobs_db_path", None),
+                                          DELEGATE_JOBS_DATABASE_FILENAME)
+    journal = _reclaim_local_config_path(home, os.getenv("SPENDGUARD_EXECUTION_STORE") or
+                                         reclaim_home_config_value(home, "delegate", "execution_store", None),
+                                         EXECUTION_STORE_DIRECTORY, relative_to_home=False)
+    return database, journal
+
+
+def _reclaim_job_states(database, execution_id):
+    if not database.exists():
+        return []
+    try:
+        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+            return [row[0] for row in connection.execute(
+                "SELECT state FROM delegate_jobs WHERE execution_id = ?", (execution_id,))]
+    except sqlite3.Error as error:
+        raise ReclaimReferenceUnknown(f"delegate job store unavailable: {error}") from error
+
+
+def _reclaim_execution_reference(database, execution_dir, *, execution_id=None, compact_record=False,
+                                 home=None, now=None):
+    from spendguard.manage.token_operations import DELEGATE_JOB_LOST_STATE, DELEGATE_JOB_TERMINAL_STATES
+    from spendguard.manage.token_operations import EXECUTION_STATE_FILENAME, EXECUTION_TERMINAL_STATES
+
+    job_states = _reclaim_job_states(database, execution_id or execution_dir.name)
+    for state in job_states:
+        if state == DELEGATE_JOB_LOST_STATE and not compact_record:
+            raise ReclaimReferenceUnknown("delegate job owner was lost")
+        if state != DELEGATE_JOB_LOST_STATE and state not in DELEGATE_JOB_TERMINAL_STATES:
+            raise ReclaimReferenceRefusal(f"unsettled delegate job: {state}")
+    from spendguard.manage.token_operations import (
+        delegate_record_member_exists, read_delegate_record_text,
+    )
+    from spendguard.manage.token_operations import read_delegate_record_members
+    from spendguard.manage.token_operations import EXECUTION_EVENTS_FILENAME
+    state_path = execution_dir / EXECUTION_STATE_FILENAME
+    if not delegate_record_member_exists(execution_dir, EXECUTION_STATE_FILENAME):
+        raise ReclaimReferenceUnknown(f"execution state missing: {state_path}")
+    archive_members = None
+    if not execution_dir.is_dir():
+        names = [EXECUTION_STATE_FILENAME]
+        if compact_record and delegate_record_member_exists(execution_dir, EXECUTION_EVENTS_FILENAME):
+            names.append(EXECUTION_EVENTS_FILENAME)
+        archive_members = read_delegate_record_members(execution_dir, names)
+    record = json.loads(archive_members[EXECUTION_STATE_FILENAME] if archive_members is not None else
+                        read_delegate_record_text(execution_dir, EXECUTION_STATE_FILENAME))
+    if record["state"] == DELEGATE_JOB_LOST_STATE and not compact_record:
+        raise ReclaimReferenceUnknown("execution owner was lost")
+    lost = DELEGATE_JOB_LOST_STATE in job_states or record["state"] == DELEGATE_JOB_LOST_STATE
+    if lost and compact_record:
+        from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandonment_age_reason, reclaim_waiting_label
+        if home is None or now is None:
+            raise ReclaimReferenceUnknown("abandonment age context missing")
+        if not reclaim_abandonment_age_reason(home, execution_dir, now, sys.modules[__name__]):
+            raise ReclaimReferenceRefusal(reclaim_waiting_label(home, sys.modules[__name__]))
+    if not lost and record["state"] not in EXECUTION_TERMINAL_STATES:
+        raise ReclaimReferenceRefusal(f"unsettled execution: {record['state']}")
+    if compact_record:
+        from spendguard.manage.token_operations import (
+            EXECUTION_INFERENTIAL_AUTHORITY, durable_execution_has_live_process,
+        )
+        if durable_execution_has_live_process(record):
+            raise ReclaimReferenceRefusal('execution process is still live')
+        if lost:
+            return
+        if not delegate_record_member_exists(execution_dir, EXECUTION_EVENTS_FILENAME):
+            return
+        events = (archive_members[EXECUTION_EVENTS_FILENAME].decode("utf-8") if archive_members is not None else
+                  read_delegate_record_text(execution_dir, EXECUTION_EVENTS_FILENAME))
+        terminal = [json.loads(line) for line in events.splitlines() if line.strip()]
+        end = next((event for event in terminal if event.get('phase') == 'end'), None)
+        if (end is None or end.get('state') != record['state']
+                or ('exit_code' in record and record['exit_code'] != end.get('exit_code'))
+                or ('terminal_authority' in record and record['terminal_authority'] !=
+                    end.get('terminal_authority', EXECUTION_INFERENTIAL_AUTHORITY))):
+            raise ReclaimReferenceUnknown('terminal event missing or inconsistent with execution state')
+
+
+
+
+def _reclaim_git_output(cwd, *args):
+    process = subprocess.run(["git", "-C", os.fspath(cwd), *args], capture_output=True, check=False)
+    if process.returncode:
+        raise ReclaimReferenceUnknown(f"git reference check failed for {cwd}: "
+                                      f"{process.stderr.decode(errors='replace').strip()}")
+    return process.stdout
+
+
+def reclaim_registered_worktree_locked(listing, path):
+    """Read the lock flag belonging to this path in Git's porcelain records."""
+    records = [record.split(b"\0") for record in listing.split(b"\0\0")]
+    matching = [record for record in records if b"worktree " + os.fsencode(path) in record]
+    if not matching:
+        return None
+    return any(field == b"locked" or field.startswith(b"locked ") for field in matching[0])
+
+
+def _reclaim_registered_worktree(path, *, allow_dirty=False):
+    from spendguard.manage.token_operations import delegate_worktree_primary_cwd
+
+    gitfile = path / ".git"
+    if not gitfile.exists() and not gitfile.is_symlink():
+        return None
+    if gitfile.is_symlink() or not gitfile.is_file():
+        raise ReclaimReferenceUnknown("could not evaluate: worktree registration unreadable")
+    try:
+        primary = delegate_worktree_primary_cwd(path)
+    except (OSError, ValueError) as error:
+        raise ReclaimReferenceUnknown("could not evaluate: worktree registration unreadable") from error
+    listing = _reclaim_git_output(primary, "worktree", "list", "--porcelain", "-z")
+    locked = reclaim_registered_worktree_locked(listing, path.resolve())
+    if locked is None:
+        raise ReclaimReferenceUnknown("could not evaluate: worktree registration unreadable")
+    if locked:
+        raise ReclaimReferenceRefusal("registered worktree is locked")
+    if allow_dirty:
+        return primary
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_registered_worktree_cleanliness
+    reclaim_registered_worktree_cleanliness(path, sys.modules[__name__])
+    return primary
+
+
+
+
+
+
+def _reclaim_worktree_reference(home, database, journal, path, now):
+    from spendguard.manage.token_operations import DELEGATE_WORKTREE_METADATA_FILENAME
+    from spendguard.platform.home_reclaim_abandoned_delegate_jobs import reclaim_abandoned_worktree_owner_reference, reclaim_worktree_retention_reference
+
+    if not journal.exists():
+        _reclaim_registered_worktree(path)
+        raise ReclaimReferenceUnknown(f"worktree journal missing: {journal}")
+    matched = False
+    for sidecar in journal.glob(f"*/{DELEGATE_WORKTREE_METADATA_FILENAME}"):
+        metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+        if Path(metadata["path"]).expanduser().resolve() != path.resolve():
+            continue
+        matched = True
+        abandoned = reclaim_abandoned_worktree_owner_reference(database, sidecar.parent, sys.modules[__name__], candidate=(home, path), now=now)
+        _reclaim_registered_worktree(path, allow_dirty=abandoned)
+        if abandoned:
+            continue
+        reclaim_worktree_retention_reference(metadata, sidecar, now, sys.modules[__name__])
+    if not matched:
+        _reclaim_registered_worktree(path)
+        raise ReclaimReferenceUnknown(f"worktree owner record missing: {path}")
+
+
+
+
+
+def classify_reclaim_delegate_location(home, path):
+    """Identify the owning delegate root by resolved containment."""
+    home = Path(home).resolve()
+    _, journal = _reclaim_owner_locations(home)
+    from spendguard.manage.token_operations import DELEGATE_WORKTREE_DIRECTORY
+    worktrees = _reclaim_local_config_path(
+        home, reclaim_home_config_value(home, "delegate", "worktree_root", None),
+        DELEGATE_WORKTREE_DIRECTORY, relative_to_home=False,
+    )
+    resolved = path.resolve()
+    if resolved != journal and resolved.is_relative_to(journal):
+        return "delegate_executions"
+    if resolved != worktrees and resolved.is_relative_to(worktrees):
+        return "delegate_worktrees"
+    return None
+
+
+def inspect_reclaim_candidate(home, category, path, now):
+    """Refuse known references and report unreadable reference evidence separately."""
+    try:
+        database, journal = _reclaim_owner_locations(Path(home).resolve())
+        location = classify_reclaim_delegate_location(home, path)
+        if location == "delegate_executions":
+            if path.is_file():
+                raise ReclaimReferenceRefusal('compacted execution archives are retained')
+            _reclaim_execution_reference(database, path, compact_record=True, home=home, now=now)
+        elif location == "delegate_worktrees":
+            _reclaim_worktree_reference(Path(home), database, journal, path, now)
+    except (ReclaimReferenceRefusal, ReclaimReferenceUnknown):
+        raise
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+        raise ReclaimReferenceUnknown(f"delegate reference evidence unavailable: {error}") from error

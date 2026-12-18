@@ -1,4 +1,8 @@
 """Offline test for the gate — NO network, NO API calls. Stubs the real create methods."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-gate-")
 from _script_checks import require_script_core_sdk_packages
 
 TEST_GATE_CORE_SDK_PACKAGES = ('openai', 'anthropic')

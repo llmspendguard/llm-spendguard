@@ -1,6 +1,11 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "iter_unique_tar_members": "spendguard.store.configuration.tar_member_index:iter_unique_tar_members",
+    "home_dir": "spendguard.store.configuration.config_accessors:home_dir",
+    "LOG": "spendguard.store.configuration.config:LOG",
+    "sync_published_directory": "spendguard.store.configuration.config_store:sync_published_directory",
+    "CONFIG_JSON": "spendguard.store.configuration.config:CONFIG_JSON",
     "BILLED_VIOLATION_REQUIRED_FIELDS": "spendguard.store.configuration.config:BILLED_VIOLATION_REQUIRED_FIELDS",
     "billed_audit_rendering_fallbacks": "spendguard.store.configuration.config:billed_audit_rendering_fallbacks",
     "billed_violation_fields_complete": "spendguard.store.configuration.config:billed_violation_fields_complete",
@@ -34,6 +39,7 @@ install_domain_context_surface(globals(), {
     "codex_session_reap_settings": "spendguard.store.configuration.config:codex_session_reap_settings",
     "configured_agent_near_cap_threshold": "spendguard.store.configuration.config_schema:configured_agent_near_cap_threshold",
     "configured_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:configured_capability_catalog_directory",
+    "reclaim_owned_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:reclaim_owned_capability_catalog_directory",
     "resolved_capability_catalog_directory": "spendguard.store.configuration.capability_catalog_settings:resolved_capability_catalog_directory",
     "consumer_audit_settings": "spendguard.store.configuration.config:consumer_audit_settings",
     "consumer_declaration_for": "spendguard.store.configuration.config:consumer_declaration_for",
@@ -89,6 +95,7 @@ install_domain_context_surface(globals(), {
     "policy_caps": "spendguard.store.configuration.config:policy_caps",
     "pooled_ledger_conn": "spendguard.store.configuration.config:pooled_ledger_conn",
     "project_of_cwd": "spendguard.store.configuration.config:project_of_cwd",
+    "publish_verified_gzip_segment": "spendguard.store.configuration.compressed_segment:publish_verified_gzip_segment",
     "provider_key_status": "spendguard.store.configuration.config:provider_key_status",
     "read_json_cache_entry": "spendguard.store.configuration.config:read_json_cache_entry",
     "recall_model": "spendguard.store.configuration.config:recall_model",

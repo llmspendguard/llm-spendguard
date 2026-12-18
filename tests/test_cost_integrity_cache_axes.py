@@ -1,4 +1,8 @@
 """Offline guard: cache axes, legacy gaps, and injected pricing/schema failures."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-cost-integrity-cache-axes-")
 import math
 import datetime
 import os

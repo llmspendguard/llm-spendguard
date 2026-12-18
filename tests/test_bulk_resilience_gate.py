@@ -14,6 +14,10 @@ submitting the fragile shape anyway. This gate makes the fragile shape un-submit
 Offline: _bulk_arms is stubbed so an ALLOWED run returns immediately without touching a lane; the gate runs
 before it, so a REFUSED run never reaches it.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-bulk-resilience-gate-")
 import os
 import sys
 import tempfile

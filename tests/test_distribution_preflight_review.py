@@ -1,4 +1,8 @@
 """Offline preflight uses the host resolver against each consumer interpreter."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-preflight-review-")
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -112,7 +116,7 @@ def test_preflight_review_cached_wheel_missing_own_dependency(tmp_path):
     assert missing in failure['unprovidable_requirements']
 
 
-def test_preflight_review_external_ignores_cache_and_checks_installed(tmp_path):
+def test_preflight_review_external_uses_cache_and_ignores_installed(tmp_path):
     python, site = preflight_review_runtime(tmp_path)
     installed = 'preflight-installed-fixture'
     cached = 'preflight-cached-fixture'
@@ -121,13 +125,14 @@ def test_preflight_review_external_ignores_cache_and_checks_installed(tmp_path):
     wheel = preflight_review_wheel(tmp_path, 'llm-spendguard', [installed, cached])
     refused = preflight_review_evaluate(wheel, python, tmp_path, external=True)
     assert refused['evaluated'] and not refused['passed']
-    assert refused['failures'][0]['unprovidable_requirements'] == [cached]
+    assert refused['failures'][0]['unprovidable_requirements'] == [installed]
     for evidence in [refused['surfaces'][0]['pip'], *refused['surfaces'][0]['probes']]:
-        assert '--break-system-packages' in evidence['command']
+        assert '--break-system-packages' not in evidence['command']
         assert '--no-index' in evidence['command']
-        assert '--find-links' not in evidence['command']
+        assert '--find-links' in evidence['command']
+        assert '--ignore-installed' in evidence['command']
         assert {'command', 'returncode', 'stdout', 'stderr'} <= evidence.keys()
-    preflight_review_installed(site, cached)
+    preflight_review_wheel(tmp_path, installed)
     passed = preflight_review_evaluate(wheel, python, tmp_path, external=True)
     assert passed['evaluated'] and passed['passed'], passed
 
@@ -187,7 +192,8 @@ def test_preflight_review_editable_uses_target_manifest(tmp_path):
     git.assert_called_once_with('show', 'fixture:pyproject.toml')
     assert consumer.call_args_list[0].args[2] == [('target-only', 'target-only')]
     with patch.object(setup, '_declared_setuptools_build_requirement'), \
-         patch.object(setup, '_consumer_has_satisfying_setuptools', return_value=True):
+         patch.object(setup, '_consumer_has_satisfying_setuptools', return_value=True), \
+         patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'false', '')):
         command = setup._consumer_editable_install_command(
             candidate[0], tmp_path, PREFLIGHT_REVIEW_TIMEOUT, distribution.distribution_clean_environment(),
             wheel_cache=distribution.distribution_wheel_cache_path())
@@ -200,7 +206,7 @@ if __name__ == '__main__':
                  test_preflight_review_missing_consumer_pip_refuses_wheel,
                  test_preflight_review_options_match_install_commands,
                  test_preflight_review_cached_wheel_missing_own_dependency,
-                 test_preflight_review_external_ignores_cache_and_checks_installed,
+                 test_preflight_review_external_uses_cache_and_ignores_installed,
                  test_preflight_review_editable_uses_target_manifest,
                  test_preflight_review_undriveable_interpreter_is_not_evaluated):
         with tempfile.TemporaryDirectory() as directory:

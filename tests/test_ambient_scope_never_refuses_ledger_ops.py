@@ -14,7 +14,6 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix=__name__)
 
 from spendguard import budget, config, content_retention, ledger_deadletter, ledger_read, ledger_writer
-from spendguard.content_compression import decompress_retained_text
 from spendguard.ledger import SpendLedger
 from spendguard.mcp_fd_lifecycle import _run_mcp_deadletter_drain
 
@@ -25,7 +24,6 @@ AMBIENT_GUARD_RECURSIVE_STEPS = 1000000000
 AMBIENT_GUARD_SLOW_SQL = """WITH RECURSIVE work(value) AS
 (VALUES(0) UNION ALL SELECT value+1 FROM work WHERE value<?) SELECT SUM(value) FROM work"""
 AMBIENT_GUARD_COUNT_SQL = "SELECT COUNT(*) FROM spend_events WHERE source=?"
-AMBIENT_GUARD_CONTENT_SQL = "SELECT prompt_json,system_json,response_json FROM call_content WHERE call_id=?"
 AMBIENT_GUARD_PROBE_SQL = "SELECT 1"
 
 
@@ -100,8 +98,8 @@ class AmbientScopeLedgerOperationGuards(unittest.TestCase):
                 content_id = content_retention.record_governed_call_content(
                     __name__, self.ambient_event, __name__, self.ambient_event)
         self.assertIsNotNone(content_id)
-        stored = self.ambient_connection.execute(AMBIENT_GUARD_CONTENT_SQL, (__name__,)).fetchone()
-        self.assertEqual(tuple(json.loads(decompress_retained_text(value)) for value in stored),
+        stored = content_retention.read_retained_call_content(self.ambient_connection, __name__)
+        self.assertEqual(tuple(json.loads(value) for value in stored),
                          (self.ambient_event, __name__, self.ambient_event))
 
     def test_ambient_expired_deadletter_drain_commits_before_removal(self):

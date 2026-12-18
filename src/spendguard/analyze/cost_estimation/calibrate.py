@@ -474,6 +474,7 @@ def pair(now=None):
     (calls.chain == job_id, any age); else label+model calls inside [pred_ts, pred_ts+horizon].
     A closed window with no actuals is marked expired (actual_calls=0) — UNKNOWN stays visible,
     it never reads as $0 spent. Idempotent. Returns {paired, expired, pending}."""
+    # This is compared with persisted prediction timestamps.
     now = time.time() if now is None else now
     horizon = _pair_horizon_s()
     con = _con()

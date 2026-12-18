@@ -1,4 +1,8 @@
 """Offline checks for violation delivery and registry lock isolation."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-billed-violation-delivery-")
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from io import StringIO

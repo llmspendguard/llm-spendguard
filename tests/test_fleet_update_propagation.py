@@ -8,6 +8,10 @@ spendguard once at startup and runs that code until it restarts; a later pip/dep
     can't bring back);
   • release.exit_if_stale() self-exits when a respawn would land on green.
 Offline, isolated HOME, no network, no LLM."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-fleet-update-propagation-")
 import contextlib
 import os
 import sqlite3
@@ -31,6 +35,8 @@ ck = partial(record_script_check, fails)
 
 # ── 0. enforcing-interpreter registration is persistent, idempotent, and fail-observable ──
 original_fleet_iso = fleet._fleet_iso
+original_registration_refusal = fleet.interpreter_registration_refusal
+fleet.interpreter_registration_refusal = lambda *_: None
 registration_clock = {"calls": 0}
 
 
@@ -57,6 +63,7 @@ ck("read-only registry is loudly tracked as enforcing-but-unregistered",
    registration_status["registered"] is False and "read-only" in registration_status["error"])
 fleet._fleet_db = original_fleet_db
 fleet.register_enforcing_interpreter()
+fleet.interpreter_registration_refusal = original_registration_refusal
 
 original_register_enforcing_interpreter = fleet.register_enforcing_interpreter
 

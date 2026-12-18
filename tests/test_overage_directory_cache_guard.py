@@ -1,4 +1,8 @@
 """Directory discovery and attribution cache regression guards; run as a script."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-overage-directory-cache-guard-")
 import contextlib
 import io
 import json

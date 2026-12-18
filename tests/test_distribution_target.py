@@ -1,4 +1,8 @@
 """Offline target identity, bounded interpreter probe and host-doctor failure proof."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-distribution-target-")
 import json
 import os
 from pathlib import Path
@@ -123,6 +127,7 @@ def test_distribution_interpreter_gate_proof_red_then_green():
                 dist, "distribution_policy", return_value=POLICY_FIXTURE), patch.object(
                 dist.consumer_audit, "audit_consumer_workspaces", return_value={"consumers": [], "pruned_at_depth": []}), patch.object(
                 dist.setup, "discover_distribution_interpreters", return_value=inventory), patch.object(
+                dist.fleet, "interpreter_registration_refusal", return_value=None), patch.object(
                 dist, "inspect_distribution_install", return_value={"install_kind": "editable"}), patch.object(
                 dist.distribution_user_site, "probe_distribution_user_site",
                 return_value={"site": str(Path(inventory["interpreters"][0]["python"]).absolute().parent)}), patch.object(

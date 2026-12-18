@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; deduplicate retained content and drain retired rollup journal in bounded background batches",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/call_corpus/content_retention.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 52.28099395009641
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 39.76451494367748
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_rollup_capture.py": {
+      "old": {
+        "max_cc": 4,
+        "mi": 56.0144180617657
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 52.51947261529967
+      }
+    }
+  }
+}

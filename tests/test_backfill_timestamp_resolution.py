@@ -8,6 +8,10 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
     os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="backfill-timestamp-")
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-backfill-timestamp-resolution-")
+
 import json
 from pathlib import Path
 
@@ -109,7 +113,7 @@ check_timestamp_backfill("cached batch gains instant", upgraded.pop(NEW_CACHE_IN
 check_timestamp_backfill("cached batch fields unchanged", json.dumps(upgraded, sort_keys=True) == before_upgrade)
 check_timestamp_backfill("instant upgrade persisted", json.loads(cache_path.read_text())["timestamp-upgrade"].get(NEW_CACHE_INSTANT_KEY) == ANTHROPIC_INSTANT)
 cache_path.write_text(json.dumps(cache))
-anthropic_reconciliation.cost_by_day = lambda since=None: ({}, {})
+anthropic_reconciliation.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
 anthropic_rows = backfill._anthropic_rows()
 fresh_row = next(row for row in anthropic_rows if row[6] == "timestamp-anthropic")
 legacy_row = next(row for row in anthropic_rows if row[6] == "timestamp-legacy")

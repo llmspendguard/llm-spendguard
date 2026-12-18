@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; new module for reclaim's abandoned delegate worktrees (SAFE-006); follow-up: raise MI from 24.35",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_abandoned_delegate_jobs.py": {
+      "old": null,
+      "new": {
+        "max_cc": 8,
+        "mi": 24.345912788730725
+      }
+    }
+  }
+}

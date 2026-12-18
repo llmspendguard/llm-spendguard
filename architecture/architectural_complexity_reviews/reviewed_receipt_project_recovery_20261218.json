@@ -1,0 +1,43 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; per-project receipt daily rollups and rebuildable projection recovery",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_tally.py": {
+      "old": {
+        "max_cc": 37,
+        "mi": 6.913527370976859
+      },
+      "new": {
+        "max_cc": 37,
+        "mi": 6.690660119088493
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_money_aggregation.py": {
+      "old": null,
+      "new": {
+        "max_cc": 3,
+        "mi": 89.73252786792705
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_project_spend_rollup.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 39.07499986140576
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 38.2431139741935
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_settlement_rollup.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 34.74438018663953
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 33.8145440842932
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "justification": "Reviewed the touched delegate execution archive store and reclaim processing and reference changes that preserve compacted records alongside abandoned worktree handling.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/token_operations/delegate_execution_record_store.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 28.960260697977343
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 28.25924642260207
+      }
+    },
+    "src/spendguard/platform/home_reclaim_processing.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 36.79863601913459
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 33.48014857708585
+      }
+    },
+    "src/spendguard/platform/home_reclaim_references.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 18.626528496145166
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 19.32327415888149
+      }
+    }
+  }
+}

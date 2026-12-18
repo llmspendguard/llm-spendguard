@@ -1,4 +1,8 @@
 """Offline guard: curated catalog prices win over every breadth price source."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-price-ssot-is-catalog-")
 import math
 import os
 import sys

@@ -1,4 +1,8 @@
 """Offline reproduction of immutable terminals and recovery after an owner dies."""
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-delegate-job-terminal-durability-")
 import os
 import json
 import select
@@ -7,7 +11,6 @@ import subprocess
 import sys
 import psutil
 from _runner_budget_calibration import effective_runner_budget_scale
-from _pytest_fixture_bridge import align_test_startup_home
 
 JOB_DURABILITY_ROOT = Path(align_test_startup_home("sg-job-terminal-"))
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")

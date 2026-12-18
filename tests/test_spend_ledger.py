@@ -3,6 +3,10 @@
 Financial-systems grade: integer micro-money (exact), UTC time + accounting day/period, append-only hash chain
 (tamper-evident), cost routing, dedup (no double-count), per-repo scoping, billed-vs-est_value split, meta exclusion.
 """
+
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-spend-ledger-")
 from decimal import Decimal
 
 import pytest
