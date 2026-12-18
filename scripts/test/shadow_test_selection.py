@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import time
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from uuid import uuid4
 
 from platformdirs import user_state_path
 
@@ -34,6 +35,8 @@ SHADOW_RUNNER_FILENAME = 'test_runner.py'
 SHADOW_CHAOS_DIRECTORY = 'chaos'
 SHADOW_MANIFEST_NAME = 'manifest.json'
 SHADOW_LOG_NAME = 'observations.jsonl'
+SHADOW_TIMEOUT_RECORD_GLOB = 'observations.jsonl.*.timeout'
+SHADOW_LOG_LOCK_NAME = 'observations.lock'
 SHADOW_DIAGNOSTIC_MODE = 'observation'
 SHADOW_MODES = ('hook-less CI', 'hooked development')
 SHADOW_MAP_TEMPLATE = '{commit}-{mode}.json'
@@ -140,10 +143,10 @@ def shadow_changed_trees(commit, head):
     return paths, old, new, statuses
 
 
-def shadow_append_observation(state, record, deadline=None):
+def shadow_append_observation(state, record, deadline=None, completed_modes=None):
     import fcntl
     state.mkdir(parents=True, exist_ok=True)
-    with (state / SHADOW_LOG_NAME).open('a+b', buffering=0) as stream:
+    with (state / SHADOW_LOG_LOCK_NAME).open('a+b', buffering=0) as stream:
         while True:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -153,17 +156,27 @@ def shadow_append_observation(state, record, deadline=None):
                     raise
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    if completed_modes is not None:
+                        sibling = state / f'{SHADOW_LOG_NAME}.{uuid4().hex}.timeout'
+                        shadow_atomic_publish(sibling, (json.dumps(record, sort_keys=True) + '\n').encode())
+                        return
                     raise TimeoutError('shadow observation timed out')
                 time.sleep(min(SHADOW_LOCK_RETRY_SECONDS, remaining))
-        stream.seek(0, os.SEEK_END)
-        size = stream.tell()
-        if size:
-            stream.seek(-1, os.SEEK_END)
-        prefix = b'\n' if size and stream.read(1) != b'\n' else b''
-        payload = prefix + (json.dumps(record, sort_keys=True) + '\n').encode()
-        if os.write(stream.fileno(), payload) != len(payload):
-            raise OSError('partial shadow observation write')
-        os.fsync(stream.fileno())
+        log = state / SHADOW_LOG_NAME
+        try:
+            previous = log.read_bytes()
+        except FileNotFoundError:
+            previous = b''
+        if completed_modes:
+            records = [json.loads(line) for line in previous.splitlines() if line.strip()]
+            same_run = [item for item in records if item.get('run_id') == record['run_id']]
+            if (any(item.get('mode') == SHADOW_DIAGNOSTIC_MODE and item.get('error') == record['error']
+                    for item in same_run) or
+                    set(completed_modes) <= {item.get('mode') for item in same_run}):
+                return
+        prefix = b'\n' if previous and not previous.endswith(b'\n') else b''
+        payload = previous + prefix + (json.dumps(record, sort_keys=True) + '\n').encode()
+        shadow_atomic_publish(log, payload)
         fcntl.flock(stream, fcntl.LOCK_UN)
 
 
@@ -234,6 +247,8 @@ def shadow_atomic_publish(path, content):
         with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -340,8 +355,12 @@ def shadow_valid_observation_record(record):
 def shadow_print_summary():
     state = shadow_state_directory()
     records, unreadable, diagnostics = [], [], []
-    try:
-        with (state / SHADOW_LOG_NAME).open(errors='replace') as stream:
+    for source in [state / SHADOW_LOG_NAME, *state.glob(SHADOW_TIMEOUT_RECORD_GLOB)]:
+        try:
+            stream = source.open(errors='replace')
+        except FileNotFoundError:
+            continue
+        with stream:
             for number, line in enumerate(stream, 1):
                 try:
                     record = json.loads(line)
@@ -352,13 +371,11 @@ def shadow_print_summary():
                     else:
                         records.append(record)
                 except (ValueError, TypeError):
-                    unreadable.append(number)
-    except FileNotFoundError:
-        pass
+                    unreadable.append(str(number) if source.name == SHADOW_LOG_NAME else f'{source.name}:{number}')
     print('Narrow share: recorded data and import opens of changed module-execution units select more tests.')
     print('Narrow can miss tests depending only on import-time behaviour or module-level values; conservative cannot.')
     if unreadable:
-        print(f'{len(unreadable)} unreadable records at lines: ' + ', '.join(map(str, unreadable)))
+        print(f'{len(unreadable)} unreadable records at lines: ' + ', '.join(unreadable))
     for diagnostic in diagnostics:
         print(f"  observation {diagnostic.get('run_id')}: {diagnostic['error']}")
     for policy in SHADOW_POLICIES:

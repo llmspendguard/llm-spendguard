@@ -45,13 +45,14 @@ def _openai_rows(batches=None):
     return out
 
 
-def _anthropic_rows():
+def _anthropic_rows(cache=None):
     from ... import reconcile_anthropic as ra
-    ra.cost_by_day()  # ensure the local usage cache is fresh
-    cache = {}
-    if os.path.exists(ra.CACHE_PATH):
-        with open(ra.CACHE_PATH) as _fh:              # closed deterministically
-            cache = json.load(_fh)
+    if cache is None:
+        ra.cost_by_day()  # ensure the local usage cache is fresh
+        cache = {}
+        if os.path.exists(ra.CACHE_PATH):
+            with open(ra.CACHE_PATH) as _fh:              # closed deterministically
+                cache = json.load(_fh)
     out = []
     for bid, rec in cache.items():
         for mdl, mm in rec.get("by_model", {}).items():

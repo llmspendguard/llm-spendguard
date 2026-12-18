@@ -230,3 +230,13 @@ def require_script_core_sdk_packages(sdk_packages, *, require_all=True):
     missing_packages = set(sdk_packages) - available_packages
     if require_all and missing_packages:
         raise AssertionError("required core LLM SDK missing in this venv: " + ", ".join(sorted(missing_packages)))
+
+
+def capture_fake_anthropic_cache(result):
+    """Publish fake provider evidence as the real reconciliation fetch does."""
+    from spendguard.analyze.reconciliation.anthropic_coverage_evidence import anthropic_coverage_capture
+
+    evidence = anthropic_coverage_capture.get()
+    if evidence is not None:
+        evidence["cache"] = {}
+    return result

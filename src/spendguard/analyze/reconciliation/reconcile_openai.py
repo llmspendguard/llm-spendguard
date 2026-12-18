@@ -16,7 +16,7 @@ KEY ACCOUNTING RULES baked in:
 """
 
 from ...capability_cli_parsing import add_registered_cli_argument
-import json, argparse, urllib.request, urllib.error, datetime
+import argparse, urllib.request, urllib.error, datetime, ssl
 from collections import defaultdict
 
 from ...store.configuration import config_accessors
@@ -105,16 +105,15 @@ def fetch_batches(key, since=None, max_pages=BATCH_MAX_PAGES, timeout_s=BATCH_HT
     rows, after, seen = [], None, set()
     for _page in range(max_pages):
         url = f"https://api.openai.com/v1/batches?limit={BATCH_PAGE_LIMIT}" + (f"&after={after}" if after else "")
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
         try:
-            with urllib.request.urlopen(req, context=config_accessors.open_ssl_context(), timeout=timeout_s) as _r:
-                d = json.load(_r)
+            from ...store.configuration import api_get
+            d = api_get(url, {"Authorization": f"Bearer {key}"}, timeout=timeout_s)
         except urllib.error.HTTPError as e:                   # 401/403/429/5xx — a resolved-but-unauthorized key,
             _detail = _http_error_detail(e)                   # throttling, or a server error (was a raw traceback).
             raise BatchFetchError(                            # OpenAI's body says WHICH: invalid key vs missing scopes
                 f"OpenAI /v1/batches returned HTTP {e.code} {e.reason} — {_batch_http_hint(e.code)}"
                 + (f"  [OpenAI: {_detail}]" if _detail else "")) from e
-        except (urllib.error.URLError, TimeoutError) as e:    # DNS/SSL/connection/socket-timeout — no HTTP status
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, ssl.SSLEOFError) as e:    # DNS/SSL/connection/socket-timeout — no HTTP status
             raise BatchFetchError(
                 f"OpenAI /v1/batches request failed: {getattr(e, 'reason', e)} — check connectivity, or retry") from e
         data = d.get("data") or []
