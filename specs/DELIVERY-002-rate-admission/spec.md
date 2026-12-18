@@ -80,6 +80,13 @@ No additional owner decision is recorded for this guarantee.
   - Entry point: `xp_rate_window.reserve`
   - Proving test: none yet
 
+- **DELIVERY-002-AS-07a** (cross-process request-window measurement)
+  - Given: Processes contend for a shared request-count window.
+  - When: Admissions are measured under load.
+  - Then: Every sliding window of recorded admission timestamps stays within the configured cap. The measurement uses the clock sampled inside the write transaction, so a delayed return to a worker cannot move an admission into a later window.
+  - Proving tests: `tests/test_xp_rate_window_multiprocess.py`, `tests/test_xp_rate_worker_admission_clock.py`.
+  - Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-08** (formerly AS-unknown — UNPROVEN)
   - Given: The provider limit is unknown.
   - When: Request public admission.

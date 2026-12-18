@@ -56,8 +56,8 @@ min_expected_s = (P * M) / float(CAP) * 0.6
 
 if total != P * M:
     fails.append("conservation: %d/%d admitted (some lost)" % (total, P * M))
-if peak > CAP + 2:                                       # +2 boundary slack for the few-ms stamp-vs-admit skew
-    fails.append("AGGREGATE per-second peak %d exceeds cap %d (+2) — cross-process budget NOT shared" % (peak, CAP))
+if peak > CAP:
+    fails.append("AGGREGATE per-second peak %d exceeds cap %d — cross-process budget NOT shared" % (peak, CAP))
 if elapsed < min_expected_s:
     fails.append("finished in %.2fs < ~%.2fs floor — not actually paced across processes" % (elapsed, min_expected_s))
 
