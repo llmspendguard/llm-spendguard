@@ -51,7 +51,7 @@ def test_fan_cutoff_preserves_finished_once_and_cancels_unstarted():
             signature = lane_balance.lane_bulk_work_signature(TEST_INTENT, effective_arms=[("fake", "fake-model")])
             rows = lane_balance.bulk_delegate(
                 [str(i) for i in range(FAN_SIZE)], TEST_INTENT, checkpoint=str(checkpoint),
-                max_workers=FAN_SIZE, chunk_size=FAN_SIZE, gate_sig=signature, auth_over_quota=True,
+                max_workers=FAN_SIZE, chunk_size=FAN_SIZE, gate_sig=signature,
                 settled_result_callback=lambda index, row: callbacks.append(index))
         completed = [row for row in rows if row.get("text")]
         journal = [json.loads(line) for line in checkpoint.read_text().splitlines()]

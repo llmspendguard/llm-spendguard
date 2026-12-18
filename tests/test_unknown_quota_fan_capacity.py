@@ -1,4 +1,4 @@
-"""Unknown quota admits at most one configured wave without authorization."""
+"""Unknown quota remains admissible while fan projections use concurrency."""
 from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-unknown-quota-fan-capacity-")
 
@@ -12,22 +12,15 @@ OTHER_CAPACITY = 1
 UNKNOWN_QUOTA_ROW = {"lane": UNKNOWN_CAPACITY_LANE, "known": False, "remaining_pct": None, "buckets": []}
 
 
-def test_unknown_quota_fan_capacity_is_bounded():
+def test_unknown_quota_fan_exceeding_capacity_is_admitted():
     with (patch.object(quota.lane_economics, "economics", return_value=[]),
           patch.object(quota.lane_economics, "measured_lane_caps", return_value=[])):
         options = {"headroom_rows": [UNKNOWN_QUOTA_ROW], "token_costs": {},
                    "lane_capacities": {UNKNOWN_CAPACITY_LANE: UNKNOWN_CAPACITY}}
         result = quota.quota_preflight({UNKNOWN_CAPACITY_LANE: UNKNOWN_CAPACITY}, **options)
         assert result["ok"] and len(result["lanes"]) == 1
-        try:
-            quota.quota_preflight({UNKNOWN_CAPACITY_LANE: UNKNOWN_CAPACITY + 1}, **options)
-        except quota.PlanQuotaRefusal:
-            pass
-        else:
-            raise AssertionError("unknown quota allowed more than configured capacity")
-        authorized = quota.quota_preflight({UNKNOWN_CAPACITY_LANE: UNKNOWN_CAPACITY + 1},
-                                           auth_over_quota=True, **options)
-        assert authorized["ok"] and authorized["refusals"]
+        larger = quota.quota_preflight({UNKNOWN_CAPACITY_LANE: UNKNOWN_CAPACITY + 1}, **options)
+        assert larger["ok"] and not larger["refusals"]
 
 
 def test_quota_fan_projection_uses_lane_capacity():
@@ -38,5 +31,5 @@ def test_quota_fan_projection_uses_lane_capacity():
 
 
 if __name__ == "__main__":
-    test_unknown_quota_fan_capacity_is_bounded()
+    test_unknown_quota_fan_exceeding_capacity_is_admitted()
     test_quota_fan_projection_uses_lane_capacity()

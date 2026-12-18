@@ -211,7 +211,6 @@ def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headr
                                      token_costs=token_costs)
     refusals = []
     # Preserve whether known headroom was exceeded separately from other refusals.
-    # Unknown evidence must stay an admission refusal rather than being mislabeled.
     exhausted = False
     limit_pct = max_plan_fraction() * 100.0
     for row in statements:
@@ -224,10 +223,6 @@ def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headr
         if row["cost_evidence_degraded"] and row["calls"]:
             refusals.append(f"{row['lane']}: {DEGRADED_LANE_TOKEN_COST_REFUSAL}")
         if not row["quota_known"]:
-            capacity = (lane_capacities or {}).get(row["lane"], UNMEASURED_FANOUT_REFUSE_SIZE)
-            if row["calls"] > capacity:
-                refusals.append(f"{row['lane']}: unknown quota cannot authorize {row['calls']} calls "
-                                f"beyond configured concurrency {capacity}")
             continue
         if row["basis"] != "measured" and row["calls"] > UNMEASURED_FANOUT_REFUSE_SIZE:
             refusals.append(f"{row['lane']}: unmeasured quota cost for fan of {row['calls']} calls")

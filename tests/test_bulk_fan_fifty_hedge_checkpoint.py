@@ -65,7 +65,7 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
 
     def fifty_proof_bulk(*args, **kwargs):
         return original_bulk(*args, max_workers=FIFTY_FAN_COUNT,
-                             deadline_s=FIFTY_FAN_DEADLINE_SECONDS, auth_over_quota=True, **kwargs)
+                             deadline_s=FIFTY_FAN_DEADLINE_SECONDS, **kwargs)
 
     with TemporaryDirectory(prefix="sg-fifty-fan-") as directory:
         root = Path(directory)

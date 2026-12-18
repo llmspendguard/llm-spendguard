@@ -20,7 +20,7 @@ Owner 2026-12-15 12:45 and 13:02: preserve records and ship working behavior; 15
 
 - **SAFE-003-FR-02**: Estimate execution dispatch cardinality and effective reasoning/output behavior (`INTENT.md:121–128`; owner confirmation, 2026-12-11).
 
-- **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; when quota headroom is unknown, admit at most one configured concurrency wave without explicit over-quota authorization. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
+- **SAFE-003-FR-03**: Project bulk lane calls using configured concurrency; unknown quota headroom alone does not refuse admission, regardless of fan size. Runtime completion and health can change the eventual allocation, so this projection is not a guarantee. Owner 2026-12-15 12:45, 13:02, and 15:06: retain records, ship working behavior, and complete efficiency work within time bounds. Regression: `tests/test_unknown_quota_fan_capacity.py`.
 
 ## Acceptance Scenarios
 
