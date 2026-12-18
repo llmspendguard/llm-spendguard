@@ -86,7 +86,7 @@ SHARD_GUARD_TRANSFER_INPUTS = {
     SHARD_GUARD_UPLOAD_ACTION: {
         "name": "${{ env.CI_GATE_ARTIFACT_PREFIX }}-${{ matrix.python-version }}-${{ matrix.shard-index }}",
         "include-hidden-files": "true", "if-no-files-found": "error",
-        "path": '.coverage.*\n${{ env.CI_GATE_COVERAGE_INVENTORY }}\n${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml\n',
+        "path": '.coverage.*\n${{ env.CI_GATE_COVERAGE_INVENTORY }}\n${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml\n${{ env.SPENDGUARD_GATE_DURATION_DIRECTORY }}/*.json\n',
     },
     SHARD_GUARD_DOWNLOAD_ACTION: {
         "pattern": "${{ env.CI_GATE_ARTIFACT_PREFIX }}-${{ matrix.python-version }}-*",

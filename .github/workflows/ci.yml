@@ -15,6 +15,7 @@ env:
   CI_TEST_EXTRAS: ".[openai,anthropic,otel,chat,dev]"
   CI_PYDANTIC_FLOOR: "pydantic>=2"
   CI_GATE_TIMINGS: .test_durations.json
+  SPENDGUARD_GATE_DURATION_DIRECTORY: gate-duration-records
   CI_GATE_REPORT_PREFIX: gate-report
   CI_GATE_ARTIFACT_PREFIX: coverage
   CI_GATE_ARTIFACT_ROOT: coverage-artifacts
@@ -113,6 +114,7 @@ jobs:
             .coverage.*
             ${{ env.CI_GATE_COVERAGE_INVENTORY }}
             ${{ env.CI_GATE_REPORT_PREFIX }}-${{ matrix.shard-index }}.xml
+            ${{ env.SPENDGUARD_GATE_DURATION_DIRECTORY }}/*.json
       - name: Price-literal audit (FAILS the build on a mispriced literal)
         run: SPENDGUARD_AUDIT_DIR=src/spendguard spendguard audit --ci
   coverage:

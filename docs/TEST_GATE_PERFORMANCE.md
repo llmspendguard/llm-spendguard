@@ -30,17 +30,27 @@ raises `GateShardEvidenceError`; it never becomes a smaller passing gate.
 
 ## Stored timing and sharding
 
-`.test_durations.json` is the single configuration for shard count and measured
-case durations. Its `shard_count` is four. The planner orders complete cases by
-descending measured duration and assigns each to the least-loaded shard, using
-case count and shard index to break ties deterministically. Collection must match
-the entire stored inventory before any shard selection; adding/removing a case
-requires refreshing the manifest from a successful complete gate report:
+`.test_durations.json` holds measured case durations and a minimum shard count.
+The planner derives the actual count from the named 180-second work target,
+orders cases by descending duration, and assigns each to the least-loaded shard.
+It reports cases that exceed the target. The complete live collection is always
+partitioned; new, untimed cases receive the median weight. A currency test
+limits untimed files and the age of the latest complete refresh.
+
+Each CI shard publishes its per-file subprocess wall times in its coverage
+artifact. Download complete artifacts from recent successful runs and refresh:
 
 ```sh
-python tests/_gate_shard_plan.py refresh --junit full-gate.xml --shard-count 4 --output .test_durations.json
+python scripts/test/regenerate_gate_durations.py --manifest .test_durations.json --records <downloaded-artifact-directory> [<older-artifact-directory> ...]
 python tests/_gate_shard_plan.py matrix --timings .test_durations.json
 ```
+
+For a complete local two-mode gate log, use `--local-log <log>` in place of
+`--records`; the tool reports the median paired local-to-CI scale. CI records
+are preferred as they accumulate. The manifest stores the median of recent
+observations, and the guard directs maintainers to this regenerator. This keeps
+the full suite while addressing the owner's 2026-12-15 13:02 direction to ship
+working behavior and 15:06 direction to keep test execution within time bounds.
 
 For a local shard, set `SPENDGUARD_GATE_SHARD_INDEX` to an index emitted by
 `matrix`. `SPENDGUARD_GATE_TIMINGS` can select another complete timing manifest.
