@@ -20,6 +20,13 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
+  - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.
+  - When: Two estimates consume most of the initial capacity at a frozen clock, and a third exceeds the remaining capacity.
+  - Then: The first two TPM decisions admit immediately and the third requests a positive wait, independently of downstream gates and scheduler delays.
+  - Proving test: `tests/test_dispatch_no_429_storm.py` guard 1.
+  - Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-01** (formerly AS-001 — UNPROVEN)
   - Given: Provider A permits 100 tokens per minute, an 80-token batch is admitted, and a 30-token task is queued in the same fake-clock minute.
   - When: Call the unlabelled public adapter, then advance the clock to the next minute.
