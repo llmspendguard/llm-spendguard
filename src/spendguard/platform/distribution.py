@@ -1352,6 +1352,7 @@ def append_distribution_interpreter_rows(planned, check, dry_run, checkout, edit
                                                  probe.get("confirmed") and probe.get("gate_enforcing") and not error,
                                                  action=action, reason=error or attestation_reason, probe=probe,
                                                  install=refreshed_install, dev_venv=dev_status is True,
+                                                 classification_source=item.get("classification_source"),
                                                  quarantine_plan=(_moved if dev_status is True and not error and not check and not dry_run and checkout
                                                                   else [str(path) for path in user_site_plans.get(python, {}).get("artifacts", [])]),
                                                  arm_plan=str(Path(user_site_plans[python]["site"]) / "usercustomize.py") if python in user_site_plans else None))
@@ -1481,7 +1482,7 @@ def plan_distribution_interpreter_sources(interpreters, policy, target):
                 if service_class == "service_reference_unknown":
                     planned.append((python, item, {}, None, f"service reference unproved: {service_source}"))
                     continue
-                if service_class == "active_service_venv":
+                if service_class in ("active_service_venv", "not_loaded_service_venv"):
                     item = {**item, "selection_class": service_class, "classification_source": service_source}
             install = item.get("install") or inspect_distribution_install(python, policy)
             dev_status, classification_error = (distribution_dev_venv_status(

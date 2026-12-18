@@ -1,0 +1,53 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; deadline-bounded reclaim evidence and orphan cleanup",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 26.18206504968212
+      },
+      "new": {
+        "max_cc": 32,
+        "mi": 24.28027449592326
+      }
+    },
+    "src/spendguard/platform/home_reclaim_allocation_ownership.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 22.885791682060155
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 22.696625419261384
+      }
+    },
+    "src/spendguard/platform/home_reclaim_manifest_evidence.py": {
+      "old": null,
+      "new": {
+        "max_cc": 38,
+        "mi": 38.82590628383612
+      }
+    },
+    "src/spendguard/platform/home_reclaim_processing.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 27.313269344285427
+      },
+      "new": {
+        "max_cc": 20,
+        "mi": 32.818088784465445
+      }
+    },
+    "src/spendguard/platform/home_reclaim_walk_manifest.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 25.241983886039797
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 21.900189256650936
+      }
+    }
+  }
+}

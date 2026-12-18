@@ -38,6 +38,30 @@ PREFLIGHT_OUTPUT_TOKEN_CAP = 16
 _owned_chat_batch_directories = {}
 
 
+class AcceptedBatchIdWithMissingCapRecord(str):
+    """A string-compatible accepted batch ID whose cap record was not written."""
+
+    cap_record_missing = True
+
+
+def report_accepted_batch_calls_gap(batch_id, intent, error):
+    """Spool a diagnostic, never a charge to replay: the money ledger already has it."""
+    from spendguard.manage.admission import admission_accessors
+    payload = {"capture_gap": True, "batch_calls_gap": True, "batch_id": batch_id,
+               "intent": intent, "error": repr(error), "error_class": type(error).__name__,
+               "error_text": str(error)}
+    from spendguard.generate.spend_capture import spool_capture_gap_diagnostic
+    retry_path = spool_capture_gap_diagnostic(payload, admission_accessors)
+    try:
+        marker = admission_accessors.resolve_describe_spend_event_retry_spool(retry_path)
+        if retry_path is None:
+            marker += "; DURABLE MARKER FAILED"
+        print(f"[budget] CAPTURE GAP: calls row missing for batch {batch_id}, intent {intent!r}: "
+              f"{error!r}; {marker}. The batch is not counted toward its cap.", file=sys.stderr)
+    except Exception:
+        pass
+
+
 _tiktoken_warned = False
 
 
@@ -492,7 +516,12 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
         except (OSError, ValueError) as error:
             raise RuntimeError(f"Batch {b.id} was accepted but its audit update failed: {error}") from error
         import spendguard.manage.admission.admission_accessors as _gate
-        _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]})
+        cap_record_missing = []
+        def report_calls_failure(error):
+            cap_record_missing.append(True)
+            report_accepted_batch_calls_gap(b.id, _call_corpus_accessors.resolve_calls_current().get("intent"), error)
+        _gate.resolve_record_accepted_batch_estimate({**est, "provider": "openai", "model": est["model"]},
+                                                     on_calls_failure=report_calls_failure)
     except BatchAdmissionDeadlineRefused:
         raise
     except Exception as exc:
@@ -505,7 +534,7 @@ def guarded_submit(jsonl_path, model, cap_dollars, batch=True, avg_out_tokens=No
         _call_corpus_accessors._local.ctx = _prev_ctx             # restore the caller's exact context (never leak the submit intent)
     print(f"[submit_gate] SUBMITTED batch {b.id} (projected ${est['cost']:,.2f}). "
           f"Verify after: reconcile_openai_spend.py --estimate {est['cost']:.2f}")
-    return b.id
+    return AcceptedBatchIdWithMissingCapRecord(b.id) if cap_record_missing else b.id
 
 
 def _assign_batch_ordinals(tasks):
@@ -580,6 +609,9 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
     # discovery probes, the gate's provisional batch row, and the http_capture control-plane events. Restored in the
     # finally so the intent never leaks into a later call on this thread.
     from spendguard.store.call_corpus import call_corpus_accessors as _call_corpus_accessors
+    if submit and intent and not config.disabled():
+        from ...manage.admission import admission_accessors as _g
+        _g.resolve_refuse_opted_out_capped_intent(intent)
     _prev_ctx = dict(_call_corpus_accessors.resolve_calls_current())
     estimate_result = {}
     _call_corpus_accessors._local.ctx = {**_prev_ctx, "batch_estimate_result": estimate_result}
@@ -603,6 +635,8 @@ def submit_chat_tasks(tasks, model, *, system=None, schema=None, reasoning="mini
                              endpoint="/v1/chat/completions", intent=intent, metadata=metadata,
                              preflight=preflight, force=force, avg_out_tokens=avg_out_tokens)   # a caller's MEASURED per-request output
         result = {**base, "batch_id": bid, "jsonl": req_path, "requests": n}
+        if getattr(bid, "cap_record_missing", False):
+            result["cap_record_missing"] = True
         if estimate_result:
             result["estimate"] = estimate_result
         return result
@@ -777,10 +811,14 @@ def submit_message_batch(tasks, model, *, system=None, schema=None, max_out=None
         # per-batch caps + the SEPARATE worst-case ceiling guard (raising SpendGateRefused — which propagates below), and
         # records the provisional batch-cost row at the realistic estimate.
         b = client.messages.batches.create(requests=requests)
-        gate.resolve_record_accepted_batch_estimate(est)
+        cap_record_missing = []
+        def report_message_calls_failure(error):
+            cap_record_missing.append(True)
+            report_accepted_batch_calls_gap(b.id, _call_corpus_accessors.resolve_calls_current().get("intent"), error)
+        gate.resolve_record_accepted_batch_estimate(est, on_calls_failure=report_message_calls_failure)
         print(f"[submit_gate] SUBMITTED message batch {b.id} (projected ${est['cost']:,.2f}, {est.get('out_basis', '?')}). "
               f"Collect with callio.collect_message_batch({b.id!r}, intent, {model!r}).")
-        return {**out, "batch_id": b.id}
+        return {**out, "batch_id": b.id, **({"cap_record_missing": True} if cap_record_missing else {})}
     except Exception as e:
         import spendguard.manage.admission.admission_accessors as _g
         if isinstance(e, _g.resolve_deliberate_stop_types()):

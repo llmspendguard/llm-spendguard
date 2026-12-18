@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from spendguard.store.configuration.config_store import HOME
+from spendguard.store.configuration.config_store import DEFAULT_SPENDGUARD_HOME, HOME
 
 ISOLATED_TEST_ENVIRONMENT_KEY = "SPENDGUARD_TEST_ISOLATED"
 ISOLATED_TEST_ENABLED_VALUE = "1"
@@ -22,7 +22,7 @@ COVERAGE_DATA_FILE_ENVIRONMENT_KEY = "COVERAGE_FILE"
 COVERAGE_DEFAULT_DATA_FILE_NAME = ".coverage"
 ISOLATED_SQLITE_IMPORT_HOME_ROOT = (
     HOME.expanduser().resolve()
-    if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY) == ISOLATED_TEST_ENABLED_VALUE
+    if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY)
     else None
 )
 
@@ -31,6 +31,29 @@ class IsolatedSQLitePathError(RuntimeError):
     """An isolated test tried to open SQLite state outside its scratch roots."""
 
 
+def account_ledger_home():
+    """Return the state folder of the account running this process.
+
+    The password database answers, not HOME: a test run that never received a
+    scratch home still has the operator's HOME, which would name the live ledger
+    as scratch.
+    """
+    try:
+        import pwd
+        account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError) as exc:
+        raise IsolatedSQLitePathError(
+            "isolated SQLite open refused: the account home is unavailable, so the live ledger cannot be ruled out"
+        ) from exc
+    return (account_home / DEFAULT_SPENDGUARD_HOME.name).resolve()
+
+
+def isolated_sqlite_reaches_account_ledger_home(database_path):
+    """Compare folder identity, so another spelling of the same folder still matches."""
+    ledger_home = account_ledger_home()
+    folders = (database_path, *database_path.parents)
+    return ledger_home in folders or (
+        ledger_home.exists() and any(folder.exists() and folder.samefile(ledger_home) for folder in folders))
 
 
 def isolated_sqlite_target_path(database):
@@ -96,15 +119,23 @@ def isolated_sqlite_allowed_roots():
 
 
 def validate_isolated_sqlite_open_path(database):
-    """Fail closed when an isolated test's SQLite file escapes every declared scratch root."""
+    """Fail closed when an isolated test's SQLite file is the account's own or escapes every scratch root."""
     database_path = isolated_sqlite_target_path(database)
     if database_path is None or is_coverage_data_file_path(database_path):
         return
     allowed_roots = isolated_sqlite_allowed_roots()
-    if any(database_path == allowed_root or allowed_root in database_path.parents for allowed_root in allowed_roots):
+    reaches_account_ledger_home = isolated_sqlite_reaches_account_ledger_home(database_path)
+    if not reaches_account_ledger_home and any(
+            database_path == allowed_root or allowed_root in database_path.parents for allowed_root in allowed_roots):
         return
     if isolated_sqlite_is_readonly_capability_catalog(database, database_path):
         return
+    if reaches_account_ledger_home:
+        raise IsolatedSQLitePathError(
+            f"a run with {ISOLATED_TEST_ENVIRONMENT_KEY} set tried to open this account's own spendguard state: "
+            f"{database_path}. The flag reports isolation, it does not create it. Run the file through "
+            f"scripts/test/chunked_suite.py, or unset {ISOLATED_TEST_ENVIRONMENT_KEY} and SPENDGUARD_HOME."
+        )
     allowed_root_list = ", ".join(os.fspath(allowed_root) for allowed_root in allowed_roots) or "<none>"
     raise IsolatedSQLitePathError(
         f"isolated SQLite path escaped scratch roots: {database_path}; allowed roots: {allowed_root_list}"
@@ -115,6 +146,7 @@ def isolated_sqlite_connect_audit_hook(event, arguments):
     """Audit every Python SQLite open made after spendguard config is imported."""
     if event != SQLITE_CONNECT_AUDIT_EVENT or not arguments:
         return
-    if os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY) != ISOLATED_TEST_ENABLED_VALUE:
+    # Test files skip their own temporary home for any non-empty value, so any non-empty value is guarded.
+    if not os.environ.get(ISOLATED_TEST_ENVIRONMENT_KEY):
         return
     validate_isolated_sqlite_open_path(arguments[0])

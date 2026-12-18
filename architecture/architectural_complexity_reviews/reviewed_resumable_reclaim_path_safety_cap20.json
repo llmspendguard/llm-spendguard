@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resumable-reclaim path safety and bounded recovery",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_path_safety.py": {
+      "old": null,
+      "new": {
+        "max_cc": 10,
+        "mi": 53.377330545886544
+      }
+    }
+  }
+}

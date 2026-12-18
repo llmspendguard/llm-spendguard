@@ -968,6 +968,10 @@ def assert_recording_installation_unchanged(before):
     differences = [str(Path(root) / name) for root in before.keys() | after.keys()
                    for name in before.get(root, {}).keys() | after.get(root, {}).keys()
                    if before.get(root, {}).get(name) != after.get(root, {}).get(name)]
+    if differences:
+        print("interpreter installation changed:", flush=True)
+        for path in sorted(differences):
+            print(path, flush=True)
     assert not differences, f"interpreter installation changed: {sorted(differences)}"
 
 
@@ -1006,6 +1010,42 @@ def check_recorded_runner_preserves_interpreter_installation():
     assert_recording_installation_unchanged(before)
 
 
+def check_deploy_mock_does_not_launch_host_installer():
+    program = (
+        "import pathlib, runpy, sys; "
+        "from unittest.mock import patch; "
+        "from spendguard.platform import offline_python_build; "
+        "sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); "
+        "guard = patch.object(offline_python_build, 'ensure_python_build_pip', "
+        "side_effect=AssertionError('unexpected host pip bootstrap')); "
+        "guard.start(); runpy.run_path(sys.argv[1], run_name='__main__')"
+    )
+    result = subprocess.run([sys.executable, '-c', program, str(RECORDING_TEST_ROOT / 'test_deploy_bulletproof.py')],
+                            env=recording_test_environment(), text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def check_installation_differences_printed_before_assertion():
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    root = str(RECORDING_TEST_ROOT)
+    before = {root: {'z': (1,), 'a': (1,)}}
+    output = StringIO()
+    with (patch.dict(globals(), {'snapshot_recording_interpreter_installation': lambda: {root: {}}}),
+          redirect_stdout(output)):
+        try:
+            assert_recording_installation_unchanged(before)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError('installation changes were accepted')
+    assert output.getvalue().splitlines() == [
+        'interpreter installation changed:', *(str(Path(root) / name) for name in ('a', 'z')),
+    ]
+
+
 def check_missing_or_broken_coverage_hook_refused():
     import importlib.metadata
     import sysconfig
@@ -1042,6 +1082,8 @@ RECORDING_CONTRACT_CHECKS = (
     check_recording_aggregation_reuses_source_scopes,
     check_recording_aggregation_full_suite_scale,
     check_installation_snapshot_excludes_bytecode_only,
+    check_installation_differences_printed_before_assertion,
+    check_deploy_mock_does_not_launch_host_installer,
     check_recorded_runner_preserves_interpreter_installation,
     check_missing_or_broken_coverage_hook_refused,
     check_recording_scope_retains_surviving_process,

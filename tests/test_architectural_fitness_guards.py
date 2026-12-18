@@ -433,6 +433,21 @@ def test_real_package_cycle_magnitude_stays_within_recorded_ceilings():
     assert magnitude["cyclic_edge_count"] <= settings["max_cyclic_edge_count"]
 
 
+def test_reclaim_orchestration_has_no_cyclic_import_edges():
+    """Reclaim helpers must not depend back on their orchestrator."""
+    repository = Path(__file__).resolve().parents[1]
+    settings = load_architectural_fitness_baseline(repository)
+    registry = load_architectural_context_registry(repository)
+    shim_map = {declaration["legacy_module"]: declaration["current_module"]
+                for declaration in registry["domain_legacy_path_shims"]}
+    edges = collect_architectural_import_edges(
+        collect_architectural_source_units(repository, settings), legacy_modules=shim_map,
+    )
+    magnitude = measure_architectural_cycle_magnitude(collapse_architectural_shim_edges(edges, shim_map))
+    orchestrator = "spendguard.platform.home_reclaim"
+    assert not {edge for edge in magnitude["cyclic_edges"] if orchestrator in edge}
+
+
 def test_cyclic_edge_ratchet_is_move_neutral_and_buggy_comparison_goes_red():
     """A declared move renames both measured and recorded cycle-edge endpoints."""
     peer = ARCHITECTURAL_FIXTURE_BETA_MODULE
@@ -987,6 +1002,7 @@ if __name__ == "__main__":
     print("context boundaries: INTRA / SURFACE / UNASSIGNED / SHIM GREEN")
     test_periodic_fleet_registry_does_not_import_cli()
     test_gate_runtime_does_not_import_fleet()
+    test_reclaim_orchestration_has_no_cyclic_import_edges()
     test_real_package_cycle_magnitude_stays_within_recorded_ceilings()
     print("cycle magnitude: REAL PACKAGE WITHIN MEASURED CEILINGS")
     test_cyclic_edge_ratchet_is_move_neutral_and_buggy_comparison_goes_red()

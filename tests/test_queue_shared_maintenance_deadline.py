@@ -59,6 +59,24 @@ def test_archive_batches_receive_the_shared_tick_deadline():
     assert deadlines == [tick_deadline]
 
 
+def test_scheduled_reclaim_receives_shared_tick_deadline():
+    tick_deadline = SHARED_TICK_SECONDS
+
+    def run_reclaim_step(name, operation):
+        if name == "home_reclaim":
+            operation()
+
+    with patch.object(lane_queue, "time", SimpleNamespace(monotonic=lambda: 0.0)), \
+            patch.object(lane_queue, "_acquire_drain_lock", return_value=1), \
+            patch.object(lane_queue, "_release_drain_lock"), \
+            patch.object(lane_queue, "maintain_ledger_space_report"), \
+            patch.object(lane_queue, "read_background_maintenance_status", return_value={"latest": {}}), \
+            patch.object(lane_queue, "run_recorded_background_maintenance", side_effect=run_reclaim_step), \
+            patch("spendguard.platform.run_scheduled_home_reclaim", return_value={}) as reclaim:
+        assert not lane_queue.run_queue_background_maintenance(deadline_at=tick_deadline)
+    reclaim.assert_called_once_with(deadline_at=tick_deadline)
+
+
 def test_ledger_maintenance_stops_between_batches_at_shared_deadline():
     clock = SimpleNamespace(now=0.0)
     connection = MagicMock(in_transaction=False)
@@ -90,4 +108,5 @@ def test_ledger_maintenance_stops_between_batches_at_shared_deadline():
 if __name__ == "__main__":
     test_queue_defers_all_steps_after_the_first_unit_spends_deadline()
     test_archive_batches_receive_the_shared_tick_deadline()
+    test_scheduled_reclaim_receives_shared_tick_deadline()
     test_ledger_maintenance_stops_between_batches_at_shared_deadline()

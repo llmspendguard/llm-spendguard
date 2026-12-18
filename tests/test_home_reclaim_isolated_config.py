@@ -13,7 +13,9 @@ import importlib
 import os
 from pathlib import Path
 import pwd
+import sqlite3
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["SPENDGUARD_HOME"] = tempfile.mkdtemp(prefix="reclaim-isolation-")
@@ -23,8 +25,10 @@ def reclaim_isolated_config_check():
         root = Path(directory).resolve()
         home = root / "isolated"
         prior = root / "prior"
+        account = root / "account"
         home.mkdir()
         prior.mkdir()
+        account.mkdir()
         real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
         source_root = Path(__file__).resolve().parents[1]
         original_open = Path.open
@@ -62,6 +66,7 @@ def reclaim_isolated_config_check():
             return os_open(path, *args, **kwargs)
 
         with contextlib.chdir(home), patch.dict(os.environ, {"SPENDGUARD_HOME": str(home)}), \
+             patch.object(pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(account))), \
              patch.object(Path, "open", tracked_open), patch.object(Path, "stat", tracked_stat), \
              patch.object(builtins, "open", tracked_builtin_open), patch.object(os, "open", tracked_os_open):
             from spendguard.platform import home_reclaim
@@ -70,6 +75,10 @@ def reclaim_isolated_config_check():
 
             importlib.import_module("spendguard.manage.token_operations.delegate_jobs")
             importlib.import_module("spendguard.manage.token_operations.execution_journal")
+            # Reclaim can open SQLite while the isolation audit hook is active.
+            with tempfile.NamedTemporaryFile(dir=home) as database:
+                with sqlite3.connect(database.name):
+                    pass
             config_name = config_store.CONFIG_JSON.name
             (home / config_name).write_text(json.dumps({"delegate": {"jobs_db_path": "custom.db"},
                                                         "safety": {"reclaim.caches": {}}}))

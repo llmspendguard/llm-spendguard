@@ -1,10 +1,12 @@
 """Scan and account for home reclamation candidates."""
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import time
 
 from spendguard.platform.home_reclaim_allocation_ownership import reclaim_refusal_detail
+from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 
 RECLAIM_CAPABILITY_SQLITE_SUFFIX = '.sqlite3'
 RECLAIM_CLAUDECODE_STATE_MODULE = "claudecode"
@@ -76,10 +78,8 @@ def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, sn
     grammar = re.compile(str(policy["pattern"]))
     by_module: dict[str, list[tuple[datetime, Path]]] = defaultdict(list)
     for path in home.iterdir():
-        if not path.is_file():
-            continue
         match = grammar.fullmatch(snapshot_name if path == pending else path.name)
-        if match is None:
+        if match is None or not path.is_file():
             continue
         stamp = datetime.strptime(match.group("stamp"), str(policy["timestamp_format"])).replace(tzinfo=timezone.utc)
         by_module[match.group("module")].append((stamp, path))
@@ -88,6 +88,53 @@ def reclaim_expired_state_snapshots(home, policy, refusal_type, pending=None, sn
         raise refusal_type("state snapshot keep count must be non-negative")
     return [path for module, snapshots in by_module.items()
             for path in reclaim_ranked_state_history(home, module, snapshots, keep)]
+
+
+def scan_reclaim_manifest_candidate(path, category, home, policy, now, snapshot_pattern, refusal_type):
+    """Resume directory discovery and bounded evidence without losing a deferred cycle."""
+    from spendguard.platform.home_reclaim_path_safety import _assert_reclaim_path_safe
+    from spendguard.platform.home_reclaim_manifest_evidence import reclaim_manifest_evidence
+    from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+    from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
+
+    deadline = policy['_reclaim_deadline_at']
+    _assert_reclaim_path_safe(path, home, policy['protection'], allowed_live_state_pattern=snapshot_pattern)
+    try:
+        cycle = ReclaimWalkManifest.find_for_root(home, path)
+        manifest = (ReclaimWalkManifest.resume(home, cycle, root=path) if cycle
+                    else ReclaimWalkManifest.start(home, path))
+    except ValueError as error:
+        raise ReclaimReferenceUnknown(f'reclaim manifest unavailable: {error}') from error
+    try:
+        while not manifest.discovery_complete():
+            if time.monotonic() >= deadline:
+                raise ReclaimTickDeferred('reclaim discovery deferred: tick deadline')
+            try:
+                manifest.list_next_directory()
+            except OSError as error:
+                if str(error) == 'contains another filesystem':
+                    raise refusal_type(str(error)) from error
+                raise
+            if time.monotonic() >= deadline:
+                raise ReclaimTickDeferred('reclaim discovery deferred: tick deadline')
+        declaration = policy['ephemeral'].get(category)
+        cutoff = ((now - timedelta(days=float(declaration['max_age_days']))).timestamp()
+                  if declaration else now.timestamp())
+        snapshot = policy['_reclaim_open_paths']
+        if isinstance(snapshot, ReclaimReferenceUnknown):
+            snapshot = set()
+        evidence = reclaim_manifest_evidence(manifest, home, policy['protection'],
+                                             category in policy['caches'], cutoff, snapshot, deadline)
+        if evidence.foreign_device:
+            raise refusal_type('contains another filesystem')
+        if evidence.symlink_refusal:
+            raise OSError(evidence.symlink_refusal)
+        if evidence.path_refusal:
+            raise refusal_type(evidence.path_refusal)
+        policy.setdefault('_reclaim_manifest_evidence', {})[path] = evidence
+        return evidence.size
+    finally:
+        manifest.close_reclaim_walk_manifest()
 
 
 def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _contained_tree_size,
@@ -114,14 +161,20 @@ def scan_reclaim_category_evidence(category, paths, reclaim_home, policy, now, _
             reclaim_check_mount_boundaries(path, policy['_reclaim_mount_points'], HomeReclaimRefusal)
             snapshot_pattern = (str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots"
                                 else policy["ephemeral"].get(category, {}).get("file_pattern"))
-            size = _contained_tree_size(path, reclaim_home, policy["protection"],
-                                        allowed_live_state_pattern=snapshot_pattern,
-                                        protect_nested=category in policy["caches"])
+            if policy.get('_reclaim_deadline_at') is not None and path.is_dir() and not path.is_symlink():
+                size = scan_reclaim_manifest_candidate(path, category, reclaim_home, policy, now,
+                                                       snapshot_pattern, HomeReclaimRefusal)
+            else:
+                size = _contained_tree_size(path, reclaim_home, policy["protection"],
+                                            allowed_live_state_pattern=snapshot_pattern,
+                                            protect_nested=category in policy["caches"])
             held_bytes += size
             _check_reclaim_candidate(path, category, reclaim_home, policy, now)
             record_reclaim_scan_abandonment(path, reclaim_home, policy, now, worktree_category,
                                             abandoned_items, reclaim_refs)
             accepted.append((path, size))
+        except ReclaimTickDeferred:
+            raise
         except (HomeReclaimRefusal, ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
             detail = reclaim_refusal_detail(error)
             reason = detail.replace(str(path), "<candidate>")

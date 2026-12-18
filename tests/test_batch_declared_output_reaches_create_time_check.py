@@ -21,6 +21,8 @@ STALE_DECLARATION = 1
 TASKS = ["First independent request", "Second independent request"]
 OPENAI_INTENT = "test:declared-openai-public"
 ANTHROPIC_INTENT = "test:declared-anthropic-public"
+REFUSED_INTENT_SUFFIX = ":cap-refused"
+ADMITTED_INTENT_SUFFIX = ":cap-admitted"
 CAP_MARGIN = 0.1
 FAKE_ID = "offline-batch"
 LEDGER_INITIALIZATION_PROVIDER = "offline"
@@ -138,14 +140,15 @@ def test_scoped_cap_refuses_declared_batch_before_provider_for_both():
     for provider, intent in (("openai", OPENAI_INTENT), ("anthropic", ANTHROPIC_INTENT)):
         cost = assert_declared_batch_estimates(provider, intent)
         result, estimates, provider_calls, refusal = run_declared_output_public_batch(
-            provider, intent, cost * (1 - CAP_MARGIN))
+            provider, intent + REFUSED_INTENT_SUFFIX, cost * (1 - CAP_MARGIN))
         assert refusal is not None, (provider, result, estimates, provider_calls)
         assert not provider_calls, (provider, provider_calls)
         assert f"next ~${cost:.2f}" in refusal, (provider, cost, refusal)
         print(f"{provider} refusal: {refusal}")
         result, _, provider_calls, refusal = run_declared_output_public_batch(
-            provider, intent, cost * (1 + CAP_MARGIN))
+            provider, intent + ADMITTED_INTENT_SUFFIX, cost * (1 + CAP_MARGIN))
         assert refusal is None and result and result["batch_id"] == FAKE_ID and provider_calls, (result, refusal)
+        assert calls.intent_spend(intent + ADMITTED_INTENT_SUFFIX, config.intent_cap_window_s()) > 0
 
 
 
