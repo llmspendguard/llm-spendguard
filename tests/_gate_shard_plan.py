@@ -36,6 +36,7 @@ GATE_SHARD_REFRESH_COMMAND = (
     "--records <downloaded-artifact-directory>"
 )
 GATE_SHARD_SUBPROCESS_NODEID_MARKER = "::test_script["
+GATE_SHARD_SCRIPT_NODEID_PREFIX = "tests/test_runner.py::test_script["
 GATE_SHARD_MANIFEST_FIELDS = frozenset(("schema_version", "shard_count", "durations"))
 GATE_SHARD_UNSUCCESSFUL_XML_TAGS = frozenset(("failure", "error", "skipped"))
 
@@ -263,7 +264,8 @@ def read_gate_shard_junit(path):
     return durations
 
 
-def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_name=GATE_SHARD_COVERAGE_INVENTORY):
+def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_name=GATE_SHARD_COVERAGE_INVENTORY,
+                                selected_tests=None):
     """Prove every shard passed and supplied coverage before coverage combine.
 
     The complete collection is the UNION of the shards' own reports — the ground truth of what actually
@@ -288,6 +290,12 @@ def verify_gate_shard_artifacts(manifest, reports, artifact_prefix, inventory_na
         report = directory / GATE_SHARD_REPORT_PATTERN.format(index=index)
         shard_reports[index] = read_gate_shard_junit(report)
     collected = sorted({nodeid for report in shard_reports.values() for nodeid in report})
+    if selected_tests is not None:
+        expected_scripts = {GATE_SHARD_SCRIPT_NODEID_PREFIX + Path(path).name + "]" for path in selected_tests}
+        actual_scripts = {nodeid for nodeid in collected if nodeid.startswith(GATE_SHARD_SCRIPT_NODEID_PREFIX)}
+        if actual_scripts != expected_scripts or len(expected_scripts) != len(selected_tests):
+            raise GateShardEvidenceError(f"selected test reports differ: missing={sorted(expected_scripts - actual_scripts)} "
+                                         f"extra={sorted(actual_scripts - expected_scripts)}")
     partitions = distribute_gate_shard_nodeids(collected, manifest)
     observed = []
     for index, expected in enumerate(partitions):
@@ -313,6 +321,7 @@ def gate_shard_cli_main(argv=None):
     verify.add_argument("--reports", required=True, type=Path)
     verify.add_argument("--artifact-prefix", required=True)
     verify.add_argument("--inventory-name", default=GATE_SHARD_COVERAGE_INVENTORY)
+    verify.add_argument("--selection", type=Path)
     refresh = commands.add_parser("refresh")
     refresh.add_argument("--junit", required=True, type=Path)
     refresh.add_argument("--shard-count", required=True, type=int)
@@ -330,7 +339,9 @@ def gate_shard_cli_main(argv=None):
             if args.command == "matrix":
                 print(json.dumps(gate_shard_workflow_matrix(manifest)))
             else:
-                verify_gate_shard_artifacts(manifest, args.reports, args.artifact_prefix, args.inventory_name)
+                selected_tests = json.loads(args.selection.read_text())["tests"] if args.selection else None
+                verify_gate_shard_artifacts(manifest, args.reports, args.artifact_prefix, args.inventory_name,
+                                            selected_tests=selected_tests)
     except (GateShardEvidenceError, OSError) as error:
         parser.exit(status=GATE_SHARD_MINIMUM_COUNT, message=f"gate shard evidence gap: {error}\n")
 

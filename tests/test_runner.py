@@ -77,6 +77,15 @@ SCRIPTS = sorted(
     if os.path.basename(f) != "test_runner.py"
 )
 
+RUNNER_SELECTION_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+if os.environ.get(RUNNER_SELECTION_ENV):
+    selection = json.loads(pathlib.Path(os.environ[RUNNER_SELECTION_ENV]).read_text())
+    selected_paths = set(selection["tests"])
+    available_paths = {os.path.relpath(path, REPO) for path in SCRIPTS}
+    if not selected_paths <= available_paths or not selected_paths:
+        raise RuntimeError("selection contains missing tests or is empty")
+    SCRIPTS = [path for path in SCRIPTS if os.path.relpath(path, REPO) in selected_paths]
+
 # Optional coverage: SPENDGUARD_COVERAGE=1 measures each subprocess-isolated script. After pytest:
 # coverage combine && coverage report. We use coverage's startup hook (below) rather than `coverage run` so
 # code imported DURING interpreter startup is counted too.

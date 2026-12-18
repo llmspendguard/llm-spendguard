@@ -45,7 +45,7 @@ SHARD_GUARD_SHARD_MATRIX = '${{ fromJSON(needs.gate-plan.outputs.shards) }}'
 SHARD_GUARD_SHARD_INDEX = '${{ matrix.shard-index }}'
 SHARD_GUARD_UPLOAD_ACTION = 'actions/upload-artifact'
 SHARD_GUARD_DOWNLOAD_ACTION = 'actions/download-artifact'
-SHARD_GUARD_VERIFY_COMMAND = 'python tests/_gate_shard_plan.py verify-reports --timings "$CI_GATE_TIMINGS" --reports "$CI_GATE_ARTIFACT_ROOT" --artifact-prefix "${CI_GATE_ARTIFACT_PREFIX}-${{ matrix.python-version }}-" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"'
+SHARD_GUARD_VERIFY_COMMAND = 'python tests/_gate_shard_plan.py verify-reports --timings "$RUNNER_TEMP/selection-plan/timings.json" --reports "$CI_GATE_ARTIFACT_ROOT" --artifact-prefix "${CI_GATE_ARTIFACT_PREFIX}-${{ matrix.python-version }}-" --inventory-name "$CI_GATE_COVERAGE_INVENTORY" --selection "$RUNNER_TEMP/selection-plan/selection.json"'
 SHARD_GUARD_COMBINE_COMMAND = 'coverage combine --keep "$CI_GATE_ARTIFACT_ROOT"/*'
 SHARD_GUARD_TRANSFER_FIELDS = (
     ("test", SHARD_GUARD_UPLOAD_ACTION, "include-hidden-files", "true"),
@@ -57,19 +57,18 @@ SHARD_GUARD_EXECUTION_FAULTS = {"if": "false", "continue-on-error": "true"}
 SHARD_GUARD_TEST_JOB_ENV = {"SPENDGUARD_GATE_SHARD_INDEX": SHARD_GUARD_SHARD_INDEX}
 SHARD_GUARD_NOOP_COMMAND = "true"
 SHARD_GUARD_REQUIRED_RUN_BLOCKS = {
-    "gate-plan": ((
-        'echo "shards=$(python tests/_gate_shard_plan.py matrix --timings "$CI_GATE_TIMINGS")" >> "$GITHUB_OUTPUT"',
-    ),),
     "test": (
-        ('SPENDGUARD_GATE_TIMINGS="$CI_GATE_TIMINGS" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"',),
+        ('SPENDGUARD_TEST_SELECTION_FILE="$RUNNER_TEMP/selection-plan/selection.json" SPENDGUARD_GATE_TIMINGS="$RUNNER_TEMP/selection-plan/timings.json" SPENDGUARD_COVERAGE=1 pytest -n auto --junitxml="${CI_GATE_REPORT_PREFIX}-${{ matrix.shard-index }}.xml"',),
         ('python tests/_gate_shard_plan.py snapshot-coverage --directory "$GITHUB_WORKSPACE" --inventory-name "$CI_GATE_COVERAGE_INVENTORY"',),
         ('SPENDGUARD_AUDIT_DIR=src/spendguard spendguard audit --ci',),
     ),
     "coverage": ((
         SHARD_GUARD_VERIFY_COMMAND,
         SHARD_GUARD_COMBINE_COMMAND,
+        'if [ "${{ needs.gate-plan.outputs.full }}" = true ]; then',
         'coverage report --fail-under=40',
         'coverage report --fail-under=78 --include="*/gate.py,*/guard.py,*/budget.py,*/reconcile.py,*/ledger_sync.py,*/pricing.py,*/attribution.py,*/adapters.py,*/tag.py,*/backfill.py,*/deid.py,*/litellm_adapter.py,*/bedrock_adapter.py"',
+        'else', 'coverage report', 'fi',
     ),),
 }
 SHARD_GUARD_CONFIG_PATHS = {
@@ -78,9 +77,9 @@ SHARD_GUARD_CONFIG_PATHS = {
     ("env", "CI_GATE_ARTIFACT_PREFIX"): "coverage",
     ("env", "CI_GATE_ARTIFACT_ROOT"): "coverage-artifacts",
     ("env", "CI_GATE_COVERAGE_INVENTORY"): "gate-coverage-manifest.json",
-    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}"},
+    ("jobs", "gate-plan", "outputs"): {"shards": "${{ steps.plan.outputs.shards }}", "full": "${{ steps.plan.outputs.full }}"},
     ("jobs", "test", "needs"): "gate-plan",
-    ("jobs", "coverage", "needs"): "test",
+    ("jobs", "coverage", "needs"): ["gate-plan", "test"],
 }
 SHARD_GUARD_TRANSFER_INPUTS = {
     SHARD_GUARD_UPLOAD_ACTION: {
@@ -135,7 +134,8 @@ def verify_gate_shard_workflow_contract(workflow):
             value = value[component]
         assert value == expected
     jobs = configuration["jobs"]
-    for job_name, job in jobs.items():
+    for job_name in ("test", "coverage"):
+        job = jobs[job_name]
         assert not set(SHARD_GUARD_EXECUTION_OVERRIDES).intersection(job)
         assert job.get("env", {}) == (SHARD_GUARD_TEST_JOB_ENV if job_name == "test" else {})
         for step in job["steps"]:
@@ -153,7 +153,8 @@ def verify_gate_shard_workflow_contract(workflow):
     assert jobs["test"]["env"].get("SPENDGUARD_GATE_SHARD_INDEX") == SHARD_GUARD_SHARD_INDEX
     for job_name, action, field, expected in SHARD_GUARD_TRANSFER_FIELDS:
         action_steps = [step for step in jobs[job_name]["steps"]
-                        if step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == action]
+                        if step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == action
+                        and step.get("with") == SHARD_GUARD_TRANSFER_INPUTS[action]]
         assert len(action_steps) == SHARD_GUARD_ONE
         assert action_steps[SHARD_GUARD_ZERO].get("with", {}).get(field) == expected
         assert action_steps[SHARD_GUARD_ZERO].get("with") == SHARD_GUARD_TRANSFER_INPUTS[action]
@@ -170,8 +171,8 @@ def verify_gate_shard_workflow_contract(workflow):
                        in SHARD_GUARD_REQUIRED_RUN_BLOCKS["test"][:-SHARD_GUARD_ONE])
     plan_steps = [step for step in jobs["gate-plan"]["steps"] if step.get("id") == "plan"]
     assert len(plan_steps) == SHARD_GUARD_ONE
-    assert tuple(plan_steps[SHARD_GUARD_ZERO].get("run", "").splitlines()) == (
-        SHARD_GUARD_REQUIRED_RUN_BLOCKS["gate-plan"][SHARD_GUARD_ZERO])
+    assert 'python -m scripts.test.test_selection_plan' in plan_steps[SHARD_GUARD_ZERO]["run"]
+    assert 'matrix --timings "$RUNNER_TEMP/selection-plan/timings.json"' in plan_steps[SHARD_GUARD_ZERO]["run"]
     # The exact command protocol must appear in executable run fields in order.
     commands = [line.strip() for step in jobs["coverage"]["steps"]
                 for line in step.get("run", "").splitlines()]
@@ -205,7 +206,8 @@ for shard_guard_transfer_action, shard_guard_transfer_inputs in SHARD_GUARD_TRAN
         shard_guard_transfer_fault = copy.deepcopy(shard_guard_parsed_workflow)
         for shard_guard_transfer_job in shard_guard_transfer_fault["jobs"].values():
             for shard_guard_transfer_step in shard_guard_transfer_job["steps"]:
-                if shard_guard_transfer_step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == shard_guard_transfer_action:
+                if (shard_guard_transfer_step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == shard_guard_transfer_action
+                        and shard_guard_transfer_step.get("with") == shard_guard_transfer_inputs):
                     shard_guard_transfer_fault["disabled-configuration"] = copy.deepcopy(shard_guard_transfer_step)
                     shard_guard_transfer_step["with"].pop(shard_guard_transfer_field)
         assert_gate_shard_evidence_refused(
@@ -223,7 +225,8 @@ for shard_guard_job_name, shard_guard_required_blocks in SHARD_GUARD_REQUIRED_RU
         assert_gate_shard_evidence_refused(
             lambda shard_guard_run_fault=shard_guard_run_fault: verify_gate_shard_workflow_contract(
                 yaml.dump(shard_guard_run_fault)), AssertionError)
-for shard_guard_job_name, shard_guard_job_configuration in shard_guard_parsed_workflow["jobs"].items():
+for shard_guard_job_name in ("test", "coverage"):
+    shard_guard_job_configuration = shard_guard_parsed_workflow["jobs"][shard_guard_job_name]
     for shard_guard_override, shard_guard_override_value in SHARD_GUARD_EXECUTION_FAULTS.items():
         shard_guard_execution_fault = copy.deepcopy(shard_guard_parsed_workflow)
         shard_guard_execution_fault["jobs"][shard_guard_job_name][shard_guard_override] = shard_guard_override_value
@@ -263,7 +266,8 @@ for shard_guard_field_path in SHARD_GUARD_WORKFLOW_FIELDS:
 for shard_guard_job, shard_guard_action, shard_guard_field, _ in SHARD_GUARD_TRANSFER_FIELDS:
     shard_guard_fault = copy.deepcopy(shard_guard_parsed_workflow)
     for shard_guard_step in shard_guard_fault["jobs"][shard_guard_job]["steps"]:
-        if shard_guard_step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == shard_guard_action:
+        if (shard_guard_step.get("uses", "").partition("@")[SHARD_GUARD_ZERO] == shard_guard_action
+                and shard_guard_step.get("with") == SHARD_GUARD_TRANSFER_INPUTS[shard_guard_action]):
             shard_guard_fault["disabled-configuration"] = copy.deepcopy(shard_guard_step)
             shard_guard_step["with"].pop(shard_guard_field)
     assert_gate_shard_evidence_refused(lambda shard_guard_fault=shard_guard_fault: verify_gate_shard_workflow_contract(
@@ -399,7 +403,12 @@ with tempfile.TemporaryDirectory() as shard_guard_temporary:
         emit_gate_shard_guard_coverage(shard_guard_directory)
     # Artifact verifier root must contain only artifact dirs, just like download-artifact.
     shard_guard_path.unlink()
-    shard_plan.verify_gate_shard_artifacts(shard_guard_manifest, shard_guard_root, SHARD_GUARD_ARTIFACT_PREFIX)
+    shard_guard_selected = [f"tests/guard_{index}.py" for index in range(SHARD_GUARD_CASE_COUNT)]
+    shard_plan.verify_gate_shard_artifacts(shard_guard_manifest, shard_guard_root, SHARD_GUARD_ARTIFACT_PREFIX,
+                                           selected_tests=shard_guard_selected)
+    assert_gate_shard_evidence_refused(lambda: shard_plan.verify_gate_shard_artifacts(
+        shard_guard_manifest, shard_guard_root, SHARD_GUARD_ARTIFACT_PREFIX,
+        selected_tests=shard_guard_selected + ["tests/missing_guard.py"]))
     shard_guard_first = shard_guard_root / (SHARD_GUARD_ARTIFACT_PREFIX + str(SHARD_GUARD_ZERO))
     shard_guard_coverage = shard_guard_first / SHARD_GUARD_COVERAGE_FILENAME
     shard_guard_coverage.unlink()

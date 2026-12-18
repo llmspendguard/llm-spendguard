@@ -28,6 +28,7 @@ PREPUSH_SHADOW_BUDGET_SECONDS = 5.0
 PREPUSH_SHADOW_TIMEOUT_RECORD_FRACTION = 0.2
 PREPUSH_SHADOW_POLL_SECONDS = 0.01
 PREPUSH_HOOK_NAMES = ('sitecustomize.py', 'usercustomize.py')
+PREPUSH_SELECTION_ENV = 'SPENDGUARD_TEST_SELECTION_FILE'
 
 
 def prepush_dependency_fingerprint(root):
@@ -178,7 +179,14 @@ def prepush_bounded_observation(results, run_id):
         print(f'shadow observation failed: process exit {status}', flush=True)
 
 
-def prepush_parity_main():
+def prepush_resolve_selection(force_full=False):
+    if str(PREPUSH_ROOT) not in sys.path:
+        sys.path.insert(0, str(PREPUSH_ROOT))
+    from scripts.test.test_selection_plan import get_merge_base_selection
+    return get_merge_base_selection(PREPUSH_ROOT, force_full=force_full)
+
+
+def prepush_parity_main(force_full=False):
     clean_status = 1
     run_id = uuid.uuid4().hex
     results = []
@@ -190,8 +198,18 @@ def prepush_parity_main():
         return 1
     with TemporaryDirectory() as scratch:
         try:
+            selection = prepush_resolve_selection(force_full=force_full)
+        except Exception as error:
+            selection = {'tests': sorted(path.relative_to(PREPUSH_ROOT).as_posix()
+                                         for path in (PREPUSH_ROOT / 'tests').glob('test_*.py')
+                                         if path.name != 'test_runner.py'),
+                         'full': True, 'reason': f'selection unavailable: {type(error).__name__}: {error}'}
+        selection_path = Path(scratch) / 'selection.json'
+        selection_path.write_text(json.dumps(selection))
+        try:
             with TemporaryDirectory() as userbase:
                 clean_env = os.environ.copy()
+                clean_env[PREPUSH_SELECTION_ENV] = str(selection_path)
                 clean_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
                 clean_env.pop('PYTHONNOUSERSITE', None)
                 clean_env['PYTHONUSERBASE'] = userbase
@@ -205,6 +223,7 @@ def prepush_parity_main():
             print(f'[hook-less CI] FAIL: {error}', flush=True)
         try:
             normal_env = os.environ.copy()
+            normal_env[PREPUSH_SELECTION_ENV] = str(selection_path)
             normal_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
             if not normal_env.get('SPENDGUARD_TEST_SHADOW_DISABLED'):
                 path = Path(scratch) / 'normal.json'
@@ -225,5 +244,7 @@ def prepush_parity_main():
 
 
 if __name__ == '__main__':
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    sys.exit(prepush_parity_main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full', action='store_true', help='force the complete test suite')
+    args = parser.parse_args()
+    sys.exit(prepush_parity_main(force_full=args.full))
