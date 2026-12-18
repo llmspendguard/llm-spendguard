@@ -104,6 +104,9 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
         ledger_writer.close_ledger_writers()
         for owner in owners:
             owner.thread.join()
+        reaper_thread = ledger_connection._LEDGER_THREAD_POOL_REAPER.thread
+        if reaper_thread is not None:
+            reaper_thread.join()
 
     def read_dispatch_admission_estimate(self):
         classification = {"provider": READ_REFUSAL_LANE, "kind": "oneshot", "self_contained": True}
@@ -272,6 +275,42 @@ class LedgerReadNeverSpuriousRefuseGuards(unittest.TestCase):
 
 
 class LedgerSnapshotFixtureLifetimeGuards(unittest.TestCase):
+    def test_snapshot_fixture_joins_pool_reaper_before_removing_home(self):
+        fixture = LedgerReadNeverSpuriousRefuseGuards(
+            "test_writer_absent_independent_read_snapshot_control")
+        fixture.setUp()
+        release = threading.Event()
+        closing = threading.Event()
+        finished = threading.Event()
+
+        class DelayedClose:
+            def close(self):
+                closing.set()
+                release.wait()
+                (fixture.path.parent / "reaper-finished").touch()
+                finished.set()
+
+        reaper = ledger_connection._LEDGER_THREAD_POOL_REAPER
+        worker = threading.Thread(target=lambda: reaper.register_ledger_thread_pool(
+            {__name__: (DelayedClose(), fixture.path)}))
+        worker.start()
+        worker.join()
+        self.assertTrue(closing.wait(READ_REFUSAL_TEST_BUDGET_S))
+        reaper_thread = reaper.thread
+        original_join = reaper_thread.join
+
+        def release_reaper_on_join(*args, **kwargs):
+            release.set()
+            return original_join(*args, **kwargs)
+
+        reaper_thread.join = release_reaper_on_join
+        try:
+            fixture.doCleanups()
+            self.assertTrue(finished.is_set(), "fixture removed its home before pool reaper finished")
+        finally:
+            release.set()
+            original_join()
+
     def test_snapshot_fixture_joins_audit_before_removing_home(self):
         fixture = LedgerReadNeverSpuriousRefuseGuards(
             "test_writer_absent_independent_read_snapshot_control")
