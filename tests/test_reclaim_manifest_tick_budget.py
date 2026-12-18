@@ -9,13 +9,14 @@ import time
 from unittest.mock import patch
 
 from spendguard.manage.token_operations import lane_queue
-from spendguard.platform import home_reclaim
+from spendguard.platform import home_reclaim, home_reclaim_allocation_ownership
 from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
 
 RECLAIM_BUDGET_SECONDS = 0.25
 RECLAIM_DIRECTORY_COUNT = 100
 RECLAIM_FILES_PER_DIRECTORY = 500
 RECLAIM_TICK_LIMIT = RECLAIM_DIRECTORY_COUNT * 2 + 2
+RECLAIM_BUDGET_MOCK_LSOF_RESERVE_SECONDS = 0.0
 
 
 def test_reclaim_manifest_tick_budget():
@@ -41,11 +42,13 @@ def test_reclaim_manifest_tick_budget():
 
         with patch.object(ReclaimWalkManifest, "list_next_directory", timed_unit), \
              patch("spendguard.store.configuration.home_dir", return_value=home), \
+             patch.object(home_reclaim, "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT", RECLAIM_BUDGET_MOCK_LSOF_RESERVE_SECONDS), \
+             patch.object(home_reclaim_allocation_ownership, "_reclaim_lsof_peak_seconds", RECLAIM_BUDGET_MOCK_LSOF_RESERVE_SECONDS), \
              patch("spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths", return_value=set()):
             for _ in range(RECLAIM_TICK_LIMIT):
                 started = time.monotonic()
                 report = lane_queue.run_recorded_background_maintenance(
-                    "home_reclaim", lambda: home_reclaim.reclaim_home_artifacts(
+                    "home_reclaim", lambda started=started: home_reclaim.reclaim_home_artifacts(
                         home=str(home), _deadline_at=started + RECLAIM_BUDGET_SECONDS))
                 ticks.append(time.monotonic() - started)
                 if report.get("status") != "deferred":

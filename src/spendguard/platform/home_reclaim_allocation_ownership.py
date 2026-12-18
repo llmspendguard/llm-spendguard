@@ -18,6 +18,8 @@ from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 RECLAIM_STAT_BLOCK_BYTES = 512
 RECLAIM_NANOSECONDS_PER_SECOND = 1_000_000_000
 RECLAIM_OTHER_USER_TRAVERSE_BITS = stat.S_IXGRP | stat.S_IXOTH
+RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT = 2.0
+_reclaim_lsof_peak_seconds = 0.0
 
 
 def verify_reclaim_private_roots(home):
@@ -140,13 +142,28 @@ def capture_reclaim_open_paths(executable, *, deadline_at=None):
         return ReclaimReferenceUnknown(f"open-file listing unavailable: {error}")
 
 
+def capture_reclaim_budgeted_open_paths(executable, policy):
+    """Defer a snapshot that cannot fit its configured or observed reserve."""
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
+    global _reclaim_lsof_peak_seconds
+    deadline = policy.get("_reclaim_deadline_at")
+    started = time.monotonic()
+    reserve = max(float(policy.get("lsof_reserve_seconds", RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT)),
+                  _reclaim_lsof_peak_seconds)
+    if deadline is not None and deadline - started < reserve:
+        raise ReclaimTickDeferred("open-file listing reserve")
+    try:
+        if deadline is None:
+            return capture_reclaim_open_paths(executable)
+        return capture_reclaim_open_paths(executable, deadline_at=deadline)
+    finally:
+        _reclaim_lsof_peak_seconds = max(_reclaim_lsof_peak_seconds, time.monotonic() - started)
+
+
 def capture_reclaim_journal_open_paths(executable, journal):
     """Use the scheduled deadline for every listing during journal recovery."""
     context = getattr(journal, "capture_gate_context", None)
-    deadline = context[1].get("_reclaim_deadline_at") if context else None
-    if deadline is None:
-        return capture_reclaim_open_paths(executable)
-    return capture_reclaim_open_paths(executable, deadline_at=deadline)
+    return capture_reclaim_budgeted_open_paths(executable, context[1] if context else {})
 
 
 
@@ -280,6 +297,7 @@ def reclaim_pending_path_missing(path):
 def reclaim_verify_detached_open_paths(pending, journal, executable):
     """Restore a detached candidate whenever current evidence cannot authorize removal."""
     from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal, ReclaimReferenceUnknown
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     try:
         check_reclaim_open_paths(pending, capture_reclaim_journal_open_paths(executable, journal))
     except (ReclaimReferenceRefusal, ReclaimReferenceUnknown, OSError) as error:
@@ -298,5 +316,7 @@ def reclaim_verify_detached_open_paths(pending, journal, executable):
         next(entry for entry in journal.entries if entry["pending"] == str(pending))["outcome"] = f"restored: {reason}"
         journal.persist()
         journal.finish(pending)
+        if isinstance(error, ReclaimTickDeferred):
+            raise error
         exception = ReclaimReferenceUnknown if unknown else ReclaimReferenceRefusal
         raise exception(reason) from error

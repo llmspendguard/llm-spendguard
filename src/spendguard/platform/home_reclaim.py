@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from spendguard.store.configuration import active_spendguard_home
+from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
 from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
 
 
@@ -80,6 +81,7 @@ def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
         "state_snapshots": _reclaim_setting("state_snapshots", RECLAIM_DEFAULT_STATE_SNAPSHOTS, home),
         "protection": _reclaim_setting("protection", RECLAIM_DEFAULT_PROTECTION, home),
         "lsof_executable": _reclaim_setting("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT, home),
+        "lsof_reserve_seconds": _reclaim_setting("lsof_reserve_seconds", RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT, home),
         "free_space_tolerance_bytes": _reclaim_setting("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT, home),
     }
 
@@ -264,7 +266,7 @@ def reclaim_home_artifacts(
     now = datetime.fromisoformat(now_utc) if now_utc else datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise HomeReclaimRefusal("now_utc must include a timezone")
-    from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, verify_reclaim_private_roots
+    from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_budgeted_open_paths, verify_reclaim_private_roots
     from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal, reclaim_run_lock
     from spendguard.platform.home_reclaim_processing import process_reclaim_selection, select_reclaim_run_candidates
     from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
@@ -308,16 +310,16 @@ def reclaim_home_artifacts(
         protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
         pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
                                  if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
-        if _deadline_at is None:
-            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
-        else:
-            from spendguard.platform.home_reclaim_manifest_removal import RECLAIM_LSOF_RESERVE_SECONDS
-            if _deadline_at - time.monotonic() < RECLAIM_LSOF_RESERVE_SECONDS:
-                return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
-            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"], deadline_at=_deadline_at)
+        try:
+            policy["_reclaim_open_paths"] = capture_reclaim_budgeted_open_paths(policy["lsof_executable"], policy)
+        except ReclaimTickDeferred:
+            return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
         from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
-        recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
-            policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
+        try:
+            recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
+                policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
+        except ReclaimTickDeferred:
+            return {"status": "deferred", "reason": "open-file listing reserve", "audit_rows_moved": audit_rows_moved}
         protected.update(recovered_protected)
         selected = select_reclaim_run_candidates(
             reclaim_home, policy, now.astimezone(timezone.utc), _scheduled,

@@ -78,9 +78,10 @@ def test_scheduled_reclaim_defers_after_audit_consumes_tick():
 
 
 def test_scheduled_audit_migration_stops_at_deadline():
-    clock = iter((0.0, 0.0, 0.4, 0.8, 1.2, 1.2))
+    clock_values = (0.0, 0.0, 0.4, 0.8, 1.2, 1.2)
+    clock = iter(clock_values)
     with TemporaryDirectory() as directory, \
-            patch.object(home_reclaim.time, "monotonic", side_effect=lambda: next(clock)), \
+            patch.object(home_reclaim.time, "monotonic", side_effect=lambda: next(clock, clock_values[-1])), \
             patch.object(home_reclaim, "RECLAIM_AUDIT_BUDGET_SECONDS", 1.0), \
             patch.object(home_reclaim_scan, "migrate_legacy_submission_audits", return_value=10) as move, \
             patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()):

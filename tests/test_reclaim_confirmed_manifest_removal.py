@@ -5,6 +5,7 @@ align_test_startup_home(prefix="sg-confirmed-manifest-removal-")
 
 from datetime import datetime, timezone
 import os
+import sqlite3
 from contextlib import ExitStack
 from pathlib import Path
 import tempfile
@@ -22,6 +23,66 @@ DIRECTORY_COUNT = 100
 FILES_PER_DIRECTORY = 500
 TICK_SECONDS = 0.25
 MAX_TICKS = 1000
+UNIT_REGRESSION_FILES = 40
+
+
+def test_manifest_directory_unit_commits_intent_and_completion_once():
+    from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_remove_unit
+
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch).resolve()
+        root = home / "candidate"
+        root.mkdir()
+        for index in range(UNIT_REGRESSION_FILES):
+            (root / str(index)).touch()
+        manifest = ReclaimWalkManifest.start(home, root)
+        try:
+            manifest.list_next_directory()
+            manifest.prepare_removal_accounting()
+            unit = manifest.deletion_units()
+            statements = []
+            manifest.connection.set_trace_callback(statements.append)
+            reclaim_manifest_remove_unit(home, manifest, unit, None)
+            assert all(not (root / str(index)).exists() for index in range(UNIT_REGRESSION_FILES))
+            assert sum(statement == "COMMIT" for statement in statements) == 2
+        finally:
+            manifest.close_reclaim_walk_manifest()
+
+
+def test_manifest_completes_removed_rows_after_deadline():
+    from spendguard.platform import home_reclaim_manifest_removal as removal
+
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch).resolve()
+        root = home / "candidate"
+        root.mkdir()
+        for index in range(2):
+            (root / str(index)).write_bytes(b"allocation")
+        manifest = ReclaimWalkManifest.start(home, root)
+        try:
+            manifest.list_next_directory()
+            manifest.prepare_removal_accounting()
+            unit = manifest.deletion_units()
+            elapsed = [False]
+            unlink = os.unlink
+
+            def unlink_then_expire(*args, **kwargs):
+                result = unlink(*args, **kwargs)
+                elapsed[0] = True
+                return result
+
+            with patch.object(os, "unlink", side_effect=unlink_then_expire), \
+                 patch.object(removal.time, "monotonic", side_effect=lambda: 2 if elapsed[0] else 0):
+                try:
+                    removal.reclaim_manifest_remove_unit(home, manifest, unit, 1)
+                except removal.ReclaimTickDeferred:
+                    pass
+                else:
+                    raise AssertionError("deadline did not defer the remaining work")
+            assert len(manifest.deletion_units()) == 1
+        finally:
+            manifest.close_reclaim_walk_manifest()
+CONFIRMED_MOCK_LSOF_RESERVE_SECONDS = 0.0
 
 
 def test_confirmed_removal_resumes_without_repeated_tree_scans():
@@ -50,6 +111,9 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
         phase_times = {}
         atomic_times = {}
         tick_phases = {}
+        tick_commits = {}
+        sqlite_commits = [0]
+        sqlite_connect = sqlite3.connect
         unlink = os.unlink
         list_directory = ReclaimWalkManifest.list_next_directory
 
@@ -76,13 +140,31 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
         def record_phase(label, function, *args, **kwargs):
             started = time.monotonic()
             try:
-                return function(*args, **kwargs)
+                result = function(*args, **kwargs)
+                if label in ("record_removal_intents", "commit_removal_rows") and args[1]:
+                    tick_commits[label] = tick_commits.get(label, 0) + 1
+                return result
             finally:
                 elapsed = time.monotonic() - started
                 phase_times[label] = max(phase_times.get(label, 0), elapsed)
                 tick_phases[label] = tick_phases.get(label, 0) + elapsed
 
+        def trace_tick_sqlite_connection(*args, **kwargs):
+            connection = sqlite_connect(*args, **kwargs)
+
+            def count_tick_sqlite_commit(statement):
+                if statement.strip().upper() == "COMMIT":
+                    sqlite_commits[0] += 1
+
+            connection.set_trace_callback(count_tick_sqlite_commit)
+            return connection
+
         with ExitStack() as stack:
+            stack.enter_context(patch.object(sqlite3, "connect", side_effect=trace_tick_sqlite_connection))
+            stack.enter_context(patch.object(home_reclaim, "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT",
+                                             CONFIRMED_MOCK_LSOF_RESERVE_SECONDS))
+            stack.enter_context(patch.object(home_reclaim_allocation_ownership, "_reclaim_lsof_peak_seconds",
+                                             CONFIRMED_MOCK_LSOF_RESERVE_SECONDS))
             from spendguard.platform import home_reclaim_mount_snapshot
             from spendguard.platform import home_reclaim_manifest_removal
             from spendguard.platform.home_reclaim_processing import select_reclaim_run_candidates
@@ -120,6 +202,8 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
             stack.enter_context(patch.object(home_reclaim_processing, "reclaim_scan_category", side_effect=reject_repeat_scan))
             for _ in range(MAX_TICKS):
                 tick_phases.clear()
+                tick_commits.clear()
+                sqlite_commits[0] = 0
                 started = time.monotonic()
                 before = removed[0]
                 first_unit = len(unit_times)
@@ -127,7 +211,9 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
                 elapsed = time.monotonic() - started
                 longest_unit = max(unit_times[first_unit:], default=0)
                 ticks.append((elapsed, removed[0] - before, longest_unit))
-                print(f"tick phases: elapsed={elapsed:.6f} removed={removed[0] - before} {dict(tick_phases)}", flush=True)
+                print(f"tick phases: elapsed={elapsed:.6f} removed={removed[0] - before} "
+                      f"SQLite commits={sqlite_commits[0]} removal commits={dict(tick_commits)} "
+                      f"{dict(tick_phases)}", flush=True)
                 if not pending.exists():
                     break
             else:
@@ -352,6 +438,8 @@ def test_missing_confirmed_root_without_unlink_evidence_retains_journal():
 
 
 if __name__ == "__main__":
+    test_manifest_directory_unit_commits_intent_and_completion_once()
+    test_manifest_completes_removed_rows_after_deadline()
     test_confirmed_manifest_unknown_snapshot_is_reported_without_removal()
     test_confirmed_manifest_refuses_open_identity()
     test_missing_confirmed_root_without_unlink_evidence_retains_journal()

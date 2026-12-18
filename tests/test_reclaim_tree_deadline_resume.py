@@ -24,6 +24,7 @@ UNIT_SECONDS = 0.04
 TICK_SECONDS = 0.12
 MAX_OVERRUN_SECONDS = 0.3
 BLOCK_BYTES = 512
+TREE_MOCK_LSOF_RESERVE_SECONDS = 0.0
 
 
 def test_reclaim_tree_stops_and_resumes_after_deadline():
@@ -112,6 +113,8 @@ def test_scheduled_reclaim_defers_and_resumes_slow_confirmed_tree():
             return unlink(*args, **kwargs)
 
         with patch("spendguard.store.configuration.home_dir", return_value=home), \
+                patch.object(home_reclaim, "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT", TREE_MOCK_LSOF_RESERVE_SECONDS), \
+             patch.object(home_reclaim_allocation_ownership, "_reclaim_lsof_peak_seconds", TREE_MOCK_LSOF_RESERVE_SECONDS), \
                 patch.object(home_reclaim_allocation_ownership, "capture_reclaim_open_paths", return_value=set()), \
                 patch.object(walk.os, "unlink", side_effect=slow_unlink):
             report = lane_queue.run_recorded_background_maintenance(

@@ -9,11 +9,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from spendguard.platform import home_reclaim_allocation_ownership as ownership
+from spendguard.platform import home_reclaim_capture_gate as capture_gate
+from spendguard.platform import home_reclaim_confirmation as confirmation
+from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
 
 TICK_START = 10.0
 TICK_DEADLINE = 12.0
 EXECUTABLE = "lsof"
+SHORT_LISTING_RESERVE = 3.0
 
 
 def test_reclaim_open_listing_uses_remaining_deadline():
@@ -48,6 +52,62 @@ def test_reclaim_timeout_restores_detached_candidate():
     journal.finish.assert_called_once_with(pending)
 
 
+def test_reclaim_short_budget_restores_before_journal_listing():
+    pending = Path("pending")
+    original = Path("original")
+    journal = MagicMock()
+    journal.original_path.return_value = original
+    journal.entries = [{"pending": str(pending)}]
+    journal.capture_gate_context = (None, {"_reclaim_deadline_at": TICK_DEADLINE,
+                                          "lsof_reserve_seconds": SHORT_LISTING_RESERVE}, None, None)
+    with patch.object(ownership, "time", SimpleNamespace(monotonic=lambda: TICK_START), create=True), \
+            patch("subprocess.run") as run, \
+            patch("spendguard.platform.home_reclaim_exclusive_rename.reclaim_rename_without_replacement") as restore:
+        try:
+            ownership.reclaim_verify_detached_open_paths(pending, journal, EXECUTABLE)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("short budget must defer the journal listing")
+    run.assert_not_called()
+    restore.assert_called_once_with(pending, original)
+    journal.finish.assert_called_once_with(pending)
+
+
+def test_reclaim_capture_defers_before_second_listing():
+    pending = MagicMock()
+    pending.lstat.return_value = SimpleNamespace(st_dev=1, st_ino=2, st_birthtime=None)
+    evidence = SimpleNamespace(filesystem_clock=True, device=1, inode=2, birthtime=None,
+                               location=None, category="ephemeral")
+    policy = {"_reclaim_deadline_at": TICK_DEADLINE, "lsof_reserve_seconds": SHORT_LISTING_RESERVE,
+              "lsof_executable": EXECUTABLE}
+    with patch.object(ownership, "time", SimpleNamespace(monotonic=lambda: TICK_START)), \
+            patch.object(capture_gate, "reclaim_capture_tree_changed", return_value=False), \
+            patch.object(ownership, "reclaim_worktree_retention_reason", return_value=None), \
+            patch("spendguard.platform.home_reclaim_references.inspect_reclaim_candidate"), \
+            patch("spendguard.platform.home_reclaim_mount_snapshot.capture_reclaim_mount_points"), \
+            patch("spendguard.platform.home_reclaim_mount_snapshot.reclaim_check_mount_boundaries"), \
+            patch("subprocess.run") as run:
+        result = capture_gate.verify_reclaim_capture(pending, None, evidence, None, policy, None, ValueError)
+    assert isinstance(result, ReclaimTickDeferred)
+    run.assert_not_called()
+
+
+def test_reclaim_recovery_propagates_listing_deferral():
+    journal = SimpleNamespace(entries=[{"pending": "pending", "original": "original"}])
+    with patch.object(Path, "exists", return_value=True), \
+            patch.object(confirmation, "reclaim_confirm_detached", side_effect=ReclaimTickDeferred("reserve")):
+        try:
+            confirmation.recover_unconfirmed_reclaim_entries(journal, None, True, None)
+        except ReclaimTickDeferred:
+            pass
+        else:
+            raise AssertionError("recovery must propagate the listing deferral")
+
+
 if __name__ == "__main__":
     test_reclaim_open_listing_uses_remaining_deadline()
     test_reclaim_timeout_restores_detached_candidate()
+    test_reclaim_recovery_propagates_listing_deferral()
+    test_reclaim_capture_defers_before_second_listing()
+    test_reclaim_short_budget_restores_before_journal_listing()

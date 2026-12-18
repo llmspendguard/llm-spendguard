@@ -108,8 +108,9 @@ def reclaim_capture_tree_changed(pending, evidence):
 def verify_reclaim_capture(pending, original, evidence, home, policy, now, refusal_type, registration=None):
     """Return a refusal exception, or None only when detached evidence is safe."""
     from spendguard.platform.home_reclaim_allocation_ownership import (
-        capture_reclaim_open_paths, check_reclaim_open_paths, reclaim_worktree_retention_reason,
+        capture_reclaim_budgeted_open_paths, check_reclaim_open_paths, reclaim_worktree_retention_reason,
     )
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points, reclaim_check_mount_boundaries
     from spendguard.platform.home_reclaim_references import inspect_reclaim_candidate
     try:
@@ -136,10 +137,10 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
         if reason:
             return ReclaimReferenceRefusal(reason)
         reclaim_check_mount_boundaries(pending, capture_reclaim_mount_points(), refusal_type)
-        deadline = policy.get('_reclaim_deadline_at')
-        snapshot = (capture_reclaim_open_paths(policy['lsof_executable']) if deadline is None else
-                    capture_reclaim_open_paths(policy['lsof_executable'], deadline_at=deadline))
+        snapshot = capture_reclaim_budgeted_open_paths(policy['lsof_executable'], policy)
         check_reclaim_open_paths(pending, snapshot)
+    except ReclaimTickDeferred as error:
+        return error
     except ReclaimReferenceRefusal as error:
         return error
     except refusal_type as error:

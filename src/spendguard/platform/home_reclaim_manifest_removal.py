@@ -10,10 +10,6 @@ from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
 from spendguard.platform.home_reclaim_references import RECLAIM_REMOVING, ReclaimReferenceRefusal, ReclaimReferenceUnknown
 from spendguard.platform.home_reclaim_walk_manifest import ReclaimWalkManifest
 
-RECLAIM_LSOF_RESERVE_SECONDS = 0.1
-RECLAIM_REMOVAL_INTENT_BATCH_SIZE = 32
-
-
 def reclaim_manifest_check_deadline(deadline):
     if deadline is not None and time.monotonic() >= deadline:
         raise ReclaimTickDeferred("reclaim deferred: tick deadline")
@@ -66,7 +62,7 @@ def reclaim_manifest_verify_entry(row, info):
 def reclaim_manifest_remove_unit(home, manifest, unit, deadline):
     prepared = []
     absent = []
-    for row in unit[:RECLAIM_REMOVAL_INTENT_BATCH_SIZE]:
+    for row in unit:
         reclaim_manifest_check_deadline(deadline)
         descriptor, name = reclaim_manifest_entry_handle(home, manifest, row)
         try:
@@ -84,9 +80,8 @@ def reclaim_manifest_remove_unit(home, manifest, unit, deadline):
         finally:
             os.close(descriptor)
     reclaim_manifest_check_deadline(deadline)
-    manifest.commit_removal_rows(absent)
-    reclaim_manifest_check_deadline(deadline)
-    manifest.record_removal_intents([(row[0], info, credit) for row, info, credit in prepared])
+    if prepared:
+        manifest.record_removal_intents([(row[0], info, credit) for row, info, credit in prepared])
     removed = []
     try:
         for row, evidence, _ in prepared:
@@ -105,8 +100,8 @@ def reclaim_manifest_remove_unit(home, manifest, unit, deadline):
             finally:
                 os.close(descriptor)
     finally:
-        if deadline is None or time.monotonic() < deadline:
-            manifest.commit_removal_rows(removed)
+        if removed or (absent and (deadline is None or time.monotonic() < deadline)):
+            manifest.commit_removal_rows(absent + removed)
 
 
 def reclaim_resume_confirmed_manifests(home, policy, selected):
