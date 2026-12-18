@@ -154,3 +154,57 @@ path. Full selection includes every changed executable test in those rows.
 
 No mutation comparison or outside-selection failure check was completed; no
 conclusion about selection misses follows from this replay.
+
+## Exact-parent replay with selector overlay (2026-12-17)
+
+This supersedes the historical selection counts above. The selector and
+recorder files and their core tests were overlaid on the PR trees. Overlay-only
+new tests were accounted for as added inventory. The maps were recorded on the
+exact parents, without the overlays. Neither recording was a clean full-suite
+CI run, so these results do not establish a production-qualified map.
+
+| PR | Parent map | Selection | Changed tests | Mutation check |
+| --- | --- | --- | --- | --- |
+| #566 `cf8f773f` | `fa9d9c76` | FULL 1,339/1,339; changed architecture records have no map entries | 5/5 | Reverting a ledger source hunk caused selected `test_conversation_spend_deadline.py` and `test_ledger_time_binding_structure.py` to fail; both passed pristine. The full mutated run had an incomplete core-test overlay, described below. |
+| #575 `01fed96c` | `40d68c08` | 148/1,342 | 1/1 | Not requested; the PR changes a test only. |
+| #574 `40d68c08` | `374668be` | Not replayed | Not measured | Not run: neither recorded map is at this PR's parent. |
+
+The #575 parent recording ran 1,340 test files, with five failures: the
+recording audit conflicted with the guarded `Path.stat` in the home-isolation
+test; the distribution test timed out; the two real-platform reaper tests
+could not observe processes in the sandbox; and a storm coordinator watchdog
+timed out. Its map has 139 incomplete records. The selector includes incomplete
+records conservatively, but a failed recording is not evidence of a clean CI
+map.
+
+The #566 selected run initially propagated the outer selection file into nested
+runners. A scratch wrapper removed that variable after the outer selection;
+the original run is excluded. The corrected run still lacked the current
+`tests/_gate_shard_plan.py` and timing manifest required by the overlaid core
+currency test, and the overlaid shadow runner expected a newer pre-push helper.
+After adding the shard helper and current manifest to the pristine scratch
+tree, the currency test passed. The full mutation run was not repeated with
+all overlay dependencies repaired, so its aggregate failure list is not a
+clean pristine-versus-mutant comparison. Only the two named tests with passing
+pristine controls are counted as mutation catches. Real-platform reaper failures
+are excluded: this sandbox denies the process enumeration those tests require.
+
+The nine failed files from the `fa9d9c76` recording were rerun once without
+recording. Seven passed: `test_billed_ceiling_adapter_integration.py`,
+`test_content_tokens.py`, `test_distribution_selected_user_runtime.py`,
+`test_gate_embeddings.py`, `test_home_reclaim_isolated_config.py`,
+`test_call_timestamp_routing_inventory.py`, and
+`test_distribute_refuses_unprovidable_runtime_dependency.py`. The original
+home-isolation failure was the recorder's path resolution calling guarded
+`Path.stat`; the two last tests had hit the per-file timeout, and the selected
+runtime test had hit its interpreter-probe timeout. The other original
+failures were a retry-deadline assertion, a token-counter mismatch, and an
+embeddings precondition assertion, respectively; their underlying causes were
+not established by a passing rerun.
+
+`test_reaper_real_platform_stdio_trio.py` failed again because process
+observation is denied in this sandbox. `test_snapshot_retention.py` also failed
+again: the retention code compares the entire file stat across an SQLite read,
+and on this scratch filesystem the read changes access time. This is a
+filesystem-sensitive behavior, not proven to be solely a harness defect.
+Those two failures remain unresolved; the pristine scratch suite is not clean.
