@@ -133,6 +133,13 @@ promotion_recorder = PromotionRecorder()
 
 release.promote_release = promotion_recorder.promote_release
 
+print("-- stale upstream refusal reaches the operator --")
+with patch.object(release, "promote_release", side_effect=ValueError("HEAD is behind upstream fixture/main")):
+    release._tracked_dirty = lambda: False
+    stale_rc, stale_out = _run(["deploy", "--no-gate", "--skip-consumer-verify"])
+record_script_check(fails, "deploy reports upstream refusal and exits nonzero",
+                    stale_rc != 0 and "HEAD is behind upstream" in stale_out)
+
 print("-- deploy REFUSES a dirty tree and does not promote --")
 release._tracked_dirty = lambda: True
 rc, out = _run(["deploy", "--no-gate", "--skip-consumer-verify"])

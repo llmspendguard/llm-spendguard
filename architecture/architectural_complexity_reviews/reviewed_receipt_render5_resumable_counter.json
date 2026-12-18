@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; resumable receipt cells and closed-day change counter",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 16,
+        "mi": 38.78234053635058
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 31.095018611600842
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 7.6659313259372945
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 6.553582137731188
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 29.021086438948366
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 28.759726850875246
+      }
+    }
+  }
+}

@@ -41,6 +41,8 @@ PARSER_CACHE_DELAY_MULTIPLIER = 2
 PARSER_CACHE_DELAY_FUNCTION_NAME = "managed_parser_cache_delay"
 PARSER_CACHE_DELAY_SQL = f"SELECT {PARSER_CACHE_DELAY_FUNCTION_NAME}()"
 PARSER_CACHE_UPDATE_SQL = "UPDATE parser_cache_guard SET value=value+1"
+PARSER_CACHE_SAVEPOINT_SQL = "SAVEPOINT parser_cache_caller"
+PARSER_CACHE_RELEASE_SQL = "RELEASE SAVEPOINT parser_cache_caller"
 PARSER_CACHE_FINITE_SCAN_ROWS = 5_000_000
 PARSER_CACHE_FINITE_SCAN_SQL = f"""WITH RECURSIVE parser_nested_counter(value) AS
 (VALUES(0) UNION ALL SELECT value+1 FROM parser_nested_counter
@@ -87,6 +89,21 @@ def test_managed_parser_cache_eviction_reparses_cached_write(tmp_path, monkeypat
         assert connection._ledger_transaction_has_writes
         connection.commit()
         assert connection.execute(PARSER_CACHE_COUNT_SQL).fetchone()[PARSER_CACHE_NO_ROWS] == PARSER_CACHE_TWO_ROWS
+    finally:
+        connection.close()
+
+
+def test_managed_parser_cache_read_preserves_caller_savepoint(tmp_path):
+    connection = config.open_ledger_connection(tmp_path / pathlib.Path(__file__).stem)
+    try:
+        connection.execute(PARSER_CACHE_CREATE_SQL)
+        connection.execute(PARSER_CACHE_INSERT_SQL, (PARSER_CACHE_FIRST_VALUE,))
+        connection.commit()
+        for _ in (PARSER_CACHE_FIRST_VALUE, PARSER_CACHE_SECOND_VALUE):
+            connection.execute(PARSER_CACHE_SAVEPOINT_SQL)
+            assert list(connection.execute(PARSER_CACHE_SELECT_SQL)) == [(PARSER_CACHE_FIRST_VALUE,)]
+            assert connection.in_transaction
+            connection.execute(PARSER_CACHE_RELEASE_SQL)
     finally:
         connection.close()
 

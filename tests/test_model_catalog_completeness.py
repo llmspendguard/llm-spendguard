@@ -18,6 +18,10 @@ CATALOG_AUDIT_NON_CHAT_MODES = ("embedding",)
 CATALOG_AUDIT_CHAT_FIELDS = ("output_ceiling", "reasoning", "vision")
 CATALOG_AUDIT_EXEMPT_FIELDS = ("metered_id", "price", "output_ceiling", "context_window", "reasoning", "vision")
 CATALOG_AUDIT_ZERO = 0
+# Each exemption must be a reviewed model ID mapped to its dated provider evidence.
+CATALOG_BATCH_API_EXEMPTIONS = {}
+CATALOG_OPENAI_SOL_SHORT_RATES = {"in_": 2.0, "out": 10.0, "cached_in": 0.10,
+                                  "batch_in": 1.0, "batch_out": 5.0, "batch_cached_in": 0.05}
 
 
 def read_catalog_audit_inputs():
@@ -142,6 +146,37 @@ def inspect_catalog_audit_cells(records, contract):
 
 
 class ModelCatalogCompletenessProof(unittest.TestCase):
+    def test_openai_sol_short_context_published_rates(self):
+        _, authored, runtime = read_catalog_audit_inputs()
+        for records in (authored, runtime):
+            price = records["gpt-6.2-sol"]["price"]
+            self.assertEqual({field: price.get(field) for field in CATALOG_OPENAI_SOL_SHORT_RATES},
+                             CATALOG_OPENAI_SOL_SHORT_RATES)
+
+    def test_chat_batch_prices_are_complete_or_reviewed_exempt(self):
+        _, authored, runtime = read_catalog_audit_inputs()
+        for label, records in (("authored", authored), ("runtime", runtime)):
+            gaps = []
+            for model_id, record in records.items():
+                if record.get("provider") not in ("anthropic", "openai"):
+                    continue
+                if record.get("capabilities", {}).get("mode") not in ("chat", "text"):
+                    continue
+                exemption = CATALOG_BATCH_API_EXEMPTIONS.get(model_id)
+                if exemption:
+                    self.assertTrue(all(exemption.get(field) for field in ("reason", "source", "verified")))
+                    datetime.date.fromisoformat(exemption["verified"])
+                    continue
+                price = record.get("price") or {}
+                missing = [field for field in ("batch_in", "batch_out") if price.get(field) is None]
+                if missing:
+                    gaps.append(f"{model_id}: {', '.join(missing)}")
+                else:
+                    for batch_field, standard_field in (("batch_in", "in_"), ("batch_out", "out")):
+                        if price[batch_field] >= price[standard_field]:
+                            gaps.append(f"{model_id}: {batch_field} is not discounted from {standard_field}")
+            self.assertEqual(gaps, [], f"{label}: " + "; ".join(gaps))
+
     def test_catalog_audit_shapes_and_floor_parity(self):
         contract, authored, runtime = read_catalog_audit_inputs()
         self.assertTrue(authored, "empty catalog is not completeness")

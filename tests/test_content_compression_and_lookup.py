@@ -5,9 +5,9 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-content-compression-and-lookup-")
 import json
 import os
-import sqlite3
 import sys
 import tempfile
+import zlib
 
 
 if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
@@ -17,7 +17,9 @@ if not os.environ.get("SPENDGUARD_TEST_ISOLATED"):
 
 from _script_checks import record_script_check
 from spendguard import callio, config, content_retention, conv, learn
-from spendguard.content_compression import COMPRESSED_TEXT_PREFIX
+from spendguard.store.call_corpus.content_compression import decompress_retained_text, read_decoded_call_io_by_key, read_compressed_seg_record
+from spendguard.store.configuration.ledger_transient_connection import open_transient_raw_ledger_connection
+from _compressed_storage_inspection import compressed_storage_inspection_scope
 from spendguard.content_compression_backfill import compress_retained_content_database
 
 
@@ -27,10 +29,7 @@ repeated_text = "whole-evidence:" + ("漢字💡" * 2000)
 content_retention.record_governed_call_content(
     "lookup-call", repeated_text, repeated_text, {"output": repeated_text})
 retention_connection = content_retention._content_retention_db()
-retained = retention_connection.execute(
-    "SELECT prompt_json,system_json,response_json FROM call_content WHERE call_id=?",
-    ("lookup-call",),
-).fetchone()
+retained = content_retention.read_retained_call_content(retention_connection, "lookup-call")
 record_script_check(
     failures,
     "call_content compressed write transparently round-trips every byte",
@@ -39,7 +38,7 @@ record_script_check(
     and json.loads(retained[2]) == {"output": repeated_text},
 )
 query_plan = retention_connection.execute(
-    "EXPLAIN QUERY PLAN SELECT prompt_json FROM call_content WHERE call_id=?",
+    "EXPLAIN QUERY PLAN SELECT call_id FROM call_content WHERE call_id=?",
     ("lookup-call",),
 ).fetchall()
 record_script_check(
@@ -49,33 +48,37 @@ record_script_check(
     and not any("SCAN call_content" in row[3] for row in query_plan),
 )
 
-raw_connection = sqlite3.connect(config.db_path())
-raw_prompt = raw_connection.execute(
-    "SELECT prompt_json FROM call_content WHERE call_id=?", ("lookup-call",)
+raw_connection = open_transient_raw_ledger_connection(config.db_path())
+with compressed_storage_inspection_scope():
+    raw_prompt = raw_connection.execute(
+        "SELECT prompt_json FROM call_content WHERE call_id=?", ("lookup-call",)
+    ).fetchone()[0]
+raw_body = raw_connection.execute(
+    f"SELECT body FROM {content_retention.CONTENT_BODY_TABLE} WHERE digest=?",
+    (raw_prompt.removeprefix(content_retention.CONTENT_BODY_REFERENCE_PREFIX),),
 ).fetchone()[0]
 record_script_check(
     failures,
     "call_content is physically compressed rather than retained as raw text",
-    raw_prompt.startswith(COMPRESSED_TEXT_PREFIX) and repeated_text not in raw_prompt,
+    raw_prompt.startswith(content_retention.CONTENT_BODY_REFERENCE_PREFIX)
+    and repeated_text not in raw_prompt
+    and zlib.decompress(raw_body).decode("utf-8") == json.dumps(repeated_text, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    and len(raw_body) < len(zlib.decompress(raw_body)),
 )
 raw_connection.execute(
     "INSERT INTO call_content(id,call_id,ts,prompt_json,system_json,response_json) VALUES(?,?,?,?,?,?)",
     ("legacy-id", "legacy-call", "legacy-ts", json.dumps(repeated_text), "null", "{}"),
 )
 raw_connection.commit()
-legacy_prompt = retention_connection.execute(
-    "SELECT prompt_json FROM call_content WHERE call_id=?", ("legacy-call",)
-).fetchone()[0]
+legacy_prompt = content_retention.read_retained_call_content(retention_connection, "legacy-call")[0]
 record_script_check(failures, "legacy plaintext retained rows remain readable", json.loads(legacy_prompt) == repeated_text)
 
 callio.record_io_sample(
     "compression-intent", "provider", "model", "compression-batch", "compression-custom",
     repeated_text, repeated_text, system=repeated_text, req_schema={"text": repeated_text},
 )
-callio_row = callio._callio_db().execute(
-    "SELECT prompt,output,system,req_schema,truncated FROM call_io WHERE batch=?",
-    ("compression-batch",),
-).fetchone()
+callio_row = read_decoded_call_io_by_key(callio._callio_db(), "batch", "compression-batch")[:5]
+callio_row = tuple(map(decompress_retained_text, callio_row[:4])) + callio_row[4:]
 record_script_check(
     failures,
     "call_io stores whole compressed bodies without the former cap",
@@ -93,10 +96,8 @@ callio.record_io_sample(
     "growth-intent", "provider", "model", "growth-batch", "growth-custom",
     compressible_longer_prompt, "short",
 )
-grown_prompt, preserved_output = callio._callio_db().execute(
-    "SELECT prompt,output FROM call_io WHERE batch=? AND custom_id=?",
-    ("growth-batch", "growth-custom"),
-).fetchone()
+grown_prompt, preserved_output = read_decoded_call_io_by_key(callio._callio_db(), "batch", "growth-batch")[:2]
+grown_prompt, preserved_output = map(decompress_retained_text, (grown_prompt, preserved_output))
 record_script_check(
     failures,
     "grow-only refill compares decoded evidence rather than compressed storage length",
@@ -107,9 +108,8 @@ conv._seg_put_cls(
     "compression-segment", {"project": "project", "confidence": 100},
     seg={"sid": "session", "prompt": repeated_text},
 )
-segment_prompt = learn._insights_db().execute(
-    "SELECT prompt FROM seg_attribution WHERE seg_id=?", ("compression-segment",)
-).fetchone()[0]
+segment_prompt = read_compressed_seg_record(learn._insights_db(), ("compression-segment",)).fetchone()[3]
+segment_prompt = decompress_retained_text(segment_prompt)
 record_script_check(failures, "seg_attribution prompt round-trips whole and compressed", segment_prompt == repeated_text)
 parsed_segments = conv.segment_records(({
     "type": "user", "timestamp": "2026-10-27T00:00:00+00:00",
@@ -126,10 +126,9 @@ second_backfill = compress_retained_content_database(config.db_path(), batch_row
 record_script_check(
     failures,
     "backfill is bounded and resumable while preserving legacy content",
-    first_backfill.get("call_content") == 1 and second_backfill.get("call_content", 0) <= 1
-    and retention_connection.execute(
-        "SELECT prompt_json FROM call_content WHERE call_id=?", ("legacy-call",)
-    ).fetchone()[0] == json.dumps(repeated_text),
+    "call_content" not in first_backfill and all(count <= 1 for count in first_backfill.values())
+    and all(count <= 1 for count in second_backfill.values())
+    and content_retention.read_retained_call_content(retention_connection, "legacy-call")[0] == json.dumps(repeated_text),
 )
 
 raw_connection.close()

@@ -13,7 +13,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-reconciled-provider-receipt-", enabled=__name__ == "__main__")
 
 from spendguard import budget, receipt  # noqa: E402
-from spendguard.analyze.spend_reporting import receipt_render  # noqa: E402
+from spendguard.analyze.spend_reporting import receipt_render, refresh_receipt_render_snapshot  # noqa: E402
 
 PROVENANCE_PROJECT = "provenance-fixture-project"
 PROVENANCE_OTHER_PROJECT = "provenance-fixture-other"
@@ -53,6 +53,9 @@ def positive_provider_reconciliation():
     assert split["over_attribution"] == 0
     rendered = receipt.render_tally(data)
     assert "gate-recorded $4.00 + reconciled from provider $6.00 - over-attribution $0.00 = $10.00" in rendered
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
+    refresh_receipt_render_snapshot()
     assert "reconciled from provider" in receipt.render_tree(project=PROVENANCE_PROJECT)
     assert "reconciled from provider" in receipt.render_line(data)
 
@@ -94,6 +97,8 @@ def run_receipt_provenance_case(case):
         case()
         print(f"PASS {case.__name__}")
     except (AssertionError, KeyError) as error:
+        import traceback
+        traceback.print_exc()
         failures.append(case.__name__)
         print(f"FAIL {case.__name__}: {type(error).__name__}: {error}")
 

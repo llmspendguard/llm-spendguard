@@ -8,6 +8,7 @@
       "surface_module": "spendguard.store.reference_data",
       "layer": "L0",
       "published_names": [
+        "NANO_USD_PER_USD",
         "UnboundedRequestCost",
         "all_lanes",
         "apply_model_call_params",
@@ -43,9 +44,11 @@
       ],
       "published_names": [
         "BILLED_VIOLATION_REQUIRED_FIELDS",
+        "CONFIG_JSON",
         "ConfigurationReadError",
         "IsolatedCliLaunchError",
         "IsolatedSQLitePathError",
+        "LOG",
         "LedgerConnectionLimitError",
         "LedgerHomeIsolationError",
         "SingleInstanceLockUnavailableError",
@@ -91,6 +94,7 @@
         "get_config_value",
         "git_root_project",
         "grok_lane_concurrency",
+        "home_dir",
         "identity_path",
         "intent_cap",
         "intent_cap_window_s",
@@ -99,6 +103,7 @@
         "is_explicit_true",
         "isolated_sqlite_connect_audit_hook",
         "isolated_sqlite_target_path",
+        "iter_unique_tar_members",
         "keep_backups_default",
         "keep_corrupt_default",
         "key_fingerprint",
@@ -129,9 +134,11 @@
         "pooled_ledger_conn",
         "project_of_cwd",
         "provider_key_status",
+        "publish_verified_gzip_segment",
         "read_json_cache_entry",
         "recall_model",
         "reclaim_config_value",
+        "reclaim_owned_capability_catalog_directory",
         "record_billed_scope_violation",
         "recycle_idle_ledger_connections",
         "refuse_isolated_cli_launch",
@@ -157,6 +164,7 @@
         "spend_daily_rollup_reporting_timezone",
         "ssl_context",
         "state_path",
+        "sync_published_directory",
         "today_utc",
         "tune_ledger_connection",
         "uid",
@@ -174,8 +182,20 @@
       "surface_module": "spendguard.store.money_ledger",
       "layer": "L0",
       "published_names": [
+        "LLM_USD_COLS",
+        "ReceiptRollupNotReady",
         "best_effort_ledger_function",
         "current_ledger_writer_connection",
+        "drain_retired_rollup_journal_batch",
+        "enqueue_ledger_write",
+        "maintain_closed_day_rollups",
+        "read_closed_day_change_counter",
+        "read_receipt_settlement_rollup",
+        "receipt_closed_days_ready",
+        "receipt_ledger_scope_matches",
+        "receipt_rollups_are_required",
+      "reporting_rollup_open_day",
+        "require_ready_receipt_rollups",
         "run_ledger_write"
       ]
     },
@@ -222,11 +242,13 @@
         "intersect_ledger_operation_deadlines",
         "ledger_bound_utc_calendar_day",
         "ledger_evidence_persistence_scope",
+        "ledger_nullable_call_time_predicate",
         "ledger_query_work_scope",
         "ledger_read_metrics",
         "ledger_read_table_exists",
         "ledger_request_scope",
         "ledger_serialized_write_scope",
+        "measure_ledger_space",
         "normalize_ledger_time_bound",
         "print_lane_failure_visibility",
         "read_advisor_evidence",
@@ -278,7 +300,8 @@
         "read_routing_history_report",
         "read_spend_aggregates",
         "read_spend_events",
-        "read_spend_since"
+        "read_spend_since",
+        "resolve__ledger_read_connection"
       ]
     },
     {
@@ -293,9 +316,25 @@
         "BatchTerminalError",
         "EmbedCollectionIndexFailure",
         "EmbedCollectionVerdict",
+        "authorize_compressed_text_read",
+        "backfill_call_io_metadata_batch",
         "batch_vendor_errors",
+        "decompress_retained_text",
         "interpret_batch_row_response",
         "interpret_embed_batch_body",
+        "migrate_retained_content_batch",
+        "read_compressed_base_model",
+        "read_compressed_calibrate",
+        "read_compressed_defaults",
+        "read_compressed_intent_prefixes",
+        "read_compressed_recover_sample",
+        "read_compressed_sample_prompts",
+        "read_compressed_samples",
+        "read_compressed_seg_record",
+        "read_compressed_system_and_users_from_intent",
+        "read_compressed_token_ratio",
+        "read_compressed_usage_bank_samples",
+        "receipt_flow_call_aggregate",
         "resolve__oai_client",
         "resolve__stream_openai_batch_rows",
         "resolve_call_timestamp_contract",
@@ -305,6 +344,7 @@
         "stream_embed_reconciliation",
         "stream_embed_vendor_safely",
         "stream_missing_embed_ids",
+        "trace_compressed_statement_execution",
         "write_collected_embeddings_jsonl"
       ]
     },
@@ -315,7 +355,11 @@
       "package": "spendguard.generate.spend_capture",
       "surface_module": "spendguard.generate.spend_capture",
       "layer": "L1",
-      "published_names": []
+      "published_names": [
+        "receipt_codex_session_snapshots",
+        "receipt_residency_snapshot",
+        "residency_summary_lines"
+      ]
     },
     {
       "id": "execution",
@@ -325,6 +369,8 @@
       "surface_module": "spendguard.generate.execution",
       "layer": "L1",
       "published_names": [
+        "SUBMISSION_AUDIT_DIRECTORY",
+        "SUBMISSION_AUDIT_SUFFIX",
         "cacheable_system",
         "embed_collection_cli_exit_code",
         "exact_lane_state_gates",
@@ -332,6 +378,7 @@
         "exact_route_lane_cooling",
         "exact_route_model_cooling",
         "json_schema_request",
+        "judge_lane_prompt_fits",
         "provider_default_api_roots",
         "provider_for",
         "resolve_output_budget",
@@ -395,17 +442,32 @@
         "BUDGET_AUXILIARY_POOL_KEY",
         "LaneUnavailableRefusal",
         "SpendGateRefused",
+        "capture_true_down_rows",
         "estimate_eval_billed_cost",
         "exact_route_preflight",
         "intent_family_budget_lines",
         "intent_family_budget_statuses",
+        "maintain_true_down_restore_index_batch",
+        "persist_true_down_point",
+        "planned_true_down_audit_ids",
+        "receipt_flow_project",
+        "receipt_flow_spent_total",
+        "receipt_snapshot_basis",
+        "receipt_snapshot_closed_days_ready",
+        "receipt_snapshot_est_records",
+        "receipt_snapshot_intent_days",
+        "receipt_snapshot_projects",
         "resolve__ensure_budget_auxiliary_read_schema",
         "resolve__ledger_db",
         "resolve__lock",
+        "resolve_lane_refusal_record",
+        "resolve_preview_max",
+        "retain_verified_full_snapshots",
         "route_headroom_threshold",
         "route_metered_readiness",
         "route_shed_lanes",
-        "scoped_sdk_retry_count"
+        "scoped_sdk_retry_count",
+        "scoped_true_down_dedup_key"
       ]
     },
     {
@@ -425,7 +487,33 @@
       "surface_module": "spendguard.manage.token_operations",
       "layer": "L1",
       "published_names": [
+        "DELEGATE_JOBS_DATABASE_FILENAME",
+        "DELEGATE_JOB_LOST_STATE",
+        "DELEGATE_JOB_TERMINAL_STATES",
+        "DELEGATE_WORKTREE_DIRECTORY",
+        "DELEGATE_WORKTREE_METADATA_FILENAME",
+        "EXECUTION_EVENTS_FILENAME",
+        "EXECUTION_INFERENTIAL_AUTHORITY",
+        "EXECUTION_STATE_FILENAME",
+        "EXECUTION_STORE_DIRECTORY",
+        "EXECUTION_TERMINAL_STATES",
+        "RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT",
         "current_durable_execution_id",
+        "delegate_record_archive_path",
+        "delegate_record_member_exists",
+        "delegate_worktree_primary_cwd",
+        "durable_execution_has_live_process",
+        "durable_execution_store_root",
+        "ensure_verified_delegate_record_archive",
+        "maintain_delegate_archive_index_batch",
+        "queue_depth",
+        "queue_gate_blocked_summary",
+        "queue_overload_warning_lines",
+        "queue_receipt_visibility_lines",
+        "read_delegate_record_members",
+        "read_delegate_record_text",
+        "read_overload_skip",
+        "record_background_maintenance_outcome",
         "run_owned_lane_subprocess"
       ]
     },
@@ -449,7 +537,9 @@
       "package": "spendguard.analyze.treasury",
       "surface_module": "spendguard.analyze.treasury",
       "layer": "L1-L2",
-      "published_names": []
+      "published_names": [
+        "refresh_receipt_lane_value"
+      ]
     },
     {
       "id": "measurement",
@@ -460,6 +550,8 @@
       "layer": "L2",
       "published_names": [
         "format_retired_successor_line",
+        "item_id",
+        "launchd_receipt_health",
         "observed_lane_models",
         "record_decision",
         "retired_successor_disclosure",
@@ -510,6 +602,11 @@
         "month_window",
         "openai_by_day",
         "produce_periodic_spend_report",
+        "read_flow_aggregate",
+        "read_flow_project_scope",
+        "read_flow_spend",
+        "refresh_flow_lane_value",
+        "refresh_receipt_render_snapshot",
         "render_flow",
         "render_intent_spend_receipt",
         "render_line",
@@ -540,7 +637,12 @@
       "package": "spendguard.egress",
       "surface_module": "spendguard.egress",
       "layer": "L3",
-      "published_names": []
+      "published_names": [
+        "RECEIPT_ERROR_DISPLAY_LENGTH",
+        "ReceiptSectionUnavailable",
+        "receipt_error_display",
+        "redact"
+      ]
     },
     {
       "id": "platform",
@@ -555,16 +657,23 @@
         "RECLAIM_DEFAULT_PROTECTION",
         "RECLAIM_DEFAULT_ROTATED_LOGS",
         "RECLAIM_DEFAULT_STATE_SNAPSHOTS",
+        "RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT",
         "RECLAIM_LSOF_EXECUTABLE_DEFAULT",
+        "gate_audit_lock",
         "inspect_live_mcp_service",
+        "maintain_gate_audit_index_batch",
+        "maintain_legacy_submission_archive",
         "print_declared_lane_catalog",
         "publish_distribution_stream_exclusive",
+        "publish_indexed_submission_audit",
         "read_live_mcp_release_status",
         "release_version",
         "restart_and_verify_live_mcp",
+        "retain_verified_full_snapshots",
         "route_lane_cli_presence",
         "route_lane_headroom",
-        "route_probe_cache_path"
+        "route_probe_cache_path",
+        "run_scheduled_home_reclaim"
       ]
     },
     {
@@ -577,6 +686,7 @@
       "published_names": [
         "print_realized_routing_cli_result",
         "project_capability_result_disclosure",
+        "prune_cold_capability_catalogs",
         "registered_cli_command_name",
         "render_call_time_disclosure_text",
         "route_capability_thread_streams"

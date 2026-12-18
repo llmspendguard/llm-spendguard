@@ -1,0 +1,13 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; isolate reclaim candidate capture from processing",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/reclaim_candidate_capture.py": {
+      "old": null,
+      "new": {
+        "max_cc": 8,
+        "mi": 51.86812378903709
+      }
+    }
+  }
+}

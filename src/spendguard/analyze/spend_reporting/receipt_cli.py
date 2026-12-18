@@ -135,16 +135,34 @@ def _by_intent_report(args) -> int:
     the forensic intent label, sorted by cost. The caller had to query spend.db by hand to see this; now it is a
     command. The Σ over intents reconciles EXACTLY with the receipt's real-$ API line for the same window (budget.
     by_intent reuses spent_since's countable filter). Default window: month-to-date (the headline window)."""
+    return _by_intent_report_to_stream(args)
+
+
+def _by_intent_report_to_stream(args, output=None):
     since = args[args.index(registered_cli_option_token('receipt/--since')) + 1] if registered_cli_option_token('receipt/--since') in args and args.index(registered_cli_option_token('receipt/--since')) + 1 < len(args) else None
-    return render_intent_spend_receipt(today_only=registered_cli_option_token('receipt/--today') in args, week_only=registered_cli_option_token('receipt/--week') in args,
-                                       all_time=registered_cli_option_token('receipt/--all') in args, since_override=since, as_json=registered_cli_option_token('receipt/--json') in args)
+    return _render_intent_receipt_to_stream(today_only=registered_cli_option_token('receipt/--today') in args, week_only=registered_cli_option_token('receipt/--week') in args,
+                                       all_time=registered_cli_option_token('receipt/--all') in args, since_override=since, as_json=registered_cli_option_token('receipt/--json') in args, output=output)
 
 
 def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = False,
-                                all_time: bool = False, since_override: str | None = None,
-                                as_json: bool = False) -> int:
-    """Render the existing intent totals using the exact countable receipt filter."""
-    import spendguard.manage.admission.admission_accessors as budget
+                                all_time: bool = False, since_override: str | None = None, as_json: bool = False) -> int:
+    """Render background-materialised intent totals."""
+    from .receipt_snapshot_reader import read_receipt_render_snapshot, receipt_snapshot_freshness
+    from .receipt_tally import _receipt_aggregate_cache_path
+    snapshot = read_receipt_render_snapshot(_receipt_aggregate_cache_path())
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": "Receipt not yet computed"}) if as_json
+              else "Receipt not yet computed")
+        return 0
+    if not as_json:
+        print(receipt_snapshot_freshness(snapshot)[0])
+    return _render_intent_receipt_to_stream(today_only=today_only, week_only=week_only, all_time=all_time,
+                                            since_override=since_override, as_json=as_json, snapshot=snapshot)
+
+
+def _render_intent_receipt_to_stream(*, today_only=False, week_only=False, all_time=False,
+                                     since_override=None, as_json=False, output=None, snapshot=None):
+    """Render intent totals, with an explicit destination for JSON output."""
     today, week, month = _windows()
     since, wlabel = month, "month-to-date"
     if today_only:
@@ -156,13 +174,36 @@ def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = F
     if since_override is not None:
         since = since_override
         wlabel = "since " + since
-    rows = budget.resolve_by_intent(since=since)
+    if snapshot is None:
+        import spendguard.manage.admission.admission_accessors as budget
+        rows = budget.resolve_by_intent(since=since)
+    else:
+        by_day = snapshot.get("intent_by_day")
+        if not isinstance(by_day, dict) or "error" in by_day:
+            message = "Intent totals not yet computed"
+            from .receipt_snapshot_reader import receipt_snapshot_freshness
+            print(json.dumps({"incomplete": True, "reason": message, "as_of": snapshot.get("as_of"),
+                              "stale": receipt_snapshot_freshness(snapshot)[1]}) if as_json else message, file=output)
+            return 0
+        rows = {}
+        for day, intents in by_day.items():
+            if since is not None and day < since:
+                continue
+            for intent, value in intents.items():
+                entry = rows.setdefault(intent, {"cost": 0.0, "calls": 0})
+                entry["cost"] += value["cost"]
+                entry["calls"] += value["calls"]
     items = sorted(rows.items(), key=lambda kv: -kv[1]["cost"])
     total = sum(v["cost"] for _, v in items)
     calls = sum(v["calls"] for _, v in items)
     if as_json:
-        print(json.dumps({"window": wlabel, "since": since, "total_usd": total, "calls": calls,
-                          "by_intent": dict(items)}, indent=2))
+        result = {"window": wlabel, "since": since, "total_usd": total, "calls": calls,
+                  "by_intent": dict(items)}
+        if snapshot is not None:
+            from .receipt_snapshot_reader import receipt_snapshot_freshness
+            result["as_of"] = snapshot.get("as_of")
+            result["stale"] = receipt_snapshot_freshness(snapshot)[1]
+        print(json.dumps(result, indent=2), file=output)
         return 0
     print(f"billed LLM $ by intent · {wlabel}  (Σ reconciles with the receipt's API line)")
     if not items:
@@ -175,17 +216,239 @@ def render_intent_spend_receipt(*, today_only: bool = False, week_only: bool = F
     return 0
 
 
+def _receipt_residency_lines(command):
+    from ... import claudecode
+    return claudecode.residency_summary_lines(command)
+
+
+
+
+
+
+def _receipt_tree_with_refresh(unavailable, **kwargs):
+    from .receipt_cli_availability import _receipt_refresh_notice
+    from .receipt_section_output import _RECEIPT_SECTION_FAILURES
+    rendered = render_tree(**kwargs)
+    if unavailable is not None:
+        _RECEIPT_SECTION_FAILURES.get().append(unavailable)
+        rendered += "\n" + _receipt_refresh_notice(unavailable)
+    return rendered
+
+
+
+
+def _receipt_stop_hook(refresh_failure):
+    from .receipt_cli_availability import _receipt_hook_input
+    # Claude Code Stop hook: `systemMessage` is the ONLY hook output the user sees — the global tally line,
+    # PLUS, when the CURRENT session is bloated, the ready-to-paste EFFECTIVE /compact prompt to run.
+    info, _input_failure = _receipt_hook_input()
+    _hook_failures = []
+    _line = render_line(tally())
+    _write_statusline_cache(_line)          # refresh the FAST status line's cache each turn (cheap render reads it)
+    _compaction_hint()                      # refresh the compaction nudge's account-level hint (self-caches hourly)
+    _msg = _line
+    _hook_context = None
+    try:
+        from ... import config as _cfg, compaction
+        from ... import claudecode as _cc_residency
+        _sid = info.get("session_id") or info.get("sessionId")
+        _codex_host = os.getenv("SPENDGUARD_HOOK_HOST") == "codex"
+        if _codex_host:
+            from ...codex import codex_hook_context_trajectory
+            _trajectory = codex_hook_context_trajectory(info)
+            _res_lines = [f"Codex residency: {_trajectory['current']:,} current input tokens; "
+                          f"{_trajectory['turns']} turns ({_trajectory['model']})."]
+        else:
+            _res_lines = _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh'), _sid)
+        if _res_lines:
+            _msg += "\n" + "\n".join(_res_lines)
+        _nud = None if _codex_host else _compaction_nudge(info, str(_cfg.HOME), once=True)
+        if _nud:
+            _compact = compaction.compact_snippet()
+            _msg = _line + "\n" + _nud + "\n→ paste to compact well:  " + _compact
+            _hook_context = _nud + "\nProactive compaction action: " + _compact
+    except Exception as error:
+        from .receipt_section_output import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(error)
+        _hook_failures.append(unavailable)
+        _msg += f"\nStop hook context unavailable: {unavailable.reason}"
+    for failure, label in ((refresh_failure, "Lane value refresh"), (_input_failure, "Stop hook input")):
+        if failure is not None:
+            _hook_failures.append(failure)
+            _msg += f"\n{label} unavailable: {failure.reason}"
+    if _hook_failures:
+        _msg += "\nReceipt incomplete: one or more sections unavailable"
+    _output = {"systemMessage": _msg}
+    if _hook_context:
+        _output["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": _hook_context}
+    if os.getenv("SPENDGUARD_STOP_REFRESH") == "1":
+        _session = info.get("session_id") or info.get("sessionId") or ""
+        def _store_stop_receipt_cache(data):
+            sessions = data.get("sessions", {})
+            # This receipt-cache stamp is persisted.
+            sessions[_session] = {"updated_at": time.time(), "output": _output}
+            ordered = sorted(sessions, key=lambda key: sessions[key].get("updated_at", 0), reverse=True)
+            return {"sessions": {key: sessions[key] for key in ordered[:STOP_RECEIPT_SESSION_RETENTION]}}
+        config.update_json(config.HOME / STOP_RECEIPT_CACHE_NAME, _store_stop_receipt_cache)
+    print(json.dumps(_output))
+    return 0
+
+
+def _receipt_lane_refresh():
+    from .receipt_cli_availability import _load_receipt_lane_refresh
+    return _load_receipt_lane_refresh()
+
+
+def _print_snapshot_intent_cli(args, snapshot, marker, has):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}) if has("--json") else marker)
+        return 0
+    since_flag = registered_cli_option_token("receipt/--since")
+    since = args[args.index(since_flag) + 1] if since_flag in args and args.index(since_flag) + 1 < len(args) else None
+    if not has("--json"):
+        print(marker)
+    return _render_intent_receipt_to_stream(today_only=has("--today"), week_only=has("--week"),
+                                            all_time=has("--all"), since_override=since,
+                                            as_json=has("--json"), snapshot=snapshot)
+
+
+def _print_snapshot_json_cli(snapshot, marker, stamp, stale):
+    if snapshot is None:
+        print(json.dumps({"incomplete": True, "reason": marker}))
+    else:
+        cells = snapshot.get("est_cells")
+        tree = _est_tree(cells=cells) if isinstance(cells, list) else None
+        print(json.dumps({"tally": snapshot.get("tally"), "tree": tree,
+                          "intent_family_caps": snapshot.get("intent_family_caps"), "as_of": stamp,
+                          "stale": stale, "incomplete": bool(snapshot.get("failures")),
+                          "failures": snapshot.get("failures") or []}, indent=2))
+    return 0
+
+
+def _print_snapshot_statusline_cli(line):
+    from .receipt_cli_availability import _receipt_hook_input
+    info, _ = _receipt_hook_input()
+    cwd = (info.get("workspace") or {}).get("current_dir") or info.get("cwd") or ""
+    model = (info.get("model") or {}).get("display_name")
+    cw = info.get("context_window") or info.get("contextWindow") or {}
+    pct = cw.get("used_percentage") if isinstance(cw, dict) else None
+    bits = [os.path.basename(str(cwd).rstrip("/"))] if cwd else []
+    if model:
+        bits.append(str(model))
+    if isinstance(pct, (int, float)):
+        bits.append(f"{pct:.0f}% ctx")
+    print(("  ·  ".join(bits) + "  ·  " if bits else "") + line)
+    return 0
+
+
+def _render_receipt_snapshot_cli(args):
+    """Render the materialised receipt without opening its source databases."""
+    from .receipt_cli_availability import _receipt_hook_input
+    from .receipt_render import render_materialised_receipt_tree
+    from .receipt_snapshot_reader import (read_receipt_render_snapshot, receipt_snapshot_freshness,
+                                          receipt_stop_snapshot_output)
+    from .receipt_tally import _receipt_aggregate_cache_path
+
+    def has(option):
+        return registered_cli_option_token("receipt/" + option) in args
+
+    snapshot = read_receipt_render_snapshot(_receipt_aggregate_cache_path())
+    stamp = snapshot.get("as_of") if snapshot else None
+    marker, stale = receipt_snapshot_freshness(snapshot)
+    org_flag = registered_cli_option_token("receipt/--org")
+    scope_failures = []
+    global_mode = any(has(option) for option in ("--by-intent", "--json", "--line", "--statusline", "--stop-hook"))
+    if snapshot and not has("--all") and not global_mode:
+        for name in ("project", "org"):
+            if name == "org" and org_flag in args:
+                continue
+            value = snapshot.get(name)
+            if isinstance(value, dict) and value.get("error"):
+                scope_failures.append(f"Receipt {name} scope unavailable: {value['error']}")
+    if scope_failures:
+        message = "\n".join(scope_failures + ["Receipt incomplete", marker])
+        if has("--stop-hook"):
+            print(json.dumps({"systemMessage": message}))
+        elif has("--json"):
+            print(json.dumps({"incomplete": True, "failures": scope_failures, "as_of": stamp, "stale": stale}))
+        else:
+            print(message)
+        return 0
+    if has("--by-intent"):
+        return _print_snapshot_intent_cli(args, snapshot, marker, has)
+    if has("--json"):
+        return _print_snapshot_json_cli(snapshot, marker, stamp, stale)
+    t = snapshot.get("tally") if snapshot else None
+    diagnostics = snapshot.get("diagnostics") or {} if snapshot else {}
+    health = diagnostics.get("reliability_health")
+    line = (render_line(t, reliability_health=health if isinstance(health, str) else "")
+            if isinstance(t, dict) and "error" not in t else "Receipt not yet computed")
+    if isinstance(t, dict) and t.get("error"):
+        line = f"Spend tally unavailable: {t['error']}"
+    line += "  ·  " + marker
+    if has("--stop-hook"):
+        info, failure = _receipt_hook_input()
+        if not isinstance(info, dict):
+            info = {}
+            from .receipt_section_output import ReceiptSectionUnavailable
+            failure = ReceiptSectionUnavailable(ValueError("expected an object"))
+        print(json.dumps(receipt_stop_snapshot_output(snapshot, info, failure.reason if failure else None,
+                                                      os.getenv("SPENDGUARD_HOOK_HOST"))))
+        return 0
+    if has("--statusline"):
+        return _print_snapshot_statusline_cli(line)
+    if has("--line"):
+        print(line)
+        for failure in snapshot.get("failures", []) if snapshot else []:
+            print(f"Receipt section unavailable: {failure} · Receipt incomplete")
+        return 0
+    if snapshot is None:
+        print(marker)
+        return 0
+    scope = None if has("--all") else snapshot.get("org")
+    if org_flag in args and args.index(org_flag) + 1 < len(args):
+        scope = args[args.index(org_flag) + 1]
+    project = None if has("--all") else snapshot.get("project")
+    cells = snapshot.get("est_cells")
+    if scope and isinstance(cells, list) and not _est_tree(scope, cells=cells):
+        scope = None
+    print(render_materialised_receipt_tree(snapshot, scope_org=scope if isinstance(scope, str) else None,
+                                           project=project if isinstance(project, str) else None))
+    failures = snapshot.get("lane_failures")
+    if isinstance(failures, list):
+        for failure in failures:
+            print(failure)
+    else:
+        print("Lane failures not yet computed")
+    print("\nRESIDENCY (latest Claude Code session)")
+    residency = snapshot.get("residency")
+    if isinstance(residency, list):
+        for entry in residency:
+            print("  " + entry)
+    else:
+        print("  Not yet computed")
+    failures = snapshot.get("failures") or []
+    if failures:
+        for failure in failures:
+            print(f"Receipt section unavailable: {failure}")
+        print("Receipt incomplete: one or more sections unavailable")
+    print(marker)
+    return 0
+
+
 def cli(args) -> int:
     """`spendguard receipt [--footer|--flow|--json|--by-intent]` → prints the running tally to STDOUT (default
     --footer). This is what the Claude Code Stop hook runs to surface the tally in-chat; also handy to check the tally
-    any time. `--by-intent` instead breaks billed LLM $ down by the forensic intent label."""
+    any time. `--by-intent` instead breaks billed LLM $ down by the forensic intent label.
+    Incomplete receipts identify unavailable sections in their body."""
+    from .receipt_cli_availability import _receipt_hook_input, _receipt_refresh_notice
     args = list(args or [])
-    if registered_cli_option_token('receipt/--statusline') not in args:                # the statusline path refreshes lazily inside _cached_tally_line (on a
-        try:                                       # cache MISS only), so a cached repaint does NO refresh; every other
-            from ... import lane_value               # receipt path keeps refreshing up front exactly as before
-            lane_value.refresh_lane_value_if_stale()
-        except Exception:
-            pass
+    if (any(registered_cli_option_token('receipt/' + option) in args
+            for option in ('--by-intent', '--json'))
+            or not any(registered_cli_option_token('receipt/' + option) in args
+                       for option in ('--precompact-hook', '--sessionstart-hook'))):
+        return _render_receipt_snapshot_cli(args)
+    refresh_failure = None if registered_cli_option_token('receipt/--statusline') in args else _receipt_lane_refresh()
 
     def _arg(flag):
         return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
@@ -194,78 +457,39 @@ def cli(args) -> int:
         try:
             import spendguard.manage.admission.admission_accessors as budget
             return budget.resolve__project() or None
-        except Exception:
-            return None
+        except Exception as error:
+            from .receipt_section_output import ReceiptSectionUnavailable
+            return ReceiptSectionUnavailable(error)
 
     if registered_cli_option_token('receipt/--by-intent') in args:        # a MANUAL breakdown — handled BEFORE the hook-safe try (a real error should
+        if refresh_failure is not None:
+            if registered_cli_option_token('receipt/--json') in args:
+                import io
+                captured = io.StringIO()
+                result = _by_intent_report_to_stream(args, output=captured)
+                report = json.loads(captured.getvalue())
+                report.update(incomplete=True, lane_value_refresh=refresh_failure)
+                print(json.dumps(report, indent=2))
+                return result
+            print(_receipt_refresh_notice(refresh_failure))
+            print("Receipt incomplete: one or more sections unavailable")
         return _by_intent_report(args)   # surface here, not be swallowed into the silent return-0 a status line needs)
 
     try:
         if registered_cli_option_token('receipt/--json') in args:
             from spendguard.manage.admission import intent_family_budget_statuses
-            print(json.dumps({"tally": tally(), "tree": _est_tree(None),
-                              "intent_family_caps": intent_family_budget_statuses()}, indent=2))
+            result = {"tally": tally(), "tree": _est_tree(None),
+                      "intent_family_caps": intent_family_budget_statuses()}
+            if refresh_failure is not None:
+                result.update(incomplete=True, lane_value_refresh=refresh_failure)
+            print(json.dumps(result, indent=2))
             return 0
         if registered_cli_option_token('receipt/--stop-hook') in args:
-            # Claude Code Stop hook: `systemMessage` is the ONLY hook output the user sees — the global tally line,
-            # PLUS, when the CURRENT session is bloated, the ready-to-paste EFFECTIVE /compact prompt to run.
-            info = {}
-            if not sys.stdin.isatty():
-                try:
-                    info = json.loads(sys.stdin.read() or "{}")
-                except Exception:
-                    info = {}
-            _line = render_line(tally())
-            _write_statusline_cache(_line)          # refresh the FAST status line's cache each turn (cheap render reads it)
-            _compaction_hint()                      # refresh the compaction nudge's account-level hint (self-caches hourly)
-            _msg = _line
-            _hook_context = None
-            try:
-                from ... import config as _cfg, compaction
-                from ... import claudecode as _cc_residency
-                _sid = info.get("session_id") or info.get("sessionId")
-                _codex_host = os.getenv("SPENDGUARD_HOOK_HOST") == "codex"
-                if _codex_host:
-                    from ...codex import codex_hook_context_trajectory
-                    try:
-                        _trajectory = codex_hook_context_trajectory(info)
-                        _res_lines = [f"Codex residency: {_trajectory['current']:,} current input tokens; "
-                                      f"{_trajectory['turns']} turns ({_trajectory['model']})."]
-                    except (OSError, ValueError) as _residency_error:
-                        _res_lines = [f"Codex residency unavailable: {_residency_error}"]
-                else:
-                    _res_lines = _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh'), _sid)
-                if _res_lines:
-                    _msg += "\n" + "\n".join(_res_lines)
-                _nud = None if _codex_host else _compaction_nudge(info, str(_cfg.HOME), once=True)
-                if _nud:
-                    _compact = compaction.compact_snippet()
-                    _msg = _line + "\n" + _nud + "\n→ paste to compact well:  " + _compact
-                    _hook_context = _nud + "\nProactive compaction action: " + _compact
-            except Exception:
-                pass
-            _output = {"systemMessage": _msg}
-            if _hook_context:
-                _output["hookSpecificOutput"] = {"hookEventName": "Stop", "additionalContext": _hook_context}
-            if os.getenv("SPENDGUARD_STOP_REFRESH") == "1":
-                _session = info.get("session_id") or info.get("sessionId") or ""
-                def _store_stop_receipt_cache(data):
-                    sessions = data.get("sessions", {})
-                    sessions[_session] = {"updated_at": time.time(), "output": _output}
-                    ordered = sorted(sessions, key=lambda key: sessions[key].get("updated_at", 0), reverse=True)
-                    return {"sessions": {key: sessions[key] for key in ordered[:STOP_RECEIPT_SESSION_RETENTION]}}
-                config.update_json(config.HOME / STOP_RECEIPT_CACHE_NAME, _store_stop_receipt_cache)
-            print(json.dumps(_output))
-            return 0
+            return _receipt_stop_hook(refresh_failure)
         if registered_cli_option_token('receipt/--precompact-hook') in args:
             # Claude Code PreCompact cannot inject context. Record the event + digest for SessionStart(compact), then
             # emit only a schema-valid, silent acknowledgement.
-            info = {}
-            if not sys.stdin.isatty():
-                try:
-                    info = json.loads(sys.stdin.read() or "{}")
-                except Exception:
-                    info = {}
+            info, _ = _receipt_hook_input()
             from ... import compaction
             compaction.record_precompact(info)
             print(json.dumps({"suppressOutput": True}))
@@ -273,12 +497,7 @@ def cli(args) -> int:
         if registered_cli_option_token('receipt/--sessionstart-hook') in args:
             # Claude Code SessionStart(compact): measure post-context and re-inject the WHOLE digest that PreCompact
             # persisted. Other SessionStart sources receive no directive.
-            info = {}
-            if not sys.stdin.isatty():
-                try:
-                    info = json.loads(sys.stdin.read() or "{}")
-                except Exception:
-                    info = {}
+            info, _ = _receipt_hook_input()
             from ... import compaction
             compaction.record_sessionstart(info)
             if info.get("source") == "compact":
@@ -288,12 +507,7 @@ def cli(args) -> int:
             return 0
         if registered_cli_option_token('receipt/--statusline') in args:
             # Claude Code statusLine: session JSON on stdin; prepend cwd · model · ctx% to the global one-line tally.
-            info = {}
-            if not sys.stdin.isatty():           # guard: never block when run manually in a terminal
-                try:
-                    info = json.loads(sys.stdin.read() or "{}")
-                except Exception:
-                    info = {}
+            info, _ = _receipt_hook_input()
             cwd = (info.get("workspace") or {}).get("current_dir") or info.get("cwd") or ""
             bits = []
             if cwd:
@@ -314,28 +528,25 @@ def cli(args) -> int:
             print((prefix + "  ·  " if prefix else "") + _cached_tally_line() + ("  ·  " + _nudge if _nudge else ""))
             return 0
         if registered_cli_option_token('receipt/--line') in args:                          # compact one-line global tally (scripting)
-            print(render_line(tally()))
+            line = render_line(tally())
+            if refresh_failure is not None:
+                line += "  ::  " + _receipt_refresh_notice(refresh_failure) + " · Receipt incomplete"
+            print(line)
             return 0
         # the ORG → TEAM → PROJECT tree: --all = every org · --org X = one org · default = the connection's org,
         # falling back to ALL when that org has no attributed value (its taxonomy org may differ from the conn org).
         scope = None if registered_cli_option_token('receipt/--all') in args else (_arg(registered_cli_option_token('receipt/--org')) if registered_cli_option_token('receipt/--org') in args else _conv_org())
-        if scope and not _est_tree(scope):
-            scope = None
-        print(render_tree(scope_org=scope, project=None if registered_cli_option_token('receipt/--all') in args else _cur_project()))
-        # Report active model marks and recently refused lane calls with their operator fixes.
-        # The ledger reader groups repeated refusals so a busy lane remains readable.
-        from ...store.spend_search import print_lane_failure_visibility
-        print_lane_failure_visibility()
-        from ... import claudecode as _cc_residency
-        print("\nRESIDENCY (latest Claude Code session)")
-        for _res_line in _cc_residency.residency_summary_lines(registered_cli_command_name('residency_refresh')):
-            print("  " + _res_line)
-        return 0
+        from .receipt_section_output import emit_tree_receipt_sections
+        return emit_tree_receipt_sections(scope, None if registered_cli_option_token('receipt/--all') in args else _cur_project(),
+                                          _est_tree, lambda **kwargs: _receipt_tree_with_refresh(refresh_failure, **kwargs),
+                                          _receipt_residency_lines)
     except ReceiptPlanAllocationRefused as allocation_error:
         logging.getLogger(__name__).exception("Contextual receipt allocation refused: %r", allocation_error)
         raise
-    except Exception:
-        # A status line / hook must NEVER break the caller. Emit nothing rather than an error.
+    except Exception as error:
+        from .receipt_section_output import emit_receipt_cli_failure
+        emit_receipt_cli_failure(error, registered_cli_option_token('receipt/--json') in args,
+                                 registered_cli_option_token('receipt/--stop-hook') in args)
         return 0
 
 
@@ -353,7 +564,9 @@ def stop_receipt_upgrade_notice():
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
-        return f"  receipt hook: unable to inspect settings: {exc}"
+        from .receipt_section_output import ReceiptSectionUnavailable
+        unavailable = ReceiptSectionUnavailable(exc)
+        return f"  receipt hook: unable to inspect settings: {unavailable.reason}"
     for group in data.get("hooks", {}).get("Stop", []):
         for hook in group.get("hooks", []):
             if hook.get("command", "").endswith("receipt --stop-hook"):
@@ -367,41 +580,33 @@ def _install_claude_code(remove=False):
     p = pathlib.Path.home() / ".claude" / "settings.json"
     cfg = {}
     if p.exists():
-        try:
-            cfg = json.loads(p.read_text())
-        except Exception:
-            cfg = {}
+        from .receipt_section_output import ReceiptSectionUnavailable, read_receipt_install_settings
+        cfg = read_receipt_install_settings(p)
+        if isinstance(cfg, ReceiptSectionUnavailable):
+            print(f"Receipt installation unavailable: {cfg.reason}", file=sys.stderr)
+            return 1
         shutil.copy(p, p.with_suffix(".json.bak"))      # reversible
     if remove:
         _sl = (cfg.get("statusLine") or {}).get("command", "")
         if _sl.endswith("receipt --statusline") or _sl.endswith("statusline.py"):
             cfg.pop("statusLine", None)
         hooks = cfg.get("hooks") or {}
-        # Remove ONLY our hook from each Stop group, keeping the group's OTHER hooks. The old filter dropped any
-        # whole GROUP that contained our command — deleting unrelated hooks a user had placed in the same group.
-        stop = []
-        for g in (hooks.get("Stop") or []):
-            kept = [h for h in (g.get("hooks") or []) if not (h.get("command", "").endswith("receipt --stop-hook") or STOP_RECEIPT_RENDERER_NAME in h.get("command", ""))]
-            if kept:                                    # a group left with other hooks survives (with ours removed);
-                stop.append({**g, "hooks": kept})       # a group that held ONLY our hook is dropped
-        if "Stop" in hooks:
-            if stop:
-                hooks["Stop"] = stop
-            else:
-                hooks.pop("Stop", None)
-        # remove ONLY our PreCompact / SessionStart hook from each group, keeping any others the user placed there
-        for _evt, _suffix in (("PreCompact", "receipt --precompact-hook"),
+        # Keep other hooks in each group while removing spendguard's installed commands.
+        for event, suffix in (("Stop", "receipt --stop-hook"),
+                              ("PreCompact", "receipt --precompact-hook"),
                               ("SessionStart", "receipt --sessionstart-hook")):
             groups = []
-            for g in (hooks.get(_evt) or []):
-                kept = [h for h in (g.get("hooks") or []) if not h.get("command", "").endswith(_suffix)]
+            for group in hooks.get(event) or []:
+                kept = [hook for hook in (group.get("hooks") or []) if not
+                        (hook.get("command", "").endswith(suffix) or
+                         (event == "Stop" and STOP_RECEIPT_RENDERER_NAME in hook.get("command", "")))]
                 if kept:
-                    groups.append({**g, "hooks": kept})
-            if _evt in hooks:
+                    groups.append({**group, "hooks": kept})
+            if event in hooks:
                 if groups:
-                    hooks[_evt] = groups
+                    hooks[event] = groups
                 else:
-                    hooks.pop(_evt, None)
+                    hooks.pop(event, None)
         if not hooks:
             cfg.pop("hooks", None)
         action = "removed"
@@ -419,6 +624,8 @@ def _install_claude_code(remove=False):
         cfg["statusLine"] = {"type": "command", "command": _cmd, "padding": 0}
         _renderer = config.HOME / STOP_RECEIPT_RENDERER_NAME
         _renderer.write_text(pathlib.Path(__file__).with_name(STOP_RECEIPT_RENDERER_NAME).read_text())
+        _reader_name = "receipt_snapshot_reader.py"
+        (config.HOME / _reader_name).write_text(pathlib.Path(__file__).with_name(_reader_name).read_text())
         _fast_command = " ".join(shlex.quote(part) for part in
                                  (sys.executable, "-S", "-I", str(_renderer), sg))
         stop = cfg.setdefault("hooks", {}).setdefault("Stop", [])
@@ -428,20 +635,16 @@ def _install_claude_code(remove=False):
                                STOP_RECEIPT_RENDERER_NAME in h.get("command", ""))]
         stop[:] = [group for group in stop if group.get("hooks")]
         stop.append({"hooks": [{"type": "command", "command": _fast_command, "timeout": 5}]})
-        # PreCompact: inject the preservation guidance (cuts the measured 19% auto-compaction loss) + record the
-        # event. Added ALONGSIDE any existing PreCompact hooks (e.g. ccwatch's), never replacing them.
-        pre = cfg.setdefault("hooks", {}).setdefault("PreCompact", [])
-        if not any(h.get("command", "").endswith("receipt --precompact-hook")
-                   for g in pre for h in (g.get("hooks") or [])):
-            pre.append({"hooks": [{"type": "command",
-                                   "command": f"env SPENDGUARD_NO_AUTOINSTALL=1 {sg} receipt --precompact-hook",
-                                   "timeout": 10}]})
-        # SessionStart(compact): record the post-compaction context so the real per-event k× (pre/post) is measured.
-        ss = cfg.setdefault("hooks", {}).setdefault("SessionStart", [])
-        if not any(h.get("command", "").endswith("receipt --sessionstart-hook")
-                   for g in ss for h in (g.get("hooks") or [])):
-            ss.append({"matcher": "compact", "hooks": [{"type": "command",
-                       "command": f"env SPENDGUARD_NO_AUTOINSTALL=1 {sg} receipt --sessionstart-hook", "timeout": 5}]})
+        # Preserve existing hooks while installing the paired compaction lifecycle hooks.
+        for event, suffix, timeout, options in (
+            ("PreCompact", "receipt --precompact-hook", 10, {}),
+            ("SessionStart", "receipt --sessionstart-hook", 5, {"matcher": "compact"}),
+        ):
+            groups = cfg.setdefault("hooks", {}).setdefault(event, [])
+            if not any(h.get("command", "").endswith(suffix) for g in groups for h in (g.get("hooks") or [])):
+                groups.append({**options, "hooks": [{"type": "command",
+                               "command": f"env SPENDGUARD_NO_AUTOINSTALL=1 {sg} {suffix}",
+                               "timeout": timeout}]})
         action = "installed"
     p.parent.mkdir(parents=True, exist_ok=True)
     config.update_json(p, lambda _d: cfg)

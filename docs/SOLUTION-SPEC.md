@@ -90,6 +90,10 @@ CLI. The pieces, by role:
 - **Reconcile:** `reconcile.py` (the one loop + `Source` adapters), `ledger_sync.py` (LLM source),
   `resources.py` (GPU/vast source), `reconcile_openai.py` / `reconcile_anthropic.py` (provider billing readers),
   `pricing.py` (canonical prices).
+- **Legacy Anthropic coverage:** the sync background owner refreshes a bounded number of legacy batch results per
+  run, retains priced-result counts and retries transient failures. Provider-confirmed unavailable results remain a
+  named standing gap with unknown cost, visible in the audit and receipt; they do not permanently block a push.
+  Records are retained and migrations are resumable (owner 2026-12-15 12:45, 13:02, 15:06).
 - **Advise / learn:** `advise.py`, `advisor.py`, `experiment.py`, `cascade.py`, `semcache.py`, `cacheaudit.py`.
 - **Share / govern / fleet:** `saas.py` (status/truth/decision/savings pushes + policy pull), `fleet.py` (green vs
   stale consumers), `schedule.py` (the cross-platform scheduler), `signal.py` (efficiency

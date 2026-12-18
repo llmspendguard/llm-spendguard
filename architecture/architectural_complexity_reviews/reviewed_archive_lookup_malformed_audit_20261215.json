@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; indexed archive lookups and malformed legacy audit handling",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 3.4939102056190223
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 2.564565277759773
+      }
+    }
+  }
+}

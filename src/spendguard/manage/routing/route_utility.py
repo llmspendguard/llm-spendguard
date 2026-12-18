@@ -45,6 +45,7 @@ def _urgency(reset_ts, now=None):
     → 1.0 (no boost — never invent urgency)."""
     if not reset_ts:
         return 1.0
+    # This is compared with the provider's absolute reset time.
     now = now if now is not None else time.time()
     ttr = float(reset_ts) - now
     horizon = _cfg_num("lane_urgency_horizon_s", 86400.0)

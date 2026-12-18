@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; extend receipt daily rollup for project and intent projections",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 34.94293717109099
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 28.41219284748161
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; bounded reclaim of redundant Claude Code state generations",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 9,
+        "mi": 56.8464546523606
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 53.47738902745073
+      }
+    }
+  }
+}

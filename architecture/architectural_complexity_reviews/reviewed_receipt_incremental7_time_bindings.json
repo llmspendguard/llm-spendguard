@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; move time-binding guard coverage to receipt and shared rollup readers",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 18.35818905405345
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 17.93868219684853
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 30.88416455513677
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 30.47189931224419
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_receipt_est_rollup.py": {
+      "old": {
+        "max_cc": 24,
+        "mi": 28.41219284748161
+      },
+      "new": {
+        "max_cc": 24,
+        "mi": 27.944550215798703
+      }
+    }
+  }
+}

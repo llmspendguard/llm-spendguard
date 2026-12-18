@@ -16,6 +16,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-release-green-pointer-")
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -42,6 +43,12 @@ STATE = {"head": "a" * 40, "dirty": False, "known": {"a" * 40, "b" * 40}}
 
 
 def _fake_git(*args):
+    if args[:2] == ("rev-parse", "--abbrev-ref"):
+        return "fixture/main"
+    if args == ("fetch",):
+        return ""
+    if args[:2] == ("rev-list", "--count"):
+        return "0"
     if args[:2] == ("rev-parse", "HEAD"):
         return STATE["head"]
     if args[:1] == ("rev-parse",):                    # peel/validate an arbitrary ref → full sha or None
@@ -225,6 +232,40 @@ with tempfile.TemporaryDirectory(prefix="release-gate-contract-") as release_gat
     )
     record_script_check(fails, "exact-SHA gate exits zero when successful CI proof exists",
         successful_ci_result.returncode == 0)
+
+    # Exercise the actual jq filter used by gh with distinct workflow events.
+    release_jq_executable = shutil.which("jq")
+    if release_jq_executable:
+        fake_gh_path.write_text(
+            '#!/usr/bin/env bash\n'
+            'while [ "$1" != "--jq" ]; do shift; done\n'
+            'shift\n'
+            'exec "$RELEASE_TEST_JQ" "$1" "$RELEASE_TEST_RUNS"\n'
+        )
+        release_run_fixture_path = release_gate_temp_path / "runs.json"
+        release_filter_environment = release_gate_environment | {
+            "RELEASE_TEST_JQ": release_jq_executable,
+            "RELEASE_TEST_RUNS": str(release_run_fixture_path),
+        }
+        import json
+        for event, branch, conclusion, expected in (
+            ("pull_request", "main", "success", False),
+            ("push", "feature", "success", False),
+            ("push", "main", "failure", False),
+            ("push", "main", "success", True),
+        ):
+            release_run_fixture_path.write_text(json.dumps({"workflow_runs": [{
+                "head_sha": release_filter_environment["GITHUB_SHA"], "event": event,
+                "head_branch": branch, "conclusion": conclusion,
+            }]}))
+            release_filter_result = subprocess.run(
+                ["bash", str(exact_sha_gate_script_path)], cwd=repository_root,
+                env=release_filter_environment, capture_output=True, text=True, check=False,
+            )
+            record_script_check(fails, f"release CI proof: {event} on {branch}, {conclusion}",
+                (release_filter_result.returncode == 0) is expected)
+    else:
+        print("  [SKIP] release CI event filter needs jq")
 
     temporary_version_source_path = release_gate_temp_path / "_version.py"
     temporary_version_source_path.write_text('__version__ = "3.4.5"\n')

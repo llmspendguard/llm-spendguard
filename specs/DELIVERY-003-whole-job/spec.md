@@ -104,5 +104,7 @@ None recorded.
 
 ## Other Context
 
+Owner 2026-12-15 13:02 (ship working behaviour, simplify iteratively) and 15:06 (complete the time and space efficiencies within time bounds): comprehension must route an unpinned request through each eligible lane's declared model, surface every refusal with an example, and persist failed as well as successful task results. An explicitly blank question is invalid and the CLI identifies the question used. Item deadlines must account for input size and lane throughput within a declared configuration bound; timeout is a reported gap, not a silent success.
+
 The architecture claim at line 38 conflicts with `src/spendguard/manage/token_operations/lane_queue.py:234` and `tests/test_lane_queue_result_durability.py:35`, which store and retrieve full payloads; deployed behavior remains unverified.
 The line 33 mixed-contract claim conflicts with `src/spendguard/manage/routing/whole_job.py:387` and `tests/test_whole_job_contract_isolation.py:67`, which forward and test per-job contracts; deployed behavior remains unverified.

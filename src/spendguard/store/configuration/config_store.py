@@ -18,6 +18,15 @@ HOME = Path(os.getenv("SPENDGUARD_HOME") or DEFAULT_SPENDGUARD_HOME)
 # parent directories; verify-only CLI startup must also work with no state root.
 
 
+def sync_published_directory(directory):
+    """Persist directory entry changes after publishing a durable file."""
+    directory_fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 class SingleInstanceLockUnavailableError(RuntimeError):
     """A singleton lock could not establish cross-process exclusion."""
 
@@ -125,8 +134,24 @@ def _backup_json_before_replace(path, reason, keep_backups):
             pass                                  # a failed backup must not block a legitimate write
 
 
+def _rotate_json_previous_generation(path, staging_path):
+    """Preserve the old inode without copying bytes or removing the readable destination."""
+    previous = _pathlib.Path(str(path) + "~")
+    try:
+        os.link(path, staging_path)
+    except FileNotFoundError:
+        if path.exists():
+            raise
+        return
+    try:
+        os.replace(staging_path, previous)
+    finally:
+        staging_path.unlink(missing_ok=True)
+
+
 def update_json(path, mutate, reason="", keep_backups=None, required=False, quarantine_unparseable=False,
-                replace_existing=False):
+                replace_existing=False, rotate_previous=False, first_line_key=None,
+                durable=False, before_replace=None):
     """The ONE way this package rewrites a whole JSON file. Every such write goes through here.
 
     A SWEEP ON 2026-08-10 FOUND 29 WHOLE-FILE JSON WRITES ACROSS 20 MODULES, exactly ONE of them atomic and
@@ -217,7 +242,8 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
         out = cur
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    _backup_json_before_replace(path, reason, keep_backups)
+    if not rotate_previous:
+        _backup_json_before_replace(path, reason, keep_backups)
     # UNIQUE staging file per writer. A FIXED `<name>.tmp` was SHARED by every process writing this path, and these
     # state files are written CONCURRENTLY across processes (resource_state._save fires on the hot dispatch path from
     # the scheduled reconcile, lane-drain, MCP servers and hook subprocesses; the per-process threading.Lock does not
@@ -227,8 +253,23 @@ def update_json(path, mutate, reason="", keep_backups=None, required=False, quar
     # every os.replace promote a COMPLETE file — last writer wins, every intermediate state parses.
     tmp = path.parent / f"{path.name}.{os.getpid()}.{uid(8)}.tmp"
     try:
-        tmp.write_text(_json.dumps(out, indent=2))
+        if first_line_key is not None and isinstance(out, dict) and first_line_key in out:
+            first = _json.dumps({first_line_key: out[first_line_key]}, separators=(",", ":"), ensure_ascii=True)
+            rest = {key: value for key, value in out.items() if key != first_line_key}
+            encoded = first[:-1] + ",\n" + _json.dumps(rest, indent=2)[1:] if rest else first
+        else:
+            encoded = _json.dumps(out, indent=2)
+        tmp.write_text(encoded)
+        if rotate_previous or durable:
+            with tmp.open("rb") as staged:
+                os.fsync(staged.fileno())
+        if before_replace is not None:
+            before_replace()
+        if rotate_previous:
+            _rotate_json_previous_generation(path, path.parent / f"{tmp.name}.backup")
         os.replace(tmp, path)                    # atomic: readers never see a half-written file
+        if rotate_previous or durable:
+            sync_published_directory(path.parent)
     finally:
         try:
             tmp.unlink()                          # only still here if write/replace failed — never leak a staging file
@@ -984,14 +1025,211 @@ def api_get(url, headers, timeout=90):
     return _json.loads(api_get_text(url, headers, timeout))
 
 
-def api_get_text(url, headers, timeout=90):
-    """Authenticated GET → decoded body text. Same single transport as api_get; separate because a batch
-    RESULTS url serves JSONL, not JSON, and parsing it as JSON would fail on the second line. Two content
-    types, one place that opens a socket."""
+PROVIDER_GET_MAX_ATTEMPTS = 3
+PROVIDER_GET_BACKOFF_S = 0.25
+PROVIDER_GET_READ_SIZE = 65536
+PROVIDER_GET_BACKOFF_MULTIPLIER = 2
+PROVIDER_GET_MIN_REMAINING_S = 0.001
+_PROVIDER_RESOLUTION_LOCK = new_fork_reset_ledger_state(globals(), "_PROVIDER_RESOLUTION_LOCK", threading.Lock)
+_PROVIDER_RESOLUTIONS = new_fork_reset_ledger_state(globals(), "_PROVIDER_RESOLUTIONS", dict)
+
+
+def provider_get_remaining_timeout(deadline, per_operation):
+    """Return a socket timeout that cannot extend the request deadline."""
+    import time
+    remaining = deadline - time.monotonic()
+    if remaining < PROVIDER_GET_MIN_REMAINING_S:
+        raise TimeoutError("provider GET deadline exhausted")
+    return min(per_operation, remaining)
+
+
+def provider_get_resolve_host(host, deadline, per_operation):
+    """Resolve with one daemon worker per host, including after caller timeout."""
+    import socket
+
+    with _PROVIDER_RESOLUTION_LOCK:
+        resolution = _PROVIDER_RESOLUTIONS.get(host)
+        if resolution is None:
+            resolution = {"done": threading.Event()}
+            _PROVIDER_RESOLUTIONS[host] = resolution
+
+            def resolve_provider_host_worker():
+                try:
+                    resolution["addresses"] = socket.getaddrinfo(host, None, 0, socket.SOCK_STREAM)
+                except BaseException as error:
+                    resolution["error"] = error
+                finally:
+                    with _PROVIDER_RESOLUTION_LOCK:
+                        resolution["done"].set()
+                        del _PROVIDER_RESOLUTIONS[host]
+
+            threading.Thread(target=resolve_provider_host_worker, daemon=True).start()
+    if not resolution["done"].wait(provider_get_remaining_timeout(deadline, per_operation)):
+        raise TimeoutError("provider GET DNS resolution timed out")
+    if "error" in resolution:
+        raise resolution["error"]
+    return resolution["addresses"]
+
+
+def provider_get_connect(address, timeout, source_address, *, deadline, per_operation):
+    """Connect resolved addresses while spending from the same overall deadline."""
+    import socket
+    host, port = address
+    addresses = provider_get_resolve_host(host, deadline, per_operation)
+    last_error = None
+    for family, kind, protocol, _, sockaddr in addresses:
+        sock = socket.socket(family, kind, protocol)
+        try:
+            sock.settimeout(provider_get_remaining_timeout(deadline, per_operation))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect((sockaddr[0], port, *sockaddr[2:]))
+            sock.settimeout(provider_get_remaining_timeout(deadline, per_operation))
+            return sock
+        except OSError as error:
+            last_error = error
+            sock.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("provider GET DNS returned no addresses")
+
+
+def provider_get_deadline_socket(sock, deadline, per_operation):
+    """Refresh the remaining budget for HTTP headers, proxy tunnels and writes."""
+    import io
+    import socket
+
+    class ProviderDeadlineRawReader(socket.SocketIO):
+        def __init__(self, connection):
+            super().__init__(connection, "r")
+            connection._io_refs += 1
+
+        def readinto(self, buffer):
+            self._sock.settimeout(provider_get_remaining_timeout(deadline, per_operation))
+            return super().readinto(buffer)
+
+    class ProviderDeadlineSocket:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+        def sendall(self, data, *args):
+            self.connection.settimeout(provider_get_remaining_timeout(deadline, per_operation))
+            return self.connection.sendall(data, *args)
+
+        def makefile(self, mode="r", buffering=None, **kwargs):
+            if mode != "rb" or kwargs or buffering not in (None, -1):
+                raise ValueError("unsupported provider GET socket file mode")
+            return io.BufferedReader(ProviderDeadlineRawReader(self.connection))
+
+    return ProviderDeadlineSocket(sock)
+
+
+def provider_get_open(request, *, deadline, per_operation, context):
+    """Open through request-local handlers; retain urllib proxy and redirect behavior."""
+    import functools
+    import http.client
     import urllib.request
-    req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
-        return r.read().decode()
+
+    def connect_provider_with_deadline(*args):
+        sock = provider_get_connect(*args, deadline=deadline, per_operation=per_operation)
+        return provider_get_deadline_socket(sock, deadline, per_operation)
+
+    def make_provider_connection(connection_class, *args, **kwargs):
+        connection = connection_class(*args, **kwargs)
+        connection._create_connection = connect_provider_with_deadline
+        return connection
+
+    class ProviderHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(functools.partial(make_provider_connection, http.client.HTTPConnection), req)
+
+    class ProviderHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self):
+            http.client.HTTPConnection.connect(self)
+            self.sock.settimeout(provider_get_remaining_timeout(deadline, per_operation))
+            server_hostname = self._tunnel_host or self.host
+            secure_socket = self._context.wrap_socket(self.sock.connection, server_hostname=server_hostname)
+            self.sock = provider_get_deadline_socket(secure_socket, deadline, per_operation)
+
+    class ProviderHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(functools.partial(make_provider_connection, ProviderHTTPSConnection), req,
+                                context=context)
+
+    opener = urllib.request.build_opener(ProviderHTTPHandler(), ProviderHTTPSHandler(context=context))
+    return opener.open(request, timeout=provider_get_remaining_timeout(deadline, per_operation))
+
+
+def api_get_text(url, headers, timeout=90):
+    """Budget DNS, connection, retries and body reads together."""
+    import datetime
+    import email.utils
+    import random
+    import socket
+    import ssl
+    import sys
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    deadline = time.monotonic() + timeout
+    parsed = urllib.parse.urlsplit(url)
+    request = urllib.request.Request(url, headers=headers or {})
+    for attempt in range(PROVIDER_GET_MAX_ATTEMPTS):
+        remaining = deadline - time.monotonic()
+        provider_get_remaining_timeout(deadline, timeout)
+        try:
+            attempt_timeout = remaining / (PROVIDER_GET_MAX_ATTEMPTS - attempt)
+            attempt_deadline = min(deadline, time.monotonic() + attempt_timeout)
+            with provider_get_open(request, deadline=attempt_deadline, per_operation=attempt_timeout,
+                                   context=ssl_context()) as response:
+                chunks = []
+                while True:
+                    remaining = min(deadline, attempt_deadline) - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("provider GET deadline exhausted while reading body")
+                    # urllib's HTTPResponse exposes the connected socket here. Refresh its
+                    # timeout before every blocking read so progress cannot extend the deadline.
+                    raw = getattr(getattr(response, "fp", None), "raw", None)
+                    connection = getattr(raw, "_sock", None)
+                    if connection is not None:
+                        connection.settimeout(remaining)
+                    chunk = response.read1(PROVIDER_GET_READ_SIZE) if hasattr(response, "read1") else response.read(PROVIDER_GET_READ_SIZE)
+                    if not chunk:
+                        return b"".join(chunks).decode()
+                    chunks.append(chunk)
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, ssl.SSLEOFError) as error:
+            retry_after = 0.0
+            if isinstance(error, urllib.error.HTTPError):
+                retryable = error.code == 429 or 500 <= error.code < 600
+                if error.code == 429 and error.headers:
+                    value = error.headers.get("Retry-After")
+                    if value:
+                        try:
+                            retry_after = max(0.0, float(value))
+                        except ValueError:
+                            try:
+                                date = email.utils.parsedate_to_datetime(value)
+                                retry_after = max(0.0, (date - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                            except (TypeError, ValueError, OverflowError):
+                                retry_after = 0.0
+            else:
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+                retryable = isinstance(reason, (TimeoutError, ConnectionResetError, ssl.SSLEOFError, socket.timeout))
+            if not retryable or attempt + 1 >= PROVIDER_GET_MAX_ATTEMPTS:
+                raise
+            delay = max(retry_after, random.uniform(0, PROVIDER_GET_BACKOFF_S * (PROVIDER_GET_BACKOFF_MULTIPLIER ** attempt)))
+            if delay >= deadline - time.monotonic():
+                raise
+            reported_error = error.reason if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError) else error
+            print(f"[spendguard] retry provider GET {parsed.hostname} {parsed.path}: {type(reported_error).__name__}",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+
 
 import json as _json_mod
 
@@ -1039,7 +1277,7 @@ def load_state(name, default=None):
         return dict(default) if isinstance(default, dict) else (default if default is not None else {})
 
 
-def save_state(name, obj, loud=True):
+def save_state(name, obj, loud=True, rotate_previous=False):
     """Persist an adapter's state ATOMICALLY. Returns True on success.
 
     THERE WERE FIVE COPIES OF THIS, three of them byte-identical:
@@ -1060,7 +1298,7 @@ def save_state(name, obj, loud=True):
     try:
         HOME.mkdir(parents=True, exist_ok=True)
         return update_json(state_path(name), lambda d: obj, reason=f"{name} state",
-                           quarantine_unparseable=True) is not None
+                           quarantine_unparseable=True, rotate_previous=rotate_previous) is not None
     except Exception as e:
         if loud:
             import sys as _sys

@@ -1,0 +1,16 @@
+{
+  "justification": "Read installer settings without treating read failures as an empty configuration.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_section_output.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 37.11412134978618
+      },
+      "new": {
+        "max_cc": 13,
+        "mi": 36.31489263776084
+      }
+    }
+  }
+}

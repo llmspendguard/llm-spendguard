@@ -25,7 +25,6 @@ _SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "spendguard"
 _MOVED_CLUSTER_A_PATHS = {
     "balances.py": ("analyze", "treasury", "balances.py"),
     "calibrate.py": ("analyze", "cost_estimation", "calibrate.py"),
-    "submit.py": ("generate", "execution", "submit.py"),
     "vendor_call.py": ("generate", "execution", "vendor_call.py"),
     "saas.py": ("egress", "saas.py"),
     "tier_config.py": ("manage", "routing", "tier_config.py"),
@@ -41,7 +40,7 @@ _MOVED_CLUSTER_A_PATHS = {
 # disposition. (config.py is NOT here: it DEFINES update_json and its one call-site returns the value to its caller.)
 _CLUSTER_A_FILES = [
     "balances.py", "calibrate.py", "catalog.py", "lane_balance.py", "resources.py", "review.py",
-    "saas.py", "setup.py", "submit.py", "sync.py", "tier_config.py", "vendor_call.py",
+    "saas.py", "setup.py", "sync.py", "tier_config.py", "vendor_call.py",
 ]
 
 # (file, lineno) call-sites deliberately left on the default because the caller HANDLES the None return itself.

@@ -54,7 +54,7 @@ check("_openai_rows day from created_at (UTC)", rows[0][5] == "2023-11-14")
 
 print("-- _anthropic_rows: real row-builder over a stubbed local cache (no network) --")
 import spendguard.reconcile_anthropic as ra
-ra.cost_by_day = lambda since=None: ({}, {})        # don't refresh from network
+ra.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})        # don't refresh from network
 cache_dir = tempfile.mkdtemp()
 ra.CACHE_PATH = os.path.join(cache_dir, "anth_cache.json")
 json.dump({

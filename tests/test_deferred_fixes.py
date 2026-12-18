@@ -76,7 +76,7 @@ from spendguard import ledger_sync, report, saas, signal, trust, workdone
 from spendguard import budget, callio, conv, reconcile_anthropic
 
 report.openai_by_day = lambda: ({}, 0)
-reconcile_anthropic.cost_by_day = lambda since=None: ({}, {})
+reconcile_anthropic.cost_by_day = lambda since=None, strict_fetch=False, until=None: ({}, {})
 gate.realtime_by_day = lambda since=None: ({}, {})
 trust_result = trust.trust_report(with_server=False)
 check("trust uses the shared UTC helper", trust_result["since"] == BOUNDARY_SENTINEL)

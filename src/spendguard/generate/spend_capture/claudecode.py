@@ -47,7 +47,7 @@ def _save_claudecode_state(st):
     that the loader's bare `except: return {}` then reported as "no state", and a save that never happened
     looked exactly like one that did. config.save_state writes atomically, keeps an Emacs-style `~` backup,
     quarantines a corrupt file instead of wedging on it, and says so when it cannot write."""
-    return config.save_state("claudecode", st)
+    return config.save_state("claudecode", st, rotate_previous=True)
 
 
 def _claudecode_project_of_cwd(cwd):
@@ -342,6 +342,7 @@ def _walk_session_files(root, suffix, prefix=""):
                     and entry[3] - stat.st_mtime_ns > DIRECTORY_CACHE_RACY_WINDOW_NS):
                 files, directories = json.loads(entry[4])
             else:
+                # This persisted scan instant is compared with directory modification times.
                 scanned = time.time_ns()
                 try:
                     with os.scandir(directory) as iterator:
@@ -1310,6 +1311,7 @@ def refresh_residency_summary_cache(conv_id=None):
     paths = [os.path.expanduser("~/.claude/CLAUDE.md")]
     paths += glob.glob(os.path.expanduser("~/.claude/projects/*/memory/MEMORY.md"))
     result = residency_decomposition(conv_id, instruction_paths=paths)
+    # This computed-at stamp is persisted.
     computed_at = time.time()
     config.update_json(
         _residency_summary_cache_path(),
@@ -1330,6 +1332,7 @@ def residency_summary_lines(refresh_command, conv_id=None):
         with open(cache_path, encoding="utf-8") as cache_file:
             cached = json.load(cache_file)
         computed_at = float(cached.get("ts", 0.0))
+        # This measures the age of a stamp persisted by another process.
         age = time.time() - computed_at
         if age >= RESIDENCY_SUMMARY_FRESHNESS_SECONDS:
             return [f"residency : unknown (stale; age {age:.0f}s, limit {RESIDENCY_SUMMARY_FRESHNESS_SECONDS:g}s; run spendguard {refresh_command})"]
@@ -1341,6 +1344,19 @@ def residency_summary_lines(refresh_command, conv_id=None):
         return _render_residency_decomposition_lines(result)
     except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
         return [f"residency : unknown (stale; cache unreadable: {type(exc).__name__})"]
+
+
+def receipt_residency_snapshot(refresh_command):
+    """Capture the cached residency summary with its conversation identity."""
+    path = _residency_summary_cache_path()
+    try:
+        if os.path.getsize(path) > RESIDENCY_SUMMARY_CACHE_MAX_BYTES:
+            return {"lines": residency_summary_lines(refresh_command), "session_id": None}
+        with open(path, encoding="utf-8") as cache_file:
+            session_id = json.load(cache_file).get("conv_id")
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        session_id = None
+    return {"lines": residency_summary_lines(refresh_command, session_id), "session_id": session_id}
 
 
 def context_cmd(conv_id=None, top=10):
