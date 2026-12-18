@@ -4,6 +4,7 @@ import threading
 
 import functools
 import importlib
+import os
 import sys
 import types
 
@@ -44,6 +45,56 @@ _PTH_SENTINEL = "spendguard-gate-hook/v2"
 # Shared by installation checks and user-site management without importing
 # the latter during package startup, preserving the package's import order.
 USER_SITE_DISTRIBUTION_NAME = "llm-spendguard"
+
+
+def _resolve_interpreter_record_site(path):
+    return os.path.realpath(os.path.abspath(path or "."))
+
+
+def _order_interpreter_record_sites(sites):
+    resolved = set(map(_resolve_interpreter_record_site, sites))
+    ordered = [path for path in sys.path if _resolve_interpreter_record_site(path) in resolved]
+    present = set(map(_resolve_interpreter_record_site, ordered))
+    ordered.extend(path for path in sites if _resolve_interpreter_record_site(path) not in present)
+    return ordered
+
+
+def _interpreter_record_site_order():
+    import site
+    sites = list(site.getsitepackages())
+    # A venv may see the base interpreter's user site but does not own it.
+    if sys.prefix == sys.base_prefix and site.ENABLE_USER_SITE:
+        sites.append(site.getusersitepackages())
+    return _order_interpreter_record_sites(sites)
+
+
+def _interpreter_record_is_owned(record, path, seen):
+    return path.suffix == ".dist-info" and path not in seen and bool(record.read_text("RECORD"))
+
+
+def _collect_interpreter_owned_records(distributions):
+    from pathlib import Path
+
+    records = []
+    seen = set()
+    for record in distributions:
+        path = Path(record._path).resolve()
+        if _interpreter_record_is_owned(record, path, seen) and record.version:
+            records.append((str(path), record.version))
+            seen.add(path)
+    return records
+
+
+def installed_interpreter_distribution_records():
+    """Return RECORD-owned records in the interpreter's import search order."""
+    from importlib.metadata import distributions
+
+    try:
+        return _collect_interpreter_owned_records(distributions(
+            name=USER_SITE_DISTRIBUTION_NAME, path=_interpreter_record_site_order()))
+    except Exception:
+        return []
+
 
 _platform_accessor_lock = threading.Lock()
 _platform_resolvers = {}

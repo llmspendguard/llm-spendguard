@@ -699,15 +699,16 @@ def capability_version_operation(args: dict):
     read; a stale server hands off to a fresh process on its next request (auto-respawn)."""
     import os
     import resource
-    from importlib import metadata
     from pathlib import Path
     from spendguard.platform._version import __version__
     from .. import config
     from spendguard.platform import platform_accessors as _platform_accessors
     import spendguard.manage.admission.admission_accessors as gate
+    # Multiple records: preserve the first version in Python's site lookup order.
+    records = _platform_accessors.installed_interpreter_distribution_records()
     return {**_platform_accessors.resolve_release_status(), "pid": os.getpid(),
             "imported_version": __version__,
-            "metadata_version": metadata.version("llm-spendguard"),
+            "metadata_version": records[0][1] if records else None,
             "http_tool_list_refresh": ("HTTP is stateless and cannot notify clients when tool schemas change. "
                                        "After a server respawn, the tool list may have changed — reconnect "
                                        "and request tools/list again."),

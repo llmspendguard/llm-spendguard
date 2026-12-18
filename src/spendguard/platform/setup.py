@@ -77,10 +77,13 @@ _FILEPROVIDER_XATTR_PREFIX = "com.apple.fileprovider."
 _GATED_SDKS = ("openai", "anthropic", "httpx")
 _STARTUP_GATE_PROBE_HOME_PREFIX = "spendguard-startup-probe-"
 _SPENDGUARD_HOME_ENVIRONMENT_VARIABLE = "SPENDGUARD_HOME"
+# A venv may see the base interpreter's user site but does not own it.
 _EDITABLE_SITE_PROBE = (
-    "import json,sys,sysconfig;"
-    "print(json.dumps(sysconfig.get_paths(scheme=sysconfig.get_preferred_scheme('user')) "
-    "if len(sys.argv)>1 else sysconfig.get_paths()))"
+    "import json,site,sys,sysconfig;"
+    "p=sysconfig.get_paths(scheme=sysconfig.get_preferred_scheme('user')) "
+    "if len(sys.argv)>1 else sysconfig.get_paths();"
+    "p['user_site']=site.getusersitepackages() if sys.prefix == sys.base_prefix and site.ENABLE_USER_SITE else None;"
+    "p['search_order']=sys.path; print(json.dumps(p))"
 )
 _EDITABLE_USER_SCHEME_PROBE = '''
 import json, os, sys, sysconfig
@@ -207,7 +210,7 @@ def verify_refreshed_editable_records(python_executable, repo_root, expected_ver
     result = (execute or subprocess.run)(probe_command, env=environment,
                                         capture_output=True, text=True, timeout=timeout, check=True)
     paths = json.loads(result.stdout)
-    sites = sorted({Path(paths[key]).resolve() for key in ("purelib", "platlib")})
+    sites = sorted({Path(paths[key]).resolve() for key in ("purelib", "platlib", "user_site") if paths.get(key)})
     quarantine_root = _platform_accessors.resolve_distribution_config_value(
         distribution_user_site.USER_SITE_QUARANTINE_SETTING)
     with contextlib.ExitStack() as locks:
@@ -224,9 +227,11 @@ def verify_refreshed_editable_records(python_executable, repo_root, expected_ver
                     records.append((site, path, PathDistribution(path).version, artifacts))
         matching = [record for record in records if record[2] == expected_version]
         purelib = Path(paths["purelib"]).resolve()
-        purelib_matching = [record for record in matching if record[0] == purelib]
-        if len(matching) > 1 and len(purelib_matching) == 1:
-            matching = purelib_matching
+        search_order = [Path(path or ".").resolve() for path in paths.get("search_order", [])]
+        search_order.extend(site for site in [purelib, *sites] if site not in search_order)
+        if len(matching) > 1:
+            matching.sort(key=lambda record: search_order.index(record[0]))
+            matching = matching[:1]
         quarantines = []
         committed_quarantines = []
         stale_by_site = {}
