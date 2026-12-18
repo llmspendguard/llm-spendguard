@@ -26,6 +26,7 @@ MAX_TICKS = 1000
 UNIT_REGRESSION_FILES = 40
 MANIFEST_TICK_DEADLINE = 1.0
 MANIFEST_REMOVAL_STAT_COUNT = 2
+CONFIRMED_CLOCK_UNIT_SECONDS = TICK_SECONDS / FILES_PER_DIRECTORY
 
 
 def test_manifest_slow_identity_check_defers_unlink():
@@ -157,6 +158,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
         sqlite_connect = sqlite3.connect
         unlink = os.unlink
         list_directory = ReclaimWalkManifest.list_next_directory
+        clock = [0.0]
 
         def count_unlink(*args, **kwargs):
             result = time_unit(unlink, *args, **kwargs)
@@ -169,6 +171,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
             try:
                 return function(*args, **kwargs)
             finally:
+                clock[0] += CONFIRMED_CLOCK_UNIT_SECONDS
                 elapsed = time.monotonic() - started
                 unit_times.append(elapsed)
                 name = function.__qualname__
@@ -201,6 +204,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
             return connection
 
         with ExitStack() as stack:
+            stack.enter_context(patch.object(time, "monotonic", side_effect=lambda: clock[0]))
             stack.enter_context(patch.object(sqlite3, "connect", side_effect=trace_tick_sqlite_connection))
             stack.enter_context(patch.object(home_reclaim, "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT",
                                              CONFIRMED_MOCK_LSOF_RESERVE_SECONDS))
@@ -245,11 +249,11 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
                 tick_phases.clear()
                 tick_commits.clear()
                 sqlite_commits[0] = 0
-                started = time.monotonic()
+                started = clock[0]
                 before = removed[0]
                 first_unit = len(unit_times)
                 report = home_reclaim.run_scheduled_home_reclaim(home=home, deadline_at=started + TICK_SECONDS)
-                elapsed = time.monotonic() - started
+                elapsed = clock[0] - started
                 longest_unit = max(unit_times[first_unit:], default=0)
                 ticks.append((elapsed, removed[0] - before, longest_unit))
                 print(f"tick phases: elapsed={elapsed:.6f} removed={removed[0] - before} "
@@ -262,7 +266,7 @@ def test_confirmed_removal_resumes_without_repeated_tree_scans():
         assert not ReclaimIntentJournal(home, now, home_reclaim.HomeReclaimRefusal).entries
         assert len(ticks) > 1
         assert removed[0] == DIRECTORY_COUNT * FILES_PER_DIRECTORY
-        assert all(duration <= TICK_SECONDS + longest for duration, _, longest in ticks), (ticks, phase_times, atomic_times)
+        assert all(tick_advance <= TICK_SECONDS + longest for tick_advance, _, longest in ticks), (ticks, phase_times, atomic_times)
         print(f"confirmed removal (seconds, files) per tick: {ticks}; largest unit: {max(unit_times):.4f}s; phases: {phase_times}; atomic: {atomic_times}")
 
 

@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; defer reclaim imports while preserving compatibility exports",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 36,
+        "mi": 26.277537143431648
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 24.85907964996935
+      }
+    }
+  }
+}

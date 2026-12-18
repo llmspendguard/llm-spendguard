@@ -20,12 +20,19 @@ import time
 from typing import Any
 
 from spendguard.store.configuration import active_spendguard_home
-from spendguard.platform.home_reclaim_allocation_ownership import RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
-from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
-from spendguard.platform.home_reclaim_path_safety import RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY as RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY
-from spendguard.platform.home_reclaim_path_safety import (
-    HomeReclaimRefusal, _assert_reclaim_path_safe,
-)
+
+def __getattr__(name):
+    """Keep historical exports available without loading reclaim machinery on startup."""
+    if name == "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT":
+        from spendguard.platform import home_reclaim_allocation_ownership
+        return home_reclaim_allocation_ownership.RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
+    if name == "reclaim_walk_entries":
+        from spendguard.platform import home_reclaim_tree_traversal
+        return home_reclaim_tree_traversal.reclaim_walk_entries
+    if name in {"RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY", "HomeReclaimRefusal", "_assert_reclaim_path_safe"}:
+        from spendguard.platform import home_reclaim_path_safety
+        return getattr(home_reclaim_path_safety, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
@@ -73,6 +80,7 @@ def _reclaim_setting(key: str, default: Any, home: Path) -> Any:
 
 
 def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
+    reserve_seconds = sys.modules[__name__].RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
     return {
         "ephemeral": _reclaim_setting("ephemeral", RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES, home),
         "caches": _reclaim_setting("caches", RECLAIM_DEFAULT_CACHE_DIRECTORIES, home),
@@ -80,7 +88,7 @@ def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
         "state_snapshots": _reclaim_setting("state_snapshots", RECLAIM_DEFAULT_STATE_SNAPSHOTS, home),
         "protection": _reclaim_setting("protection", RECLAIM_DEFAULT_PROTECTION, home),
         "lsof_executable": _reclaim_setting("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT, home),
-        "lsof_reserve_seconds": _reclaim_setting("lsof_reserve_seconds", RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT, home),
+        "lsof_reserve_seconds": _reclaim_setting("lsof_reserve_seconds", reserve_seconds, home),
         "free_space_tolerance_bytes": _reclaim_setting("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT, home),
     }
 
@@ -93,6 +101,9 @@ def _contained_tree_size(
     allowed_live_state_pattern: str | None = None,
     protect_nested: bool = False,
 ) -> int:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal, _assert_reclaim_path_safe
+    from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+
     _assert_reclaim_path_safe(
         path, home, protection, allowed_live_state_pattern=allowed_live_state_pattern,
     )
@@ -126,11 +137,13 @@ def _contained_tree_size(
 
 
 def _lsof_owner_output(path: Path, executable: str) -> str:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_allocation_ownership import reclaim_lsof_owner_output
     return reclaim_lsof_owner_output(path, executable, HomeReclaimRefusal)
 
 
 def _state_snapshot_candidates(home: Path, policy: dict[str, Any]) -> list[Path]:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_scan import reclaim_expired_state_snapshots
 
     return reclaim_expired_state_snapshots(home, policy, HomeReclaimRefusal)
@@ -159,6 +172,7 @@ def _selected_reclaim_units(home: Path, policy: dict[str, Any], now: datetime) -
 
 
 def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict[str, Any], now: datetime) -> int:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_references import (
         RECLAIM_PENDING_PREFIX,
         inspect_reclaim_candidate,
@@ -240,6 +254,8 @@ def reclaim_home_artifacts(
     ``now_utc`` is an ISO-8601 test/automation clock override. The report counts
     filesystem bytes selected and, on apply, bytes successfully removed.
     """
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
+
     reclaim_home = Path(home).expanduser() if home is not None else active_spendguard_home()
     configured_home = reclaim_home
     reclaim_home = reclaim_home.resolve(strict=True)
@@ -350,6 +366,7 @@ def reclaim_home_artifacts(
 
 def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
     """Run the bounded reclaim-only work under the existing reclaim writer lock."""
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None,
                                     _scheduled=True, _deadline_at=deadline_at)
     if report.get("status") == "deferred":
@@ -367,6 +384,7 @@ def run_home_reclaim_cli(
 ) -> int:
     """Render home reclamation; this does not run ledger VACUUM/recovery."""
     import json
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
 
     try:
         report = reclaim_home_artifacts(apply=apply, home=home)
