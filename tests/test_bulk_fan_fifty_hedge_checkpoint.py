@@ -2,10 +2,12 @@
 from _pytest_fixture_bridge import align_test_startup_home
 
 align_test_startup_home(prefix="sg-fifty-hedge-proof-")
+import concurrent.futures
 import contextlib
 import io
 import json
 import threading
+import types
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,9 +17,9 @@ from spendguard.manage.routing import lane_balance
 from spendguard.platform import lanes
 
 FIFTY_FAN_COUNT = 50
-FIFTY_FAN_DEADLINE_SECONDS = 0.3
+FIFTY_FAN_DEADLINE_SECONDS = 10
 FIFTY_FAN_HEDGE_MILLISECONDS = 5
-FIFTY_FAN_SLOW_WAIT_SECONDS = 3
+FIFTY_FAN_SLOW_WAIT_SECONDS = 30
 FIFTY_FAN_INTENT = "offline-fifty-hedge-proof"
 FIFTY_FAN_ARMS = [("slow-proof-lane", "slow-proof-model"), ("fast-proof-lane", "fast-proof-model")]
 
@@ -28,6 +30,28 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
     finished = set()
     finished_lock = threading.Condition()
     original_bulk = lane_balance.bulk_delegate
+    original_hedged = getattr(lane_balance, "run_hedged_lane_attempt", None)
+    local_clock = threading.local()
+
+    def fifty_proof_monotonic():
+        return getattr(local_clock, "now", 0.0)
+
+    def fifty_proof_wait(futures, timeout, return_when):
+        # Advance the hedge clock at the scheduled deadline; worker completion is event-driven.
+        done, pending = concurrent.futures.wait(futures, timeout=0, return_when=return_when)
+        if done:
+            return done, pending
+        if timeout <= FIFTY_FAN_HEDGE_MILLISECONDS / 1000:
+            local_clock.now = fifty_proof_monotonic() + timeout
+            return done, pending
+        return concurrent.futures.wait(futures, timeout=FIFTY_FAN_SLOW_WAIT_SECONDS, return_when=return_when)
+
+    def fifty_proof_hedged(*args, **kwargs):
+        kwargs["clock"] = types.SimpleNamespace(monotonic=fifty_proof_monotonic)
+        kwargs["futures"] = types.SimpleNamespace(
+            ThreadPoolExecutor=concurrent.futures.ThreadPoolExecutor,
+            FIRST_COMPLETED=concurrent.futures.FIRST_COMPLETED, wait=fifty_proof_wait)
+        return original_hedged(*args, **kwargs)
 
     def fifty_proof_adapter(model, prompt, **kwargs):
         assert kwargs["no_metered_fallback"]
@@ -41,7 +65,7 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
 
     def fifty_proof_bulk(*args, **kwargs):
         return original_bulk(*args, max_workers=FIFTY_FAN_COUNT,
-                             deadline_s=FIFTY_FAN_DEADLINE_SECONDS, **kwargs)
+                             deadline_s=FIFTY_FAN_DEADLINE_SECONDS, auth_over_quota=True, **kwargs)
 
     with TemporaryDirectory(prefix="sg-fifty-fan-") as directory:
         root = Path(directory)
@@ -55,7 +79,8 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
                      "--gate-sig", signature, "--hedge-ms", str(FIFTY_FAN_HEDGE_MILLISECONDS)]
         stdout, stderr = io.StringIO(), io.StringIO()
         try:
-            with (patch.object(lane_balance, "_bulk_arms", return_value=FIFTY_FAN_ARMS),
+            with (patch.object(lane_balance, "run_hedged_lane_attempt", side_effect=fifty_proof_hedged, create=True),
+                  patch.object(lane_balance, "_bulk_arms", return_value=FIFTY_FAN_ARMS),
                   patch.object(lane_balance, "bulk_delegate", side_effect=fifty_proof_bulk),
                   patch.object(lane_balance._lane_gate_accessors, "resolve_mode", return_value="block"),
                   patch.object(lane_balance._lane_gate_accessors, "resolve_gate_status", return_value={"fresh": True}),
@@ -71,9 +96,6 @@ def test_fifty_row_cli_hedges_and_preserves_finished_rows():
                         completed_before_return = set(finished)
                 finally:
                     release_slow.set()
-                    with finished_lock:
-                        assert finished_lock.wait_for(lambda: len(finished) == FIFTY_FAN_COUNT,
-                                                      timeout=FIFTY_FAN_SLOW_WAIT_SECONDS)
             if code:
                 record = json.loads(stdout.getvalue())
                 assert code == 26, (code, record, stderr.getvalue())

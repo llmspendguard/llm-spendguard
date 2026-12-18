@@ -175,6 +175,27 @@ def purge_queue_collection_outcomes(lane_queue, cutoff, chunk):
             break
 
 
+SUBMISSION_HEARTBEAT_LEASE_FRACTION = 0.25
+
+
+def heartbeat_submission_queue_claims(lane_queue, claims, lease_seconds, stop):
+    """Keep each live fan's durable claims owned until its coordinator finishes."""
+    import sys
+    while not stop.wait(lease_seconds * SUBMISSION_HEARTBEAT_LEASE_FRACTION):
+        try:
+            lane_queue.renew_queue_claim_leases(claims, lease_seconds)
+        except Exception as error:
+            print("[spendguard] queue heartbeat failed: %s" % error, file=sys.stderr, flush=True)
+
+
+def release_submission_queue_claims(lane_queue, claims, results):
+    """Settle all fan-owned rows; unfinished work cannot become a later retry."""
+    for index, claim in enumerate(claims):
+        result = results[index] if index < len(results) and isinstance(results[index], dict) else {"error": "fan ended without result"}
+        lane_queue.settle(claim["id"], result, worker=claim["worker"], lease_until=claim["lease_until"],
+                          owner_finished=not result.get("text") and result.get("reason") != "queued_batch")
+
+
 def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning, priority, sla_class, deadline_ts,
                                    stop_at, bulk_kwargs, require_writer_live):
     """Claim pending requests, run only claims won here, and wait for other owners' results."""
@@ -185,22 +206,40 @@ def submit_coalesced_queue_results(lane_queue, intent, tasks, system, reasoning,
                                         sla_class=sla_class, deadline_ts=deadline_ts, gate_sig=bulk_kwargs.get("gate_sig"),
                                         return_claims=True)
     ids = [claim["id"] for claim in claims]
-    require_writer_live()
+    try:
+        require_writer_live()
+    except BaseException:
+        release_submission_queue_claims(lane_queue, claims, [])
+        raise
     if len(ids) != len(tasks):
         if ids:
+            release_submission_queue_claims(lane_queue, claims, [])
             raise RuntimeError("partial queue enqueue; refusing to duplicate existing work")
         print("[spendguard] durable queue unavailable; refusing duplicate execution", file=sys.stderr)
         results = [{"error": "durable queue unavailable", "served_via": "queue_unavailable"} for _ in tasks]
         return ids, results, False, []
-    results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
-        reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
+    import threading
+    lease_seconds = float(lane_queue._qcfg("queue_lease_s", lane_queue.LEASE_S_DEFAULT))
+    heartbeat_stop = threading.Event()
+    heartbeat = threading.Thread(target=heartbeat_submission_queue_claims,
+                                 args=(lane_queue, claims, lease_seconds, heartbeat_stop), daemon=True)
+    heartbeat.start()
+    try:
+        results = lane_queue.routing_accessors.resolve_bulk_delegate(tasks, intent, system=system,
+            reasoning=reasoning, deadline_s=max(0, stop_at-time.monotonic()), record_route=False, **bulk_kwargs)
+    except BaseException:
+        heartbeat_stop.set()
+        heartbeat.join()
+        release_submission_queue_claims(lane_queue, claims, [])
+        raise
+    heartbeat_stop.set()
+    heartbeat.join()
+    release_submission_queue_claims(lane_queue, claims, results)
     for index, (claim, result) in enumerate(zip(claims, results)):
-        if lane_queue.settle(claim["id"], result if isinstance(result, dict) else {"error": "no result"},
-                             worker=claim["worker"], lease_until=claim["lease_until"]):
-            response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
-            if "snapshot" in response:
-                results[index] = response["snapshot"]["result"]
-        elif not lane_queue.queue_claim_still_owned(claim):
+        response = lane_queue.acknowledge_collected_results([claim], include_results=True)[0]
+        if "snapshot" in response:
+            results[index] = response["snapshot"]["result"]
+        elif not lane_queue.queue_claim_still_owned(claim) and response.get("reason") == "row_not_finished":
             results[index] = {"error": "queue lost lease", "served_via": "queue_pending"}
     return ids, results, True, []
 

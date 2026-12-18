@@ -28,6 +28,7 @@ try:
             "buckets": [],
         }],
         token_costs={},
+        lane_capacities={QUOTALESS_LANE: QUOTALESS_FAN_SIZE},
         emit=emitted_quotaless_statements.append,
     )
 finally:

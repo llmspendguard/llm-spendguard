@@ -31,6 +31,13 @@ lane_bandit._arm_cooling = lambda lane, model: False
 lane_bandit.arm_stats = lambda intent: {("gemini", "g-high"): {"winrate": 1.0, "trials": 2}}
 lane_economics.prompt_lane_reserved = lambda lane: False
 adapters._lane_cooling = lambda lane: False
+original_bulk_delegate = lane_balance.bulk_delegate
+
+def authorized_synthetic_bulk_delegate(*args, **kwargs):
+    kwargs["auth_over_quota"] = True
+    return original_bulk_delegate(*args, **kwargs)
+
+lane_balance.bulk_delegate = authorized_synthetic_bulk_delegate
 dispatch.acquire = lambda *args, **kwargs: 0.0
 dispatch.release = lambda *args, **kwargs: None
 calls = []

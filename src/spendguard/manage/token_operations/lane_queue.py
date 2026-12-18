@@ -759,6 +759,35 @@ def reclaim_expired_leases(connection=None, now=None):
         return {"reclaimed_to_pending": 0, "failed_exhausted": 0, "error": str(error)[:120]}
 
 
+def renew_queue_claim_leases(claims, lease_s=None):
+    """Extend owned leases atomically, updating the tokens used for settlement."""
+    duration = float(lease_s if lease_s is not None else _qcfg("queue_lease_s", LEASE_S_DEFAULT))
+    now_dt = _utcnow()
+    now = _iso(now_dt)
+    until = _iso(now_dt + datetime.timedelta(seconds=duration))
+    with _queue_op() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            renewed = []
+            for claim in claims:
+                old = claim["lease_until"]
+                cursor = connection.execute(
+                    "UPDATE lane_queue SET lease_until=?,updated_ts=? WHERE id=? AND state='leased' "
+                    "AND worker=? AND lease_utc_ms=" + QUEUE_BOUND_INSTANT_SQL,
+                    (until, now, claim["id"], claim["worker"], old, old))
+                if cursor.rowcount:
+                    renewed.append(claim)
+                else:
+                    report_queue_lease_loss(claim["id"])
+            connection.commit()
+            for claim in renewed:
+                claim["lease_until"] = until
+                claim["id"].lease_until = until
+        except BaseException:
+            connection.rollback()
+            raise
+
+
 def lease(n, worker=None, lease_s=None, row_ids=None):
     """Atomically claim up to `n` pending tasks of the MOST URGENT pending intent — SLA/priority order: highest
     priority, then REALTIME before batch, then the tightest SLA deadline (deadline_ts asc, nulls last), then oldest —
@@ -833,7 +862,7 @@ def lease(n, worker=None, lease_s=None, row_ids=None):
         return []
 
 
-def settle(row_id, result, *, worker=None, lease_until=None):
+def settle(row_id, result, *, worker=None, lease_until=None, owner_finished=False):
     """Record the outcome of one leased task from a bulk_delegate result dict {text,lane,use_name,billed,error,reason}.
     Success (text and no error) → `done`. A task that could NOT get a governor slot (reason='dispatch_saturated') never
     RAN — it is not a failure but a capacity block, so it is PARKED (Step 4): deferred PARK_BACKOFF_S and retried when
@@ -901,7 +930,7 @@ def settle(row_id, result, *, worker=None, lease_until=None):
                 # pre-class behavior for a row a runner didn't classify, e.g. a governor/dispatch hiccup).
                 from ... import vendor_call as _vc
                 oc = result.get("outcome")
-                hold_owner_finished = bool(result.get("_free_hold_owner_finished"))
+                hold_owner_finished = owner_finished or bool(result.get("_free_hold_owner_finished"))
                 deterministic_failure = (
                     hold_owner_finished
                     or

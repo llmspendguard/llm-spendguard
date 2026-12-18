@@ -43,7 +43,8 @@ TASKS = ["t%d" % i for i in range(30)]                    # >= preview_max (25) 
 
 
 def _run(intent, name, **kw):
-    return lane_balance.bulk_delegate(TASKS, intent, checkpoint=os.path.join(H, name), chunk_size=5, **kw)
+    return lane_balance.bulk_delegate(TASKS, intent, checkpoint=os.path.join(H, name), chunk_size=5,
+                                      auth_over_quota=True, **kw)
 
 
 # ── enforce=block + NOT gated → REFUSED (the fan was never estimate/test/eval'd) ──
