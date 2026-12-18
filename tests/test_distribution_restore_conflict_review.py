@@ -6,7 +6,10 @@ align_test_startup_home(prefix="sg-test-distribution-restore-conflict-review-")
 import hashlib
 import json
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from spendguard.platform import distribution_user_site as user_site
 
@@ -76,16 +79,39 @@ def check_restore_conflict_resolution():
             assert hashlib.sha256(b'live\n').hexdigest() in record.values()
             assert hashlib.sha256(b'quarantined\n').hexdigest() in record.values()
     with tempfile.TemporaryDirectory() as directory:
-        quarantine_root, _, _ = make_review_conflict(Path(directory), live=None)
+        quarantine_root, backup, original = make_review_conflict(Path(directory), live=None)
         entry = user_site.list_distribution_restore_conflicts(quarantine_root)[0]
-        for identifier in (entry['id'], 'unknown'):
-            try:
-                user_site.resolve_distribution_restore_conflict(identifier, 'keep-live', quarantine_root)
-            except (ValueError, RuntimeError, FileNotFoundError):
-                pass
-            else:
-                raise AssertionError('missing live item or unknown conflict accepted')
-        assert len(user_site.list_distribution_restore_conflicts(quarantine_root)) == 1
+        record = user_site.resolve_distribution_restore_conflict(entry['id'], 'keep-live', quarantine_root)
+        assert not original.exists() and not Path(entry['moved']).exists()
+        assert record['choice'] == 'keep-live' and record['live_sha256'] is None
+        assert record['quarantined_sha256'] == hashlib.sha256(b'quarantined\n').hexdigest()
+        assert record['status'] == 'resolved' and record['who'] and record['when']
+        assert json.loads((backup / user_site.USER_SITE_AUDIT_FILENAME).read_text())['restore_conflict_resolutions'][-1] == record
+        assert user_site.list_distribution_restore_conflicts(quarantine_root) == []
+        try:
+            user_site.resolve_distribution_restore_conflict('unknown', 'keep-live', quarantine_root)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('unknown conflict accepted')
+
+
+def check_restore_conflict_cli_json():
+    from spendguard.interface.cli import cli_release_conflict_review
+
+    evidence = [{'diff': '--- live\n+++ quarantine\n-old\n+new\n'}]
+    output = StringIO()
+    with patch('spendguard.interface.capability_surface_generation.capture_capability_tool_call', return_value=evidence):
+        with redirect_stdout(output):
+            assert cli_release_conflict_review(['list']) == 0
+    assert json.loads(output.getvalue()) == evidence
+    help_output = StringIO()
+    with redirect_stdout(help_output):
+        try:
+            cli_release_conflict_review(['resolve', '--help'])
+        except SystemExit as error:
+            assert error.code == 0
+    assert 'absent counterpart' in help_output.getvalue()
 
 
 def check_restore_conflict_retention():
@@ -108,6 +134,7 @@ def check_restore_conflict_retention():
 
 
 if __name__ == '__main__':
-    for check in (check_restore_conflict_listing, check_restore_conflict_resolution, check_restore_conflict_retention):
+    for check in (check_restore_conflict_listing, check_restore_conflict_resolution, check_restore_conflict_cli_json,
+                  check_restore_conflict_retention):
         check()
         print(f'[OK] {check.__name__}')

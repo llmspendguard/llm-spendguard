@@ -12,6 +12,7 @@ import shlex
 import sys
 
 from spendguard import config
+from spendguard.platform.protected_lane_outcomes import CLEAN_EXIT, LEAK_EXIT, INCONCLUSIVE_EXIT, PROBE_FAILED_EXIT
 from spendguard.ledger_read import (
     LEDGER_CALLS_TABLE,
     RECENT_CALL_READ_COLUMNS,
@@ -20,10 +21,6 @@ from spendguard.ledger_read import (
     normalize_ledger_time_bound, bind_ledger_time_bound,
 )
 
-CLEAN_EXIT = 0
-LEAK_EXIT = 1
-INCONCLUSIVE_EXIT = 2
-PROBE_FAILED_EXIT = 3
 DEFAULT_MIN_OTHER_CALLS = 1
 HOURS_PER_DAY = Decimal("24")
 ZERO_DOLLARS = Decimal("0")

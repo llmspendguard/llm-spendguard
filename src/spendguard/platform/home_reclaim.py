@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import re
 import sys
@@ -21,6 +20,19 @@ import time
 from typing import Any
 
 from spendguard.store.configuration import active_spendguard_home
+
+def __getattr__(name):
+    """Keep historical exports available without loading reclaim machinery on startup."""
+    if name == "RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT":
+        from spendguard.platform import home_reclaim_allocation_ownership
+        return home_reclaim_allocation_ownership.RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
+    if name == "reclaim_walk_entries":
+        from spendguard.platform import home_reclaim_tree_traversal
+        return home_reclaim_tree_traversal.reclaim_walk_entries
+    if name in {"RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY", "HomeReclaimRefusal", "_assert_reclaim_path_safe"}:
+        from spendguard.platform import home_reclaim_path_safety
+        return getattr(home_reclaim_path_safety, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES = {
@@ -54,15 +66,10 @@ RECLAIM_DEFAULT_PROTECTION = {
 RECLAIM_LSOF_EXECUTABLE_DEFAULT = "lsof"
 RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT = 0
 RECLAIM_CAPABILITY_CATALOG_MAX_AGE_DAYS = 7
-RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY = "true-down-restore-points"
 RECLAIM_EXIT_SUCCESS = 0
 RECLAIM_EXIT_INCOMPLETE = 2
 RECLAIM_SCHEDULED_STATE_BATCH = 32
 RECLAIM_AUDIT_BUDGET_SECONDS = 20.0
-
-
-class HomeReclaimRefusal(RuntimeError):
-    """A candidate could not be proven safe; deletion is deliberately refused."""
 
 
 
@@ -73,6 +80,7 @@ def _reclaim_setting(key: str, default: Any, home: Path) -> Any:
 
 
 def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
+    reserve_seconds = sys.modules[__name__].RECLAIM_LSOF_RESERVE_SECONDS_DEFAULT
     return {
         "ephemeral": _reclaim_setting("ephemeral", RECLAIM_DEFAULT_EPHEMERAL_DIRECTORIES, home),
         "caches": _reclaim_setting("caches", RECLAIM_DEFAULT_CACHE_DIRECTORIES, home),
@@ -80,37 +88,9 @@ def _resolved_reclaim_policy(home: Path) -> dict[str, Any]:
         "state_snapshots": _reclaim_setting("state_snapshots", RECLAIM_DEFAULT_STATE_SNAPSHOTS, home),
         "protection": _reclaim_setting("protection", RECLAIM_DEFAULT_PROTECTION, home),
         "lsof_executable": _reclaim_setting("lsof_executable", RECLAIM_LSOF_EXECUTABLE_DEFAULT, home),
+        "lsof_reserve_seconds": _reclaim_setting("lsof_reserve_seconds", reserve_seconds, home),
         "free_space_tolerance_bytes": _reclaim_setting("free_space_tolerance_bytes", RECLAIM_FREE_SPACE_TOLERANCE_BYTES_DEFAULT, home),
     }
-
-
-def _assert_reclaim_path_safe(
-    path: Path,
-    home: Path,
-    protection: dict[str, Any],
-    *,
-    allowed_live_state_pattern: str | None = None,
-) -> Path:
-    home_real = home.resolve(strict=True)
-    candidate_real = path.resolve(strict=True)
-    try:
-        relative = candidate_real.relative_to(home_real)
-    except ValueError as error:
-        raise HomeReclaimRefusal(f"outside configured home: {path}") from error
-    if not relative.parts:
-        raise HomeReclaimRefusal("configured home itself is protected")
-    if relative.parts[0] in {RECLAIM_LEDGER_RESTORE_POINTS_DIRECTORY, *protection["protected_directories"]}:
-        raise HomeReclaimRefusal(f"protected directory: {path}")
-    if len(relative.parts) == 1 and path.name in set(protection["exact_names"]):
-        raise HomeReclaimRefusal(f"protected live file: {path}")
-    is_explicit_snapshot = (
-        allowed_live_state_pattern is not None
-        and re.fullmatch(allowed_live_state_pattern, path.name) is not None
-    )
-    if (len(relative.parts) == 1 and re.fullmatch(str(protection["live_state_pattern"]), path.name)
-            and not is_explicit_snapshot):
-        raise HomeReclaimRefusal(f"live JSON state is protected: {path}")
-    return candidate_real
 
 
 def _contained_tree_size(
@@ -121,6 +101,9 @@ def _contained_tree_size(
     allowed_live_state_pattern: str | None = None,
     protect_nested: bool = False,
 ) -> int:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal, _assert_reclaim_path_safe
+    from spendguard.platform.home_reclaim_tree_traversal import reclaim_walk_entries
+
     _assert_reclaim_path_safe(
         path, home, protection, allowed_live_state_pattern=allowed_live_state_pattern,
     )
@@ -142,7 +125,7 @@ def _contained_tree_size(
     def raise_reclaim_walk_error(error: OSError) -> None:
         raise error
 
-    for root, directories, files in os.walk(path, followlinks=False, onerror=raise_reclaim_walk_error):
+    for root, directories, files in reclaim_walk_entries(path, onerror=raise_reclaim_walk_error):
         root_path = Path(root)
         for name in (*directories, *files):
             child = root_path / name
@@ -154,11 +137,13 @@ def _contained_tree_size(
 
 
 def _lsof_owner_output(path: Path, executable: str) -> str:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_allocation_ownership import reclaim_lsof_owner_output
     return reclaim_lsof_owner_output(path, executable, HomeReclaimRefusal)
 
 
 def _state_snapshot_candidates(home: Path, policy: dict[str, Any]) -> list[Path]:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_scan import reclaim_expired_state_snapshots
 
     return reclaim_expired_state_snapshots(home, policy, HomeReclaimRefusal)
@@ -187,6 +172,7 @@ def _selected_reclaim_units(home: Path, policy: dict[str, Any], now: datetime) -
 
 
 def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict[str, Any], now: datetime) -> int:
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     from spendguard.platform.home_reclaim_references import (
         RECLAIM_PENDING_PREFIX,
         inspect_reclaim_candidate,
@@ -198,18 +184,28 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
 
     if policy.get("_reclaim_privacy_error") is not None:
         raise policy["_reclaim_privacy_error"]
+    evidence = policy.get("_reclaim_manifest_evidence", {}).get(path)
     if not reclaim_pending_block_state(path, policy["_reclaim_journal"]):
-        check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
+        from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
+        if evidence is None or isinstance(policy["_reclaim_open_paths"], ReclaimReferenceUnknown):
+            check_reclaim_open_paths(path, policy["_reclaim_open_paths"])
+        elif evidence.open_refusal:
+            from spendguard.platform.home_reclaim_references import ReclaimReferenceRefusal
+            raise ReclaimReferenceRefusal(evidence.open_refusal)
 
     snapshot_pattern = (str(policy["state_snapshots"]["pattern"]) if category == "state_snapshots"
                         else policy["ephemeral"].get(category, {}).get("file_pattern"))
-    size = _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
-                                protect_nested=category in policy["caches"])
+    size = (evidence.size if evidence is not None else
+            _contained_tree_size(path, home, policy["protection"], allowed_live_state_pattern=snapshot_pattern,
+                                 protect_nested=category in policy["caches"]))
     if path.name.startswith(RECLAIM_PENDING_PREFIX):
         policy["_reclaim_journal"].verify_pending(path)
         return size
     inspect_reclaim_candidate(home, category, path, now)
-    check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal)
+    if evidence is None:
+        check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal)
+    else:
+        check_reclaim_owner_and_age(path, category, home, policy, now, HomeReclaimRefusal, evidence=evidence)
     return size
 
 
@@ -258,15 +254,18 @@ def reclaim_home_artifacts(
     ``now_utc`` is an ISO-8601 test/automation clock override. The report counts
     filesystem bytes selected and, on apply, bytes successfully removed.
     """
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
+
     reclaim_home = Path(home).expanduser() if home is not None else active_spendguard_home()
     configured_home = reclaim_home
     reclaim_home = reclaim_home.resolve(strict=True)
     now = datetime.fromisoformat(now_utc) if now_utc else datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise HomeReclaimRefusal("now_utc must include a timezone")
-    from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_open_paths, verify_reclaim_private_roots
+    from spendguard.platform.home_reclaim_allocation_ownership import capture_reclaim_budgeted_open_paths, verify_reclaim_private_roots
     from spendguard.platform.home_reclaim_intent_journal import ReclaimIntentJournal, reclaim_run_lock
     from spendguard.platform.home_reclaim_processing import process_reclaim_selection, select_reclaim_run_candidates
+    from spendguard.platform.home_reclaim_handle_walk import ReclaimTickDeferred
     from spendguard.platform.home_reclaim_references import RECLAIM_REGISTRATION_PENDING, ReclaimReferenceUnknown
 
     with reclaim_run_lock(reclaim_home, HomeReclaimRefusal):
@@ -286,31 +285,64 @@ def reclaim_home_artifacts(
             policy["_reclaim_privacy_error"] = ReclaimReferenceUnknown(str(error))
         policy["_reclaim_journal"] = ReclaimIntentJournal(reclaim_home, now, HomeReclaimRefusal)
         policy["_reclaim_journal"].capture_gate_context = (reclaim_home, policy, now, HomeReclaimRefusal)
+        missing_completions, missing_failures = [], []
+        if apply and _scheduled and _deadline_at is None:
+            from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
+            sweep_orphan_reclaim_walk_manifests(reclaim_home, policy["_reclaim_journal"], lambda: None)
+        if apply and _scheduled and _deadline_at is not None:
+            from spendguard.platform.home_reclaim_manifest_removal import reclaim_recover_missing_manifest_roots
+            try:
+                missing_completions, missing_failures = reclaim_recover_missing_manifest_roots(
+                    reclaim_home, policy["_reclaim_journal"], _deadline_at)
+            except ReclaimTickDeferred:
+                return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
         policy["_reclaim_journal"].finish_missing()
         from spendguard.platform.home_reclaim_exclusive_rename import reclaim_restore_blocked_entries
         protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
         pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
                                  if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
-        if _deadline_at is None:
-            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
-        else:
-            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"], deadline_at=_deadline_at)
         from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
-        recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
-            policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
+        try:
+            recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
+                policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
+        except ReclaimTickDeferred as error:
+            return {"status": "deferred", "reason": str(error), "audit_rows_moved": audit_rows_moved,
+                    "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
         protected.update(recovered_protected)
         selected = select_reclaim_run_candidates(
             reclaim_home, policy, now.astimezone(timezone.utc), _scheduled,
             select_scheduled_state_generations, _selected_reclaim_units)
         selected = {category: [path for path in paths if path not in protected]
                     for category, paths in selected.items()}
-        report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
-                                           _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        policy["_reclaim_open_paths"] = set()
+        if any(selected.values()):
+            policy["_reclaim_open_roots"] = tuple({path.parent for paths in selected.values() for path in paths})
+            try:
+                policy["_reclaim_open_paths"] = capture_reclaim_budgeted_open_paths(policy["lsof_executable"], policy)
+            except ReclaimTickDeferred as error:
+                return {"status": "deferred", "reason": str(error), "audit_rows_moved": audit_rows_moved,
+                        "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
+        try:
+            completed_manifests, manifest_refusals, manifest_failures = [], [], []
+            if apply and _scheduled and _deadline_at is not None:
+                from spendguard.platform.home_reclaim_manifest_removal import reclaim_resume_confirmed_manifests
+                completed_manifests, manifest_refusals, manifest_failures = reclaim_resume_confirmed_manifests(
+                    reclaim_home, policy, selected)
+            report = process_reclaim_selection(reclaim_home, policy, now, selected, apply,
+                                               _contained_tree_size, _check_reclaim_candidate, HomeReclaimRefusal)
+        except ReclaimTickDeferred as error:
+            reason = str(error) if str(error) == "open-files snapshot exceeded its allowance" else "tick deadline"
+            return {"status": "deferred", "reason": reason, "audit_rows_moved": audit_rows_moved,
+                    "lsof_duration_seconds": policy.get("lsof_duration_seconds", 0.0)}
+        report["lsof_duration_seconds"] = policy.get("lsof_duration_seconds", 0.0)
         if _scheduled:
+            for category, credited in (*missing_completions, *completed_manifests):
+                report['categories'][category]['deleted'] += 1
+                report['allocated_bytes_of_removed_files'] += credited
             report["audit_rows_moved"] = audit_rows_moved
             report["audit_rows_per_second"] = audit_rows_moved / audit_duration if audit_duration else 0.0
-        report["refusals"].extend((*restored, *recovered_refusals))
-        report["failures"].extend((*restore_failures, *recovered_failures))
+        report["refusals"].extend((*restored, *recovered_refusals, *manifest_refusals))
+        report["failures"].extend((*restore_failures, *recovered_failures, *missing_failures, *manifest_failures))
         from spendguard.platform.home_reclaim_registration_recovery import reclaim_finish_pending_registrations
         reclaim_finish_pending_registrations(policy["_reclaim_journal"], pending_registrations, report, apply)
         from spendguard.platform.home_reclaim_references import RECLAIM_RESTORE_BLOCKED
@@ -320,11 +352,21 @@ def reclaim_home_artifacts(
         report_unfinished_reclaim_intents(policy["_reclaim_journal"], report)
         from spendguard.platform.home_reclaim_scan import report_reclaim_unreviewed_caches
         report_reclaim_unreviewed_caches(report, configured_home)
+        if _deadline_at is not None:
+            from spendguard.platform.home_reclaim_manifest_removal import reclaim_manifest_check_deadline
+            from spendguard.platform.home_reclaim_walk_manifest import sweep_orphan_reclaim_walk_manifests
+            try:
+                sweep_orphan_reclaim_walk_manifests(
+                    reclaim_home, policy["_reclaim_journal"], lambda: reclaim_manifest_check_deadline(_deadline_at))
+            except ReclaimTickDeferred:
+                report["status"] = "deferred"
+                report["reason"] = "tick deadline"
         return report
 
 
 def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
     """Run the bounded reclaim-only work under the existing reclaim writer lock."""
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
     report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None,
                                     _scheduled=True, _deadline_at=deadline_at)
     if report.get("status") == "deferred":
@@ -333,6 +375,7 @@ def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
         raise HomeReclaimRefusal(f"scheduled reclaim incomplete: {report}")
     return {"audit_rows_moved": report["audit_rows_moved"],
             "audit_rows_per_second": report["audit_rows_per_second"],
+            "lsof_duration_seconds": report["lsof_duration_seconds"],
             "state_generations_removed": report["categories"].get("state_snapshots", {}).get("deleted", 0)}
 
 
@@ -341,6 +384,7 @@ def run_home_reclaim_cli(
 ) -> int:
     """Render home reclamation; this does not run ledger VACUUM/recovery."""
     import json
+    from spendguard.platform.home_reclaim_path_safety import HomeReclaimRefusal
 
     try:
         report = reclaim_home_artifacts(apply=apply, home=home)

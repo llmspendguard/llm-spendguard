@@ -1,0 +1,22 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge batch calls gap and codex session lease row shapes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_deadletter_row_shapes.py": {
+      "old": {
+        "max_cc": 8,
+        "mi": 43.529852400863206
+      },
+      "new": {
+        "max_cc": 9,
+        "mi": 43.008614791957875
+      },
+      "merge_parents": [
+        {
+          "max_cc": 7,
+          "mi": 44.37931004254576
+        }
+      ]
+    }
+  }
+}

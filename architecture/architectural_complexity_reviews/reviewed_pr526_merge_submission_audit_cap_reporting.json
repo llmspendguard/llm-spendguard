@@ -1,0 +1,42 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge indexed submission audits with batch cap reporting and join independent complexity review histories",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/assurance/architectural_fitness.py": {
+      "old": {
+        "max_cc": 37,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 48,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/generate/execution/submit.py": {
+      "old": {
+        "max_cc": 26,
+        "mi": 22.796332307270454
+      },
+      "new": {
+        "max_cc": 27,
+        "mi": 23.013140818761563
+      },
+      "merge_parents": [
+        {
+          "max_cc": 26,
+          "mi": 24.947657798119156
+        }
+      ]
+    },
+    "src/spendguard/generate/spend_capture/realtime_log_append.py": {
+      "old": {
+        "max_cc": 7,
+        "mi": 49.83146151979575
+      },
+      "new": {
+        "max_cc": 5,
+        "mi": 49.43666755389563
+      }
+    }
+  }
+}

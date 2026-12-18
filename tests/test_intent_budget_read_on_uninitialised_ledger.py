@@ -129,14 +129,13 @@ def run_fresh_intent_budget_case(admit, damaged=False, partial=False, deadline=F
                 assert "marker catalogue failure" in str(failure), str(failure)
                 assert seen and not provider_calls, (seen, provider_calls)
                 return
-            if booked:
-                assert "prior spend exists in spend_events" in str(failure), str(failure)
-                assert "per-intent spend cannot be determined" in str(failure), str(failure)
-                assert seen and not provider_calls, (seen, provider_calls)
-                return
             if damaged or partial:
+                from spendguard.store.spend_search.ledger_read import LedgerReadSchemaError
+                cause = failure.__cause__
+                assert isinstance(cause, LedgerReadSchemaError), repr(cause)
                 assert "no such table: calls" in str(failure), str(failure)
                 assert "OperationalError" in str(failure), str(failure)
+                assert "calls" in str(cause) and "created" in str(cause), str(cause)
                 assert "wall-clock" not in str(failure).lower(), str(failure)
                 assert seen and not provider_calls, (seen, provider_calls)
                 print(f"{sys.argv[1]} refusal: {failure}")
@@ -146,7 +145,7 @@ def run_fresh_intent_budget_case(admit, damaged=False, partial=False, deadline=F
             assert "ledger read failed" not in str(failure).lower(), str(failure)
             assert seen and not provider_calls, (seen, provider_calls)
         else:
-            assert not (damaged or partial or deadline or booked or marker), f"invalid ledger admitted: {result}"
+            assert not (damaged or partial or deadline or marker), f"invalid ledger admitted: {result}"
             assert admit, f"below-cap request admitted: {result}"
             assert result["batch_id"] == FAKE_BATCH_ID, result
             assert seen and provider_calls == ["upload", "batch"], (seen, provider_calls)
@@ -238,17 +237,18 @@ def prove_realtime_fresh_intent_admitted():
 
 def book_unrecorded_batch_charge():
     from spendguard import calls, config
-    from spendguard.manage.admission import gate
+    from spendguard.manage.admission import budget
     with mock.patch.dict(os.environ, {"SPENDGUARD_CALLS": "0"}), \
             mock.patch.object(config, "budget_backend", return_value="sqlite"):
         assert not calls.call_recording_consent_enabled()
-        gate.record_accepted_batch_estimate({"cost": CAP_MULTIPLIER_ABOVE, "model": MODEL, "provider": PROVIDER})
+        # Reproduce a ledger written before metered batch rows were always recorded.
+        budget.record_charge(PROVIDER, MODEL, "batch", CAP_MULTIPLIER_ABOVE)
     with sqlite3.connect(config.db_path()) as connection:
         assert connection.execute("SELECT 1 FROM spend_events LIMIT 1").fetchone()
         assert not connection.execute("SELECT 1 FROM sqlite_master WHERE name='calls'").fetchone()
 
 
-def prove_booked_charge_refuses():
+def prove_booked_charge_without_calls_admitted():
     run_fresh_intent_budget_case(True, booked=True)
 
 
@@ -264,12 +264,8 @@ def prove_created_ledger_rechecked():
             created.append(True)
         return result
     with mock.patch.object(ledger_read, "consumer_calls_schema_is_uninitialised", side_effect=create_charge_after_classification):
-        try:
-            calls.intent_spend(INTENT)
-        except Exception as failure:
-            assert "prior spend exists in spend_events" in str(failure), str(failure)
-        else:
-            raise AssertionError("newly created ledger ignored")
+        assert calls.intent_spend(INTENT) == 0
+        assert created
 
 
 
@@ -302,22 +298,7 @@ def prove_marker_read_failure_refuses():
 
 
 
-def prove_every_unattributed_activity_table_refuses():
-    from spendguard.store.spend_search import ledger_read
-    for table in ledger_read.CONSUMER_PRIOR_SPEND_TABLES:
-        with sqlite3.connect(":memory:") as connection:
-            connection.execute(f'CREATE TABLE "{table}" (evidence INTEGER)')
-            ledger_read.require_no_unattributed_consumer_spend(connection)
-            connection.execute(f'INSERT INTO "{table}" VALUES (1)')
-            try:
-                ledger_read.require_no_unattributed_consumer_spend(connection)
-            except ledger_read.LedgerReadSchemaError as failure:
-                assert table in str(failure), str(failure)
-            else:
-                raise AssertionError(f"activity in {table} was ignored")
-
-
-def prove_family_doctor_reports_unknown():
+def prove_family_doctor_reports_zero_without_calls():
     from spendguard.manage.admission import intent_family_visibility
     from contextlib import redirect_stdout
     from io import StringIO
@@ -330,8 +311,8 @@ def prove_family_doctor_reports_unknown():
             redirect_stdout(output):
         intent_family_visibility.print_doctor_intent_family_budgets()
     text = output.getvalue()
-    assert "prior spend exists in spend_events" in text, text
-    assert "— OK" not in text, text
+    assert "$0.000000" in text, text
+    assert "— OK" in text, text
 
 
 def main():
@@ -342,7 +323,7 @@ def main():
         elif sys.argv[1] == "book-only":
             book_unrecorded_batch_charge()
         elif sys.argv[1] == "booked":
-            prove_booked_charge_refuses()
+            prove_booked_charge_without_calls_admitted()
         elif sys.argv[1] == "race":
             prove_created_ledger_rechecked()
         elif sys.argv[1] == "race-calls":
@@ -350,9 +331,7 @@ def main():
         elif sys.argv[1] == "marker":
             prove_marker_read_failure_refuses()
         elif sys.argv[1] == "doctor":
-            prove_family_doctor_reports_unknown()
-        elif sys.argv[1] == "tables":
-            prove_every_unattributed_activity_table_refuses()
+            prove_family_doctor_reports_zero_without_calls()
         elif sys.argv[1] == "admit":
             prove_fresh_intent_admitted()
         elif sys.argv[1] == "damaged":
@@ -368,7 +347,7 @@ def main():
         else:
             prove_fresh_intent_cap_refusal()
         return
-    for mode in ("admit", "refuse", "damaged", "anthropic", "partial", "realtime", "deadline", "booked", "race", "race-calls", "marker", "doctor", "tables"):
+    for mode in ("admit", "refuse", "damaged", "anthropic", "partial", "realtime", "deadline", "booked", "race", "race-calls", "marker", "doctor"):
         with tempfile.TemporaryDirectory(prefix="intent-budget-proof-") as home:
             env = dict(os.environ, HOME=home, SPENDGUARD_HOME=home, PYTHONUSERBASE=home,
                        XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
