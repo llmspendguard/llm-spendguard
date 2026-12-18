@@ -181,6 +181,10 @@ def reclaim_apply_selected_candidates(reclaim_home, policy, now, accepted_by_cat
                   for path, size in items]
     candidates.sort(key=lambda item: classify_reclaim_delegate_location(reclaim_home, item[1]) != DELEGATE_WORKTREE_CATEGORY)
     for category, path, size in candidates:
+        if (policy.get('_reclaim_deadline_at') is not None
+                and not path.name.startswith(RECLAIM_PENDING_PREFIX)
+                and path.is_dir() and not path.is_symlink()):
+            continue
         try:
             reclaim_prepare_candidate_capture(path, category, reclaim_home, policy, now,
                                               HomeReclaimRefusal, _check_reclaim_candidate,
