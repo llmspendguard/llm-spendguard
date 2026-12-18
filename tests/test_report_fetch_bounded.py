@@ -10,7 +10,7 @@ every run and, on a stuck `has_more`/non-advancing cursor, looped forever at ~94
   • WINDOW SUMS ARE IDENTICAL — bounding avoids work, it does NOT change the answer: the in-window $ with a
     `since` bound equals the in-window $ from an unbounded pull;
   • THE WATCHDOG FIRES — report._install_watchdog(t) arms the timer, raises when it fires, and restores it on cancel.
-Offline: urllib.request.urlopen + config.ssl_context are stubbed — no network, no spend.
+Offline: config_store.provider_get_open + config.ssl_context are stubbed — no network, no spend.
 """
 
 from _pytest_fixture_bridge import align_test_startup_home
@@ -18,6 +18,7 @@ from _pytest_fixture_bridge import align_test_startup_home
 align_test_startup_home(prefix="sg-test-report-fetch-bounded-")
 import datetime
 import json
+import io
 import os
 import sys
 import tempfile
@@ -31,6 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from _script_checks import record_script_check
 from spendguard import reconcile_openai as ro, report      # noqa: E402
+from spendguard.store.configuration import config_store  # noqa: E402
 from urllib.parse import urlparse, parse_qs                         # noqa: E402
 
 fails = []
@@ -53,7 +55,7 @@ def _batch(bid, y, m, d, status="completed", model="gpt-5-nano", it=1000, ot=10)
 class _Resp:
     """A minimal stand-in for urlopen's response: a context manager whose .read() feeds json.load()."""
     def __init__(self, payload):
-        self._b = json.dumps(payload).encode()
+        self._b = io.BytesIO(json.dumps(payload).encode())
 
     def __enter__(self):
         return self
@@ -62,7 +64,7 @@ class _Resp:
         return False
 
     def read(self, *a):
-        return self._b
+        return self._b.read(*a)
 
 
 def _after_of(req):
@@ -78,7 +80,7 @@ class _Pager:
             if pg:
                 self._next[pg[-1]["id"]] = i + 1
 
-    def __call__(self, req, context=None, timeout=None):
+    def __call__(self, req, *, deadline, per_operation, context):
         self.calls += 1
         after = _after_of(req)
         idx = 0 if not after else self._next.get(after, len(self.pages))
@@ -91,7 +93,7 @@ class _Stuck:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, req, context=None, timeout=None):
+    def __call__(self, req, *, deadline, per_operation, context):
         self.calls += 1
         return _Resp({"data": [_batch("STUCK", 2026, 9, 5)], "has_more": True})
 
@@ -101,7 +103,7 @@ class _Advancing:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, req, context=None, timeout=None):
+    def __call__(self, req, *, deadline, per_operation, context):
         self.calls += 1
         return _Resp({"data": [_batch(f"b{self.calls}", 2026, 9, 5)], "has_more": True})
 
@@ -118,7 +120,7 @@ ro.config_accessors.emit_config_warn_once = lambda m, prefix="": _warns.append(m
 # ── NON-ADVANCING CURSOR TERMINATES (the hang guard) ──
 _warns.clear()
 stuck = _Stuck()
-ro.urllib.request.urlopen = stuck
+config_store.provider_get_open = stuck
 rows = ro.fetch_batches("k")
 record_script_check(fails, "a non-advancing cursor TERMINATES (does not hang)", stuck.calls <= 3 and isinstance(rows, list))
 record_script_check(fails, "...and the stuck cursor is surfaced via warn_once", any("did not advance" in w for w in _warns))
@@ -130,14 +132,14 @@ pages = [
     [_batch("a20", 2026, 8, 20), _batch("a10", 2026, 8, 10)],  # page 2: must NEVER be fetched
 ]
 pager = _Pager(pages)
-ro.urllib.request.urlopen = pager
+config_store.provider_get_open = pager
 rows = ro.fetch_batches("k", since="2026-09-01")
 record_script_check(fails, "since-bound paging STOPS at the first page whose oldest batch predates the window", pager.calls == 2)
 record_script_check(fails, "...and the un-needed older page was never fetched", all(b["id"] not in ("a20", "a10") for b in rows))
 
 # ── PAGE CAP TERMINATES even when the cursor keeps advancing ──
 adv = _Advancing()
-ro.urllib.request.urlopen = adv
+config_store.provider_get_open = adv
 _warns.clear()
 rows = ro.fetch_batches("k", max_pages=3)
 record_script_check(fails, "an always-advancing has_more stops at the page cap", adv.calls == 3 and any("page cap" in w for w in _warns))
@@ -149,9 +151,9 @@ full_pages = [
     [_batch("w5", 2026, 9, 5), _batch("w2", 2026, 9, 2)],     # in-window
     [_batch("o31", 2026, 8, 31), _batch("o15", 2026, 8, 15)],  # out-of-window (older)
 ]
-ro.urllib.request.urlopen = _Pager(full_pages)
+config_store.provider_get_open = _Pager(full_pages)
 full, _ = report.openai_by_day(since=None)               # unbounded pull → sees all days
-ro.urllib.request.urlopen = _Pager(full_pages)
+config_store.provider_get_open = _Pager(full_pages)
 bounded, _ = report.openai_by_day(since="2026-09-01")    # bounded pull → stops early
 win = lambda bd: round(sum(v for d, v in bd.items() if d >= "2026-09-01"), 6)
 record_script_check(fails, "in-window $ is identical with and without the since bound", win(full) == win(bounded) and win(bounded) == 2.0)

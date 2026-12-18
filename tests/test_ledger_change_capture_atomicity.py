@@ -147,6 +147,86 @@ def check_rollup_capture_schema_and_transactions():
             connection.close()
 
 
+def check_closed_day_counter_transactional_marking():
+    with tempfile.TemporaryDirectory(prefix="spendguard-closed-day-counter-") as directory:
+        path = Path(directory) / CAPTURE_MATRIX_DATABASE
+        writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
+        connection = writer._conn
+        try:
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (CAPTURE_MATRIX_OPEN_DAY,))
+            initial = capture.read_closed_day_change_counter(connection)
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)",
+                               (CAPTURE_MATRIX_SOURCE, CAPTURE_MATRIX_OPEN_DAY))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute("SAVEPOINT counter_mark")
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)",
+                               (CAPTURE_MATRIX_CORRECTED_AMOUNT, CAPTURE_MATRIX_DAY))
+            assert capture.read_closed_day_change_counter(connection) > initial
+            connection.execute("ROLLBACK TO SAVEPOINT counter_mark")
+            connection.execute("RELEASE SAVEPOINT counter_mark")
+            assert capture.read_closed_day_change_counter(connection) == initial
+            capture.mark_rollup_day_dirty(connection, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_OPEN_DAY)
+            marked = capture.read_closed_day_change_counter(connection)
+            assert marked > initial
+            capture.mark_rollup_day_dirty(connection, CAPTURE_MATRIX_DAY, CAPTURE_MATRIX_OPEN_DAY)
+            assert capture.read_closed_day_change_counter(connection) > marked
+        finally:
+            connection.close()
+
+
+def check_closed_day_counter_stale_frontier_and_projection_markers():
+    from datetime import datetime, timedelta, timezone
+    from spendguard.store.money_ledger import ledger_push_rollup, ledger_receipt_est_rollup
+    today = datetime.now(timezone.utc).date()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    open_day = today.isoformat()
+    with tempfile.TemporaryDirectory(prefix="spendguard-counter-frontier-") as directory:
+        path = Path(directory) / CAPTURE_MATRIX_DATABASE
+        writer = ledger.SpendLedger(path, owned_connection=config.open_ledger_connection(path))
+        connection = writer._conn
+        try:
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=NULL")
+            initial = capture.read_closed_day_change_counter(connection)
+            connection.execute(f"INSERT INTO {capture.ROLLUP_DIRTY_DAY_TABLE}(day,revision) VALUES (?,1)",
+                               (open_day,))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute(f"UPDATE {capture.ROLLUP_DIRTY_DAY_TABLE} SET revision=revision+1 WHERE day=?",
+                               (open_day,))
+            assert capture.read_closed_day_change_counter(connection) == initial
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)", (CAPTURE_MATRIX_SOURCE, yesterday))
+            assert capture.read_closed_day_change_counter(connection) > initial
+            connection.execute(f"UPDATE {capture.ROLLUP_STATE_TABLE} SET open_day=?", (yesterday,))
+            previous = capture.read_closed_day_change_counter(connection)
+            connection.execute("UPDATE spend_events SET org=? WHERE id=?", (CAPTURE_MATRIX_SCOPE[0], CAPTURE_MATRIX_SOURCE))
+            assert capture.read_closed_day_change_counter(connection) > previous
+            previous = capture.read_closed_day_change_counter(connection)
+            connection.execute("SAVEPOINT counter_delete")
+            connection.execute("DELETE FROM spend_events WHERE id=?", (CAPTURE_MATRIX_SOURCE,))
+            assert capture.read_closed_day_change_counter(connection) > previous
+            connection.execute("ROLLBACK TO SAVEPOINT counter_delete")
+            connection.execute("RELEASE SAVEPOINT counter_delete")
+            assert capture.read_closed_day_change_counter(connection) == previous
+            connection.execute("INSERT INTO spend_events(id,day) VALUES (?,?)", (CAPTURE_MATRIX_OTHER_DAY, open_day))
+            assert capture.read_closed_day_change_counter(connection) == previous
+            for dirty_table, state_table in (
+                (ledger_push_rollup.PUSH_ROLLUP_DIRTY_TABLE, ledger_push_rollup.PUSH_ROLLUP_STATE_TABLE),
+                (ledger_receipt_est_rollup.RECEIPT_EST_DIRTY_TABLE, ledger_receipt_est_rollup.RECEIPT_EST_STATE_TABLE),
+            ):
+                ledger_push_rollup.initialize_daily_projection_state(connection, dirty_table, state_table, dirty_table)
+                connection.execute(f"DELETE FROM {dirty_table}")
+                previous = capture.read_closed_day_change_counter(connection)
+                connection.execute(f"INSERT INTO {dirty_table}(day) VALUES (?)", (open_day,))
+                assert capture.read_closed_day_change_counter(connection) == previous
+                connection.execute("SAVEPOINT projection_counter")
+                connection.execute(f"INSERT INTO {dirty_table}(day) VALUES (?)", (yesterday,))
+                assert capture.read_closed_day_change_counter(connection) > previous
+                connection.execute("ROLLBACK TO SAVEPOINT projection_counter")
+                connection.execute("RELEASE SAVEPOINT projection_counter")
+                assert capture.read_closed_day_change_counter(connection) == previous
+        finally:
+            connection.close()
+
+
 def check_rollup_capture_charges_cutover():
     with tempfile.TemporaryDirectory(prefix="spendguard-agent-capture-cutover-") as directory:
         path = Path(directory) / CAPTURE_MATRIX_DATABASE
@@ -210,6 +290,8 @@ def check_rollup_capture_calls_only_nano_backfill():
 if __name__ == "__main__":
     check_rollup_capture_differential_matrix()
     check_rollup_capture_schema_and_transactions()
+    check_closed_day_counter_transactional_marking()
+    check_closed_day_counter_stale_frontier_and_projection_markers()
     check_rollup_capture_charges_cutover()
     check_rollup_capture_historical_schema()
     check_rollup_capture_calls_only_nano_backfill()

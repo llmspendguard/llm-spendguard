@@ -355,6 +355,25 @@ def _test_files():
                   if os.path.basename(f) != "test_runner.py")
 
 
+CHUNKED_SELECTION_FILE_ENV = "SPENDGUARD_TEST_SELECTION_FILE"
+
+
+def chunked_apply_test_selection(files, selection_path):
+    """Validate the shared selection against the actual executable inventory."""
+    from pathlib import Path
+    selection = json.loads(Path(selection_path).read_text())
+    names = selection["tests"]
+    if (not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names)
+            or len(names) != len(set(names)) or not isinstance(selection["full"], bool)
+            or not isinstance(selection["reason"], str)):
+        raise ValueError("invalid test selection")
+    inventory = {Path(path).relative_to(REPO).as_posix(): path for path in files}
+    if not set(names) <= inventory.keys() or (selection["full"] and set(names) != inventory.keys()):
+        raise ValueError("test selection does not match runner inventory")
+    print(f'selected {len(names)} of {len(files)} tests; reason {selection["reason"]}', flush=True)
+    return [inventory[name] for name in names]
+
+
 GATE_ISOLATED_HOME_ENV_NAMES = ("HOME",)
 GATE_STATE_HOME_ENV_NAME = "SPENDGUARD_HOME"
 GATE_STATE_HOME_DIRECTORY_NAME = "state"
@@ -469,6 +488,8 @@ def validate_gate_child_environment(env, scratch_home, scratch_tmpdir):
 
 def _child_env(scratch_home, scratch_tmpdir, runner_budget_scale):
     env = dict(os.environ)
+    # Selection applies to this runner's inventory, not nested runners in test scripts.
+    env.pop(CHUNKED_SELECTION_FILE_ENV, None)
     env[COMPRESSED_READ_DEBUG_ENV] = "1"
     env[COMPRESSED_READ_AUDIT_PATH_ENV] = os.path.join(scratch_tmpdir, RUNNER_COMPRESSED_READ_AUDIT_NAME)
     for root_name in GATE_ISOLATED_HOME_ENV_NAMES:
@@ -689,7 +710,10 @@ def chunked_dependency_recording_scope(run_suite):
                 return run_suite(argv)
             finally:
                 try:
-                    records = {key: merge_dependency_process_records(path, DEPENDENCY_RUN_STATE["roots"].get(key))
+                    source_scope_cache = {}
+                    records = {key: merge_dependency_process_records(
+                                   path, DEPENDENCY_RUN_STATE["roots"].get(key),
+                                   source_scope_cache=source_scope_cache)
                                for key, path in sorted(DEPENDENCY_RUN_STATE["tests"].items())}
                     dynamic_calls, scan_failures = dependency_dynamic_code_scope(os.path.join(REPO, "src"))
                     _chunked_atomic_json(os.path.abspath(output), {
@@ -754,6 +778,18 @@ def main(argv=None):
         return 0
 
     files = _test_files()
+    all_files = files
+    selection_path = os.environ.get(CHUNKED_SELECTION_FILE_ENV)
+    if selection_path:
+        try:
+            files = chunked_apply_test_selection(files, selection_path)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"invalid test selection: {error}", file=sys.stderr)
+            return 1
+    selected_run = set(files) != set(all_files)
+    if selected_run and a.write_manifest:
+        print("selected runs cannot promote full-suite timing evidence", file=sys.stderr)
+        return 1
     if not files:
         print("no test files found", file=sys.stderr)
         return 2
@@ -855,7 +891,7 @@ def main(argv=None):
             chunked_write_shadow_progress(total_fail, False)
 
     wall_s = time.perf_counter() - suite_started
-    if only is None:
+    if only is None and not selected_run:
         expected = {CHUNKED_NODEID_TEMPLATE.format(os.path.basename(path)) for path in _test_files()}
         if total_run != len(files) + 1 or set(durations) != expected:
             raise GateShardEvidenceError("full suite timing inventory is incomplete")

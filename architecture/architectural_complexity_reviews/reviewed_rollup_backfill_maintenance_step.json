@@ -1,0 +1,46 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; budgeted rollup maintenance and receipt readiness",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 41.39609205555841
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 39.39300821088296
+      }
+    },
+    "src/spendguard/platform/full_snapshot_retention.py": {
+      "old": {
+        "max_cc": 11,
+        "mi": 59.51928870266141
+      },
+      "new": {
+        "max_cc": 12,
+        "mi": 58.400284917830035
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 17.89387929050253
+      },
+      "new": {
+        "max_cc": 28,
+        "mi": 10.377391099403754
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 15,
+        "mi": 30.47189931224419
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 29.81218133714542
+      }
+    }
+  }
+}

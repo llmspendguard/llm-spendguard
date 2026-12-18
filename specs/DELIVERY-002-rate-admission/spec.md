@@ -20,6 +20,13 @@ No additional owner decision is recorded for this guarantee.
 
 ## Acceptance Scenarios
 
+- **DELIVERY-002-AS-cold-floor** (cold metered pacing decision)
+  - Given: A cold metered governor bucket has its catalog-derived TPM limit, without configured or learned limits.
+  - When: Two estimates consume most of the initial capacity at a frozen clock, and a third exceeds the remaining capacity.
+  - Then: The first two TPM decisions admit immediately and the third requests a positive wait, independently of downstream gates and scheduler delays.
+  - Proving test: `tests/test_dispatch_no_429_storm.py` guard 1.
+  - Owner 2026-12-15 13:02: ship working behaviour and simplify iteratively; 15:06: complete code and tests within time bounds.
+
 - **DELIVERY-002-AS-01** (formerly AS-001 — UNPROVEN)
   - Given: Provider A permits 100 tokens per minute, an 80-token batch is admitted, and a 30-token task is queued in the same fake-clock minute.
   - When: Call the unlabelled public adapter, then advance the clock to the next minute.
@@ -134,6 +141,12 @@ No additional owner decision is recorded for this guarantee.
   - Oracle: With `require()` enforcement and a rate-store infrastructure failure, `xp_rate_window.reserve` refuses and sends zero provider calls; absent required enforcement the policy warns and proceeds (SAFE-002). Cross-process propagation remains proposed.
   - Entry point: `xp_rate_window.reserve`
   - Proving test: none yet
+
+- **DELIVERY-002-AS-14** (owner 2026-12-15 12:45, 13:02, 15:06)
+  - Given: The shared rate store reports transient SQLite contention.
+  - When: The reservation's own deadline expires while retrying that contention.
+  - Then: Refuse with the saturated rate-window deadline; an earlier inherited ledger deadline remains a ledger reservation deadline, and cancellation remains distinct.
+  - Proving test: `tests/test_rate_window_store_error_is_not_a_deadline.py` (`busy_store_past_deadline_still_reports_deadline`)
 
 ## Known Gaps
 

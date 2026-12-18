@@ -50,6 +50,7 @@ MAINTENANCE_STATUS_FILENAME = "background_maintenance_status.json"
 MAINTENANCE_MIGRATION_BUDGET_SECONDS = 20.0
 RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT = 300.0
 QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT = 20.0
+RECEIPT_MAINTENANCE_SHARE = 0.25
 MAINTENANCE_LOCK_RETRY_SECONDS = 0.05
 QUEUE_ARCHIVE_INDEX_PREFIX = "queue_archive_index_"
 QUEUE_ARCHIVE_FILENAME = "lane_queue_archive.jsonl"
@@ -2399,12 +2400,13 @@ def run_maintenance_batches(operation, budget_seconds, *, connection=None):
             "rows_per_second": moved / duration if duration else 0.0}
 
 
-def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS, *, status_name=None, pass_deadline=False):
+def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_MIGRATION_BUDGET_SECONDS, *, status_name=None, pass_deadline=False, deadline_at=None):
     """Run whole index units under the existing maintenance deadline."""
     prior = read_background_maintenance_status()["latest"].get(status_name, {}).get("result") or {}
     latest = {**prior, "complete": False}
     started = time.monotonic()
-    deadline = started + budget_seconds
+    deadline = min(started + budget_seconds, deadline_at) if deadline_at is not None else started + budget_seconds
+    budget_seconds = max(0.0, deadline - started)
     units_done = 0
 
     def advance_archive_unit():
@@ -2440,7 +2442,7 @@ def run_archive_index_maintenance_batches(operation, budget_seconds=MAINTENANCE_
             "last_error": None}
 
 
-def maintain_retired_ledger_storage():
+def maintain_retired_ledger_storage(*, deadline_at=None):
     """Perform one bounded background ledger-maintenance pass, when a ledger exists."""
     path = pathlib.Path(config.db_path())
     if not path.exists():
@@ -2449,9 +2451,11 @@ def maintain_retired_ledger_storage():
     from ...store.call_corpus import migrate_retained_content_batch
     from ...store.call_corpus import backfill_call_io_metadata_batch
     started = time.monotonic()
+    if deadline_at is None:
+        deadline_at = started + MAINTENANCE_MIGRATION_BUDGET_SECONDS
     try:
         connection = config.open_ledger_maintenance_connection(
-            path, read_only=False, timeout=MAINTENANCE_MIGRATION_BUDGET_SECONDS)
+            path, read_only=False, timeout=max(0.0, deadline_at - time.monotonic()))
     except Exception as error:
         record_background_maintenance_outcome("ledger_connection", None, time.monotonic() - started, error)
         raise
@@ -2463,15 +2467,21 @@ def maintain_retired_ledger_storage():
                 ("retained_call_content", "content_rows", migrate_retained_content_batch),
                 ("call_io_metadata", "call_io_metadata_rows", backfill_call_io_metadata_batch)):
             try:
-                result = run_recorded_background_maintenance(
-                    name, lambda operation=operation: run_maintenance_batches(
-                        lambda: operation(connection), MAINTENANCE_MIGRATION_BUDGET_SECONDS, connection=connection))
+                remaining = max(0.0, deadline_at - time.monotonic())
+                if not remaining:
+                    result = {"status": "deferred", "moved": 0}
+                    record_background_maintenance_outcome(name, result, 0.0)
+                else:
+                    result = run_recorded_background_maintenance(
+                        name, lambda operation=operation, remaining=remaining: run_maintenance_batches(
+                            lambda: operation(connection), remaining, connection=connection))
                 results[field] = result["moved"]
             except Exception as error:
                 if connection.in_transaction:
                     connection.rollback()
                 failures.append(error)
-        connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        if time.monotonic() < deadline_at:
+            connection.execute("PRAGMA wal_checkpoint(PASSIVE)")
         if failures:
             raise failures[0]
         return results
@@ -2492,37 +2502,48 @@ def run_queue_background_maintenance(*, deadline_at=None):
         from ...manage.admission import retain_verified_full_snapshots
         from ...manage.admission import maintain_true_down_restore_index_batch
         from ...manage.token_operations import durable_execution_store_root, maintain_delegate_archive_index_batch
+        from ...store.money_ledger import maintain_closed_day_rollups
         if deadline_at is None:
             deadline_at = time.monotonic() + float(_qcfg(
                 "maintenance_tick_budget_seconds", QUEUE_MAINTENANCE_TICK_BUDGET_SECONDS_DEFAULT))
         latest = read_background_maintenance_status().get("latest", {}).get("receipt_render_snapshot", {})
         last_refresh = latest.get("timestamp")
         interval = float(_qcfg("receipt_refresh_interval_seconds", RECEIPT_REFRESH_INTERVAL_SECONDS_DEFAULT))
-        receipt_due = not last_refresh or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval
+        receipt_deferred = (latest.get("result") or {}).get("status") == "deferred"
+        receipt_due = (receipt_deferred or not last_refresh
+                       or (_utcnow() - datetime.datetime.fromisoformat(last_refresh)).total_seconds() >= interval)
         for name, operation in (("ledger_space", lambda: maintain_ledger_space_report(
                                     budget_seconds=max(0.0, deadline_at - time.monotonic()),
                                     full_tick_available=True)),
-                                ("ledger", maintain_retired_ledger_storage),
+                                ("ledger", lambda: maintain_retired_ledger_storage(deadline_at=deadline_at)),
+                                ("closed_day_rollup_backfill", lambda: maintain_closed_day_rollups(
+                                    config.db_path(), deadline_at=deadline_at)),
                                 ("receipt_render_snapshot", lambda: refresh_receipt_render_snapshot(
-                                    deadline_s=max(0.0, deadline_at - time.monotonic()))),
-                                ("home_reclaim", run_scheduled_home_reclaim),
-                                ("full_snapshot_retention", retain_verified_full_snapshots),
+                                    deadline_s=max(0.0, deadline_at - time.monotonic()) * RECEIPT_MAINTENANCE_SHARE,
+                                    maintenance_interval_s=interval)),
+                                ("home_reclaim", lambda: run_scheduled_home_reclaim(deadline_at=deadline_at)),
+                                ("full_snapshot_retention", lambda: retain_verified_full_snapshots(deadline_at=deadline_at)),
                                 ("delegate_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
                                     lambda: maintain_delegate_archive_index_batch(durable_execution_store_root()),
-                                    status_name="delegate_archive_index_backfill")),
+                                    status_name="delegate_archive_index_backfill", deadline_at=deadline_at)),
                                 ("true_down_restore_index_backfill", lambda: run_archive_index_maintenance_batches(
-                                    maintain_true_down_restore_index_batch, status_name="true_down_restore_index_backfill")),
+                                    maintain_true_down_restore_index_batch, status_name="true_down_restore_index_backfill", deadline_at=deadline_at)),
                                 ("gate_audit_index_backfill", lambda: run_archive_index_maintenance_batches(
-                                    lambda: maintain_gate_audit_index_batch(LOG), status_name="gate_audit_index_backfill")),
+                                    lambda: maintain_gate_audit_index_batch(LOG), status_name="gate_audit_index_backfill", deadline_at=deadline_at)),
                                 ("legacy_submission_archive_index", lambda: run_archive_index_maintenance_batches(
                                     lambda deadline: maintain_legacy_submission_archive(config.HOME, deadline=deadline),
-                                    status_name="legacy_submission_archive_index", pass_deadline=True)),
+                                    status_name="legacy_submission_archive_index", pass_deadline=True, deadline_at=deadline_at)),
                                 ("queue_archive_index_backfill", lambda: run_archive_index_maintenance_batches(
-                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill"))):
+                                    maintain_queue_archive_index_batch, status_name="queue_archive_index_backfill", deadline_at=deadline_at))):
             if name == "receipt_render_snapshot" and not receipt_due:
                 continue
             try:
-                if name == "ledger_space":
+                if time.monotonic() >= deadline_at:
+                    deferred = {"status": "deferred", "reason": "tick deadline"}
+                    if name == "receipt_render_snapshot":
+                        deferred["cell_seconds"] = {}
+                    record_background_maintenance_outcome(name, deferred, 0.0)
+                elif name == "ledger_space":
                     operation()
                 else:
                     run_recorded_background_maintenance(name, operation)

@@ -213,7 +213,7 @@ def _check_reclaim_candidate(path: Path, category: str, home: Path, policy: dict
     return size
 
 
-def apply_reclaim_audit_maintenance(reclaim_home, configured_home, now, scheduled):
+def apply_reclaim_audit_maintenance(reclaim_home, configured_home, now, scheduled, *, deadline_at=None):
     """Move retained audit files, bounding scheduled work by elapsed time."""
     from spendguard.platform.home_reclaim_scan import compact_gate_audit_log, migrate_legacy_submission_audits
     from spendguard.store.configuration import LOG
@@ -227,7 +227,10 @@ def apply_reclaim_audit_maintenance(reclaim_home, configured_home, now, schedule
         return moved, 0.0
     started = time.monotonic()
     total = 0
-    while time.monotonic() - started < RECLAIM_AUDIT_BUDGET_SECONDS:
+    audit_deadline = started + RECLAIM_AUDIT_BUDGET_SECONDS
+    if deadline_at is not None:
+        audit_deadline = min(audit_deadline, deadline_at)
+    while time.monotonic() < audit_deadline:
         moved = migrate_legacy_submission_audits(reclaim_home)
         total += moved
         if moved == 0:
@@ -248,6 +251,7 @@ def select_scheduled_state_generations(reclaim_home, policy):
 def reclaim_home_artifacts(
     *, apply: bool = False, home: str | None = None, now_utc: str | None = None,
     _scheduled: bool = False,
+    _deadline_at: float | None = None,
 ) -> dict[str, Any]:
     """Select or delete configured stale home artifacts; dry-run is the default.
 
@@ -269,8 +273,11 @@ def reclaim_home_artifacts(
         audit_rows_moved = audit_duration = 0
         if apply:
             audit_rows_moved, audit_duration = apply_reclaim_audit_maintenance(
-                reclaim_home, configured_home, now, _scheduled)
+                reclaim_home, configured_home, now, _scheduled, deadline_at=_deadline_at)
+        if _deadline_at is not None and time.monotonic() >= _deadline_at:
+            return {"status": "deferred", "reason": "tick deadline", "audit_rows_moved": audit_rows_moved}
         policy = _resolved_reclaim_policy(reclaim_home)
+        policy["_reclaim_deadline_at"] = _deadline_at
         from spendguard.platform.home_reclaim_mount_snapshot import capture_reclaim_mount_points
         policy['_reclaim_mount_points'] = capture_reclaim_mount_points()
         try:
@@ -284,7 +291,10 @@ def reclaim_home_artifacts(
         protected, restore_failures, restored = reclaim_restore_blocked_entries(policy["_reclaim_journal"])
         pending_registrations = [entry for entry in policy["_reclaim_journal"].entries
                                  if entry.get("state") == RECLAIM_REGISTRATION_PENDING]
-        policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
+        if _deadline_at is None:
+            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"])
+        else:
+            policy["_reclaim_open_paths"] = capture_reclaim_open_paths(policy["lsof_executable"], deadline_at=_deadline_at)
         from spendguard.platform.home_reclaim_confirmation import recover_unconfirmed_reclaim_entries
         recovered_protected, recovered_refusals, recovered_failures = recover_unconfirmed_reclaim_entries(
             policy["_reclaim_journal"], policy["_reclaim_journal"].capture_gate_context, apply, policy.get("_reclaim_privacy_error"))
@@ -313,9 +323,12 @@ def reclaim_home_artifacts(
         return report
 
 
-def run_scheduled_home_reclaim(*, home=None):
+def run_scheduled_home_reclaim(*, home=None, deadline_at=None):
     """Run the bounded reclaim-only work under the existing reclaim writer lock."""
-    report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None, _scheduled=True)
+    report = reclaim_home_artifacts(apply=True, home=str(home) if home is not None else None,
+                                    _scheduled=True, _deadline_at=deadline_at)
+    if report.get("status") == "deferred":
+        return report
     if report["failures"] or report["refusals"] or report.get("restore_blocked"):
         raise HomeReclaimRefusal(f"scheduled reclaim incomplete: {report}")
     return {"audit_rows_moved": report["audit_rows_moved"],

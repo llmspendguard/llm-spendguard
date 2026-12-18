@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; report receipt generation changes during publication",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 30.830087588903147
+      },
+      "new": {
+        "max_cc": 36,
+        "mi": 29.940584921734875
+      }
+    }
+  }
+}

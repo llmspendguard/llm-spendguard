@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge synchronous single-writer rollup with deadline-bound maintenance",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 28,
+        "mi": 10.245923114504174
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 7.899982648421464
+      }
+    }
+  }
+}

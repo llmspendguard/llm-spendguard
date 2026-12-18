@@ -7,7 +7,7 @@ FULL_SNAPSHOT_PROGRESS_OPERATIONS = 1000
 FULL_SNAPSHOT_REMOVALS_PER_TICK = 1
 
 
-def retain_verified_full_snapshots(directory=None):
+def retain_verified_full_snapshots(directory=None, *, deadline_at=None):
     """Prune one older copy only after a newer SQLite backup passes quick_check.
 
     The verification and directory walk share a deadline; an interrupted or corrupt
@@ -22,13 +22,15 @@ def retain_verified_full_snapshots(directory=None):
     if not directory.is_dir():
         return {"removed": 0}
     deadline = time.monotonic() + FULL_SNAPSHOT_VERIFY_SECONDS
+    if deadline_at is not None:
+        deadline = min(deadline, deadline_at)
     candidates = collect_full_snapshot_candidates(directory, deadline)
     if len(candidates) < 2:
         return {"removed": 0}
     newest = candidates[0]
     before = newest.stat()
     with sqlite3.connect(newest.resolve().as_uri() + "?mode=ro", uri=True,
-                         timeout=FULL_SNAPSHOT_VERIFY_SECONDS) as connection:
+                         timeout=max(0.0, deadline - time.monotonic())) as connection:
         connection.set_progress_handler(lambda: int(time.monotonic() >= deadline),
                                         FULL_SNAPSHOT_PROGRESS_OPERATIONS)
         schema = connection.execute(

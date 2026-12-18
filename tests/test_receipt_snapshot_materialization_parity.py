@@ -11,6 +11,8 @@ from spendguard.analyze.spend_reporting import receipt_render, receipt_tally  # 
 FIXTURE_PROJECTS = ("snapshot-parity-alpha", "snapshot-parity-beta")
 FIXTURE_VALUES = ("12.50", "7.25")
 FIXTURE_CLOSED_DAY_OFFSET = 35
+FIXTURE_GENERATION_RETRIES = 5
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup  # noqa: E402
 
 
 def test_receipt_snapshot_matches_live_ledger_cells():
@@ -19,6 +21,7 @@ def test_receipt_snapshot_matches_live_ledger_cells():
         budget._record_spend_event(provider="fixture", model=None, kind="est_chat", cost=value,
                                    source="fixture", dedup_key=f"snapshot-parity-{index}",
                                    occurred_at=day + "T12:00:00+00:00", project=project)
+    complete_receipt_fixture_rollup()
     live_cells = receipt_tally._est_cells()
     live_tallies = {project: receipt_tally.tally(project=project) for project in FIXTURE_PROJECTS}
     assert {cell["project"] for cell in live_cells} >= set(FIXTURE_PROJECTS)
@@ -79,6 +82,7 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
                                        basis=kind, source="fixture", project=project,
                                        dedup_key=f"rollup-parity-{kind}-{offset}",
                                        occurred_at=day + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
     from spendguard.store.reference_data import NANO_USD_PER_USD
     with budget.budget_projection_reader() as ledger:
         expected_days = dict(ledger._conn.execute(
@@ -105,7 +109,10 @@ def test_receipt_snapshot_rollup_matches_full_scan_and_bounds_reads():
     with patch.object(receipt_tally, "_windows", return_value=windows), \
          patch.object(receipt_snapshot_materializer, "_windows", return_value=windows), \
          patch.object(ledger_receipt_est_rollup, "read_receipt_est_rollup", trace_receipt_rollup):
-        snapshot = refresh_receipt_render_snapshot()
+        for _ in range(FIXTURE_GENERATION_RETRIES):
+            snapshot = refresh_receipt_render_snapshot()
+            if snapshot.get("reason") != "generation_changed":
+                break
     assert isinstance(snapshot["est_cells"], list), snapshot["est_cells"]
 
     cell = next(cell for cell in snapshot["est_cells"] if cell["project"] == project)
@@ -136,6 +143,7 @@ def test_receipt_snapshot_all_ledger_reads_are_bounded_and_cells_match():
     budget._record_spend_event(provider="fixture", model=None, kind="realtime", cost=FIXTURE_VALUES[0],
                                source="fixture", project=FIXTURE_PROJECTS[1], intent="fixture-intent",
                                dedup_key="snapshot-complete-spy", occurred_at=day + "T12:00:00+00:00")
+    complete_receipt_fixture_rollup()
     with budget.budget_projection_reader() as ledger:
         expected_projects = set(ledger.distinct("project_primary", where={"is_meta": 0, "reconciled": 0}))
         raw_intents = ledger.sum_by(["day", "intent"], cols=LLM_USD_COLS, filt=ledger._COUNTABLE)

@@ -645,6 +645,7 @@ def _external_tally():
     (stamped async by resources.sync into the cache), external cost is recorded straight to the ledger, so this reads
     it live. A failed read returns a named unavailable value; empty usage returns None."""
     from .receipt_section_output import ReceiptSectionUnavailable
+    from ...store.money_ledger import ReceiptRollupNotReady
     try:
         import spendguard.manage.admission.admission_accessors as budget
         today, week, month = _windows()
@@ -652,6 +653,8 @@ def _external_tally():
         for k, since in (("today", today), ("week", week), ("month", month)):
             w[k] = round(sum(budget.resolve_by_day(kind="external", since=since).values()), 6)
         return w if any(w.values()) else None          # None when there's no external spend → receipt stays clean
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         return ReceiptSectionUnavailable(error)
 
@@ -668,6 +671,7 @@ def tally(project=None, conv=None) -> dict:
     subscription uses month). Missing/stale usage refuses allocation rather than inventing a share."""
     from .receipt_section_output import (ReceiptSectionUnavailable, _record_receipt_ledger_absence,
                                          _receipt_ledger_is_absent, _receipt_scoped_global_components)
+    from ...store.money_ledger import ReceiptRollupNotReady
     _record_receipt_ledger_absence(False)
     today, week, month = _windows()
     api = {"today": None, "week": None, "month": None}
@@ -684,6 +688,8 @@ def tally(project=None, conv=None) -> dict:
                "month": budget.resolve_spent_since(month, project=project, conv=conv, read_only=True)}
         provenance = budget.resolve_receipt_reconciliation(
             {"today": today, "week": week, "month": month}, api, gaps, project=project, conv=conv)
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: ledger read unavailable: {unavailable.reason}")
@@ -694,6 +700,8 @@ def tally(project=None, conv=None) -> dict:
             gaps.append(f"INCOMPLETE SETTLEMENT: {pending_settlements['n']} calls have unreported output usage; "
                         f"known input-cost floor {_money(pending_settlements['input_cost_floor'])}; "
                         "total cost remains unknown (excluded from settled totals)")
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         unavailable = ReceiptSectionUnavailable(error)
         gaps.append(f"CAPTURE GAP: settlement completeness unavailable: {unavailable.reason}")
@@ -723,6 +731,8 @@ def tally(project=None, conv=None) -> dict:
     out["gaps"] = gaps
     try:
         out["input_cache"] = budget.resolve_input_cache_split(month, project=project, conv=conv)
+    except ReceiptRollupNotReady:
+        raise
     except Exception as error:
         out["input_cache"] = ReceiptSectionUnavailable(error)
     out["real_month"] = ((api.get("month") or 0) + (sub or 0) + ((remote or {}).get("month") or 0)

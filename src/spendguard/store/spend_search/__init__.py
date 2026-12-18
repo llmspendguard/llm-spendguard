@@ -1,6 +1,7 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "resolve__ledger_read_connection": "spendguard.store.spend_search.ledger_read_accessors:resolve__ledger_read_connection",
     "CALL_TIME_DISCLOSURE_KEY": "spendguard.domain_context_surface:CALL_TIME_DISCLOSURE_KEY",
     "CALL_TIME_DISCLOSURE_RULE": "spendguard.domain_context_surface:CALL_TIME_DISCLOSURE_RULE",
     "CALL_TIME_NOT_APPLICABLE": "spendguard.domain_context_surface:CALL_TIME_NOT_APPLICABLE",
@@ -29,6 +30,7 @@ install_domain_context_surface(globals(), {
     "admit_managed_cursor_step_lock": "spendguard.store.spend_search.ledger_request_cursor:admit_managed_cursor_step_lock",
     "bind_ledger_query_deadline": "spendguard.store.spend_search.ledger_read:bind_ledger_query_deadline",
     "bind_ledger_time_bound": "spendguard.store.spend_search.ledger_read:bind_ledger_time_bound",
+    "ledger_nullable_call_time_predicate": "spendguard.store.spend_search.ledger_read:ledger_nullable_call_time_predicate",
     "ledger_bound_utc_calendar_day": "spendguard.store.spend_search.ledger_read:ledger_bound_utc_calendar_day",
     "normalize_ledger_time_bound": "spendguard.store.spend_search.ledger_read:normalize_ledger_time_bound",
     "consumer_empty_spend_compatibility": "spendguard.store.spend_search.ledger_read:consumer_empty_spend_compatibility",

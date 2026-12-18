@@ -184,6 +184,8 @@ ck("context(): respects level off (no emit)", buf.getvalue() == "")
 
 # ── cli: prints the tally to STDOUT (what the in-chat hook captures) ──────────
 from spendguard.analyze.spend_reporting.receipt_snapshot_materializer import refresh_receipt_render_snapshot
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
 refresh_receipt_render_snapshot()
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
@@ -247,6 +249,8 @@ ck("_est_tree: org → team → project nesting",
 ck("_est_tree: org rollup month = Σ its teams ($5)", abs(tree["healiom"]["month"] - 5.0) < 1e-9)
 ck("_est_tree(scope_org): limits to one org", set(receipt._est_tree("manga2anime").keys()) == {"manga2anime"})
 
+from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+complete_receipt_fixture_rollup()
 refresh_receipt_render_snapshot()
 rt = receipt.render_tree()
 ck("render_tree: shows org → team → project", "healiom" in rt.lower() and "clinical-ai" in rt and "medical-taxonomy" in rt)

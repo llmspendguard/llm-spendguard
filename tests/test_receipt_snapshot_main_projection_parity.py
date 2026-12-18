@@ -47,10 +47,13 @@ def test_receipt_snapshot_matches_main_projection_cells():
     assert len(expected_cells) >= len(expected_tallies)
     assert any(expected_intents["today"].values())
     from spendguard.analyze.spend_reporting import refresh_receipt_render_snapshot
+    from _receipt_rollup_fixture import complete_receipt_fixture_rollup
+    complete_receipt_fixture_rollup()
     snapshot = refresh_receipt_render_snapshot()
     assert snapshot["tally"] == expected_tally
     assert expected_tallies.keys() <= snapshot["project_tallies"].keys()
-    assert snapshot["project_tallies"] == {project: main.tally(project=project) for project in snapshot["project_tallies"]}
+    expected_project_tallies = {project: main.tally(project=project) for project in snapshot["project_tallies"]}
+    assert snapshot["project_tallies"] == expected_project_tallies, (snapshot["project_tallies"], expected_project_tallies)
     assert snapshot["est_cells"] == expected_cells
     assert snapshot["basis"] == expected_basis
     for key, value in expected_diagnostics.items():

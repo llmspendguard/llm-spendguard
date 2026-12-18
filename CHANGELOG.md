@@ -117,6 +117,56 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 - Correct distribution proof for MCP descriptor headroom, daemon handoffs, client-owned stdio transports, and wheel-backed API consumers.
 - Compare API wheel RECORD contents and leave missing MCP ledger descriptor reports unreviewed.
 
+## [0.16.76] — 2026-12-18
+
+### Fixed
+- **The receipt finishes on a large live ledger instead of deferring forever.** The render step runs under its own
+  share of the maintenance tick, so later steps still get time. Computed cells are kept and the next tick computes
+  only the missing ones. Kept cells are discarded when the UTC day changes, when any closed day changes (a new
+  `closed_day_change_counter`, bumped by the single ledger writer in the same transaction as every closed-day rollup
+  write and every closed-day correction), or when they are older than three maintenance intervals. The published
+  `as_of` is the oldest kept cell's time. While it works the receipt reports how many cells are done. (#584)
+- **Per-project receipt totals read past days from daily totals.** The daily spend and settlement rollups now carry
+  the project, filled by the existing budgeted background backfill. A per-project total reads only today from the
+  ledger; a past day not yet filled defers with that day named. On a 900k-event / 930k-call ledger: per-project total
+  1.24 s → 49 ms (largest project 52 ms), whole receipt 113 s → 12 s, totals exactly equal to the ledger. (#585)
+
+### Changed
+- **Pull requests and pre-push run the tests a change can affect; `main` and the nightly run the full suite.**
+  Selection fails safe to the full suite (a hub change selects everything; an unmapped changed test runs directly;
+  nested runners never inherit a selection). CI shards target 180 s from refreshed durations. A release tag requires
+  a green full `main` run on that commit. (#580)
+
+## [0.16.75] — 2026-12-18
+
+### Fixed
+- **Receipt backfill runs in the background, and the receipt says why it is waiting.** Missing per-day rollups are
+  filled by a budgeted step of the background maintenance tick, ahead of the receipt snapshot (one writer, resumes
+  where it stopped). While closed days are incomplete the receipt defers quickly with a named reason instead of
+  scanning the ledger; a ledger with no closed-day work counts as ready. (#577)
+- **Provider-truth syncs survive transient network failures.** Provider GETs retry timeouts, resets, SSL unexpected
+  EOF, HTTP 5xx and 429 (honouring Retry-After) a bounded number of times within one overall deadline. DNS, connect
+  and every read are bounded by that deadline. The true-down check reuses the sync's own listing; a missing listing is
+  a named Anthropic error. (#578)
+- **Governed calls no longer fail under heavy host load because of content retention.** Retention goes through the
+  bounded ledger-writer queue, is prepared before writer admission, uses the executing writer's connection, and
+  records a named gap when none is available. It never holds an admission slot. (#574)
+- **The process reaper never crashes on, or signals, a process it cannot identify.** A process that exited between
+  listing and reading is skipped; one whose arguments cannot be read is recorded as unknown. (#579)
+- **A busy rate store past its reservation deadline reports the deadline it actually crossed.** (#579)
+- **`spendguard distribute` proves service references through symlinks, wrapper exec lines and plist environment,**
+  and a refused row no longer skips arming the others. (#572)
+- The rate-window cap check is exact under load, and the distribution interpreter probe timeout is configurable with
+  a measured default and a named timeout result. (#573)
+- Schema DDL and rollup memo publication go through the single ledger writer. (#570)
+
+### Tests and CI
+- Tests that failed only under heavy host load now fail or pass deterministically: the storm fault-isolation
+  contract, the daemon singleton, the ledger-read teardown, the lane hedging tests, the flake-rate harness and the
+  shadow observation log. The call-timestamp routing inventory analyses each source tree once (it had exceeded its
+  CI time budget). (#575, #578, #579)
+- The pre-push hooked leg runs the dev venv's distribute arms and refuses an unarmed one at preflight. (#568)
+
 ## [0.16.74] — 2026-12-17
 
 ### Fixed

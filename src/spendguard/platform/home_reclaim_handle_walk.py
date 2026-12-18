@@ -1,6 +1,7 @@
 """Handle-relative same-filesystem inspection and removal of reclaim candidates."""
 import os
 import stat
+import time
 
 from spendguard.platform.home_reclaim_references import ReclaimReferenceUnknown
 
@@ -19,8 +20,10 @@ def reclaim_check_handle_identity(info, expected):
         raise OSError('registration identity changed')
 
 
-def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, expected=None):
+def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, expected=None, *, deadline_at=None):
     """Inspect and optionally remove an entry through its open parent."""
+    if deadline_at is not None and time.monotonic() >= deadline_at:
+        raise TimeoutError('reclaim deferred: tick deadline')
     info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     reclaim_check_handle_identity(info, expected)
     if info.st_dev != device:
@@ -32,10 +35,12 @@ def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, e
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
             for child in os.listdir(child_fd):
-                reclaim_handle_entry(child_fd, child, device, remove, credit, block_bytes)
+                reclaim_handle_entry(child_fd, child, device, remove, credit, block_bytes, deadline_at=deadline_at)
         finally:
             os.close(child_fd)
         if remove:
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                raise TimeoutError('reclaim deferred: tick deadline')
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
                 raise OSError("could not evaluate: directory changed during removal")
@@ -46,7 +51,7 @@ def reclaim_handle_entry(parent_fd, name, device, remove, credit, block_bytes, e
             credit[0] += info.st_blocks * block_bytes
 
 
-def reclaim_handle_tree(pending, remove, block_bytes, journal=None):
+def reclaim_handle_tree(pending, remove, block_bytes, journal=None, *, deadline_at=None):
     """Walk only through directory handles, refusing cross-device entries."""
     if remove:
         from spendguard.platform.home_reclaim_records import reclaim_require_confirmation
@@ -58,11 +63,10 @@ def reclaim_handle_tree(pending, remove, block_bytes, journal=None):
     try:
         info = os.stat(pending.name, dir_fd=parent_fd, follow_symlinks=False)
         try:
-            reclaim_handle_entry(parent_fd, pending.name, info.st_dev, remove, credit, block_bytes)
+            reclaim_handle_entry(parent_fd, pending.name, info.st_dev, remove, credit, block_bytes, deadline_at=deadline_at)
         except OSError as error:
             return credit[0], error
     finally:
         os.close(parent_fd)
     return credit[0], None
-
 
