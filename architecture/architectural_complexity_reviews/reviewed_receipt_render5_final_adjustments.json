@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; receipt interval lookup and closed-day dirty-row filtering",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_snapshot_materializer.py": {
+      "old": {
+        "max_cc": 34,
+        "mi": 31.095018611600842
+      },
+      "new": {
+        "max_cc": 34,
+        "mi": 31.030414649478626
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 30,
+        "mi": 6.553582137731188
+      },
+      "new": {
+        "max_cc": 30,
+        "mi": 6.544562358844758
+      }
+    }
+  }
+}

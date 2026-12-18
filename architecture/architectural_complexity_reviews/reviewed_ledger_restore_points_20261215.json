@@ -1,0 +1,36 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; row-level ledger restore points and atomic state writes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/admission/budget_true_down.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 69.65966944835496
+      },
+      "new": {
+        "max_cc": 19,
+        "mi": 50.68549802922598
+      }
+    },
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 22,
+        "mi": 36.63312574243071
+      },
+      "new": {
+        "max_cc": 16,
+        "mi": 36.56091868673381
+      }
+    },
+    "src/spendguard/store/configuration/config_store.py": {
+      "old": {
+        "max_cc": 23,
+        "mi": 11.16025829580301
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 9.764791617073922
+      }
+    }
+  }
+}

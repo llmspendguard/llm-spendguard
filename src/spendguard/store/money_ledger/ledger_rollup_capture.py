@@ -6,9 +6,13 @@ The journal records old and new day/scope pairs in the writer's transaction.
 import sqlite3
 
 ROLLUP_CHANGE_TABLE = "rollup_event_change"
+ROLLUP_STATE_TABLE = "rollup_cache_state"
 ROLLUP_FRONTIER_TABLE = "rollup_published_frontier"
 ROLLUP_PUBLISHER_LEASE_TABLE = "rollup_publisher_lease"
 ROLLUP_CAPTURE_TRUST_TABLE = "rollup_capture_trust"
+RECEIPT_CHANGE_FRONTIER_TABLE = "receipt_change_frontier"
+RECEIPT_EVENT_IDENTITY_TABLE = "receipt_event_identity_change"
+RECEIPT_IDENTITY_FRONTIER_TABLE = "receipt_identity_frontier"
 ROLLUP_CAPTURE_VERIFICATION_FORMAT = "owned-triggers-v3"
 # INSERT and DELETE have one image; UPDATE can move between two pairs. SQLite
 # runs these AFTER triggers only for rows actually written, in the same
@@ -19,6 +23,12 @@ _CAPTURE_ACTIONS = (("insert", ("NEW",)), ("update", ("OLD", "NEW")), ("delete",
 _CUTOVER_RETIRED_TRIGGERS = ("rollup_dirty_event_insert", "rollup_dirty_event_update",
                             "rollup_dirty_event_delete", "rollup_capture_stage_insert",
                             "rollup_capture_stage_update")
+
+
+def advance_closed_day_change_counter(connection):
+    """Advance the generation within the caller's rollup write transaction."""
+    connection.execute(f"UPDATE {ROLLUP_STATE_TABLE} SET closed_day_change_counter="
+                       "closed_day_change_counter+1 WHERE singleton=1")
 
 
 def _rollup_capture_identifier(value):
@@ -194,12 +204,101 @@ def advance_rollup_published_frontier(connection, owner, sequence):
 ROLLUP_RETIRED_DRAIN_BATCH_ROWS = 10000
 
 
+def activate_receipt_change_tracking(connection):
+    """Enable a durable receipt consumer; a complete initial rebuild is still required."""
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_CHANGE_FRONTIER_TABLE} "
+                       "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), sequence INTEGER NOT NULL)")
+    connection.execute(f"INSERT OR IGNORE INTO {RECEIPT_CHANGE_FRONTIER_TABLE} VALUES (1,0)")
+    initialize_rollup_change_capture(connection)
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_EVENT_IDENTITY_TABLE} "
+                       "(sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL)")
+    connection.execute(f"CREATE TABLE IF NOT EXISTS {RECEIPT_IDENTITY_FRONTIER_TABLE} "
+                       "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), sequence INTEGER NOT NULL, "
+                       "schema_version INTEGER)")
+    initial = connection.execute(f"INSERT OR IGNORE INTO {RECEIPT_IDENTITY_FRONTIER_TABLE} "
+                                 "VALUES (1,0,NULL)").rowcount
+    for action, references in _CAPTURE_ACTIONS:
+        name = f"receipt_identity_capture_{action}"
+        body = " ".join(f"INSERT INTO {RECEIPT_EVENT_IDENTITY_TABLE}(event_id) VALUES ({ref}.id);"
+                        for ref in references)
+        connection.execute(f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {action.upper()} "
+                           f"ON spend_events BEGIN {body} END")
+    connection.execute(f"CREATE TRIGGER IF NOT EXISTS receipt_identity_capture_insert_rowid "
+                       f"BEFORE INSERT ON spend_events BEGIN INSERT INTO {RECEIPT_EVENT_IDENTITY_TABLE}(event_id) "
+                       "SELECT id FROM spend_events WHERE rowid=NEW.rowid AND id IS NOT NULL; END")
+    connection.execute(f"CREATE TRIGGER IF NOT EXISTS receipt_identity_capture_update_rowid "
+                       f"BEFORE UPDATE ON spend_events BEGIN INSERT INTO {RECEIPT_EVENT_IDENTITY_TABLE}(event_id) "
+                       "SELECT id FROM spend_events WHERE rowid=NEW.rowid AND rowid!=OLD.rowid "
+                       "AND id IS NOT NULL; END")
+    if initial:
+        version = connection.execute("PRAGMA schema_version").fetchone()[0]
+        connection.execute(f"UPDATE {RECEIPT_IDENTITY_FRONTIER_TABLE} SET schema_version=? WHERE singleton=1",
+                           (version,))
+
+
+def receipt_change_frontier(connection):
+    """Return the last receipt change sequence included in a published snapshot."""
+    row = connection.execute(f"SELECT sequence FROM {RECEIPT_CHANGE_FRONTIER_TABLE} WHERE singleton=1").fetchone()
+    if row is None:
+        raise sqlite3.IntegrityError("receipt change tracking is not active")
+    return row[0]
+
+
+def read_receipt_change_batch(connection, *, batch_rows=ROLLUP_RETIRED_DRAIN_BATCH_ROWS):
+    """Read the next bounded batch without advancing the durable frontier."""
+    if batch_rows <= 0:
+        raise ValueError("batch_rows must be positive")
+    return connection.execute(
+        f"SELECT sequence,day,org,team,project_primary FROM {ROLLUP_CHANGE_TABLE} "
+        "WHERE sequence>? ORDER BY sequence LIMIT ?",
+        (receipt_change_frontier(connection), batch_rows)).fetchall()
+
+
+def read_receipt_event_identity_batch(connection, *, batch_rows=ROLLUP_RETIRED_DRAIN_BATCH_ROWS):
+    """Read identities to reconcile against current rows, including both sides of an id change."""
+    if batch_rows <= 0:
+        raise ValueError("batch_rows must be positive")
+    frontier, version = connection.execute(f"SELECT sequence,schema_version FROM {RECEIPT_IDENTITY_FRONTIER_TABLE} "
+                                           "WHERE singleton=1").fetchone()
+    if version != connection.execute("PRAGMA schema_version").fetchone()[0]:
+        raise sqlite3.IntegrityError("receipt identity capture requires a rebuild after schema changes")
+    return connection.execute(f"SELECT sequence,event_id FROM {RECEIPT_EVENT_IDENTITY_TABLE} "
+                              "WHERE sequence>? ORDER BY sequence LIMIT ?",
+                              (frontier, batch_rows)).fetchall()
+
+
+def advance_receipt_identity_frontier(connection, sequence):
+    """Commit the identity cursor together with the caller's aggregate updates."""
+    current = connection.execute(f"SELECT sequence FROM {RECEIPT_IDENTITY_FRONTIER_TABLE} "
+                                 "WHERE singleton=1").fetchone()[0]
+    exists = connection.execute(f"SELECT 1 FROM {RECEIPT_EVENT_IDENTITY_TABLE} WHERE sequence=?",
+                                (sequence,)).fetchone()
+    if sequence < current or (sequence != current and not exists):
+        raise ValueError("receipt identity frontier must reference a retained change")
+    connection.execute(f"UPDATE {RECEIPT_IDENTITY_FRONTIER_TABLE} SET sequence=? WHERE singleton=1", (sequence,))
+
+
+def advance_receipt_change_frontier(connection, sequence):
+    """Checkpoint in the caller's transaction alongside its projection updates."""
+    current = receipt_change_frontier(connection)
+    exists = connection.execute(f"SELECT 1 FROM {ROLLUP_CHANGE_TABLE} WHERE sequence=?", (sequence,)).fetchone()
+    if sequence < current or (sequence != current and not exists):
+        raise ValueError("receipt frontier must reference a retained change")
+    connection.execute(f"UPDATE {RECEIPT_CHANGE_FRONTIER_TABLE} SET sequence=? WHERE singleton=1", (sequence,))
+
+
 def drain_retired_rollup_journal_batch(connection, *, batch_rows=ROLLUP_RETIRED_DRAIN_BATCH_ROWS):
     """Retire unused capture and delete one bounded sequence-ordered batch atomically."""
     if batch_rows <= 0:
         raise ValueError("batch_rows must be positive")
     connection.execute("BEGIN IMMEDIATE")
     try:
+        active = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+            (RECEIPT_CHANGE_FRONTIER_TABLE,)).fetchone()
+        if active:
+            connection.commit()
+            return 0
         for name in _rollup_capture_trigger_statements():
             connection.execute(f"DROP TRIGGER IF EXISTS {_rollup_capture_identifier(name)}")
         exists = connection.execute(

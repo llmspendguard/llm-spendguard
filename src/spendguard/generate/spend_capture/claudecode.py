@@ -47,7 +47,7 @@ def _save_claudecode_state(st):
     that the loader's bare `except: return {}` then reported as "no state", and a save that never happened
     looked exactly like one that did. config.save_state writes atomically, keeps an Emacs-style `~` backup,
     quarantines a corrupt file instead of wedging on it, and says so when it cannot write."""
-    return config.save_state("claudecode", st)
+    return config.save_state("claudecode", st, rotate_previous=True)
 
 
 def _claudecode_project_of_cwd(cwd):
@@ -1344,6 +1344,19 @@ def residency_summary_lines(refresh_command, conv_id=None):
         return _render_residency_decomposition_lines(result)
     except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
         return [f"residency : unknown (stale; cache unreadable: {type(exc).__name__})"]
+
+
+def receipt_residency_snapshot(refresh_command):
+    """Capture the cached residency summary with its conversation identity."""
+    path = _residency_summary_cache_path()
+    try:
+        if os.path.getsize(path) > RESIDENCY_SUMMARY_CACHE_MAX_BYTES:
+            return {"lines": residency_summary_lines(refresh_command), "session_id": None}
+        with open(path, encoding="utf-8") as cache_file:
+            session_id = json.load(cache_file).get("conv_id")
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        session_id = None
+    return {"lines": residency_summary_lines(refresh_command, session_id), "session_id": session_id}
 
 
 def context_cmd(conv_id=None, top=10):

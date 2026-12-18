@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; move background snapshot verification to the reclaim owner and retain candidate extraction.",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim_processing.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 31.50123048126861
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 27.313269344285427
+      }
+    }
+  }
+}

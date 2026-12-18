@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Refresh shard weights from CI observation artifacts or a complete local gate log."""
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+
+GATE_DURATION_RECENT_OBSERVATIONS = 10
+GATE_DURATION_LOCAL_MODES = ("hook-less CI", "hooked development")
+GATE_DURATION_RECORD_DIRECTORY = "gate-duration-records"
+GATE_DURATION_TEST_DIRECTORY = Path(__file__).resolve().parents[2] / "tests"
+GATE_DURATION_TEST_PATTERN = "test_*.py"
+GATE_DURATION_RUNNER_FILENAME = "test_runner.py"
+GATE_DURATION_NODEID_PREFIX = "tests/test_runner.py::test_script["
+GATE_DURATION_NODEID_SUFFIX = "]"
+GATE_DURATION_LOCAL_LINE = re.compile(r"^\[file\] PASS: ([^/\s]+\.py) \(([0-9]+(?:\.[0-9]+)?)s\)$")
+
+
+def gate_duration_time(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.utcoffset() is None:
+        raise ValueError("observation timestamp must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def gate_duration_observation(record):
+    if set(record) != {"nodeid", "seconds", "observed_at"}:
+        raise ValueError("invalid duration observation fields")
+    nodeid, seconds = record["nodeid"], record["seconds"]
+    if (not isinstance(nodeid, str) or not nodeid.startswith(GATE_DURATION_NODEID_PREFIX)
+            or not nodeid.endswith(GATE_DURATION_NODEID_SUFFIX)):
+        raise ValueError("invalid subprocess nodeid")
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("invalid observed duration")
+    return nodeid, float(seconds), gate_duration_time(record["observed_at"])
+
+
+def gate_duration_read_records(paths):
+    observations = []
+    for directory in paths:
+        directory = Path(directory)
+        record_directories = ([directory] if directory.name == GATE_DURATION_RECORD_DIRECTORY
+                              else sorted(path for path in directory.rglob(GATE_DURATION_RECORD_DIRECTORY)
+                                          if path.is_dir()))
+        for record_directory in record_directories:
+            for path in sorted(record_directory.glob("*.json")):
+                observations.append(gate_duration_observation(json.loads(path.read_text())))
+    if not observations:
+        raise ValueError("no duration records found")
+    return observations
+
+
+def gate_duration_read_local_log(path, durations, expected):
+    local = defaultdict(list)
+    per_mode = {mode: set() for mode in GATE_DURATION_LOCAL_MODES}
+    completed = set()
+    active_mode = None
+    for line in Path(path).read_text().splitlines():
+        for mode in GATE_DURATION_LOCAL_MODES:
+            if line == f"[{mode}] starting":
+                active_mode = mode
+            elif line == f"[{mode}] PASS: all files passed" and active_mode == mode:
+                completed.add(mode)
+                active_mode = None
+        match = GATE_DURATION_LOCAL_LINE.fullmatch(line)
+        if match and active_mode:
+            nodeid = GATE_DURATION_NODEID_PREFIX + match.group(1) + GATE_DURATION_NODEID_SUFFIX
+            local[nodeid].append(float(match.group(2)))
+            per_mode[active_mode].add(nodeid)
+    if not local:
+        raise ValueError("no successful file durations found in local log")
+    if completed != set(GATE_DURATION_LOCAL_MODES):
+        raise ValueError("local log lacks successful completion for both modes")
+    for mode, seen in per_mode.items():
+        incomplete = sorted(expected - seen)
+        if incomplete:
+            raise ValueError(f"local log lacks {mode} observations for {len(incomplete)} files: {incomplete}")
+    medians = {nodeid: statistics.median(values) for nodeid, values in local.items()}
+    ratios = [durations[nodeid] / seconds for nodeid, seconds in medians.items()
+              if nodeid in durations and seconds > 0 and durations[nodeid] > 0]
+    if not ratios:
+        raise ValueError("cannot calibrate local timings: no positive paired CI observations")
+    scale = statistics.median(ratios)
+    observed_at = datetime.fromtimestamp(Path(path).stat().st_mtime, timezone.utc)
+    return [(nodeid, seconds * scale, observed_at) for nodeid, seconds in medians.items()], scale, len(ratios)
+
+
+def gate_duration_expected_nodes(durations, test_directory):
+    active = {GATE_DURATION_NODEID_PREFIX + path.name + GATE_DURATION_NODEID_SUFFIX
+              for path in Path(test_directory).glob(GATE_DURATION_TEST_PATTERN)
+              if path.name != GATE_DURATION_RUNNER_FILENAME}
+    return active.intersection(durations)
+
+
+def regenerate_gate_duration_manifest(manifest, observations, expected):
+    grouped = defaultdict(list)
+    for nodeid, seconds, observed_at in observations:
+        grouped[nodeid].append((observed_at, seconds))
+    if not grouped:
+        raise ValueError("no duration observations")
+    missing = sorted(expected - grouped.keys())
+    if missing:
+        raise ValueError(f"duration records missing {len(missing)} previously timed files: {missing}")
+    if not expected:
+        raise ValueError("no previously timed active files to verify")
+    updated = dict(manifest)
+    updated["durations"] = dict(manifest["durations"])
+    for nodeid, samples in grouped.items():
+        samples.sort(key=lambda sample: sample[0], reverse=True)
+        updated["durations"][nodeid] = statistics.median(seconds for _, seconds in
+                                                       samples[:GATE_DURATION_RECENT_OBSERVATIONS])
+    updated["updated_at"] = min(max(time for time, _ in grouped[nodeid]) for nodeid in expected).isoformat()
+    return updated
+
+
+def gate_duration_regenerator_main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--tests-directory", type=Path, default=GATE_DURATION_TEST_DIRECTORY)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--records", nargs="+", type=Path)
+    source.add_argument("--local-log", type=Path)
+    args = parser.parse_args()
+    manifest = json.loads(args.manifest.read_text())
+    expected = gate_duration_expected_nodes(manifest["durations"], args.tests_directory)
+    if args.local_log:
+        observations, scale, pairs = gate_duration_read_local_log(args.local_log, manifest["durations"], expected)
+        print(f"local-to-CI median paired scale: {scale:.6f} ({pairs} files)")
+    else:
+        observations = gate_duration_read_records(args.records)
+    updated = regenerate_gate_duration_manifest(manifest, observations, expected)
+    args.manifest.write_text(json.dumps(updated, indent=2, sort_keys=True) + "\n")
+    print(f"updated {len({item[0] for item in observations})} files; oldest latest observation {updated['updated_at']}")
+
+
+if __name__ == "__main__":
+    gate_duration_regenerator_main()

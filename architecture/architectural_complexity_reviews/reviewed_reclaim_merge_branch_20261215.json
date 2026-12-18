@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; merge reclaim retention and restore points",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 17,
+        "mi": 35.95440501418158
+      },
+      "new": {
+        "max_cc": 17,
+        "mi": 35.879547904241
+      }
+    },
+    "src/spendguard/platform/home_reclaim_scan.py": {
+      "old": {
+        "max_cc": 18,
+        "mi": 28.345059052221853
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 27.363571621207488
+      }
+    }
+  }
+}

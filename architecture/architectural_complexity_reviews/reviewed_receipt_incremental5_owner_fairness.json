@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; ensure fair receipt projection backfill and coverage-aware audit",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/store/money_ledger/ledger_daily_rollup.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 20.095138301889037
+      },
+      "new": {
+        "max_cc": 25,
+        "mi": 18.35818905405345
+      }
+    },
+    "src/spendguard/store/money_ledger/ledger_push_rollup.py": {
+      "old": {
+        "max_cc": 13,
+        "mi": 32.681382004037424
+      },
+      "new": {
+        "max_cc": 15,
+        "mi": 30.88416455513677
+      }
+    }
+  }
+}

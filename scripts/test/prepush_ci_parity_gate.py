@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,18 +13,22 @@ import uuid
 from tempfile import TemporaryDirectory
 
 PREPUSH_ROOT = Path(__file__).resolve().parents[2]
-PREPUSH_CACHE = PREPUSH_ROOT / '.venv.prepush-ci'
+HOOK_FREE_TEST_VENV_ROLES = runpy.run_path(str(
+    PREPUSH_ROOT / 'src' / 'spendguard' / 'platform' / 'hook_free_venv_roles.py'))['HOOK_FREE_TEST_VENV_ROLES']
+PREPUSH_CACHE = PREPUSH_ROOT / HOOK_FREE_TEST_VENV_ROLES['prepush_ci']
 PREPUSH_STAMP = PREPUSH_CACHE / '.dependency-fingerprint'
 PREPUSH_DEPENDENCY_INPUTS = ('pyproject.toml', 'uv.lock', 'requirements.lock', '.github/workflows/ci.yml')
 PREPUSH_CI_EXTRAS = '.[openai,anthropic,otel,chat,dev]'
 PREPUSH_PYDANTIC_FLOOR = 'pydantic>=2'
 PREPUSH_RUNNER = PREPUSH_ROOT / 'scripts' / 'test' / 'chunked_suite.py'
-PREPUSH_NORMAL_PYTHON = PREPUSH_ROOT / '.venv.nosync' / 'bin' / 'python'
+PREPUSH_VENV_INTERPRETER = Path('bin') / 'python'
+PREPUSH_ARMED_PROBE_TIMEOUT_SECONDS = 60
 PREPUSH_SHADOW_BUDGET_ENV = 'SPENDGUARD_TEST_SHADOW_BUDGET_SECONDS'
 PREPUSH_SHADOW_BUDGET_SECONDS = 5.0
 PREPUSH_SHADOW_TIMEOUT_RECORD_FRACTION = 0.2
 PREPUSH_SHADOW_POLL_SECONDS = 0.01
 PREPUSH_HOOK_NAMES = ('sitecustomize.py', 'usercustomize.py')
+PREPUSH_SELECTION_ENV = 'SPENDGUARD_TEST_SELECTION_FILE'
 
 
 def prepush_dependency_fingerprint(root):
@@ -52,7 +57,7 @@ def verify_prepush_hook_absence(python, env):
 def prepare_prepush_clean_interpreter(env):
     from spendguard.platform.setup import HOOK_FREE_VENV_MARKER
     fingerprint = prepush_dependency_fingerprint(PREPUSH_ROOT)
-    python = PREPUSH_CACHE / 'bin' / 'python'
+    python = PREPUSH_CACHE / PREPUSH_VENV_INTERPRETER
     if not python.exists() or not PREPUSH_STAMP.exists() or PREPUSH_STAMP.read_text() != fingerprint:
         if PREPUSH_CACHE.exists():
             shutil.rmtree(PREPUSH_CACHE)
@@ -63,6 +68,33 @@ def prepare_prepush_clean_interpreter(env):
         PREPUSH_STAMP.write_text(fingerprint)
     (PREPUSH_CACHE / HOOK_FREE_VENV_MARKER).touch()
     verify_prepush_hook_absence(python, env)
+    return python
+
+
+def prepush_development_interpreter_path():
+    """The interpreter of the development venv `spendguard distribute` arms, resolved by the same rule.
+
+    That venv is `distribute.dev_venv` under the canonical (main) checkout. A linked worktree's own venv is
+    deliberately disarmed by distribute, so the hooked leg never runs it, even when this checkout is a worktree.
+    """
+    from spendguard.platform import distribution
+    common_git_directory, error = distribution.distribution_common_git_directory(PREPUSH_ROOT)
+    if error:
+        raise RuntimeError(f'cannot resolve the main checkout of {PREPUSH_ROOT}: {error}')
+    return distribution.distribution_configured_dev_venv(common_git_directory.parent) / PREPUSH_VENV_INTERPRETER
+
+
+def prepare_prepush_armed_development_interpreter():
+    """Return the hooked leg's interpreter only once its spendguard startup gate is proved active."""
+    from spendguard.platform import setup
+    python = prepush_development_interpreter_path()
+    if not python.is_file():
+        raise RuntimeError(f'hooked development interpreter is missing: {python} '
+                           f'(configured by distribute.dev_venv; create it or run `spendguard distribute`)')
+    if not setup._startup_gate_active(str(python), timeout=PREPUSH_ARMED_PROBE_TIMEOUT_SECONDS):
+        raise RuntimeError(f'hooked development interpreter is not armed: {python} has no active spendguard '
+                           f'startup gate; arm it with `spendguard distribute` or '
+                           f'`spendguard install-hook --venv {python.parents[1]}`, then push again')
     return python
 
 
@@ -88,7 +120,7 @@ def prepush_observe_results(results, run_id, deadline):
             print(f'[shadow {label}] {type(error).__name__}: {error}', flush=True)
 
 
-def prepush_record_observation_timeout(run_id, deadline):
+def prepush_record_observation_timeout(run_id, deadline, completed_modes):
     from datetime import datetime, timezone
     if __package__:
         from . import shadow_test_selection as shadow
@@ -97,7 +129,8 @@ def prepush_record_observation_timeout(run_id, deadline):
     try:
         shadow.shadow_append_observation(shadow.shadow_state_directory(), {
             'time': datetime.now(timezone.utc).isoformat(), 'run_id': run_id,
-            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': 'shadow observation timed out'}, deadline=deadline)
+            'mode': shadow.SHADOW_DIAGNOSTIC_MODE, 'error': 'shadow observation timed out'},
+            deadline=deadline, completed_modes=completed_modes)
     except Exception as error:
         print(f'[shadow] timeout record unavailable: {type(error).__name__}: {error}', flush=True)
 
@@ -129,7 +162,7 @@ def prepush_observation_child(target, arguments, deadline):
                 os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            os.waitpid(child, os.WNOHANG)
+            os.waitpid(child, 0)
 
 
 def prepush_bounded_observation(results, run_id):
@@ -142,19 +175,42 @@ def prepush_bounded_observation(results, run_id):
     status = prepush_observation_child(prepush_observe_results, (results, run_id, deadline), cutoff)
     if status is None:
         print('shadow observation timed out', flush=True)
-        prepush_observation_child(prepush_record_observation_timeout, (run_id, deadline), deadline)
+        prepush_record_observation_timeout(run_id, deadline, [label for label, _ in results])
     elif status:
         print(f'shadow observation failed: process exit {status}', flush=True)
 
 
-def prepush_parity_main():
+def prepush_resolve_selection(force_full=False):
+    if str(PREPUSH_ROOT) not in sys.path:
+        sys.path.insert(0, str(PREPUSH_ROOT))
+    from scripts.test.test_selection_plan import get_merge_base_selection
+    return get_merge_base_selection(PREPUSH_ROOT, force_full=force_full)
+
+
+def prepush_parity_main(force_full=False):
     clean_status = 1
     run_id = uuid.uuid4().hex
     results = []
+    try:
+        normal_python = prepare_prepush_armed_development_interpreter()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f'[hooked development] FAIL at preflight: {error}', flush=True)
+        print('[gate] FAIL', flush=True)
+        return 1
     with TemporaryDirectory() as scratch:
+        try:
+            selection = prepush_resolve_selection(force_full=force_full)
+        except Exception as error:
+            selection = {'tests': sorted(path.relative_to(PREPUSH_ROOT).as_posix()
+                                         for path in (PREPUSH_ROOT / 'tests').glob('test_*.py')
+                                         if path.name != 'test_runner.py'),
+                         'full': True, 'reason': f'selection unavailable: {type(error).__name__}: {error}'}
+        selection_path = Path(scratch) / 'selection.json'
+        selection_path.write_text(json.dumps(selection))
         try:
             with TemporaryDirectory() as userbase:
                 clean_env = os.environ.copy()
+                clean_env[PREPUSH_SELECTION_ENV] = str(selection_path)
                 clean_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
                 clean_env.pop('PYTHONNOUSERSITE', None)
                 clean_env['PYTHONUSERBASE'] = userbase
@@ -168,12 +224,13 @@ def prepush_parity_main():
             print(f'[hook-less CI] FAIL: {error}', flush=True)
         try:
             normal_env = os.environ.copy()
+            normal_env[PREPUSH_SELECTION_ENV] = str(selection_path)
             normal_env['SPENDGUARD_TEST_SHADOW_RUN_ID'] = run_id
             if not normal_env.get('SPENDGUARD_TEST_SHADOW_DISABLED'):
                 path = Path(scratch) / 'normal.json'
                 normal_env['SPENDGUARD_TEST_SHADOW_RESULT'] = str(path)
                 results.append(('hooked development', path))
-            normal_status = run_prepush_suite_leg('hooked development', PREPUSH_NORMAL_PYTHON, normal_env)
+            normal_status = run_prepush_suite_leg('hooked development', normal_python, normal_env)
         except OSError as error:
             print(f'[hooked development] FAIL: {error}', flush=True)
             normal_status = 1
@@ -188,5 +245,7 @@ def prepush_parity_main():
 
 
 if __name__ == '__main__':
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    sys.exit(prepush_parity_main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full', action='store_true', help='force the complete test suite')
+    args = parser.parse_args()
+    sys.exit(prepush_parity_main(force_full=args.full))

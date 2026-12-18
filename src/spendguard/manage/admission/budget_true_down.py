@@ -1,7 +1,109 @@
 """Own the estimate→actual TRUE-DOWN lifecycle: ``gate_batch_cells`` provides the gate-live batch estimate base while excluding reconcile markers and prior corrections for idempotence; ``record_true_down`` inserts ONE negative batch correction row carrying the real model and true-down conv sentinel without mutating original estimates; and ``clear_true_down`` / ``clear_readable_true_down`` delete prior true-down rows in the window so each reconcile rebuilds the correction idempotently, unconditionally by design. It reaches budget's engine core (``_ledger`` / ``_record_spend_event`` / ``snapshot_once``) and the read-connection aggregate decorator through the ``admission_accessors`` resolver seam, and never imports budget."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from . import admission_accessors as _admission_accessors
 from .admission_accessors import _TRUE_DOWN_CONV
+
+_TRUE_DOWN_RESTORE_INDEX_EXPORTS = frozenset({
+    "maintain_true_down_restore_index_batch", "persist_true_down_point",
+})
+
+
+def __getattr__(name):
+    """Resolve restore-point operations only when they are used."""
+    if name in _TRUE_DOWN_RESTORE_INDEX_EXPORTS:
+        from . import true_down_restore_point_index
+        return getattr(true_down_restore_point_index, name)
+    raise AttributeError(name)
+
+
+def list_true_down_points() -> dict:
+    """List indexed restore points through the admission surface."""
+    from .true_down_restore_point_index import read_indexed_true_down_points
+    return read_indexed_true_down_points()
+
+
+_true_down_planned_key = ContextVar("true_down_planned_key", default=None)
+
+
+@contextmanager
+def scoped_true_down_dedup_key(key):
+    """Use the reserved correction key within this call context."""
+    token = _true_down_planned_key.set(key)
+    try:
+        yield
+    finally:
+        _true_down_planned_key.reset(token)
+
+
+def lock_true_down_restore_transaction(ledger):
+    """Reserve SQLite writes before observing the rows used by a restore point."""
+    if not ledger._conn.in_transaction:
+        ledger._conn.execute("BEGIN IMMEDIATE")
+    # Upgrade an existing deferred transaction and mark it as a write for managed cursor cleanup.
+    ledger._conn.execute("UPDATE spend_events SET id=id WHERE id=?", (None,))
+
+
+def capture_true_down_rows(ledger, since, providers):
+    """Read the complete correction rows while the ledger writer lock is held."""
+    scopes = ([{"conv_id": _TRUE_DOWN_CONV}] if providers is None else
+              [{"conv_id": _TRUE_DOWN_CONV, "provider": provider} for provider in dict.fromkeys(providers)])
+    rows = []
+    for scope in scopes:
+        clause, args = ledger._where(since, None, scope)
+        rows.extend(ledger._conn.execute(
+            f"SELECT * FROM spend_events WHERE 1=1{clause}", args).fetchall())
+    return [list(row) for row in rows]
+
+
+def planned_true_down_audit_ids(ledger, count):
+    """Reserve the expected audit identifiers under the SQLite writer transaction."""
+    sequence = ledger._conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name=?", ("spend_audit",)).fetchone()
+    start = sequence[0] if sequence else 0
+    return list(range(start + 1, start + count + 1))
+
+
+def restore_true_down_point(path: str) -> dict:
+    """Restore a true-down point if its correction rows have not changed since capture."""
+    import base64
+    import gzip
+    import json
+    from ...ledger_writer import run_ledger_write
+
+    def decode_bytes(value):
+        if set(value) == {"sqlite_blob_base64"}:
+            return base64.b64decode(value["sqlite_blob_base64"], validate=True)
+        return value
+
+    with gzip.open(path, "rt", encoding="utf-8") as source:
+        point = json.load(source, object_hook=decode_bytes)
+    if point.get("version") != 1 or "after" not in point:
+        raise ValueError("restore point is incomplete or has an unsupported version")
+
+    def apply_point():
+        ledger = _admission_accessors.resolve__ledger()
+        with ledger.bulk():
+            lock_true_down_restore_transaction(ledger)
+            current = capture_true_down_rows(ledger, point["since"], point["providers"])
+            if sorted(current, key=lambda row: row[0]) != sorted(point["after"], key=lambda row: row[0]):
+                raise RuntimeError("true-down rows changed since this restore point; refusing restore")
+            columns = [row[1] for row in ledger._conn.execute("PRAGMA table_info(spend_events)")]
+            if columns != point["columns"]:
+                raise RuntimeError("ledger schema differs from restore point")
+            for row in current:
+                ledger._conn.execute("DELETE FROM spend_events WHERE id=?", (row[0],))
+            placeholders = ",".join("?" for _ in columns)
+            quoted = ",".join('"' + column.replace('"', '""') + '"' for column in columns)
+            for row in point["before"]:
+                ledger._conn.execute(f"INSERT INTO spend_events ({quoted}) VALUES ({placeholders})", row)
+            ledger._audit("true-down-restore", "restore_true_down_point", "restore", "(restore)",
+                          None, None, str(path))
+        return {"removed": len(current), "restored": len(point["before"])}
+
+    return run_ledger_write(apply_point)
 
 
 # RAW-CHARGES-OK: excludes true-down as well, which the view deliberately keeps
@@ -34,6 +136,7 @@ def record_true_down(day, provider, model, delta, project, *, maintenance_ledger
         project=project or "unattributed", occurred_at=day + "T00:00:00+00:00",
         source="true-down", dedup_suffix=":td",
         invoice_id="%s:%s" % (provider, (day or "")[:7]),
+        dedup_key=_true_down_planned_key.get(),
         maintenance_ledger=maintenance_ledger,
         posting_metadata=posting_metadata)   # reconciled to this provider-period invoice
 
@@ -68,7 +171,25 @@ def clear_readable_true_down(since=None, providers=None, *, maintenance_ledger=N
     true_down_provider_scope = None if providers is None else tuple(dict.fromkeys(providers))
     if true_down_provider_scope == ():
         return
-    _admission_accessors.resolve_snapshot_once("clear-true-down")    # DELETEs money rows — never without a recovery path
+    if maintenance_ledger is None:
+        from .budget_true_down import persist_true_down_point
+
+        _admission_accessors.resolve_snapshot_once("clear-true-down")
+        true_down_ledger = _admission_accessors.resolve__ledger()
+        with true_down_ledger.bulk():
+            lock_true_down_restore_transaction(true_down_ledger)
+            point = {"version": 1, "since": since, "providers": true_down_provider_scope,
+                     "columns": [r[1] for r in true_down_ledger._conn.execute("PRAGMA table_info(spend_events)")],
+                     "before": capture_true_down_rows(true_down_ledger, since, true_down_provider_scope),
+                     "inserted_ids": []}
+            point["inserted_audit_ids"] = planned_true_down_audit_ids(true_down_ledger, len(point["before"]))
+            point_path = persist_true_down_point(point)
+            clear_readable_true_down(since, true_down_provider_scope, maintenance_ledger=true_down_ledger)
+            point["after"] = capture_true_down_rows(true_down_ledger, since, true_down_provider_scope)
+            persist_true_down_point(point, point_path)
+        import logging
+        logging.getLogger(__name__).info("true-down restore point: %s", point_path)
+        return str(point_path)
     # Delete the true-down correction rows from spend_events (the money-of-record). NOT charges: the ONLY writer
     # of true-down rows, record_true_down, now writes only spend_events (its INSERT INTO charges was removed
     # above); and the only consumers of these rows — gate_batch_cells (the estimate base) and by_dims (the SaaS

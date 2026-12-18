@@ -9,13 +9,24 @@ import filecmp
 import gzip
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import tarfile
 import tempfile
 
+from spendguard.store.configuration import sync_published_directory
+
+from .delegate_archive_membership_index import (
+    DELEGATE_RECORD_EMPTY_FILES_KEY,
+    DELEGATE_RECORD_MANIFEST_MEMBER,
+    _delegate_archive_index_path as _delegate_archive_index_path,
+    _delegate_archive_membership,
+    _delegate_record_member_name,
+    _read_delegate_archive_index,
+    _rebuild_delegate_archive_index,
+    _resolve_indexed_delegate_member,
+)
+
 DELEGATE_RECORD_ARCHIVE_SUFFIX = ".tar.gz"
-DELEGATE_RECORD_MANIFEST_MEMBER = ".spendguard-record-manifest.json"
-DELEGATE_RECORD_EMPTY_FILES_KEY = "empty_files"
 DELEGATE_RECORD_LOCK_SUFFIX = ".lock"
 DELEGATE_RECORD_VERIFY_CHUNK_BYTES = 1024 * 1024
 DELEGATE_RECORD_GZIP_MTIME = 0
@@ -27,66 +38,41 @@ def delegate_record_archive_path(directory):
     return directory.with_name(directory.name + DELEGATE_RECORD_ARCHIVE_SUFFIX)
 
 
-def _delegate_record_member_name(filename):
-    name = PurePosixPath(filename)
-    if (name.is_absolute() or not name.parts or any(part in (".", "..") for part in name.parts)
-            or str(name) == DELEGATE_RECORD_MANIFEST_MEMBER):
-        raise ValueError(f"invalid delegate record member: {filename!r}")
-    return str(name)
-
-
-def _resolve_delegate_record_link(archive, directory, member_name):
-    """Follow stored links using the original directory as their base."""
-    pending = member_name
-    visited = set()
-    while True:
-        if pending in visited:
-            raise OSError(f"delegate record symlink cycle: {pending}")
-        visited.add(pending)
-        parts = PurePosixPath(pending).parts
-        for index in range(len(parts)):
-            prefix = "/".join(parts[:index + 1])
-            try:
-                member = archive.getmember(prefix)
-            except KeyError:
-                continue
-            if not member.issym():
-                continue
-            target = Path(os.path.abspath(directory / PurePosixPath(prefix).parent / member.linkname))
-            target = target.joinpath(*parts[index + 1:])
-            try:
-                pending = target.relative_to(Path(os.path.abspath(directory))).as_posix()
-            except ValueError:
-                return None, target
-            break
-        else:
-            return pending, None
-
-
-def _delegate_record_archive_member_bytes(archive_path, member_name, directory):
-    with tarfile.open(archive_path, "r:gz") as archive:
-        manifest_stream = archive.extractfile(DELEGATE_RECORD_MANIFEST_MEMBER)
-        if manifest_stream is None:
-            raise ValueError(f"invalid delegate record manifest: {archive_path}")
-        manifest = json.load(manifest_stream)
-        empty_files = manifest[DELEGATE_RECORD_EMPTY_FILES_KEY]
-        if not isinstance(empty_files, list) or not all(isinstance(name, str) for name in empty_files):
-            raise ValueError(f"invalid delegate record empty file list: {archive_path}")
-        member_name, external = _resolve_delegate_record_link(archive, directory, member_name)
+def read_delegate_record_members(directory, filenames):
+    """Read requested members in a single sequential archive traversal."""
+    directory = Path(directory)
+    names = [_delegate_record_member_name(filename) for filename in filenames]
+    if directory.is_dir():
+        return {name: (directory / name).read_bytes() for name in names}
+    archive_path = delegate_record_archive_path(directory)
+    index = _read_delegate_archive_index(archive_path)
+    resolved = {name: _resolve_indexed_delegate_member(directory, name, index["links"]) for name in names}
+    results = {}
+    wanted = {}
+    for name, (target, external) in resolved.items():
         if external is not None:
-            return external.read_bytes()
-        if member_name in empty_files:
-            return b""
-        try:
-            member = archive.getmember(member_name)
-        except KeyError as error:
-            raise FileNotFoundError(member_name) from error
-        if not member.isfile():
-            raise ValueError(f"delegate record member is not a regular file: {member_name}")
-        stream = archive.extractfile(member)
-        if stream is None:
-            raise ValueError(f"unreadable delegate record member: {member_name}")
-        return stream.read()
+            results[name] = external.read_bytes()
+        elif target in index["empty"]:
+            results[name] = b""
+        elif target not in index["members"]:
+            raise FileNotFoundError(target)
+        else:
+            wanted.setdefault(target, []).append(name)
+    if wanted:
+        with tarfile.open(archive_path, "r|gz") as archive:
+            for member in archive:
+                if member.name in wanted:
+                    if not member.isfile():
+                        raise ValueError(f"delegate record member is not a regular file: {member.name}")
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError(f"unreadable delegate record member: {member.name}")
+                    body = stream.read()
+                    for name in wanted.pop(member.name):
+                        results[name] = body
+        if wanted:
+            raise ValueError(f"delegate archive index disagrees with archive: {archive_path}")
+    return results
 
 
 def read_delegate_record_bytes(directory, filename):
@@ -100,7 +86,7 @@ def read_delegate_record_bytes(directory, filename):
         # directory remains, its absence is authoritative during recovery.
         if directory.exists():
             raise
-    return _delegate_record_archive_member_bytes(delegate_record_archive_path(directory), name, directory)
+    return read_delegate_record_members(directory, [name])[name]
 
 
 def read_delegate_record_text(directory, filename, *, encoding="utf-8", errors="strict"):
@@ -110,11 +96,17 @@ def read_delegate_record_text(directory, filename, *, encoding="utf-8", errors="
 
 def delegate_record_member_exists(directory, filename):
     """Test for a member without treating a damaged archive as missing."""
+    directory = Path(directory)
+    name = _delegate_record_member_name(filename)
+    if directory.is_dir():
+        return (directory / name).exists()
+    archive_path = delegate_record_archive_path(directory)
     try:
-        read_delegate_record_bytes(directory, filename)
+        index = _read_delegate_archive_index(archive_path)
     except FileNotFoundError:
         return False
-    return True
+    target, external = _resolve_indexed_delegate_member(directory, name, index["links"])
+    return external.exists() if external is not None else target in index["members"] or target in index["empty"]
 
 
 def list_delegate_record_directories(root):
@@ -171,30 +163,6 @@ def _write_delegate_record_archive(source_files, destination):
         info = tarfile.TarInfo(DELEGATE_RECORD_MANIFEST_MEMBER)
         info.size = len(manifest)
         archive.addfile(info, io.BytesIO(manifest))
-
-
-def _delegate_archive_membership(archive, archive_path):
-    members = archive.getmembers()
-    names = [member.name for member in members]
-    if len(names) != len(set(names)) or any(not (member.isfile() or member.issym()) for member in members):
-        raise ValueError(f"invalid delegate record archive members: {archive_path}")
-    manifest_member = archive.getmember(DELEGATE_RECORD_MANIFEST_MEMBER)
-    if not manifest_member.isfile():
-        raise ValueError(f"invalid delegate record manifest: {archive_path}")
-    stream = archive.extractfile(manifest_member)
-    if stream is None:
-        raise ValueError(f"missing delegate record manifest: {archive_path}")
-    empty_files = json.load(stream)[DELEGATE_RECORD_EMPTY_FILES_KEY]
-    if not isinstance(empty_files, list) or any(not isinstance(name, str) for name in empty_files):
-        raise ValueError(f"invalid delegate record manifest: {archive_path}")
-    if len(empty_files) != len(set(empty_files)):
-        raise ValueError(f"duplicate delegate record empty file: {archive_path}")
-    archived_names = set(names) - {DELEGATE_RECORD_MANIFEST_MEMBER}
-    if any(_delegate_record_member_name(name) != name for name in archived_names | set(empty_files)):
-        raise ValueError(f"invalid delegate record member name: {archive_path}")
-    if archived_names & set(empty_files):
-        raise ValueError(f"duplicate delegate record content: {archive_path}")
-    return archived_names, set(empty_files)
 
 
 def _delegate_archive_verify_stream(member_stream, source_path, name):
@@ -262,12 +230,9 @@ def ensure_verified_delegate_record_archive(source_directory, archive_path, *, r
             except FileExistsError:
                 if not filecmp.cmp(temporary, archive_path, shallow=False):
                     raise ValueError(f"delegate record archive conflict: {archive_path}")
-            descriptor = os.open(archive_path.parent, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            sync_published_directory(archive_path.parent)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
     _verify_delegate_record_archive(source_files, archive_path, allow_missing_source)
+    _rebuild_delegate_archive_index(archive_path)

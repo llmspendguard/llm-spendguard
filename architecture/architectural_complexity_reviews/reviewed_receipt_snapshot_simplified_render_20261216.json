@@ -1,0 +1,16 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; split receipt snapshot rendering into smaller paths",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/analyze/spend_reporting/receipt_cli.py": {
+      "old": {
+        "max_cc": 67,
+        "mi": 9.267794021691046
+      },
+      "new": {
+        "max_cc": 48,
+        "mi": 9.019420152985605
+      }
+    }
+  }
+}

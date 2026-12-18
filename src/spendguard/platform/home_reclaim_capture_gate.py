@@ -135,7 +135,10 @@ def verify_reclaim_capture(pending, original, evidence, home, policy, now, refus
         if reason:
             return ReclaimReferenceRefusal(reason)
         reclaim_check_mount_boundaries(pending, capture_reclaim_mount_points(), refusal_type)
-        check_reclaim_open_paths(pending, capture_reclaim_open_paths(policy['lsof_executable']))
+        deadline = policy.get('_reclaim_deadline_at')
+        snapshot = (capture_reclaim_open_paths(policy['lsof_executable']) if deadline is None else
+                    capture_reclaim_open_paths(policy['lsof_executable'], deadline_at=deadline))
+        check_reclaim_open_paths(pending, snapshot)
     except ReclaimReferenceRefusal as error:
         return error
     except refusal_type as error:

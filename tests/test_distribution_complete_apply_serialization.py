@@ -34,13 +34,14 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
             attempted.set()
         return original_lock(site_path, quarantine_root)
 
-    def prepare_runtime(*args):
+    def prepare_runtime(*args, **kwargs):
         events.put((name, 'begin'))
         entered.set()
         if name == 'first' and not release.wait(APPLY_EVENT_WAIT_SECONDS):
             raise RuntimeError('first apply was not released')
+        return root / 'runtime'
 
-    def install_hook(*args):
+    def install_hook(*args, **kwargs):
         nonlocal installed
         installed = True
         (site / 'usercustomize.py').write_text(name)
@@ -76,7 +77,9 @@ def _run_serialized_distribution_apply(root, name, entered, attempted, release, 
         patch(distribution, 'ensure_distribution_wheel', return_value=root / 'selected.whl')
         patch(distribution, 'distribution_preflight_requirements', return_value=[])
         patch(distribution, 'distribution_preflight_consumer', side_effect=lambda candidate, *args, **kwargs: {'surface': candidate, 'evaluated': True, 'unprovidable_requirements': []})
+        patch(distribution, 'evaluate_distribution_preflight', return_value=(root / 'selected.whl', {'evaluated': True, 'passed': True, 'failures': [], 'surfaces': []}))
         patch(distribution.fleet, 'registered_interpreters', return_value=[])
+        patch(distribution.fleet, 'interpreter_registration_refusal', return_value=None)
         patch(distribution.fleet, 'running_consumers', return_value=[])
         patch(distribution.fleet, 'fleet_retired_identity_count', return_value=0)
         patch(distribution.distribution_user_site, 'probe_distribution_user_site', return_value={'site': str(site), 'externally_managed': True})

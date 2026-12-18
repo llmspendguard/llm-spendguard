@@ -228,7 +228,8 @@ def reclaim_interrupted_registration_recovery_proof():
                 (replacement_admin / 'gitdir').write_text(str(original / '.git') + '\n')
             with patch.object(home_reclaim_allocation_ownership, 'capture_reclaim_open_paths', return_value=set()):
                 if replacement is None:
-                    independent = root / 'lane_queue_archive.jsonl.1'
+                    independent = root / 'distribution-wheels' / 'candidate'
+                    independent.parent.mkdir(exist_ok=True)
                     independent.write_text('discard')
                     wait_for_filesystem_clock_past_tree(root, independent)
                     with patch('spendguard.platform.home_reclaim_registration.reclaim_remove_registration',

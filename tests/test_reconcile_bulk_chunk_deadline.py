@@ -1,4 +1,9 @@
-"""Prove offline chunks avoid VM callbacks and refuse adverse late completion."""
+"""Bound bulk callback overhead per SQLite opcode, while enforcing deadlines.
+
+The count comparison holds the adaptive polling interval fixed so its initial
+opcode interval bounds callbacks, rather than allowing a callback per row. The
+deadline checks exercise the unmodified adaptive handler within and between queries.
+"""
 
 from _pytest_fixture_bridge import align_test_startup_home
 
@@ -10,6 +15,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from unittest import mock
 
 os.environ.setdefault("SPENDGUARD_TEST_ISOLATED", "1")
 os.environ.setdefault("SPENDGUARD_HOME", tempfile.mkdtemp())
@@ -25,9 +31,13 @@ BULK_CHUNK_GUARD_TIGHT_BUDGET_S = 0.02
 BULK_CHUNK_GUARD_ABANDON_DELAY_S = 0.03
 BULK_CHUNK_GUARD_PROFILE_EVENT = "call"
 BULK_CHUNK_GUARD_CALLBACK_NAME = "ledger_read_progress"
+BULK_CHUNK_GUARD_AGGREGATE_ROWS = 1000000
 BULK_CHUNK_GUARD_SQL = """WITH RECURSIVE counter(value) AS
     (SELECT 1 UNION ALL SELECT value + 1 FROM counter WHERE value < ?)
     SELECT value FROM counter"""
+BULK_CHUNK_GUARD_AGGREGATE_SQL = """WITH RECURSIVE counter(value) AS
+    (SELECT 1 UNION ALL SELECT value + 1 FROM counter WHERE value < ?)
+    SELECT sum(value) FROM counter"""
 
 
 def run_reconcile_bulk_chunk_deadline_guards():
@@ -38,6 +48,13 @@ def run_reconcile_bulk_chunk_deadline_guards():
         path = Path(directory) / BULK_CHUNK_GUARD_DATABASE
         with contextlib.closing(config.open_ledger_connection(path)):
             pass
+        with sqlite3.connect(path) as explain_connection:
+            opcode_count = len(list(explain_connection.execute(
+                "EXPLAIN " + BULK_CHUNK_GUARD_SQL, (row_count,))))
+        progress_interval = ledger_read.LedgerDeadlinePolling(
+            BULK_CHUNK_GUARD_BUDGET_S, 0).interval
+        callback_bound = (opcode_count * (row_count + 1) + progress_interval - 1) // progress_interval
+        comparison_tolerance = (opcode_count + progress_interval - 1) // progress_interval
         observed_counts = {}
         for bulk_mode in (False, True):
             callback_count = 0
@@ -51,8 +68,10 @@ def run_reconcile_bulk_chunk_deadline_guards():
             previous_profiler = sys.getprofile()
             sys.setprofile(observe_bulk_chunk_guard_callback)
             try:
-                with ledger_read._ledger_read_connection(
-                        path, BULK_CHUNK_GUARD_BUDGET_S, bulk_chunked=bulk_mode) as connection:
+                with (mock.patch.object(ledger_read.LedgerDeadlinePolling, "advance_ledger_deadline_poll",
+                                        lambda polling, now: polling.interval),
+                      ledger_read._ledger_read_connection(
+                          path, BULK_CHUNK_GUARD_BUDGET_S, bulk_chunked=bulk_mode) as connection):
                     with contextlib.closing(sqlite3.Connection.cursor(connection, sqlite3.Cursor)) as cursor:
                         cursor.execute(BULK_CHUNK_GUARD_SQL, (row_count,))
                         rows = (list(reconcile_estimate_stage._iter_reconcile_bulk_chunk_rows(cursor))
@@ -62,8 +81,22 @@ def run_reconcile_bulk_chunk_deadline_guards():
                 sys.setprofile(previous_profiler)
             observed_counts[bulk_mode] = callback_count
         assert observed_counts[False] > 0, observed_counts
-        assert observed_counts[True] == 0, observed_counts
+        assert observed_counts[True] > 0, observed_counts
+        assert callback_bound < row_count, (callback_bound, row_count)
+        assert observed_counts[True] <= callback_bound, (observed_counts, callback_bound)
+        assert observed_counts[True] <= observed_counts[False] + comparison_tolerance, observed_counts
         print(f"bulk callback count before={observed_counts[False]} after={observed_counts[True]}")
+
+        aggregate_returned = False
+        try:
+            with ledger_read._ledger_read_connection(
+                    path, BULK_CHUNK_GUARD_TIGHT_BUDGET_S, bulk_chunked=True) as connection:
+                connection.execute(BULK_CHUNK_GUARD_AGGREGATE_SQL, (BULK_CHUNK_GUARD_AGGREGATE_ROWS,))
+                aggregate_returned = True
+        except ledger_read.LedgerReadTimeout:
+            assert not aggregate_returned, "deadline was checked only after the aggregate returned"
+        else:
+            raise AssertionError("aggregate completed without enforcing the query deadline")
 
         try:
             with ledger_read._ledger_read_connection(

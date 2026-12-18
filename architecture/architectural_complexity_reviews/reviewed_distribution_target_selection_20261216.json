@@ -1,0 +1,30 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; distribution target selection",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/distribution.py": {
+      "old": {
+        "max_cc": 78,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 79,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/platform/distribution_service_targets.py": {
+      "old": null,
+      "new": {
+        "max_cc": 16,
+        "mi": 62.903257697053334
+      }
+    },
+    "src/spendguard/platform/hook_free_venv_roles.py": {
+      "old": null,
+      "new": {
+        "max_cc": 0,
+        "mi": 100.0
+      }
+    }
+  }
+}

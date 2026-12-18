@@ -15,7 +15,7 @@ Opus judge running via ThreadPool) are NOT captured — that needs an Admin API 
 """
 
 from ...capability_cli_parsing import add_registered_cli_argument
-import os, json, argparse, socket
+import os, json, argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -28,7 +28,6 @@ CACHE_PATH = str(CACHE_PATH)
 ANTHROPIC_BATCH_ENDPOINT = "https://api.anthropic.com/v1/messages/batches"
 ANTHROPIC_LEGACY_REFRESH_LIMIT = 20
 _anthropic_legacy_refresh_limit = ContextVar("anthropic_legacy_refresh_limit", default=0)
-socket.setdefaulttimeout(60)
 
 
 def _anthropic_key():
@@ -144,6 +143,8 @@ def _accumulate_anthropic_result(msg, by_model, cost):
     m["cread"] += u.get("cache_read_input_tokens", 0)
     m["ccreate"] += u.get("cache_creation_input_tokens", 0)
     m["cost"] += c
+    if not usable:
+        m["unpriced_results"] = m.get("unpriced_results", 0) + 1
     return cost + c, usable
 
 
@@ -163,8 +164,11 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
     try:
         if not batch.get("processing_status"):
             batch = _anthropic_get(f"{ANTHROPIC_BATCH_ENDPOINT}/{bid}", k)
-        if batch.get("processing_status") != "ended" or not batch.get("results_url"):
-            raise ValueError("provider has no ended batch results URL")
+        if batch.get("processing_status") != "ended":
+            raise ValueError("provider batch has not ended")
+        if not batch.get("results_url"):
+            record["legacy_results_unavailable"] = f"legacy results unavailable: ended batch {bid} has no results URL"
+            return None
         lines = _get_text(batch["results_url"], k).splitlines()
     except HTTPError as exc:
         if exc.code not in (HTTPStatus.NOT_FOUND, HTTPStatus.GONE):
@@ -176,7 +180,9 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
     if not isinstance(succeeded, int) or isinstance(succeeded, bool) or succeeded < 0:
         raise ValueError("provider batch lacks a usable succeeded count")
     if coverage != succeeded or priced != coverage:
-        raise ValueError(f"legacy results incomplete: {succeeded} succeeded, {priced} received, {coverage} priced")
+        unpriced_models = [model for model, usage in by_model.items() if usage.get("unpriced_results")]
+        raise ValueError(f"legacy results incomplete: {succeeded} succeeded, {priced} received, {coverage} priced; "
+                         f"unpriced models: {', '.join(unpriced_models) or 'none identified'}")
     repaired = timestamp_contract.creation_cache_record(batch["created_at"], cost, by_model)
     coverage_metadata = {key: batch.get(key) for key in ("id", "created_at", "processing_status", "request_counts")}
     repaired.update(priced_results=priced, coverage_priced_results=coverage,
@@ -186,16 +192,34 @@ def _repair_anthropic_legacy_record(k, batch, record, timestamp_contract):
     return record, batch
 
 
-def _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract):
+def _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract, since, until):
     """Fairly retry a bounded number of old records, persisting each attempt."""
     limit = _anthropic_legacy_refresh_limit.get()
     if limit <= 0:
         return False
     pending = [(bid, record) for bid, record in cache.items()
                if "coverage_priced_results" not in record and not record.get("legacy_results_unavailable")]
-    pending.sort(key=lambda item: item[1].get("legacy_refresh_attempted_at", ""))
+    from .anthropic_coverage_evidence import _anthropic_coverage_placement
+    from .openai_batch_completeness import _openai_batch_outside_period
     listed = {batch["id"]: batch for batch in batches}
     changed = False
+    for bid, record in pending:
+        batch = listed.get(bid, {})
+        if batch.get("processing_status") == "ended" and not batch.get("results_url"):
+            record["legacy_results_unavailable"] = f"legacy results unavailable: ended batch {bid} has no results URL"
+            changed = True
+    pending = [item for item in pending if not item[1].get("legacy_results_unavailable")]
+
+    def anthropic_legacy_record_in_period(item):
+        bid, record = item
+        try:
+            batch = listed.get(bid, {"id": bid, "created_at": record.get("created_at")})
+            return not _openai_batch_outside_period(_anthropic_coverage_placement(batch), since, until)
+        except ValueError:
+            return False
+
+    pending.sort(key=lambda item: (not anthropic_legacy_record_in_period(item), item[1].get("legacy_refresh_attempted_at", ""),
+                                   (listed.get(item[0]) or item[1]).get("created_at") or ""))
     for bid, record in pending[:limit]:
         record["legacy_refresh_attempted_at"] = datetime.now(timezone.utc).isoformat()
         changed = True
@@ -209,10 +233,13 @@ def _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_con
             cache[bid], fetched_batch = repaired
             if bid not in listed:
                 batches.append(fetched_batch)
+    evidence["legacy_in_period_remaining"] = sum(
+        1 for item in pending if anthropic_legacy_record_in_period(item) and "coverage_priced_results" not in item[1]
+        and not item[1].get("legacy_results_unavailable"))
     return changed
 
 
-def refresh_cache(k, cache, strict_fetch=False):
+def refresh_cache(k, cache, strict_fetch=False, since=None, until=None):
     """Fetch uncached ended batches once and retain their pricing evidence.
 
     Per-model amounts preserve the historical calculation for older consumers.
@@ -281,7 +308,7 @@ def refresh_cache(k, cache, strict_fetch=False):
         new += 1
         if new % 25 == 0:
             print(f"  ...cached {new} new batches", flush=True)
-    upgraded |= _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract)
+    upgraded |= _refresh_anthropic_legacy_records(k, cache, batches, evidence, timestamp_contract, since, until)
     listed_ids = {batch["id"] for batch in batches}
     batches.extend(record["coverage_batch_metadata"] for bid, record in cache.items()
                    if bid not in listed_ids and record.get("coverage_batch_metadata"))
@@ -294,7 +321,7 @@ def refresh_cache(k, cache, strict_fetch=False):
     return new
 
 
-def cost_by_day(since=None, strict_fetch=False):
+def cost_by_day(since=None, strict_fetch=False, until=None):
     """Returns (by_day:{date:$}, by_model:{model:$}). Refreshes cache first."""
     k = _anthropic_key()
     if os.path.exists(CACHE_PATH):
@@ -302,7 +329,7 @@ def cost_by_day(since=None, strict_fetch=False):
             cache = json.load(_fh)
     else:
         cache = {}
-    refresh_cache(k, cache, **({"strict_fetch": True} if strict_fetch else {}))
+    refresh_cache(k, cache, since=since, until=until, **({"strict_fetch": True} if strict_fetch else {}))
     by_day, by_model = {}, {}
     for bid, rec in cache.items():
         d = rec["created_at"]

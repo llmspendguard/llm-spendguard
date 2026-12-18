@@ -341,12 +341,12 @@ def _gate_test_identity(sig):
         return row[0] if row else None
 
 
-def gate_status(sig, contract=None, data_sig=None):
+def gate_status(sig, contract=None, data_sig=None, *, readonly=False):
     """Return the freshness and test-binding status for the bulk gate."""
     from ... import output_contract
     from .budget import resolve_gate_ledger_status
     return resolve_gate_ledger_status(sig, contract, data_sig, config, _ensure_gate_schema, _lock, _fresh,
-                                      require_eval, output_contract.contract_hash)
+                                      require_eval, output_contract.contract_hash, readonly=readonly)
 
 
 def _log_block(sig, model, count, est_usd, decision):

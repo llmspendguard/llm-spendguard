@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; comprehend lane routing, refusal reporting and size-adjusted deadlines",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/manage/routing/lane_balance.py": {
+      "old": {
+        "max_cc": 129,
+        "mi": 0.0
+      },
+      "new": {
+        "max_cc": 130,
+        "mi": 0.0
+      }
+    },
+    "src/spendguard/manage/token_operations/comprehend.py": {
+      "old": {
+        "max_cc": 25,
+        "mi": 36.485635367254055
+      },
+      "new": {
+        "max_cc": 35,
+        "mi": 32.746272202355904
+      }
+    }
+  }
+}

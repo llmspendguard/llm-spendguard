@@ -1,0 +1,221 @@
+"""Resumable receipt cells survive a budget deferral and expire on invalidation."""
+from _pytest_fixture_bridge import align_test_startup_home
+
+align_test_startup_home(prefix="sg-test-receipt-resume-")
+
+import datetime  # noqa: E402
+import json  # noqa: E402
+import sqlite3  # noqa: E402
+import threading  # noqa: E402
+from contextlib import ExitStack, nullcontext  # noqa: E402
+from pathlib import Path  # noqa: E402
+from tempfile import TemporaryDirectory  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+from spendguard.analyze.spend_reporting import receipt_snapshot_materializer as materializer, receipt_render  # noqa: E402
+from spendguard.manage import admission  # noqa: E402
+from spendguard.store import money_ledger, spend_search  # noqa: E402
+from spendguard.store.spend_search import LedgerQueryDeadline  # noqa: E402
+
+RESUME_BUDGET_SECONDS = 60
+RESUME_MAINTENANCE_INTERVAL_SECONDS = 300
+RESUME_COUNTER = 11
+RESUME_MONOTONIC_START = 100
+WRITER_BLOCK_CHECK_SECONDS = 0.1
+WRITER_JOIN_SECONDS = 5
+PUBLICATION_CLOCK_START = datetime.datetime(2026, 12, 15, 23, 59, 59, tzinfo=datetime.timezone.utc)
+
+
+def test_receipt_generation_for_calls_only_and_uninitialized_ledger():
+    with sqlite3.connect(":memory:") as connection:
+        assert money_ledger.read_closed_day_change_counter(connection) == 0
+        connection.execute("CREATE TABLE spend_events (day TEXT)")
+        try:
+            money_ledger.read_closed_day_change_counter(connection)
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("an existing ledger without rollup state must not look empty")
+
+
+def test_receipt_generation_schema_failure_defers():
+    with patch.object(spend_search, "resolve__ledger_read_connection",
+                      side_effect=spend_search.LedgerReadSchemaError("generation unavailable")):
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS)
+    assert result["status"] == "deferred"
+    assert result["reason"] == "rollup_generation_unavailable"
+
+
+def exercise_receipt_resume_invalidation(change):
+    """Interrupt twice; only invalidation should recompute the completed project cell."""
+    counter = [RESUME_COUNTER]
+    project_calls = []
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        path = Path(directory) / "receipt.json"
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", side_effect=lambda: project_calls.append(True)))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", side_effect=lambda connection: counter[0]))
+        stack.enter_context(patch.object(materializer, "_est_cells", side_effect=LedgerQueryDeadline(RESUME_BUDGET_SECONDS)))
+        first = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                              maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert first["status"] == "deferred" and first["cells_done"] > 0
+        assert first["cells_total"] > first["cells_done"]
+        partial_path = path.with_name(path.name + ".partial")
+        partial = json.loads(partial_path.read_text())
+        assert partial[materializer.RECEIPT_PARTIAL_KEY]["cells"]["project"]["computed_at"]
+        if change == "counter":
+            counter[0] += 1
+        elif change == "day":
+            partial[materializer.RECEIPT_PARTIAL_KEY]["generation"][0] = (
+                datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+            partial_path.write_text(json.dumps(partial))
+        elif change == "age":
+            partial[materializer.RECEIPT_PARTIAL_KEY]["created_at"] = (
+                datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+                    seconds=RESUME_MAINTENANCE_INTERVAL_SECONDS *
+                    (materializer.RECEIPT_PARTIAL_MAX_MAINTENANCE_INTERVALS + 1))).isoformat()
+            partial_path.write_text(json.dumps(partial))
+        second = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                               maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert second["status"] == "deferred"
+        assert len(project_calls) == (1 if change is None else 2)
+
+
+def test_receipt_resumes_completed_cells():
+    exercise_receipt_resume_invalidation(None)
+
+
+def test_receipt_discards_cells_after_counter_change():
+    exercise_receipt_resume_invalidation("counter")
+
+
+def test_receipt_discards_cells_after_open_day_change():
+    exercise_receipt_resume_invalidation("day")
+
+
+def test_receipt_discards_over_age_cells():
+    exercise_receipt_resume_invalidation("age")
+
+
+def test_receipt_discards_generation_when_midnight_arrives_at_publication():
+    real_datetime = datetime.datetime
+    clock = [PUBLICATION_CLOCK_START]
+
+    class PublicationClock(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        path = Path(directory) / "receipt.json"
+        previous_snapshot = json.dumps({"render_snapshot": {"as_of": PUBLICATION_CLOCK_START.isoformat()}})
+        path.write_text(previous_snapshot)
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
+        stack.enter_context(patch.object(materializer._dt, "datetime", PublicationClock))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
+        stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        stack.enter_context(patch.object(materializer, "tally", return_value={}))
+        stack.enter_context(patch.object(receipt_render, "_saved_lines", return_value=[]))
+        stack.enter_context(patch.object(materializer, "_asof_label", return_value=""))
+        stack.enter_context(patch.object(receipt_render, "render_line", return_value=""))
+        update_json = materializer.config.update_json
+
+        def cross_midnight_before_replace(*args, **kwargs):
+            if kwargs.get("reason") == "receipt render snapshot":
+                before_replace = kwargs["before_replace"]
+
+                def advance_publication_clock():
+                    clock[0] += datetime.timedelta(seconds=1)
+                    before_replace()
+
+                kwargs["before_replace"] = advance_publication_clock
+            return update_json(*args, **kwargs)
+
+        stack.enter_context(patch.object(materializer.config, "update_json", side_effect=cross_midnight_before_replace))
+        result = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                               maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert result["status"] == "deferred"
+        assert path.read_text() == previous_snapshot
+        assert not path.with_name(path.name + ".partial").exists()
+        assert result["reason"] == "generation_changed"
+
+
+def test_receipt_resume_publishes_same_cells_as_uninterrupted():
+    with TemporaryDirectory() as directory, ExitStack() as stack:
+        path = Path(directory) / "receipt.json"
+        stack.enter_context(patch.object(materializer, "_receipt_aggregate_cache_path", return_value=path))
+        stack.enter_context(patch.object(materializer.time, "monotonic", return_value=RESUME_MONOTONIC_START))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_closed_days_ready", return_value=True))
+        project_cell = stack.enter_context(patch.object(admission, "receipt_flow_project", return_value=None))
+        stack.enter_context(patch.object(admission, "receipt_snapshot_projects", return_value=[]))
+        stack.enter_context(patch.object(spend_search, "resolve__ledger_read_connection", return_value=nullcontext(None)))
+        stack.enter_context(patch.object(money_ledger, "read_closed_day_change_counter", return_value=RESUME_COUNTER))
+        stack.enter_context(patch.object(materializer, "tally", return_value={}))
+        stack.enter_context(patch.object(receipt_render, "_saved_lines", return_value=[]))
+        stack.enter_context(patch.object(materializer, "_asof_label", return_value=""))
+        stack.enter_context(patch.object(receipt_render, "render_line", return_value=""))
+        cell = stack.enter_context(patch.object(materializer, "_est_cells", return_value=[]))
+        update_json = materializer.config.update_json
+        writer_started = threading.Event()
+        writer_finished = threading.Event()
+        writers = []
+
+        def race_receipt_publication(*args, **kwargs):
+            if kwargs.get("reason") == "receipt render snapshot" and not writers:
+                before_replace = kwargs["before_replace"]
+
+                def contend_after_receipt_validation():
+                    before_replace()
+
+                    def write_after_receipt_validation():
+                        writer_started.set()
+                        money_ledger.run_ledger_write(lambda: None)
+                        writer_finished.set()
+
+                    writer = threading.Thread(target=write_after_receipt_validation)
+                    writers.append(writer)
+                    writer.start()
+                    assert writer_started.wait(WRITER_JOIN_SECONDS)
+                    assert not writer_finished.wait(WRITER_BLOCK_CHECK_SECONDS)
+
+                kwargs["before_replace"] = contend_after_receipt_validation
+            return update_json(*args, **kwargs)
+
+        stack.enter_context(patch.object(materializer.config, "update_json", side_effect=race_receipt_publication))
+        whole = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                              maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        writers[0].join(WRITER_JOIN_SECONDS)
+        assert writer_finished.is_set() and not writers[0].is_alive()
+        assert "as_of" in whole
+        path.unlink()
+        cell.side_effect = LedgerQueryDeadline(RESUME_BUDGET_SECONDS)
+        deferred = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                                 maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert deferred["status"] == "deferred"
+        cell.side_effect = None
+        resumed = materializer.refresh_receipt_render_snapshot(deadline_s=RESUME_BUDGET_SECONDS,
+                                                                maintenance_interval_s=RESUME_MAINTENANCE_INTERVAL_SECONDS)
+        assert project_cell.call_count == 2  # Once per generation, including the uninterrupted render.
+        for snapshot in (whole, resumed):
+            snapshot.pop("as_of")
+        assert resumed == whole
+        assert not path.with_name(path.name + ".partial").exists()
+
+
+if __name__ == "__main__":
+    test_receipt_generation_for_calls_only_and_uninitialized_ledger()
+    test_receipt_generation_schema_failure_defers()
+    test_receipt_resumes_completed_cells()
+    test_receipt_discards_cells_after_counter_change()
+    test_receipt_discards_cells_after_open_day_change()
+    test_receipt_discards_over_age_cells()
+    test_receipt_discards_generation_when_midnight_arrives_at_publication()
+    test_receipt_resume_publishes_same_cells_as_uninterrupted()

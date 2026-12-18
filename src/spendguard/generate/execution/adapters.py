@@ -968,7 +968,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
             _call_corpus_accessors._local.ctx = _ctx_before            # returning early — restore the caller's context exactly
             _routed_result["call_id"] = _routed_result.get("call_id") or _retained_call_id
             from ... import content_retention as _routed_content_retention
-            _routed_content_retention.record_governed_call_content(
+            _routed_content_retention.enqueue_governed_call_content(
                 _routed_result.get("call_id"), prompt, system, dict(_routed_result))
             # A SUCCESS routes home. A coalescer ERROR ({text:None}/error set — e.g. a NO-REPLY) must NOT be returned as
             # a COMPLETED call: the coalescer already spent (its realtime leg and/or the batch divert BILLED), so
@@ -1209,7 +1209,7 @@ def call(model, prompt, max_tokens=None, system=None, reasoning=None, schema=Non
                 pass
         if not _no_guard and not _probe:
             from ... import content_retention as _content_retention
-            _content_retention.record_governed_call_content(
+            _content_retention.enqueue_governed_call_content(
                 r.get("call_id"), prompt, system, dict(r))
     if (not _no_guard and intent and isinstance(r, dict) and r.get("lane_recovery")
             and (r.get("error") or not (r.get("text") or "").strip())):
@@ -1997,9 +1997,13 @@ def _call_once(model, prompt, max_tokens=None, system=None, reasoning=None, sche
                           f"fallback also failed ({str(s['error'])[:60]})")
         return out
     if no_metered_fallback or (not _skip_lane and _configured_lane and _eff_executor in ("pool", _configured_lane)):
+        _size_details = ({"prompt_chars": len(prompt or ""),
+                          "lane_window_chars": resource_state.size_ceiling(resource_state.lane_key(_configured_lane))}
+                         if _lane_refusal_reason == "too-big" else {})
         _raise_no_metered_fallback_refusal(
             _configured_lane, _lane_refusal_reason or "not-eligible", model,
             allow_metered_fallback and not no_metered_fallback,
+            **_size_details,
         )
     key = config.api_key(spec["key_env"])
     if not key:

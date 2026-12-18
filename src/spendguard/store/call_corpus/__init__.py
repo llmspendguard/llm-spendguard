@@ -1,6 +1,21 @@
 from spendguard.domain_context_surface import install_domain_context_surface
 
 install_domain_context_surface(globals(), {
+    "authorize_compressed_text_read": "spendguard.store.call_corpus.content_compression:authorize_compressed_text_read",
+    "trace_compressed_statement_execution": "spendguard.store.call_corpus.content_compression:trace_compressed_statement_execution",
+    "read_compressed_base_model": "spendguard.store.call_corpus.content_compression:read_compressed_base_model",
+    "read_compressed_calibrate": "spendguard.store.call_corpus.content_compression:read_compressed_calibrate",
+    "read_compressed_defaults": "spendguard.store.call_corpus.content_compression:read_compressed_defaults",
+    "read_compressed_intent_prefixes": "spendguard.store.call_corpus.content_compression:read_compressed_intent_prefixes",
+    "read_compressed_recover_sample": "spendguard.store.call_corpus.content_compression:read_compressed_recover_sample",
+    "read_compressed_sample_prompts": "spendguard.store.call_corpus.content_compression:read_compressed_sample_prompts",
+    "read_compressed_samples": "spendguard.store.call_corpus.content_compression:read_compressed_samples",
+    "read_compressed_seg_record": "spendguard.store.call_corpus.content_compression:read_compressed_seg_record",
+    "read_compressed_system_and_users_from_intent": "spendguard.store.call_corpus.content_compression:read_compressed_system_and_users_from_intent",
+    "read_compressed_token_ratio": "spendguard.store.call_corpus.content_compression:read_compressed_token_ratio",
+    "read_compressed_usage_bank_samples": "spendguard.store.call_corpus.content_compression:read_compressed_usage_bank_samples",
+    "decompress_retained_text": "spendguard.store.call_corpus.content_compression:decompress_retained_text",
+    "backfill_call_io_metadata_batch": "spendguard.store.call_corpus.content_compression_backfill:backfill_call_io_metadata_batch",
     "migrate_retained_content_batch": "spendguard.store.call_corpus.content_retention:migrate_retained_content_batch",
     "receipt_flow_call_aggregate": "spendguard.store.call_corpus.receipt_corpus_access:receipt_flow_call_aggregate",
     "BatchNotFinishedError": "spendguard.store.call_corpus.call_corpus_accessors:BatchNotFinishedError",

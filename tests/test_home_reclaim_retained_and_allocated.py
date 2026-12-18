@@ -115,8 +115,9 @@ def proof_public_home_refuses_every_candidate():
                 patch('spendguard.platform.home_reclaim_allocation_ownership.capture_reclaim_open_paths', return_value=set()):
             report = home_reclaim.reclaim_home_artifacts(home=str(home), apply=True)
         assert wheel.exists() and log.exists(), report
-        for category in ('distribution_wheels', 'rotated_logs'):
+        for category in ('distribution_wheels',):
             assert report['categories'][category]['could_not_evaluate'] == 1, report
+        assert report['categories']['rotated_logs']['count'] == 0, report
         assert all('home is accessible to other users' in item['reason'] for item in report['refusals']), report
 
 
