@@ -171,7 +171,9 @@ def periodic_launchd_job_registry():
     The reaper writes through ``append_bounded_fleet_log_record``; launchd output goes to the null device so its
     append semantics cannot create a second unbounded log.
     """
-    tripwire = load_protected_lane_tripwire_module()
+    from . import protected_lane_outcomes
+
+    tripwire = protected_lane_outcomes
     exit_meanings = {
         tripwire.LEAK_EXIT: "protected-lane leak found",
         tripwire.INCONCLUSIVE_EXIT: "inconclusive",
@@ -673,14 +675,31 @@ def _resolve_current_process_supervision(supervision_mode, supervision_ref):
     """Replace an installation naming default with launchd's identity for this process.
 
     A caller's reference describes its intended installation, not the host's already-installed
-    service. XPC_SERVICE_NAME is the identity launchd assigned to this process; without it the
-    process cannot honestly claim live launchd supervision.
+    service. XPC_SERVICE_NAME is the identity launchd assigned to this process, including
+    registrations that did not explicitly declare supervision.
     """
-    if supervision_mode != SUPERVISION_LAUNCHD:
+    if supervision_mode not in (None, SUPERVISION_LAUNCHD):
         return supervision_mode, supervision_ref, None
     managing_label = os.environ.get(LAUNCHD_SERVICE_NAME_ENV)
     if not managing_label:
-        return None, None, None
+        return (None, None, None) if supervision_mode == SUPERVISION_LAUNCHD else (supervision_mode, supervision_ref, None)
+    if supervision_mode is None:
+        try:
+            result = host_scheduler.read_launchd_job_print(os.getuid(), managing_label, LAUNCHD_HEALTH_TIMEOUT_SECONDS)
+            depth = 0
+            verified = False
+            for line in result.stdout.splitlines():
+                field = line.strip()
+                if depth == 1 and field == f"pid = {os.getpid()}":
+                    verified = True
+                if field.endswith("{"):
+                    depth += 1
+                elif field == "}":
+                    depth -= 1
+            if result.returncode or not verified:
+                return None, None, None
+        except (OSError, subprocess.TimeoutExpired, host_scheduler.HostSchedulerExecutionRefused):
+            return None, None, None
     return SUPERVISION_LAUNCHD, managing_label, managing_label
 
 
