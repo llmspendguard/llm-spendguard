@@ -203,6 +203,34 @@ def test_retention_connection_limit_reports_a_named_gap():
         assert report_gap.call_args.args[1:] == (RETENTION_TEST_CALL_ID, "LedgerConnectionLimitError")
 
 
+def test_retention_missing_writer_connection_reports_named_gap():
+    def execute_without_writer(callback, on_failure):
+        try:
+            callback()
+        except Exception as error:
+            on_failure(error)
+
+    with (patch.object(content_retention, "content_retention_enabled", return_value=True),
+          patch.object(money_ledger, "enqueue_ledger_write", side_effect=execute_without_writer),
+          patch.object(money_ledger, "current_ledger_writer_connection", return_value=None),
+          patch.object(content_retention, "_create_content_retention_schema") as create_schema,
+          patch.object(content_retention._content_retention_logger, "error") as report_gap):
+        content_retention.enqueue_governed_call_content(
+            RETENTION_TEST_CALL_ID, RETENTION_TEST_PROMPT, RETENTION_TEST_SYSTEM, RETENTION_TEST_RESPONSE)
+        create_schema.assert_not_called()
+        assert report_gap.call_args.args[1:] == (RETENTION_TEST_CALL_ID, "RuntimeError")
+        assert "writer connection unavailable" in str(report_gap.call_args.kwargs["exc_info"][1])
+
+
+def test_retention_uses_writer_connection_after_home_changes():
+    with (patch.object(money_ledger, "current_ledger_writer_connection") as current_connection,
+          patch.object(content_retention.config, "db_path", side_effect=AssertionError("home changed")),
+          patch.object(content_retention, "_create_content_retention_schema") as create_schema):
+        content_retention._write_prepared_retained_content(())
+        current_connection.assert_called_once_with()
+        create_schema.assert_called_once_with(current_connection.return_value)
+
+
 def test_retention_snapshots_mutable_content_before_returning():
     call_id = __name__ + ":snapshot"
     prompt = {"nested": ["original prompt"]}

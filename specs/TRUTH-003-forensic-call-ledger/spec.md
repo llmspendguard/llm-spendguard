@@ -267,7 +267,9 @@ the complete bodies and constructs references and statement parameters before
 queue admission, so slow preparation cannot occupy the shared writer. The writer
 performs the retention transaction on its owned connection. Queue admission and write failures must not fail the governed
 call; each failure is reported as a named content-retention gap with the call
-identifier and error type. This follows owner 2026-12-15 12:45 on preserving
+identifier and error type. The queued job uses its executing owner's connection,
+without resolving the home again; a missing connection is a named gap before
+any retention SQL runs. This follows owner 2026-12-15 12:45 on preserving
 records compactly, 13:02 on shipping working behaviour and simplifying
 iteratively, and 15:06 on bounded time and space. The existing writer owns this
 work; no new daemon, request-path ledger scan, or request-path WAL maintenance

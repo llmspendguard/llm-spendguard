@@ -110,7 +110,9 @@ def _prepare_retained_content_statements(call_id, prompt, system, response, time
 def _write_prepared_retained_content(prepared):
     """Apply a prepared content row on the current ledger writer transaction."""
     from spendguard.store.money_ledger import current_ledger_writer_connection
-    connection = current_ledger_writer_connection(config.db_path())
+    connection = current_ledger_writer_connection()
+    if connection is None:
+        raise RuntimeError("retention writer connection unavailable")
     _create_content_retention_schema(connection)
     for statement, rows in prepared:
         connection.executemany(statement, rows)
