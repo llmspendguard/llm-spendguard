@@ -6,6 +6,15 @@ All notable changes to **llm-spendguard**. Format loosely follows Keep a Changel
 
 ### Fixed
 
+- With `SPENDGUARD_NO_LEDGER=1`, calls covered by a per-intent, family, or scoped cap are refused because the cap cannot see spend while ledger rows are off. Unset the opt-out or remove the cap. Calls without such a cap are unchanged.
+
+- A labelled batch keeps its batch id when its cost-and-intent record cannot be written after the provider accepts it. The failure is reported as a capture gap, and that batch is not counted toward its cap.
+- A capped call on an image, speech, transcription or tool-fee model with no unit price is refused, and an unknown unit price is never recorded as $0 in the call ledger.
+
+- A per-intent cap no longer refuses calls on an install that has never written a call record. Recording an estimate, running a batch-1 test, registering a batch or getting an HTTP 400 left other bookkeeping rows behind, and every capped call was then refused. If the `calls` table is missing and the ledger has no record of creating it, prior spend for the intent now reads as zero. If the ledger records that the table was created and it is missing, or the ledger is damaged or unreadable, the call is still refused with the real reason. Two limits: spend made before this version with recording off was never recorded and is not counted toward a cap; and a ledger that lost both the `calls` table and its creation record also reads as zero. This replaces the rule from #515 that refused a ledger holding spend but no call records.
+
+- Record cost and intent for metered calls carrying an intent for cap enforcement even when the call corpus opt-in is off.
+
 - A ledger error that is not a timeout is no longer reported as "Ledger read exceeded wall-clock budget N
   seconds" or as a rate deadline. Every affected caller still refuses.
   - Budget reads (`budget_projection_reader`), `SpendLedger` reads (`get`, `history`, `spent_dec`,

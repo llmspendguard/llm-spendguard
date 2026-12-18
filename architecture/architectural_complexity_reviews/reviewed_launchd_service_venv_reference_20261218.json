@@ -1,0 +1,23 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; prove launchd service venv references and packaged health outcomes",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/distribution_service_targets.py": {
+      "old": {
+        "max_cc": 38,
+        "mi": 29.508657504405978
+      },
+      "new": {
+        "max_cc": 53,
+        "mi": 21.104437890064418
+      }
+    },
+    "src/spendguard/platform/protected_lane_outcomes.py": {
+      "old": null,
+      "new": {
+        "max_cc": 0,
+        "mi": 100.0
+      }
+    }
+  }
+}

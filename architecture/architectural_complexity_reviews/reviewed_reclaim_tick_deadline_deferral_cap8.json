@@ -1,0 +1,26 @@
+{
+  "justification": "Owner 2026-12-15 13:02: ship working behaviour, simplify iteratively; propagate reclaim tick deadlines as resumable deferrals",
+  "minor": "3.11",
+  "records": {
+    "src/spendguard/platform/home_reclaim.py": {
+      "old": {
+        "max_cc": 21,
+        "mi": 30.293758775484477
+      },
+      "new": {
+        "max_cc": 18,
+        "mi": 29.955733399117282
+      }
+    },
+    "src/spendguard/platform/home_reclaim_handle_walk.py": {
+      "old": {
+        "max_cc": 14,
+        "mi": 39.21063073354798
+      },
+      "new": {
+        "max_cc": 14,
+        "mi": 38.89481201522343
+      }
+    }
+  }
+}

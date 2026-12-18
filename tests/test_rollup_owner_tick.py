@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 from test_ledger_daily_rollup import daily_guard_fixture, daily_guard_verified_cache
 
+ROLLUP_FAKE_CLOCK_ORIGIN = 2 ** 40
+ROLLUP_REAL_CLOCK_BOUNDARY_SEED = 125.183499863
 ROLLUP_TICK_SECONDS = 10.0
 ROLLUP_TICK_CHILD = """
 import json, sys, time
@@ -123,7 +125,7 @@ def test_rollup_owner_repairs_a_dirty_daily_memo():
 def test_rollup_owner_defers_wrapped_audit_deadline():
     from spendguard.store.money_ledger import ledger_daily_rollup as daily
     from spendguard.store.money_ledger import maintain_closed_day_rollups
-    clock = SimpleNamespace(now=time.monotonic())
+    clock = SimpleNamespace(now=ROLLUP_FAKE_CLOCK_ORIGIN)
     deadline = clock.now + ROLLUP_TICK_SECONDS
 
     def interrupt_audit(*_args, **_kwargs):
@@ -136,6 +138,12 @@ def test_rollup_owner_defers_wrapped_audit_deadline():
         result = maintain_closed_day_rollups(writer.db_path, deadline_at=deadline)
         assert result['status'] == 'deferred', result
         assert result['seconds'] == ROLLUP_TICK_SECONDS, result
+
+
+def test_rollup_owner_fake_clock_ignores_real_clock_boundary():
+    """The exact tick survives a real clock seed across a float exponent boundary."""
+    with patch.object(time, "monotonic", return_value=ROLLUP_REAL_CLOCK_BOUNDARY_SEED):
+        test_rollup_owner_defers_wrapped_audit_deadline()
 
 
 def test_rollup_owner_defers_writer_deadline():
@@ -255,6 +263,7 @@ if __name__ == "__main__":
     test_rollup_tick_persists_progress_after_process_exit()
     test_rollup_owner_repairs_a_dirty_daily_memo()
     test_rollup_owner_defers_wrapped_audit_deadline()
+    test_rollup_owner_fake_clock_ignores_real_clock_boundary()
     test_rollup_owner_defers_writer_deadline()
     test_rollup_audit_writer_admissions_share_tick_deadline()
     test_rollup_backfills_use_admitted_writer_with_tick_deadline()

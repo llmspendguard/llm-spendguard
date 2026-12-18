@@ -17,6 +17,7 @@ GATE_DURATION_TEST_PATTERN = "test_*.py"
 GATE_DURATION_RUNNER_FILENAME = "test_runner.py"
 GATE_DURATION_NODEID_PREFIX = "tests/test_runner.py::test_script["
 GATE_DURATION_NODEID_SUFFIX = "]"
+GATE_DURATION_SUITE_SUMMARY = re.compile(r"^OK: ([0-9]+)/([0-9]+) files passed$")
 GATE_DURATION_LOCAL_LINE = re.compile(r"^\[file\] PASS: ([^/\s]+\.py) \(([0-9]+(?:\.[0-9]+)?)s\)$")
 
 
@@ -89,6 +90,30 @@ def gate_duration_read_local_log(path, durations, expected):
     return [(nodeid, seconds * scale, observed_at) for nodeid, seconds in medians.items()], scale, len(ratios)
 
 
+def gate_duration_read_partial_suite_log(path, expected, recorded):
+    """Accept a complete passing selected chunked-suite run, supplementing CI records."""
+    lines = Path(path).read_text().splitlines()
+    local = {}
+    for line in lines:
+        match = GATE_DURATION_LOCAL_LINE.fullmatch(line)
+        if match:
+            nodeid = GATE_DURATION_NODEID_PREFIX + match.group(1) + GATE_DURATION_NODEID_SUFFIX
+            if nodeid in local:
+                raise ValueError(f"duplicate local observation: {nodeid}")
+            local[nodeid] = float(match.group(2))
+    summary = GATE_DURATION_SUITE_SUMMARY.fullmatch(lines[-1]) if lines else None
+    if (not summary or int(summary.group(1)) != int(summary.group(2))
+            or int(summary.group(1)) != len(local) + 1
+            or not any(line.startswith("[chaos] PASS: ") for line in lines)
+            or any(line.startswith(("[file] FAIL:", "[chaos] FAIL:")) for line in lines)):
+        raise ValueError("local chunked-suite log lacks a complete passing result")
+    missing = sorted(expected - recorded - local.keys())
+    if missing:
+        raise ValueError(f"local chunked-suite log lacks {len(missing)} unrecorded files: {missing}")
+    observed_at = datetime.fromtimestamp(Path(path).stat().st_mtime, timezone.utc)
+    return [(nodeid, seconds, observed_at) for nodeid, seconds in local.items() if nodeid not in recorded]
+
+
 def gate_duration_expected_nodes(durations, test_directory):
     active = {GATE_DURATION_NODEID_PREFIX + path.name + GATE_DURATION_NODEID_SUFFIX
               for path in Path(test_directory).glob(GATE_DURATION_TEST_PATTERN)
@@ -121,13 +146,21 @@ def gate_duration_regenerator_main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--tests-directory", type=Path, default=GATE_DURATION_TEST_DIRECTORY)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--records", nargs="+", type=Path)
-    source.add_argument("--local-log", type=Path)
+    parser.add_argument("--records", nargs="+", type=Path)
+    parser.add_argument("--local-log", type=Path)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text())
     expected = gate_duration_expected_nodes(manifest["durations"], args.tests_directory)
-    if args.local_log:
+    if not args.records and not args.local_log:
+        parser.error("at least one of --records or --local-log is required")
+    if args.records and args.local_log:
+        observations = gate_duration_read_records(args.records)
+        recorded = {nodeid for nodeid, _, _ in observations}
+        active = {GATE_DURATION_NODEID_PREFIX + path.name + GATE_DURATION_NODEID_SUFFIX
+                  for path in args.tests_directory.glob(GATE_DURATION_TEST_PATTERN)
+                  if path.name != GATE_DURATION_RUNNER_FILENAME}
+        observations += gate_duration_read_partial_suite_log(args.local_log, active, recorded)
+    elif args.local_log:
         observations, scale, pairs = gate_duration_read_local_log(args.local_log, manifest["durations"], expected)
         print(f"local-to-CI median paired scale: {scale:.6f} ({pairs} files)")
     else:

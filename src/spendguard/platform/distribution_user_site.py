@@ -400,8 +400,6 @@ def resolve_distribution_restore_conflict(conflict_id, choice, quarantine_root=N
             raise RuntimeError(f'incomplete conflict resolution in {audit}; inspect pending record and its staged path')
         live_hash = distribution_conflict_digest(live)
         moved_hash = distribution_conflict_digest(moved)
-        if choice == 'keep-live' and live_hash is None:
-            raise ValueError(f'cannot keep missing live counterpart: {live}')
         # This record timestamp is persisted.
         resolution = {'id': conflict_id, 'original': str(live), 'choice': choice, 'who': getpass.getuser(),
                       'when': time.time(), 'live_sha256': live_hash, 'quarantined_sha256': moved_hash,

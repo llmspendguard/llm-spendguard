@@ -365,7 +365,8 @@
       "published_names": [
         "receipt_codex_session_snapshots",
         "receipt_residency_snapshot",
-        "residency_summary_lines"
+        "residency_summary_lines",
+        "spool_capture_gap_diagnostic"
       ]
     },
     {

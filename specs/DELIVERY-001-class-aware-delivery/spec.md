@@ -287,3 +287,7 @@ Open pre-existing items:
 ### Owner decision, 2026-12-14
 
 Measure reuse to test the belief that it is rare. Resubmissions after collection are counted from new rows and matching earlier outcome records; claim joins record whether the row was in flight or finished in the existing claim write. Plain joins of an already-shared row are not recorded, so join and submission totals are lower bounds: the enqueue statement floor takes precedence over an extra counter write. Outcome retention currently limits how far back these counts can be established. If the exact resubmission measurement shows this is common, consider an exact-match result cache.
+
+### Bulk fan execution, 2026-12-18
+
+Owner decisions 2026-12-15 12:45, 13:02 and 15:06 retain historical records, drop unfinished work after 24 hours, and require efficient working behavior. A free-only fan may hedge across eligible free lanes; its coordinator budget accounts for the fallback schedule, and completed results are checkpointed at a timeout. Queue leases can be sized to a requested call timeout. The open lease-expiry issue above remains: a call can outlive that timeout, so this does not yet guarantee live ownership.

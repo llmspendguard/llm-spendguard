@@ -105,7 +105,7 @@ _orig_anthropic = anthropic.Anthropic
 _orig_record = gate.record_accepted_batch_estimate
 _orig_estimate_jsonl = submit.estimate_submission_jsonl_cost
 _bookings = []
-gate.record_accepted_batch_estimate = lambda est: _bookings.append(est)
+gate.record_accepted_batch_estimate = lambda est, **_kwargs: _bookings.append(est)
 submit.estimate_submission_jsonl_cost = lambda *args, **kwargs: {
     "requests": 1, "in_tok": 1, "out_tok": 16, "cost": 0.01, "media": False,
     "media_units": 0, "out_basis": "test", "token_basis": "test", "mode": "batch",

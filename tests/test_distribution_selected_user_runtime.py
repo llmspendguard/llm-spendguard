@@ -306,7 +306,11 @@ def verify_selected_runtime_real_base_startup():
             site.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(wheel) as archive:
                 archive.extractall(site)
-            assert setup._install_hook_source_path(str(site), user=True, python=str(interpreter), install_pkg=False) == 0
+            with mock.patch.object(setup, '_sdk_gate_states', wraps=setup._sdk_gate_states) as rollback_sdk_probe:
+                assert setup._install_hook_source_path(
+                    str(site), user=True, python=str(interpreter), install_pkg=False,
+                    probe_timeout=SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S) == 0
+            assert rollback_sdk_probe.call_args.kwargs.get('timeout') == SELECTED_RUNTIME_FIXTURE_PROBE_TIMEOUT_S
             target = {'sha': 'fixture', 'version': version, 'green_version': version, 'checkout': str(root)}
             inventory = {'interpreters': [{'python': str(interpreter), 'kind': 'framework-python'}], 'gaps': []}
             audit = {'consumers': [], 'pruned_at_depth': []}

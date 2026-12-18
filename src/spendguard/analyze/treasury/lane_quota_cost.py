@@ -206,12 +206,11 @@ def estimate_lane_quota(calls_per_lane, *, intent=None, headroom_rows=None, toke
 
 
 def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headroom_rows=None, token_costs=None,
-                    emit=None):
+                    emit=None, lane_capacities=None):
     statements = estimate_lane_quota(calls_per_lane, intent=intent, headroom_rows=headroom_rows,
                                      token_costs=token_costs)
     refusals = []
     # Preserve whether known headroom was exceeded separately from other refusals.
-    # Unknown evidence must stay an admission refusal rather than being mislabeled.
     exhausted = False
     limit_pct = max_plan_fraction() * 100.0
     for row in statements:
@@ -246,13 +245,25 @@ def quota_preflight(calls_per_lane, *, intent=None, auth_over_quota=False, headr
     return {"ok": not refusals or auth_over_quota, "refusals": refusals, "lanes": statements}
 
 
-def planned_round_robin_lane_calls(call_count, lane_names):
-    """Return the deterministic pre-dispatch allocation for a lane fan."""
+def planned_round_robin_lane_calls(call_count, lane_names, lane_capacities=None):
+    """Project a fan in proportion to configured dispatch capacity.
+
+    Runtime completions and health can shift work between lanes; this is an
+    admission projection, not a guarantee about the eventual allocation.
+    """
     names = list(lane_names)
     if not names:
         return {}
-    base, extra = divmod(int(call_count), len(names))
-    return {lane: base + int(index < extra) for index, lane in enumerate(names)}
+    capacities = [max(1, int((lane_capacities or {}).get(name, 1))) for name in names]
+    total_capacity = sum(capacities)
+    shares = [divmod(int(call_count) * capacity, total_capacity) for capacity in capacities]
+    extra = int(call_count) - sum(share for share, _ in shares)
+    order = sorted(range(len(names)), key=lambda index: (-shares[index][1], index))
+    allocated = {index for index in order[:extra]}
+    result = {}
+    for index, name in enumerate(names):
+        result[name] = result.get(name, 0) + shares[index][0] + int(index in allocated)
+    return result
 
 
 def enforce_single_call_plan_fraction(lane, projected_tokens, *, auth_over_quota=False, headroom_rows=None,

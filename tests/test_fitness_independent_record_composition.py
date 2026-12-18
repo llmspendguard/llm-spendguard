@@ -355,7 +355,55 @@ def test_fitness_composition_reconciles_divergent_reviews():
         assert run_architectural_fitness_gate(context={"repo_root": merged}, invariant="complexity").status == "PASS"
 
 
+def test_fitness_composition_concurrent_reviews_join_without_losing_history():
+    with tempfile.TemporaryDirectory() as directory:
+        parent = Path(directory)
+        original = parent / "original"
+        prepare_fitness_composition_tree(original)
+        source_name = FITNESS_COMPOSITION_NAMES[0]
+        (original / FITNESS_COMPOSITION_PACKAGE / source_name).write_text(FITNESS_COMPOSITION_SOURCE)
+        regenerate_architectural_complexity_baseline(
+            original, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "base",
+        )
+        branches = []
+        for name, content in zip(FITNESS_COMPOSITION_NAMES, (FITNESS_COMPOSITION_WORSE, FITNESS_COMPOSITION_WORSE + FITNESS_COMPOSITION_SOURCE)):
+            branch = parent / name
+            shutil.copytree(original, branch)
+            (branch / FITNESS_COMPOSITION_PACKAGE / source_name).write_text(content)
+            regenerate_architectural_complexity_baseline(
+                branch, justification=FITNESS_COMPOSITION_REVIEW,
+                justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + Path(name).stem,
+            )
+            branches.append(branch)
+        merged = branches[0]
+        review_dir = fitness.ARCHITECTURAL_FACT_RELATIVE_ROOT / fitness.ARCHITECTURAL_COMPLEXITY_REVIEW_DIRECTORY
+        other_review = branches[1] / review_dir / (FITNESS_COMPOSITION_REVIEW_PREFIX + Path(FITNESS_COMPOSITION_NAMES[1]).stem + ".json")
+        shutil.copy2(other_review, merged / review_dir / other_review.name)
+        original_reviews = {path.name: path.read_bytes() for path in (merged / review_dir).glob("*.json")}
+        (merged / FITNESS_COMPOSITION_PACKAGE / source_name).write_text(
+            FITNESS_COMPOSITION_WORSE + "\n" + FITNESS_COMPOSITION_SOURCE
+        )
+        with patch.object(fitness, "write_architectural_complexity_fact", side_effect=OSError("interrupted merge")):
+            try:
+                regenerate_architectural_complexity_baseline(
+                    merged, justification=FITNESS_COMPOSITION_REVIEW,
+                    justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "merge",
+                )
+            except OSError:
+                pass
+            else:
+                raise AssertionError("merge did not interrupt")
+        regenerate_architectural_complexity_baseline(
+            merged, justification=FITNESS_COMPOSITION_REVIEW,
+            justification_key=FITNESS_COMPOSITION_REVIEW_PREFIX + "merge",
+        )
+        assert all((merged / review_dir / name).read_bytes() == value for name, value in original_reviews.items())
+        assert run_architectural_fitness_gate(context={"repo_root": merged}, invariant="complexity").status == "PASS"
+
+
 if __name__ == "__main__":
+    test_fitness_composition_concurrent_reviews_join_without_losing_history()
     test_fitness_composition_reconciles_divergent_reviews()
     test_fitness_composition_invalid_numeric_records()
     test_fitness_composition_missing_declared_records()

@@ -1,8 +1,8 @@
-"""Rich per-call context log (opt-in) — turns spend records into a cost+QUALITY corpus.
+"""Per-call cost and intent ledger with an opt-in cost+QUALITY corpus.
 
-OFF by default (it can store prompts/outputs — privacy). Enable with config calls.enabled=true
-(or SPENDGUARD_CALLS=1). Per call it records: chain, intent, caller, model, cost, tokens, latency,
-prompt hash (+ optional snippet), output snippet, finish reason, and a DEFERRED quality label:
+Metered calls carrying an intent have cost-and-intent rows recorded for intent caps unless SPENDGUARD_NO_LEDGER=1.
+Corpus features and prompt/output-derived content require calls.enabled=true (or SPENDGUARD_CALLS=1). Per call it records:
+chain, intent, caller, model, cost, tokens, latency, prompt hash (+ optional snippet), output snippet, finish reason, and a DEFERRED quality label:
   - feedback(call_id, ok)        -> explicit / judge verdict (authoritative)
   - reuse alone                 -> unjudged (NULL); only feedback or a judge can assess quality
 That powers cost-per-GOOD-result per intent (`spendguard calls`) and, later, an `optimize` loop.
@@ -112,7 +112,7 @@ _truthy = config.is_explicit_true
 
 
 def call_recording_consent_enabled():
-    # PRIVACY-CRITICAL: this can store prompts/outputs, so it FAILS CLOSED. Recording is ON only for an EXPLICIT
+    # PRIVACY-CRITICAL: corpus features and prompt/output-derived content require consent. Consent is ON only for an EXPLICIT
     # affirmative env value; ANY other value — "False", "off", "disable", a typo, blank — leaves it OFF. The old
     # check was a false-word BLOCKLIST (`not in ("0","false","")`), so `SPENDGUARD_CALLS=False` was not matched and
     # silently ENABLED recording, the opposite of intent. An affirmative allowlist is the only safe direction for a
@@ -689,6 +689,11 @@ def serialize_call_observation_mutation(function=None, *, capture_application_ca
     return invoke_call_observation_mutation
 
 
+def ledger_rows_opted_out():
+    """Whether the explicit opt-out disables call ledger rows."""
+    return config.is_explicit_true(os.getenv("SPENDGUARD_NO_LEDGER"))
+
+
 @serialize_call_observation_mutation(capture_application_caller=True)
 def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
            prompt=None, output=None, finish=None, intent=None, chain=None, who=None,
@@ -737,7 +742,7 @@ def record_call(provider, model, kind, cost, in_tok=0, out_tok=0, latency=None,
     # project) BEFORE call_recording_consent_enabled()/try, so record_call and insert can never drift on it (the record-call-outcome DRIFT).
     intent, chain, proj, call_class, origin_session = _resolve_attribution(
         model, cost, intent, chain, project, call_class, origin_session)
-    if config.is_explicit_true(os.getenv("SPENDGUARD_NO_LEDGER")):
+    if ledger_rows_opted_out():
         return None                                      # explicit total opt-out (rare) — otherwise ALWAYS record
     # The OUTCOME row is recorded ALWAYS (forensic mandate); `call_recording_consent_enabled()` + store_prompts now gate ONLY the private
     # CONTENT snippets, never whether the call is on the ledger. A failure with the opt-in off MUST still land.
@@ -1123,7 +1128,7 @@ def cmd_summary(argv=None):
     add_registered_cli_argument(ap, 'calls/calls.cmd_summary/ap/--intent')
     a = ap.parse_args(argv)
     if not call_recording_consent_enabled():
-        print("call logging is OFF — enable with `spendguard init` (calls.enabled) or SPENDGUARD_CALLS=1.")
+        print("call corpus features are OFF — enable with `spendguard init` (calls.enabled) or SPENDGUARD_CALLS=1; metered calls carrying an intent still have cost-and-intent rows recorded unless SPENDGUARD_NO_LEDGER=1.")
         return 0
     rows = cost_summary(a.intent)
     if not rows:
@@ -1161,6 +1166,7 @@ _call_corpus_accessors.set_calls_fell_from_context_resolver(lambda *a, **k: fell
 _call_corpus_accessors.set_calls_finalize_bakeoff_measurement_resolver(lambda *a, **k: finalize_bakeoff_measurement(*a, **k))
 _call_corpus_accessors.set_calls_flow_agg_resolver(lambda *a, **k: flow_agg(*a, **k))
 _call_corpus_accessors.set_calls_gate_internal_resolver(lambda *a, **k: gate_internal(*a, **k))
+_call_corpus_accessors.set_calls_ledger_rows_opted_out_resolver(ledger_rows_opted_out)
 _call_corpus_accessors.set_calls_intent_spend_resolver(lambda *a, **k: intent_spend(*a, **k))
 _call_corpus_accessors.set_calls_lane_model_outcomes_resolver(lambda *a, **k: lane_model_outcomes(*a, **k))
 _call_corpus_accessors.set_calls_mean_out_by_executor_model_resolver(lambda *a, **k: mean_out_by_executor_model(*a, **k))

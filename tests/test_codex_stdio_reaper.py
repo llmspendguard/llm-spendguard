@@ -28,6 +28,7 @@ REAPER_TEST_BOUND_PID = 103
 REAPER_TEST_OWNED_PID = 104
 REAPER_TEST_REUSED_PID = 105
 REAPER_TEST_DENIED_PID = 106
+REAPER_TEST_EXITING_PID = 107
 REAPER_TEST_ANSWER = "offline completed"
 REAPER_TEST_WAIT_S = 5
 
@@ -81,7 +82,9 @@ with tempfile.TemporaryDirectory() as config_home:
     reused = reaper_fixture_process(REAPER_TEST_REUSED_PID, birth=REAPER_TEST_BIRTH + 1)
     denied = reaper_fixture_process(REAPER_TEST_DENIED_PID)
     denied.net_connections.side_effect = psutil.AccessDenied(REAPER_TEST_DENIED_PID)
-    processes = {proc.pid: proc for proc in (orphan, http, bound, owned, reused, denied)}
+    exiting = reaper_fixture_process(REAPER_TEST_EXITING_PID)
+    exiting.cmdline.side_effect = SystemError("process exited during cmdline inspection")
+    processes = {proc.pid: proc for proc in (orphan, http, bound, owned, reused, denied, exiting)}
     captured = dict.fromkeys(processes, REAPER_TEST_BIRTH)
     from spendguard.manage.token_operations import mcp_orphan_inventory as inventory
 
@@ -93,6 +96,8 @@ with tempfile.TemporaryDirectory() as config_home:
         reaper_assert_safety("configured MCP port protected", not candidate_guard(bound.pid))
         reaper_assert_safety("PID reuse and inspection uncertainty protected",
                              not candidate_guard(reused.pid) and not candidate_guard(denied.pid))
+        reaper_assert_safety("exiting process is skipped", not candidate_guard(exiting.pid))
+        reaper_assert_safety("scan continues after exiting process", candidate_guard(orphan.pid))
         reaper_assert_safety("uncaptured identity rejected", not candidate_guard(REAPER_TEST_ROOT_PID))
         return [{"killed": True}, {"killed": False}]
 

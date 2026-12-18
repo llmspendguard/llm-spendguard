@@ -811,13 +811,32 @@ def _decide_and_account(est):
     record_accepted_batch_estimate(est)
 
 
-def record_accepted_batch_estimate(est):
+def record_metered_success_for_intent_caps(*args, intent=None, on_calls_failure=None, **kwargs):
+    """Record a metered success when recording is enabled or the call carries an intent.
+
+    Otherwise leave unlabelled calls unchanged and return None.
+    """
+    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled() or any(
+        isinstance(value, str) and value.strip()
+        for value in (intent, _call_corpus_accessors.resolve_calls_current().get("intent"))
+    ):
+        try:
+            return _call_corpus_accessors.resolve_calls_record_call(*args, intent=intent, **kwargs)
+        except Exception as error:
+            if on_calls_failure is None:
+                raise
+            on_calls_failure(error)
+            return False
+    return None
+
+
+def record_accepted_batch_estimate(est, *, on_calls_failure=None):
     """Book a provisional batch estimate only after the provider accepted the submission."""
     _budget_record(est["cost"], est.get("model"), est.get("provider"), "batch",   # ledger (sqlite)
                    quarantine=bool(est.get("implausible")), basis=budget_basis_estimate())
-    if _call_corpus_accessors.resolve_calls_call_recording_consent_enabled():                                                          # job-level call-context row
-        _call_corpus_accessors.resolve_calls_record_call(est.get("provider"), est.get("model"), "batch", est["cost"],
-                      in_tok=est.get("in_tok", 0), out_tok=est.get("out_tok", 0), executor="api")
+    return _admission_accessors.resolve_record_metered_success_for_intent_caps(
+        est.get("provider"), est.get("model"), "batch", est["cost"], in_tok=est.get("in_tok", 0),
+        out_tok=est.get("out_tok", 0), executor="api", on_calls_failure=on_calls_failure)
 
 
 def _gate_openai_files(kw, args=()):
@@ -948,6 +967,35 @@ def _warn_ungated_fan_once(intent, n):
             pass
 
 
+def _calls_cap_applies(intent, cap=None, families=None):
+    from ... import config
+    if cap is None:
+        cap = config.intent_cap(intent)
+    if families is None:
+        families = config.matching_intent_family_caps(intent) if intent else {}
+    return cap is not None or bool(families)
+
+
+def _refuse_unknown_unit_price(kind, model, variant=None):
+    try:
+        pricing.unit_price(kind, model, variant)
+    except KeyError as error:
+        intent = (_call_corpus_accessors.resolve_calls_current().get("intent") or "")
+        if isinstance(intent, str) and intent and not _allow() and _calls_cap_applies(intent):
+            raise SpendGateRefused(
+                f"Cap cannot be enforced because the {kind} unit price for {model!r} is unknown"
+            ) from error
+
+
+def refuse_opted_out_capped_intent(intent):
+    """Refuse an applicable calls-reading cap when its ledger is disabled."""
+    if (intent and _calls_cap_applies(intent) and not _allow()
+            and _call_corpus_accessors.resolve_calls_ledger_rows_opted_out()):
+        raise SpendGateRefused(
+            "SPENDGUARD_NO_LEDGER disables the ledger needed by the applicable intent cap; "
+            "unset SPENDGUARD_NO_LEDGER or remove the cap.")
+
+
 def _intent_door_gate(intent, est, provider, model):
     """Guardrail D at the door for a WORKLOAD intent: (1) flag a raw high-velocity same-intent fan (telemetry, never
     raises); (2) enforce the per-intent running cap — sum this intent's ACTUAL windowed spend and REFUSE (a typed
@@ -972,7 +1020,8 @@ def _intent_door_gate(intent, est, provider, model):
     from ... import config
     families = config.matching_intent_family_caps(intent) if intent else {}
     cap = config.intent_cap(intent)
-    if (cap is None and not families) or _allow():
+    refuse_opted_out_capped_intent(intent)
+    if not _calls_cap_applies(intent, cap, families) or _allow():
         return
     from spendguard.store.spend_search.ledger_read_contracts import LedgerSettlementIncomplete
     from .budget import require_finite_budget_value
@@ -1679,6 +1728,9 @@ def _rt_precheck_guard(est_fn, kw):
         except Exception:
             pass                                              # autotune must never affect the call
         m, i, o = est_fn(kw)
+        for tool in kw.get("tools") or ():
+            if isinstance(tool, dict) and tool.get("type") in ("web_search", "web_search_preview", "web_search_20250305"):
+                _refuse_unknown_unit_price("web_search_call", m)
         _rt_precheck(None, m, i, o)
         _inject_usage(kw, est_fn)
     except SpendGateRefused:                                  # the CONCEPT (incl. GateBlocked), not an enumerated list
@@ -2118,6 +2170,13 @@ def _wrap_rt_units(orig, est_usd_fn, act_fn, is_async):
     def _unit_pre(self, a, kw):
         try:
             m, usd = est_usd_fn(kw)
+            if est_usd_fn is _est_usd_images:
+                variant = f"{kw.get('size') or ''}:{kw.get('quality') or ''}".strip(":")
+                _refuse_unknown_unit_price("image", m, variant or None)
+            elif est_usd_fn is _est_usd_speech:
+                _refuse_unknown_unit_price("tts_char", m)
+            elif est_usd_fn is _est_usd_transcription:
+                _refuse_unknown_unit_price("audio_second", m)
             _rt_precheck_usd(None, m, usd)
         except SpendGateRefused:                        # a DELIBERATE refusal blocks the spend — never fail-open
             raise
@@ -3165,6 +3224,7 @@ from ...store.reference_data import reference_data_accessors as _reference_data_
 _reference_data_accessors.set_deliberate_stop_resolver(lambda *a, **k: is_deliberate_stop(*a, **k))
 
 _admission_accessors.set_governed_bulk_resolver(lambda: governed_bulk)
+_admission_accessors.set_refuse_opted_out_capped_intent_resolver(refuse_opted_out_capped_intent)
 _admission_accessors.set__any_patched_resolver(lambda *a, **k: _any_patched(*a, **k))
 _admission_accessors.set__cap_resolver(lambda *a, **k: _cap(*a, **k))
 _admission_accessors.set__content_tokens_resolver(lambda *a, **k: _content_tokens(*a, **k))
@@ -3325,3 +3385,5 @@ _refusal_accessors.set_plan_quota_refusal_resolver(lambda: PlanQuotaRefusal)
 _refusal_accessors.set_plan_quota_exhausted_refusal_resolver(lambda: PlanQuotaExhaustedRefusal)
 
 _refusal_accessors.set_lane_unavailable_reason_resolver(lambda: LANE_UNAVAILABLE)
+
+_admission_accessors.set_record_metered_success_for_intent_caps_resolver(record_metered_success_for_intent_caps)
